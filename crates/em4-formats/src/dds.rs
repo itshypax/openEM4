@@ -1,4 +1,4 @@
-//! Bounded DDS BC1/BC2/BC3 (DXT1/3/5) CPU decoder for preview tools.
+//! Bounded DDS CPU decoder for preview tools: BC1/BC2/BC3 (DXT1/3/5) and uncompressed 24/32 bit.
 use std::io::{self, ErrorKind};
 #[derive(Debug,Clone)]
 pub struct RgbaImage { pub width:u32,pub height:u32,pub pixels:Vec<u8> }
@@ -30,6 +30,9 @@ pub fn decode_dds(bytes:&[u8])->io::Result<RgbaImage> {
  if width==0 || height==0 || width>16384 || height>16384 || (width as u64)*(height as u64)>16_777_216 {
   return Err(bad("DDS texture dimensions exceed preview limits"));
  }
+ // DDPF_RGB without DDPF_FOURCC: plain pixels, as many mod textures are saved.
+ let flags=le32(&bytes[80..84]);
+ if flags&0x40!=0&&flags&4==0 {return uncompressed(bytes,width,height,flags&1!=0);}
  let fourcc=&bytes[84..88];
  let bytes_per_block=match fourcc {b"DXT1"=>8usize,b"DXT3"|b"DXT5"=>16usize,_=>return Err(bad("unsupported DDS FourCC (preview supports DXT1/3/5)"))};
  let bx=(width as usize).div_ceil(4);let by=(height as usize).div_ceil(4);
@@ -68,9 +71,40 @@ pub fn decode_dds(bytes:&[u8])->io::Result<RgbaImage> {
  }}
  Ok(RgbaImage {width,height,pixels})
 }
+fn uncompressed(bytes:&[u8],width:u32,height:u32,has_alpha:bool)->io::Result<RgbaImage> {
+ let size=match le32(&bytes[88..92]) {24=>3usize,32=>4,_=>return Err(bad("unsupported uncompressed DDS bit depth"))};
+ let mut shifts=[0u32;4];
+ for (i,shift) in shifts.iter_mut().enumerate() {
+  let mask=le32(&bytes[92+i*4..96+i*4]);
+  let used=i<3||(has_alpha&&mask!=0);
+  // Only whole-byte channels; 16 bit formats such as R5G6B5 do not occur in the game data.
+  *shift=if !used {u32::MAX} else if mask.trailing_zeros()%8==0&&mask>>mask.trailing_zeros()==0xff {mask.trailing_zeros()}
+   else {return Err(bad("unsupported uncompressed DDS channel layout"))};
+ }
+ let count=width as usize*height as usize;
+ let data=bytes.get(128..128+count*size).ok_or_else(||bad("truncated DDS pixel data"))?;
+ let mut pixels=Vec::with_capacity(count*4);
+ for texel in data.chunks_exact(size) {
+  let value=texel.iter().rev().fold(0u32,|v,&b|v<<8|b as u32);
+  for shift in shifts {pixels.push(if shift==u32::MAX {255} else {(value>>shift) as u8});}
+ }
+ Ok(RgbaImage {width,height,pixels})
+}
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn uncompressed_bgr_and_bgra() {
+  for (bits,flags,alpha) in [(24u32,0x40u32,255u8),(32,0x41,7)] {
+   let mut b=fixture(&[0;4],16*bits as usize/8);
+   b[80..84].copy_from_slice(&flags.to_le_bytes());b[88..92].copy_from_slice(&bits.to_le_bytes());
+   for (i,mask) in [0xff0000u32,0xff00,0xff,if bits==32 {0xff000000} else {0}].iter().enumerate() {
+    b[92+i*4..96+i*4].copy_from_slice(&mask.to_le_bytes());
+   }
+   b[128..131].copy_from_slice(&[30,20,10]);b[131]=7;
+   assert_eq!(&decode_dds(&b).unwrap().pixels[..4],&[10,20,30,alpha]);
+   b.truncate(b.len()-1);assert!(decode_dds(&b).is_err());
+  }
+ }
  fn fixture(fourcc:&[u8;4],size:usize)->Vec<u8>{
   let mut b=vec![0;128+size];b[0..4].copy_from_slice(b"DDS ");b[4..8].copy_from_slice(&124u32.to_le_bytes());
   b[12..16].copy_from_slice(&4u32.to_le_bytes());b[16..20].copy_from_slice(&4u32.to_le_bytes());

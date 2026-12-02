@@ -15,7 +15,7 @@ env_logger = "0.11"
 log = "0.4"
 serde_json = "1"
 em4-formats = { path = "../../crates/em4-formats" }
-image = { version = "0.25", default-features = false, features = ["png", "tga"] }
+image = { version = "0.25", default-features = false, features = ["png", "tga", "jpeg"] }
 bytemuck = { version = "1", features = ["derive"] }
 
 blake3 = "1"

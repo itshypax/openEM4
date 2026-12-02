@@ -55,7 +55,7 @@ pub fn model_buffers(mesh:&Mesh)->(Vec<ModelVertex>,Vec<u32>,Vec<(Range<u32>,usi
 }
 
 #[derive(Default)]
-struct LoadReport {objects:usize,models:usize,textures:usize,missing_textures:usize,persons_skipped:usize,failed:Vec<(String,usize,String)>}
+struct LoadReport {objects:usize,models:usize,textures:usize,missing_textures:usize,persons_skipped:usize,failed:Vec<(String,usize,String)>,warnings:std::collections::BTreeSet<String>}
 
 fn load_objects(renderer:&mut WorldRenderer,root:&Path,map:&Map)->Result<LoadReport,String>{
  let mut report=LoadReport::default();
@@ -76,6 +76,7 @@ fn load_objects(renderer:&mut WorldRenderer,root:&Path,map:&Map)->Result<LoadRep
    Ok(mesh)=>mesh,
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
   };
+  report.warnings.extend(mesh.warnings.iter().cloned());
   let (vertices,indices,runs)=model_buffers(&mesh);
   if indices.is_empty(){continue;}
   let mut batches=Vec::with_capacity(runs.len());
@@ -85,7 +86,8 @@ fn load_objects(renderer:&mut WorldRenderer,root:&Path,map:&Map)->Result<LoadRep
     Some(&id)=>id,
     None=>{
      let loaded=if path.is_empty(){None}else{
-      assets::decode_image(Path::new(path)).and_then(|(w,h,pixels)|renderer.add_texture(w,h,&pixels)).ok()};
+      assets::decode_image(Path::new(path)).and_then(|(w,h,pixels)|renderer.add_texture(w,h,&pixels))
+       .map_err(|e|report.warnings.insert(format!("texture unreadable: {path}: {e}"))).ok()};
      if loaded.is_some(){report.textures+=1;}else{report.missing_textures+=1;}
      let id=loaded.unwrap_or(fallback);
      textures.insert(path.clone(),id);id
@@ -125,6 +127,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   eprintln!("{} prototypes ({} objects) could not be loaded:",report.failed.len(),report.failed.iter().map(|f|f.1).sum::<usize>());
   for (prototype,count,error) in report.failed.iter().take(12){eprintln!("  {count}x {prototype}: {error}");}
  }
+ for warning in &report.warnings{eprintln!("warning: {warning}");}
 
  let c=options.camera.unwrap_or([0.0,0.0,2500.0,-90.0,50.0]);
  let mut camera=OrbitCamera{target:[c[0],c[1],map.ground_z(c[0],c[1])],distance:c[2],yaw:c[3].to_radians(),pitch:c[4].to_radians()};
@@ -137,8 +140,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   Event::WindowEvent{window_id,event} if window_id==window.id()=>match event {
    WindowEvent::CloseRequested=>target.exit(),
    WindowEvent::Resized(size)=>renderer.resize(size.width,size.height),
-   WindowEvent::KeyboardInput{event,..}=>if let PhysicalKey::Code(code)=event.physical_key {
-    if event.state==ElementState::Pressed{held.insert(code);}else{held.remove(&code);}
+   WindowEvent::KeyboardInput{event,is_synthetic,..}=>if let PhysicalKey::Code(code)=event.physical_key {
+    // Keys already down when the window gains focus belong to another program.
+    if event.state==ElementState::Pressed{if !is_synthetic{held.insert(code);}}else{held.remove(&code);}
    },
    WindowEvent::Focused(false)=>{held.clear();rotating=false;},
    WindowEvent::MouseWheel{delta,..}=>{

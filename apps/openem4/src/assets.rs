@@ -42,7 +42,15 @@ pub fn resolve_game_ref(root:&Path,reference:&str)->Option<PathBuf>{
  if is_mod_root(root){return lookup_in_root(&base_data(root)?,&relative);}
  None
 }
-/// Texture names in models are local file names, `mod:` references or absolute paths.
+/// `folder/relative` as a path below `root` with `..` resolved; None if it leaves the root.
+fn below_root(root:&Path,folder:&Path,relative:&str)->Option<String>{
+ let mut parts:Vec<String>=folder.strip_prefix(root).ok()?.components().map(|c|c.as_os_str().to_string_lossy().into_owned()).collect();
+ for part in relative.split('/'){
+  match part {""|"."=>{},".."=>{parts.pop()?;},name=>parts.push(name.to_string())}
+ }
+ Some(parts.join("/"))
+}
+/// Texture names in models are file names relative to the model, `mod:` references or absolute paths.
 pub fn resolve_texture(model_path:&Path,filename:&str)->Option<PathBuf>{
  let requested=filename.trim().replace('\\',"/");
  if requested.is_empty(){return None;}
@@ -50,8 +58,13 @@ pub fn resolve_texture(model_path:&Path,filename:&str)->Option<PathBuf>{
  if path.is_absolute(){return path.is_file().then(||path.to_path_buf());}
  let root=data_root(model_path).ok();
  if let Some(game_ref)=requested.strip_prefix("mod:"){return resolve_game_ref(root.as_deref()?,game_ref);}
- model_path.parent().and_then(|folder|lookup_in_root(folder,&requested))
-  .or_else(||resolve_game_ref(root.as_deref()?,&requested))
+ let beside=match (&root,model_path.parent()){
+  // Through the root, so a mod model also finds a texture that only the original game ships.
+  (Some(root),Some(folder))=>below_root(root,folder,&requested).and_then(|r|resolve_game_ref(root,&r)),
+  (None,Some(folder))=>lookup_in_root(folder,&requested),
+  _=>None,
+ };
+ beside.or_else(||resolve_game_ref(root.as_deref()?,&requested))
   // Many original house and object textures live in the flat basedata folder.
   .or_else(||lookup_in_root(&base_data(root.as_deref()?)?.join("basedata"),path.file_name()?.to_str()?))
 }
@@ -60,7 +73,12 @@ pub fn decode_image(path:&Path)->Result<(u32,u32,Vec<u8>),String>{
  if path.extension().is_some_and(|e|e.to_string_lossy().eq_ignore_ascii_case("dds")){
   em4_formats::dds::decode_dds(&bytes).map(|im|(im.width,im.height,im.pixels)).map_err(|e|e.to_string())
  }else{
-  image::load_from_memory(&bytes).map(|im|{let rgba=im.to_rgba8();(rgba.width(),rgba.height(),rgba.into_raw())}).map_err(|e|e.to_string())
+  // TGA has no signature to guess from, so the extension decides first.
+  let decoded=match image::ImageFormat::from_path(path){
+   Ok(format)=>image::load_from_memory_with_format(&bytes,format).or_else(|_|image::load_from_memory(&bytes)),
+   Err(_)=>image::load_from_memory(&bytes),
+  };
+  decoded.map(|im|{let rgba=im.to_rgba8();(rgba.width(),rgba.height(),rgba.into_raw())}).map_err(|e|e.to_string())
  }
 }
 
@@ -100,7 +118,9 @@ fn load_part(root:&Path,model_ref:&str)->Result<Mesh,String>{
  let bytes=fs::read(&path).map_err(|e|format!("{}: {e}",path.display()))?;
  let mut mesh=v3o_mesh::parse(&bytes).map_err(|e|format!("{}: {e}",path.display()))?;
  for surface in &mut mesh.surfaces {
-  surface.texture=resolve_texture(&path,&surface.texture).map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
+  let found=resolve_texture(&path,&surface.texture);
+  if found.is_none()&&!surface.texture.trim().is_empty(){mesh.warnings.push(format!("texture not found: {}",surface.texture));}
+  surface.texture=found.map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
  }
  Ok(mesh)
 }
@@ -113,7 +133,7 @@ pub fn load_static(root:&Path,prototype:&str)->Result<Mesh,String>{
   // A missing or unreadable child must not cost the whole object.
   let part=resolve_game_ref(root,&child.prototype).and_then(|p|e4p_assembly::parse_file(&p).ok())
    .and_then(|d|d.body_model).and_then(|m|load_part(root,&m).ok());
-  if let Some(part)=part{append_model(&mut mesh,part,Some(child),false);}
+  if let Some(mut part)=part{mesh.warnings.append(&mut part.warnings);append_model(&mut mesh,part,Some(child),false);}
  }
  Ok(mesh)
 }
@@ -146,6 +166,10 @@ mod tests {
   let model=base.join("Mods/Test/Models/Cars/car.v3o");
   assert!(resolve_texture(&model,"car.dds").unwrap().starts_with(base.join("Mods")));
   assert!(resolve_texture(&model,"wall.dds").unwrap().ends_with("basedata/wall.dds"));
+  fs::create_dir_all(base.join("Data/Models/Wheels")).unwrap();
+  fs::write(base.join("Data/Models/Wheels/wheel.png"),b"wheel").unwrap();
+  assert!(resolve_texture(&model,r"..\Wheels\wheel.png").unwrap().ends_with("Data/Models/Wheels/wheel.png"));
+  assert!(resolve_texture(&model,"../../../../secret.png").is_none());
   assert!(resolve_texture(&model,"missing.dds").is_none());
   assert!(resolve_texture(&model,"").is_none());
   fs::remove_dir_all(base).unwrap();
