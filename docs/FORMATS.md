@@ -5,13 +5,13 @@
 - `cargo run -p openem4 --bin em4-texture -- path/to/texture.dds preview.png`: decode DXT1 / DXT3 / DXT5 DDS first mip into an RGBA PNG file.
 
 ### DDS
-The CPU preview decoder implements BC1 / BC2 / BC3 with bounds checking, edge cropping and explicit unsupported-format errors. It currently does not decode uncompressed DDS, cubemaps, DX10 DDS, array textures, or later mip levels.
+The CPU preview decoder implements BC1 / BC2 / BC3 with bounds checking, edge cropping and explicit unsupported-format errors. Uncompressed 24 and 32 bit DDS with whole-byte channels is read too, because many mod textures are saved that way. It does not decode cubemaps, DX10 DDS, array textures, 16 bit pixel formats or later mip levels.
 
 ### V3O
 Original EM4 V3O geometry is normally packed binary and the game's Editor supports unpacking to ASCII. A reliable binary format specification and compatible nonredistributable test fixtures are still needed. The inspector only classifies potential text versus binary; it does not decode geometry. Never unpack the original installation in place—copy files first.
 
 ### E4P / E4M
-These remain opaque and unparsed.
+E4P is covered in the sections below, E4M and its floor texture under "Maps".
 
 Source: https://github.com/em4resource/EM4-Modding-Encyclopedia/blob/main/docs/editor-manual-reference.md
 
@@ -30,3 +30,40 @@ The parser validates record counts and indices, converts coordinates to provisio
 
 ## Binary E4P sample (ASF recovery vehicle)
 Actual `asf.e4p` (29,228 bytes) contains length-prefixed UTF-16LE strings, rather than the V3O zlib container. The `em4-e4p-inspect` tool now extracts candidate model paths and wheel/door child E4P paths from binary strings. This is not full binary parsing: transforms, vehicle properties and hierarchy semantics still need research. No original E4P file is committed.
+
+## Maps: E4M and EFT
+
+Both layouts were worked out from the map files themselves: the 28 maps of the original game, its `default.e4m` and the maps of two mods. All values are little-endian.
+
+### E4M
+
+| Field | Type | Notes |
+|---|---|---|
+| magic | 4 bytes | `EM3M` |
+| container version | u32 | 0x103, in `default.e4m` 0x102 |
+| map version | u32 | 0x123 in the original maps, 0x124 in newer ones, 0x105 in `default.e4m` |
+| (0x124 only) | 1 byte | meaning unknown, shifts everything after it |
+| unknown | u32 | probably the next free object id |
+| width, height | u32, u32 | heightmap samples per side, 513 x 513 in every map seen |
+| heightmap | width * height * u16 | row by row |
+| floor texture | u32 length, ASCII, NUL | path of the `.eft` file |
+| boundary polygons | repeated | u32 0x102, u32 n, n * 3 floats, u32 colour, 6 floats bounding box |
+| object count | u32 | from version 0x123 on |
+| prototype table | u32 count, strings | each string: u32 character count, UTF-16LE, u16 0 |
+| object records | repeated | see below |
+
+One heightmap cell is 64 world units wide and the grid is centred on the origin: `x = ix * 64 - half`, `y = half - iy * 64` with `half = (width - 1) * 32`, and `z = (h - 32512) / 16`. Rows run towards negative y. These are the same units V3O models (integer / 100) and E4P offsets use, about 40 to a metre.
+
+An object record holds a name, a bounding box, a layer name, the prototype path as a UTF-16 string, a u32, the position as 3 floats and a 3x3 rotation matrix as 9 floats (row-major, world = rotation * local). What follows the matrix varies by object type and is not decoded. The reader therefore does not walk the records. It searches for `.e4p` strings that are followed by a small u32 and a position with an orthonormal matrix, and then compares the number of hits with the object count from the header. The two agree on every map tested.
+
+### EFT
+
+| Field | Type | Notes |
+|---|---|---|
+| zero | u32 | 0 |
+| version | u32 | 0x101 |
+| tiles_x, tiles_y | u32, u32 | 16 x 16 on the freeplay maps, 1 x 1 in `default.eft` |
+| slot table | 256 * u32 | tile slot in the file for each grid cell, identity in every file seen |
+| tiles | 131072 bytes each | 512 x 512 pixels BC1 (DXT1), no mipmaps |
+
+The whole texture is stretched over the map once, with tile row 0 at the +y edge.

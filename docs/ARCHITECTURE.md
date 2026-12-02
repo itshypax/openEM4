@@ -4,9 +4,10 @@ The openEM4 Cargo workspace separates application lifecycle, native GPU renderin
 
 - `em4-core`: identifiers and basic transforms.
 - `em4-vfs`: directory mounting, path resolution, mod priority and inventory scanning.
-- `em4-render`: wgpu-based GPU shell and diagnostic grid.
+- `em4-formats`: read-only parsers for V3O, E4P, E4M, EFT and DDS.
+- `em4-render`: wgpu-based GPU shell, diagnostic grid and the world renderer (terrain plus instanced models).
 - `openem4`: command-line application and event loop.
 
 Future modules: legacy file formats, asset cache, simulation, scripting API, multiplayer, editor and launcher.
 
-The v0.1 renderer is a development diagnostic and is not a map renderer. Original gameplay and mod compatibility are longer-term goals.
+The v0.1 diagnostic renderer is still what starts without arguments; `openem4 --map` uses the world renderer. Original gameplay and mod compatibility are longer-term goals.

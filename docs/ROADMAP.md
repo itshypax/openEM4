@@ -2,7 +2,7 @@
 
 - **v0.1:** Rust foundation, renderer diagnostic, filesystem and installation scanner.
 - **v0.2:** Verified V3O model parsing, textures, E4P prototypes, model inspection.
-- **v0.3:** E4M maps, terrain, scenery and world rendering.
+- **v0.3:** E4M maps, terrain, scenery and world rendering. `openem4 --map` shows terrain, floor texture and static objects; water, persons, particles and nested child parts are still missing.
 - **v0.4:** Selectable units, vehicle controls, pathfinding and traffic.
 - **v0.5:** Legacy scripting interpreter and EM4 API emulation.
 - **v0.6:** Fire, medical, police and technical rescue simulation.
