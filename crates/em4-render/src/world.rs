@@ -192,10 +192,10 @@ impl WorldRenderer {
   ModelId(self.models.len()-1)
  }
  /// Moves existing instances; the instance count of a model is fixed when it is added.
- pub fn update_instances(&mut self,model:ModelId,instances:&[Mat4]){
+ /// Moves one instance of a model.
+ pub fn set_instance(&mut self,model:ModelId,index:u32,transform:Mat4){
   let m=&self.models[model.0];
-  let count=(m.instance_count as usize).min(instances.len());
-  self.gpu.queue.write_buffer(&m.instances,0,bytemuck::cast_slice(&instances[..count]));
+  if index<m.instance_count{self.gpu.queue.write_buffer(&m.instances,index as u64*64,bytemuck::bytes_of(&transform));}
  }
 
  pub fn render(&mut self,view_proj:Mat4)->Result<(),wgpu::SurfaceError>{

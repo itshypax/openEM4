@@ -28,9 +28,11 @@ cargo run --release -p openem4 -- --map "C:\Games\Emergency 4\Data\Maps\freeplay
 cargo run --release -p openem4 -- --map "C:\Games\Emergency 4\Mods\MyMod\Maps\freeplay.e4m" --camera 0,0,8000,30,50
 ```
 
-`--map` opens an `.e4m` map with its terrain, its floor texture and the objects placed on it. A map below `Mods/<name>/` takes models and textures from the mod first and from the original `Data` folder second. W, A, S, D or the arrow keys move the camera, the mouse wheel zooms, the right mouse button or Q and E turn it. `--camera` sets the start view as x, y, distance, yaw and pitch (angles in degrees). The window title shows the frame rate. The console lists every prototype and texture that could not be loaded.
+`--map` opens an `.e4m` map with its terrain, its floor texture and the objects placed on it. A map below `Mods/<name>/` takes models and textures from the mod first and from the original `Data` folder second. W, A, S, D or the arrow keys move the camera, the mouse wheel zooms, dragging with the right mouse button or Q and E turns it. `--camera` sets the start view as x, y, distance, yaw and pitch (angles in degrees). The window title shows the frame rate. The console lists every prototype and texture that could not be loaded.
 
-Water, persons and particle effects are not drawn yet, and only the direct child parts of a prototype are attached. Nothing can be selected or moved; that is v0.4. Game files are only read.
+A left click selects a vehicle that the map places (a green ring marks it and the window title names it), a right click sends it to that spot. It drives there in a straight line at up to about 40 km/h and follows the terrain. There is no pathfinding and no collision yet, so it goes through houses, and a vehicle under a roof can be clicked through the roof.
+
+Water, persons and particle effects are not drawn yet, and only the direct child parts of a prototype are attached. Game files are only read.
 
 `cargo run -p openem4 --bin em4-e4m-inspect -- <file.e4m>` prints the header and object counts as JSON; `--objects` adds every placement.
 

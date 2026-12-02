@@ -34,6 +34,8 @@ pub fn model_matrix(position:[f32;3],rotation:&[f32;9])->Mat4{
  [[r[0],r[3],r[6],0.0],[r[1],r[4],r[7],0.0],[r[2],r[5],r[8],0.0],[position[0],position[1],position[2],1.0]]
 }
 
+const FOV_Y:f32=0.698; // 40 degrees
+
 /// Looks at a ground point from a distance, like the camera of the original game.
 #[derive(Debug,Clone,Copy)]
 pub struct OrbitCamera {pub target:[f32;3],pub yaw:f32,pub pitch:f32,pub distance:f32}
@@ -44,7 +46,17 @@ impl OrbitCamera {
  }
  pub fn view_proj(&self,aspect:f32)->Mat4{
   let far=(self.distance*8.0).max(60_000.0);
-  mul(perspective(40f32.to_radians(),aspect,(self.distance*0.05).max(4.0),far),look_at(self.eye(),self.target,[0.0,0.0,1.0]))
+  mul(perspective(FOV_Y,aspect,(self.distance*0.05).max(4.0),far),look_at(self.eye(),self.target,[0.0,0.0,1.0]))
+ }
+ /// World-space ray through a point of the view; `ndc` runs from -1 to 1 with +y up.
+ pub fn ray(&self,ndc:[f32;2],aspect:f32)->([f32;3],[f32;3]){
+  let eye=self.eye();
+  let f=normalize(sub(self.target,eye));
+  let s=normalize(cross(f,[0.0,0.0,1.0]));
+  let u=cross(s,f);
+  let t=(FOV_Y/2.0).tan();
+  let (x,y)=(ndc[0]*t*aspect,ndc[1]*t);
+  (eye,normalize([f[0]+s[0]*x+u[0]*y,f[1]+s[1]*x+u[1]*y,f[2]+s[2]*x+u[2]*y]))
  }
  /// Unit vectors on the ground pointing away from the camera and to its right.
  pub fn ground_axes(&self)->([f32;2],[f32;2]){
@@ -70,6 +82,14 @@ mod tests {
   let ahead=transform_point(vp,[forward[0]*50.0,forward[1]*50.0,0.0]);
   let side=transform_point(vp,[right[0]*50.0,right[1]*50.0,0.0]);
   assert!(ahead[1]/ahead[3]>0.0&&side[0]/side[3]>0.0);
+ }
+ #[test] fn ray_passes_through_the_point_it_was_aimed_at(){
+  let cam=OrbitCamera{target:[100.0,-50.0,7.0],yaw:0.7,pitch:0.9,distance:800.0};
+  let point=[260.0,40.0,-30.0];
+  let p=transform_point(cam.view_proj(1.6),point);
+  let (origin,direction)=cam.ray([p[0]/p[3],p[1]/p[3]],1.6);
+  let to_point=normalize(sub(point,origin));
+  assert!(dot(direction,to_point)>0.99999);
  }
  #[test] fn model_matrix_applies_rows_then_offset(){
   let m=model_matrix([10.0,20.0,30.0],&[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]);
