@@ -71,7 +71,7 @@ pub fn preview_layout_offsets(models:&[Mesh])->Vec<[f32;3]>{
 }
 pub fn combine_v3o(models:Vec<Mesh>)->Result<Mesh,String>{
  if models.is_empty()||models.len()>16{return Err("scene must contain 1..=16 models".into());}
- let mut out=Mesh{version:"1.43".into(),vertices:Vec::new(),triangles:Vec::new(),surfaces:Vec::new()};
+ let mut out=Mesh{version:"1.43".into(),vertices:Vec::new(),triangles:Vec::new(),surfaces:Vec::new(),warnings:Vec::new()};
  // Place models in a row, adjusting for each model's bounds.
  let mut cursor=0.0f32;
  for model in models {
@@ -115,7 +115,7 @@ mod tests {
    Vertex{position:[1.,0.,0.],normal:[0.,0.,1.],uv:[1.,0.]},
    Vertex{position:[0.,1.,0.],normal:[0.,0.,1.],uv:[0.,1.]}],
    triangles:vec![Triangle{indices:[0,1,2],surface_index:0}],
-   surfaces:vec![em4_formats::v3o_mesh::Surface{name:name.into(),texture:format!("{name}.dds")}]};
+   surfaces:vec![em4_formats::v3o_mesh::Surface{name:name.into(),texture:format!("{name}.dds")}],warnings:Vec::new()};
   let scene=combine_v3o(vec![make("car"),make("house")]).unwrap();
   assert_eq!(scene.vertices.len(),6);
   assert_eq!(scene.surfaces.len(),2);
@@ -129,7 +129,7 @@ mod tests {
    Vertex{position:[1.,0.,0.],normal:[0.,0.,1.],uv:[1.,0.]},
    Vertex{position:[0.,1.,0.],normal:[0.,0.,1.],uv:[0.,1.]}],
    triangles:vec![Triangle{indices:[0,1,2],surface_index:0}],
-   surfaces:vec![em4_formats::v3o_mesh::Surface{name:"body".into(),texture:"body.dds".into()}]};
+   surfaces:vec![em4_formats::v3o_mesh::Surface{name:"body".into(),texture:"body.dds".into()}],warnings:Vec::new()};
   let scene=repeated_v3o(m,4).unwrap();
   assert_eq!(scene.vertices.len(),12);
   assert_eq!(scene.triangles.len(),4);

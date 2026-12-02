@@ -10,14 +10,16 @@ pub struct Surface {pub name:String,pub texture:String}
 #[derive(Debug,Serialize)]
 pub struct Triangle {pub indices:[u32;3],pub surface_index:usize}
 #[derive(Debug,Serialize)]
-pub struct Mesh {pub version:String,pub vertices:Vec<Vertex>,pub triangles:Vec<Triangle>,pub surfaces:Vec<Surface>}
+pub struct Mesh {pub version:String,pub vertices:Vec<Vertex>,pub triangles:Vec<Triangle>,pub surfaces:Vec<Surface>,pub warnings:Vec<String>}
 fn number(s:&str)->io::Result<i32>{s.trim().parse().map_err(|_|bad("invalid V3O integer"))}
 fn count(s:&str,tag:&str)->Option<usize>{
  s.trim().strip_prefix(tag)?.strip_suffix(']')?.parse().ok()
 }
 pub fn parse(bytes:&[u8])->io::Result<Mesh>{
  let unpacked=crate::v3o_packed::unpack(bytes)?;
- let s=std::str::from_utf8(&unpacked).map_err(|_|bad("V3O is not UTF-8 text"))?;
+ // Mod exporters write Latin-1 names; the records themselves are ASCII.
+ let s:std::borrow::Cow<str>=match std::str::from_utf8(&unpacked){
+  Ok(s)=>s.into(),Err(_)=>unpacked.iter().map(|&b|b as char).collect::<String>().into()};
  let mut version=String::new();
  let (mut nv,mut np,mut ns)=(None,None,None);
  let (mut vertices,mut triangles,mut surfaces)=(Vec::new(),Vec::new(),Vec::new());
@@ -60,12 +62,16 @@ pub fn parse(bytes:&[u8])->io::Result<Mesh>{
    return Err(bad("V3O geometry exceeds safety limits"));
   }
  }
- if version.is_empty(){return Err(bad("missing V3O version"));}
- if nv!=Some(vertices.len())||np!=Some(triangles.len())||ns!=Some(surfaces.len()){return Err(bad("V3O record count mismatch"));}
+ if version.is_empty()&&vertices.is_empty(){return Err(bad("no V3O version or geometry"));}
+ // The game loads models whose header counts are missing (1.41) or stale, so these only warn.
+ let mut warnings=Vec::new();
+ for (name,declared,actual) in [("vertices",nv,vertices.len()),("polygons",np,triangles.len()),("surfaces",ns,surfaces.len())] {
+  if let Some(n)=declared {if n!=actual {warnings.push(format!("header declares {n} {name}, file has {actual}"));}}
+ }
  if triangles.iter().any(|t|t.indices.iter().any(|&i|i as usize>=vertices.len())||t.surface_index>=surfaces.len()){
   return Err(bad("V3O face references invalid vertex or surface"));
  }
- Ok(Mesh{version,vertices,triangles,surfaces})
+ Ok(Mesh{version,vertices,triangles,surfaces,warnings})
 }
 #[cfg(test)]
 mod tests {
@@ -74,8 +80,15 @@ mod tests {
   let s=b"[VNUM=1.43]\n[NUMSURFACES=1]\n[NUMVERTICES=3]\n[NUMPOLYGONS=1]\nSRF, body, 0,0,0,body.dds\nD,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,1024,0\nD,0,100,0,0,256,0,0,1024\nP,3,1,2,3,0,0,0,0,1\n";
   let m=parse(s).unwrap();assert_eq!(m.triangles[0].indices,[0,1,2]);assert_eq!(m.vertices[1].position[0],1.0);
  }
- #[test] fn missing_vertex_rejected(){
+ #[test] fn stale_header_count_warns(){
   let s=b"[VNUM=1.43]\n[NUMSURFACES=0]\n[NUMVERTICES=1]\n[NUMPOLYGONS=0]\n";
-  assert!(parse(s).is_err());
+  assert_eq!(parse(s).unwrap().warnings.len(),1);
  }
+ #[test] fn banner_latin1_and_missing_counts(){
+  let s=b"[Exporter=Blender2v3o]\n[VNUM=1.41]\nSRF, T\xfcr, 0,0,0,body.dds\nD,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,1024,0\nD,0,100,0,0,256,0,0,1024\nP,3,1,2,3,0,0,0,0,1\n";
+  let m=parse(s).unwrap();
+  assert_eq!((m.version.as_str(),m.triangles.len(),m.surfaces[0].name.as_str()),("1.41",1,"T\u{fc}r"));
+  assert!(m.warnings.is_empty());
+ }
+ #[test] fn rejects_non_model_text(){assert!(parse(b"just some text\n").is_err());}
 }
