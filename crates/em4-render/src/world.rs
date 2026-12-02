@@ -198,7 +198,11 @@ impl WorldRenderer {
   if index<m.instance_count{self.gpu.queue.write_buffer(&m.instances,index as u64*64,bytemuck::bytes_of(&transform));}
  }
 
- pub fn render(&mut self,view_proj:Mat4)->Result<(),wgpu::SurfaceError>{
+ pub fn device(&self)->&wgpu::Device{&self.gpu.device}
+ pub fn format(&self)->wgpu::TextureFormat{self.gpu.config.format}
+
+ /// Draws the world, then lets `overlay` add its own passes on top of the same frame, such as a user interface.
+ pub fn render(&mut self,view_proj:Mat4,overlay:impl FnOnce(&wgpu::Device,&wgpu::Queue,&mut wgpu::CommandEncoder,&wgpu::TextureView))->Result<(),wgpu::SurfaceError>{
   let frame=self.gpu.surface.get_current_texture()?;
   let view=frame.texture.create_view(&Default::default());
   self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&CameraUniform{view_proj,terrain:self.terrain_params}));
@@ -235,6 +239,7 @@ impl WorldRenderer {
     }
    }
   }
+  overlay(&self.gpu.device,&self.gpu.queue,&mut encoder,&view);
   self.gpu.queue.submit(Some(encoder.finish()));
   frame.present();
   Ok(())

@@ -78,12 +78,17 @@ impl Grid {
   })
  }
  /// The closest free cell, the cell itself if it is free.
- fn nearest_free(&self,start:usize)->Option<usize>{
+ fn nearest_free(&self,start:usize)->Option<usize>{self.nearest(start,|_|true)}
+ /// The centre of the free cell closest to `p` that `accept` lets through, such as one no other vehicle stands on.
+ pub fn free_near(&self,p:[f32;2],accept:impl Fn([f32;2])->bool)->Option<[f32;2]>{
+  self.nearest(self.cell(p)?,|cell|accept(self.centre(cell))).map(|cell|self.centre(cell))
+ }
+ fn nearest(&self,start:usize,accept:impl Fn(usize)->bool)->Option<usize>{
   let mut seen=vec![false;self.blocked.len()];
   let mut queue=VecDeque::from([(start,0usize)]);
   seen[start]=true;
   while let Some((cell,distance))=queue.pop_front() {
-   if !self.blocked[cell]{return Some(cell);}
+   if !self.blocked[cell]&&accept(cell){return Some(cell);}
    if distance>=SEARCH_RADIUS{continue;}
    for (next,_) in self.neighbours(cell) {
     if !seen[next]{seen[next]=true;queue.push_back((next,distance+1));}
@@ -173,6 +178,11 @@ mod tests {
   let end=*grid.path([-200.0,0.0],[100.0,100.0]).unwrap().last().unwrap();
   assert!(grid.is_free(end));
   assert!((end[0]-100.0).hypot(end[1]-100.0)<140.0);
+  // A second vehicle finds a spot away from the first.
+  let taken=grid.free_near([100.0,100.0],|_|true).unwrap();
+  let other=grid.free_near([100.0,100.0],|p|(p[0]-taken[0]).hypot(p[1]-taken[1])>200.0).unwrap();
+  assert!(grid.is_free(other)&&(other[0]-taken[0]).hypot(other[1]-taken[1])>200.0);
+  assert!(grid.free_near([900.0,0.0],|_|true).is_none());
  }
  #[test] fn no_way_into_a_closed_room_and_none_off_the_map(){
   let mut grid=Grid::new([320.0,320.0]);

@@ -1,0 +1,132 @@
+//! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
+use egui::{Align2,Color32,RichText};
+use crate::game::Incident;
+
+pub struct UnitRow<'a> {pub name:&'a str,pub status:u8}
+
+/// What the windows show in one frame.
+pub struct View<'a> {
+ pub incidents:&'a [Incident],pub finished:u32,pub units:Vec<UnitRow<'a>>,pub selected:Option<usize>,
+ /// Prototype references of the vehicles that can be called.
+ pub catalog:&'a [String],
+ /// Why the last call for a vehicle failed.
+ pub problem:Option<&'a str>,
+}
+
+/// What the player asked for; the numbers index the lists of the `View`.
+pub enum Action {Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Spawn(usize)}
+
+pub struct Hud {calling:bool,search:String}
+impl Hud {
+ /// `calling` opens the list to call vehicles from, for a start with nothing in service.
+ pub fn new(calling:bool)->Self{Hud{calling,search:String::new()}}
+}
+
+fn status_look(status:u8)->(Color32,&'static str){
+ match status {
+  2=>(Color32::from_rgb(70,170,90),"Einsatzbereit auf Wache"),
+  3=>(Color32::from_rgb(225,160,40),"Einsatz übernommen"),
+  4=>(Color32::from_rgb(215,70,60),"Am Einsatzort"),
+  _=>(Color32::from_rgb(90,150,220),"Einsatzbereit über Funk"),
+ }
+}
+/// File name and folder of a prototype reference, for the list.
+pub fn catalog_name(prototype:&str)->(&str,&str){
+ let mut parts=prototype.rsplit(['/','\\']);
+ let file=parts.next().unwrap_or(prototype);
+ (file.rsplit_once('.').map_or(file,|(stem,_)|stem),parts.next().unwrap_or(""))
+}
+
+impl Hud {
+ pub fn draw(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
+  let mut actions=Vec::new();
+  egui::Window::new("Einsätze").anchor(Align2::LEFT_TOP,[12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
+   if view.incidents.is_empty(){ui.label("Kein Einsatz offen.");}
+   for (i,incident) in view.incidents.iter().enumerate() {
+    ui.label(RichText::new(format!("{}  {}",i+1,incident.kind)).strong());
+    ui.add(egui::ProgressBar::new(incident.progress).desired_width(240.0).show_percentage());
+    ui.horizontal(|ui|{
+     if ui.button("Zeigen").clicked(){actions.push(Action::ShowIncident(i));}
+     let alarm=ui.add_enabled(view.selected.is_some(),egui::Button::new("Alarmieren"))
+      .on_hover_text(format!("Taste {}",i+1)).on_disabled_hover_text("Erst ein eigenes Fahrzeug auswählen.");
+     if alarm.clicked(){actions.push(Action::Alarm(i));}
+    });
+    ui.separator();
+   }
+   ui.label(format!("Abgeschlossen: {}",view.finished));
+  });
+  egui::Window::new("Fahrzeuge").anchor(Align2::RIGHT_TOP,[-12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
+   if ui.button("Fahrzeug rufen").clicked(){self.calling=!self.calling;}
+   if let Some(problem)=view.problem{ui.colored_label(Color32::from_rgb(235,120,100),problem);}
+   if view.units.is_empty(){ui.label("Noch kein Fahrzeug im Dienst.");}
+   for (i,unit) in view.units.iter().enumerate() {
+    let (colour,meaning)=status_look(unit.status);
+    ui.horizontal(|ui|{
+     ui.label(RichText::new(format!(" {} ",unit.status)).strong().color(Color32::WHITE).background_color(colour)).on_hover_text(meaning);
+     if ui.selectable_label(view.selected==Some(i),unit.name).clicked(){actions.push(Action::Select(i));}
+    });
+    if view.selected==Some(i) {
+     ui.horizontal(|ui|{
+      ui.label(meaning);
+      if ui.small_button("Zeigen").on_hover_text("Leertaste").clicked(){actions.push(Action::ShowUnit(i));}
+      if ui.small_button("Zur Wache").on_hover_text("Taste H").clicked(){actions.push(Action::Home(i));}
+     });
+    }
+   }
+  });
+  let mut open=self.calling;
+  egui::Window::new("Fahrzeug rufen").open(&mut open).default_width(340.0).default_pos([300.0,60.0]).show(ctx,|ui|{
+   ui.label("Das Fahrzeug erscheint in der Bildmitte, dort ist dann seine Wache.");
+   ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Suchen").desired_width(f32::INFINITY));
+   let wanted=self.search.to_lowercase();
+   let rows:Vec<usize>=(0..view.catalog.len()).filter(|&i|view.catalog[i].to_lowercase().contains(&wanted)).collect();
+   let height=ui.text_style_height(&egui::TextStyle::Button)+6.0;
+   egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false,true]).show_rows(ui,height,rows.len(),|ui,range|{
+    for &i in &rows[range] {
+     let (file,folder)=catalog_name(&view.catalog[i]);
+     ui.horizontal(|ui|{
+      if ui.button(file).clicked(){actions.push(Action::Spawn(i));}
+      ui.weak(folder);
+     });
+    }
+   });
+  });
+  self.calling=open;
+  actions
+ }
+}
+
+#[cfg(test)]
+mod tests {
+ use super::*;
+ #[test] fn catalog_rows_show_file_and_folder(){
+  assert_eq!(catalog_name("mod:Prototypes/Vehicles/Fire Department/LF 20.e4p"),("LF 20","Fire Department"));
+  assert_eq!(catalog_name("rtw.e4p"),("rtw",""));
+ }
+ #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
+  let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4}];
+  let catalog=["mod:Prototypes/Vehicles/Fire/lf.e4p".to_string()];
+  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None};
+  let mut hud=Hud::new(true);
+  let ctx=egui::Context::default();
+  let mut frame=|events:Vec<egui::Event>|{
+   let input=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,900.0))),events,..Default::default()};
+   let mut actions=Vec::new();
+   let _=ctx.run(input,|ctx|actions=hud.draw(ctx,&view));
+   actions
+  };
+  assert!(frame(Vec::new()).is_empty());
+  // Somewhere below the title of the list is the button of its only vehicle.
+  let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+  let mut spawned=false;
+  for y in (100..400).step_by(6) {
+   for x in (312..340).step_by(4) {
+    let pos=egui::pos2(x as f32,y as f32);
+    frame(vec![egui::Event::PointerMoved(pos)]);
+    frame(vec![button(pos,true)]);
+    spawned|=frame(vec![button(pos,false)]).iter().any(|action|matches!(action,Action::Spawn(0)));
+   }
+  }
+  assert!(spawned);
+ }
+}

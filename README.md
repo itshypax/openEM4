@@ -26,11 +26,14 @@ MIT licensed, independent and unofficial. Don't redistribute proprietary game co
 ```sh
 cargo run --release -p openem4 -- --map "C:\Games\Emergency 4\Data\Maps\freeplay.e4m"
 cargo run --release -p openem4 -- --map "C:\Games\Emergency 4\Mods\MyMod\Maps\freeplay.e4m" --camera 0,0,8000,30,50
+cargo run --release -p openem4 -- --map "C:\Games\Emergency 4\Data\Maps\freeplay.e4m" --call rtw,nef
 ```
 
 `--map` opens an `.e4m` map with its terrain, its floor texture and the objects placed on it. A map below `Mods/<name>/` takes models and textures from the mod first and from the original `Data` folder second. W, A, S, D or the arrow keys move the camera, the mouse wheel zooms, dragging with the right mouse button or Q and E turns it. `--camera` sets the start view as x, y, distance, yaw and pitch (angles in degrees). The window title shows the frame rate. The console lists every prototype and texture that could not be loaded.
 
-A left click selects a vehicle that the map places (a green ring marks it and the window title names it), a right click sends it to that spot. It drives there in a straight line at up to about 40 km/h and follows the terrain. There is no pathfinding and no collision yet, so it goes through houses, and a vehicle under a roof can be clicked through the roof.
+On the map runs a small freeplay loop. The window "Fahrzeug rufen" lists every vehicle prototype of the mod and the base game; a click puts one in the middle of the view, and that spot is its station. `--call rtw,nef` starts with vehicles already in service. A left click or the list on the right selects one of your vehicles (a green ring marks it), a right click sends it to that spot. Incidents turn up at the vehicles the map places, up to three at a time, each with a red ring. A vehicle that stands inside the ring works on the incident: one needs 20 seconds, two or three are faster. The list shows the radio status of each vehicle as German services number it: 2 at its station, 3 on the way to an incident, 4 at the incident, 1 free anywhere else. Keys 1 to 3 send the selected vehicle to the incident of that number, H sends it home, space moves the view to it.
+
+Vehicles find their way on a grid of 32 unit cells. A cell is blocked where a model has faces between 25 and 150 units above the ground, where the ground is steep and where the map is at its lowest level, which is taken to be water. Bridges are told by their name and carry vehicles; trees block with their trunk only, gates and barriers not at all. `--nav-image grid.png` writes the grid as an image. Vehicles still drive through each other, wheels do not turn, a road under a bridge is cut off, and a vehicle under a roof can be clicked through the roof.
 
 Water, persons and particle effects are not drawn yet, and only the direct child parts of a prototype are attached. Game files are only read.
 

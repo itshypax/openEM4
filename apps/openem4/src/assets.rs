@@ -125,6 +125,32 @@ fn load_part(root:&Path,model_ref:&str)->Result<Mesh,String>{
  Ok(mesh)
 }
 /// A prototype as one mesh in its closed, resting pose: body plus directly attached children.
+/// References to every vehicle prototype of the mod at `root` and of the base game, each once, sorted.
+pub fn vehicle_prototypes(root:&Path)->Vec<String>{
+ fn child(dir:&Path,name:&str)->Option<PathBuf>{
+  fs::read_dir(dir).ok()?.flatten().find(|e|e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e|e.path())
+ }
+ fn walk(dir:&Path,relative:&str,found:&mut std::collections::BTreeMap<String,String>){
+  for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+   let name=entry.file_name().to_string_lossy().into_owned();
+   let relative=format!("{relative}/{name}");
+   if entry.path().is_dir(){walk(&entry.path(),&relative,found);}
+   // The mod is walked first, so its spelling of a path wins over the base game's.
+   else if name.to_ascii_lowercase().ends_with(".e4p"){found.entry(relative.to_ascii_lowercase()).or_insert(relative);}
+  }
+ }
+ let mut found=std::collections::BTreeMap::new();
+ for data in [Some(root.to_path_buf()),base_data(root).filter(|base|base!=root)].into_iter().flatten() {
+  if let Some(vehicles)=child(&data,"Prototypes").and_then(|p|child(&p,"Vehicles")){walk(&vehicles,"mod:Prototypes/Vehicles",&mut found);}
+ }
+ // Doors, wheels and ladders are prototypes of their own; what another prototype is built from is not a vehicle to call.
+ let plain=|reference:&str|reference.trim_start_matches("mod:").trim_start_matches('/').replace('\\',"/").to_ascii_lowercase();
+ let parts:std::collections::HashSet<String>=found.values().filter_map(|reference|resolve_game_ref(root,reference))
+  .filter_map(|path|e4p_assembly::parse_file(&path).ok())
+  .flat_map(|assembly|assembly.attachments.into_iter().map(|part|plain(&part.prototype)).collect::<Vec<_>>()).collect();
+ found.retain(|key,_|!parts.contains(&plain(key)));
+ found.into_values().collect()
+}
 pub fn load_static(root:&Path,prototype:&str)->Result<Mesh,String>{
  let path=resolve_game_ref(root,prototype).ok_or("prototype file not found")?;
  let assembly=e4p_assembly::parse_file(&path).map_err(|e|e.to_string())?;
@@ -159,6 +185,17 @@ mod tests {
   fs::remove_file(modded.join("Models/Cars/Car.DDS")).unwrap();
   assert_eq!(fs::read(resolve_game_ref(&modded,"mod:Models/Cars/car.dds").unwrap()).unwrap(),b"base");
   assert!(resolve_game_ref(&data,"mod:../secret").is_none());
+  fs::remove_dir_all(base).unwrap();
+ }
+ #[test] fn vehicles_of_mod_and_base_are_listed_once(){
+  let base=tree("vehicles");
+  for (dir,file) in [("Data/Prototypes/Vehicles/Fire","lf.e4p"),("Data/Prototypes/Vehicles/Fire","dlk.e4p"),
+   ("Mods/Test/prototypes/vehicles/fire","LF.e4p"),("Mods/Test/prototypes/vehicles/New","rtw.e4p"),("Data/Prototypes/Vehicles/Fire","lf.v3o")] {
+   fs::create_dir_all(base.join(dir)).unwrap();
+   fs::write(base.join(dir).join(file),b"x").unwrap();
+  }
+  assert_eq!(vehicle_prototypes(&base.join("Mods/Test")),["mod:Prototypes/Vehicles/Fire/dlk.e4p","mod:Prototypes/Vehicles/fire/LF.e4p","mod:Prototypes/Vehicles/New/rtw.e4p"]);
+  assert_eq!(vehicle_prototypes(&base.join("Data")),["mod:Prototypes/Vehicles/Fire/dlk.e4p","mod:Prototypes/Vehicles/Fire/lf.e4p"]);
   fs::remove_dir_all(base).unwrap();
  }
  #[test] fn textures_resolve_next_to_the_model_then_in_basedata(){

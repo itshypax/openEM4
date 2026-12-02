@@ -1,6 +1,6 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
-//! Vehicles on the map can be selected and sent to a point on the ground.
-use std::{collections::{HashMap,HashSet},error::Error,fs,ops::Range,path::Path,sync::Arc,time::Instant};
+//! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
+use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::Arc,time::Instant};
 use em4_formats::{e4m::{self,Map},eft,v3o_mesh::Mesh};
 use em4_render::{camera::{model_matrix,transform_point,Mat4,OrbitCamera},world::{Batch,FloorTiles,ModelId,ModelVertex,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,nav::{self,Grid},units::Unit};
+use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},units::Unit};
 
 #[derive(Default)]
 pub struct Options {
@@ -17,6 +17,8 @@ pub struct Options {
  pub camera:Option<[f32;5]>,
  /// Writes the obstacle grid as an image, north up, for checking what blocks vehicles.
  pub nav_image:Option<std::path::PathBuf>,
+ /// Names of vehicles that are in service from the start.
+ pub call:Vec<String>,
 }
 
 pub fn terrain_mesh(map:&Map)->(Vec<TerrainVertex>,Vec<u32>){
@@ -148,26 +150,66 @@ fn block_slopes(grid:&mut Grid,map:&Map){
 }
 
 /// A unit and the model instance that shows it.
-struct Vehicle {unit:Unit,model:ModelId,instance:u32,name:String}
+struct Vehicle {unit:Unit,model:ModelId,name:String,
+ /// Where the vehicle came into service; standing there it is free at its station.
+ home:[f32;2]}
 
-/// A green circle, drawn on the ground around the selected vehicle.
-fn ring_pixels()->Vec<u8>{
+/// Room kept between two of the player's vehicles when one is put down or told where to park.
+const PARKING_GAP:f32=260.0;
+
+/// A circle for the ground, drawn from `inner` to 0.98 of the way between the centre and the edge of its quad.
+fn ring_pixels(colour:[u8;3],inner:f32)->Vec<u8>{
  (0..64*64).flat_map(|i|{
   let d=((i%64) as f32-31.5).hypot((i/64) as f32-31.5)/32.0;
-  [90,255,120,if (0.8..0.98).contains(&d){255}else{0}]
+  [colour[0],colour[1],colour[2],if (inner..0.98).contains(&d){255}else{0}]
  }).collect()
 }
-fn marker_matrix(unit:Option<&Unit>)->Mat4{
- // Without a selection the ring waits far below the map.
- let (p,r)=unit.map_or(([0.0,0.0,-1e6],1.0),|u|(u.position,u.radius()*1.15));
+/// Lays a ring of the given radius just above a point; without a place it waits far below the map.
+fn ring_matrix(place:Option<([f32;3],f32)>)->Mat4{
+ let (p,r)=place.unwrap_or(([0.0,0.0,-1e6],1.0));
  [[r,0.0,0.0,0.0],[0.0,r,0.0,0.0],[0.0,0.0,1.0,0.0],[p[0],p[1],p[2]+15.0,1.0]]
 }
 
-struct LoadReport {grid:Grid,vehicles:Vec<Vehicle>,objects:usize,models:usize,textures:usize,missing_textures:usize,persons_skipped:usize,failed:Vec<(String,usize,String)>,warnings:std::collections::BTreeSet<String>}
+/// Turns prototypes into models for the renderer and remembers the textures already uploaded.
+struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureId,loaded:usize,missing:usize,warnings:BTreeSet<String>}
 
-fn load_objects(renderer:&mut WorldRenderer,root:&Path,map:&Map)->Result<LoadReport,String>{
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),vehicles:Vec::new(),objects:0,models:0,textures:0,missing_textures:0,
-  persons_skipped:0,failed:Vec::new(),warnings:Default::default()};
+impl Loader {
+ fn new(renderer:&mut WorldRenderer,root:PathBuf)->Result<Self,String>{
+  let fallback=renderer.add_texture(2,2,&[220,220,220,255,120,120,120,255,120,120,120,255,220,220,220,255])?;
+  Ok(Loader{root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new()})
+ }
+ fn model(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
+  let mesh=assets::load_static(&self.root,prototype)?;
+  self.warnings.extend(mesh.warnings.iter().cloned());
+  let (vertices,indices,runs)=model_buffers(&mesh);
+  if indices.is_empty(){return Err("model has no triangles".into());}
+  let mut batches=Vec::with_capacity(runs.len());
+  for (range,surface) in runs {
+   let path=&mesh.surfaces[surface].texture;
+   let texture=match self.textures.get(path){
+    Some(&id)=>id,
+    None=>{
+     let loaded=if path.is_empty(){None}else{
+      assets::decode_image(Path::new(path)).and_then(|(w,h,pixels)|renderer.add_texture(w,h,&pixels))
+       .map_err(|e|self.warnings.insert(format!("texture unreadable: {path}: {e}"))).ok()};
+     if loaded.is_some(){self.loaded+=1;}else{self.missing+=1;}
+     let id=loaded.unwrap_or(self.fallback);
+     self.textures.insert(path.clone(),id);id
+    }
+   };
+   batches.push(Batch{indices:range,texture});
+  }
+  Ok((vertices,indices,batches))
+ }
+}
+
+struct LoadReport {grid:Grid,
+ /// Where incidents may turn up: the vehicles the map comes with.
+ sites:Vec<[f32;2]>,
+ objects:usize,models:usize,persons_skipped:usize,failed:Vec<(String,usize,String)>}
+
+fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map)->Result<LoadReport,String>{
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),sites:Vec::new(),objects:0,models:0,persons_skipped:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -179,55 +221,25 @@ fn load_objects(renderer:&mut WorldRenderer,root:&Path,map:&Map)->Result<LoadRep
  }
  // Decks go first: what stands under a bridge must not block the road on top of it.
  order.sort_by_key(|key|!is_deck(key));
- let fallback=renderer.add_texture(2,2,&[220,220,220,255,120,120,120,255,120,120,120,255,220,220,220,255])?;
- let mut textures:HashMap<String,TextureId>=HashMap::new();
  for key in &order {
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
-  let mesh=match assets::load_static(root,prototype){
-   Ok(mesh)=>mesh,
+  let (vertices,indices,batches)=match loader.model(renderer,prototype){
+   Ok(model)=>model,
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
   };
-  report.warnings.extend(mesh.warnings.iter().cloned());
-  let (vertices,indices,runs)=model_buffers(&mesh);
-  if indices.is_empty(){continue;}
-  let mut batches=Vec::with_capacity(runs.len());
-  for (range,surface) in runs {
-   let path=&mesh.surfaces[surface].texture;
-   let texture=match textures.get(path){
-    Some(&id)=>id,
-    None=>{
-     let loaded=if path.is_empty(){None}else{
-      assets::decode_image(Path::new(path)).and_then(|(w,h,pixels)|renderer.add_texture(w,h,&pixels))
-       .map_err(|e|report.warnings.insert(format!("texture unreadable: {path}: {e}"))).ok()};
-     if loaded.is_some(){report.textures+=1;}else{report.missing_textures+=1;}
-     let id=loaded.unwrap_or(fallback);
-     textures.insert(path.clone(),id);id
-    }
-   };
-   batches.push(Batch{indices:range,texture});
-  }
-  let model=renderer.add_model(&vertices,&indices,batches,&transforms);
+  renderer.add_model(&vertices,&indices,batches,&transforms);
   if is_deck(key) {
    for &transform in &transforms {raise_deck(&mut report.grid,&vertices,&indices,transform);}
-  } else if opens(key) {
-  } else if !key.contains("/vehicles/") {
+  } else if !opens(key) {
    // shortcut: trees are told by their folder, a tree model elsewhere blocks with its whole crown.
    let band=(OBSTACLE_BAND.0,if key.contains("/trees/"){TRUNK_TOP}else{OBSTACLE_BAND.1});
    for &transform in &transforms {
     let points=footprint(&vertices,&indices,transform,band,|x,y|surface_z(map,&report.grid,x,y));
     for p in points{report.grid.block(p);}
    }
-  } else {
-   let bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
-    (std::array::from_fn(|i|low[i].min(v.pos[i])),std::array::from_fn(|i|high[i].max(v.pos[i]))));
-   let name=Path::new(prototype).file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default();
-   for (instance,&i) in placed.iter().enumerate() {
-    let o=&map.objects[i];
-    // Bridges may load after the vehicles standing on them, so the height is taken from the placement itself.
-    let unit=Unit::new(o.position,o.rotation,o.position[2],bounds);
-    report.vehicles.push(Vehicle{unit,model,instance:instance as u32,name:name.clone()});
-   }
+   // The vehicles a map comes with are scenery: they stand in the way and incidents happen at them.
+   if key.contains("/vehicles/"){report.sites.extend(placed.iter().map(|&i|[map.objects[i].position[0],map.objects[i].position[1]]));}
   }
   report.models+=1;report.objects+=transforms.len();
  }
@@ -235,7 +247,36 @@ fn load_objects(renderer:&mut WorldRenderer,root:&Path,map:&Map)->Result<LoadRep
  // Two cells are about the half width of a truck.
  report.grid.inflate(2);
  report.grid.keep_largest_region();
+ // An incident nobody can park next to could never be worked off.
+ let LoadReport{grid,sites,..}=&mut report;
+ sites.retain(|&site|grid.free_near(site,|_|true).is_some_and(|spot|(spot[0]-site[0]).hypot(spot[1]-site[1])<game::WORK_RADIUS/2.0));
  Ok(report)
+}
+
+/// The free spot closest to `goal` that keeps its distance from where the other vehicles stand or are heading.
+fn parking(grid:&Grid,vehicles:&[Vehicle],except:Option<usize>,goal:[f32;2])->Option<[f32;2]>{
+ grid.free_near(goal,|p|vehicles.iter().enumerate().filter(|(i,_)|Some(*i)!=except).all(|(_,v)|{
+  let taken=v.unit.destination().unwrap_or(v.unit.place());
+  (p[0]-taken[0]).hypot(p[1]-taken[1])>PARKING_GAP
+ }))
+}
+/// Sends a vehicle to the parking spot closest to `goal`, if there is a way there.
+fn order(grid:&Grid,vehicles:&mut [Vehicle],index:usize,goal:[f32;2]){
+ let route=parking(grid,vehicles,Some(index),goal).and_then(|spot|grid.path(vehicles[index].unit.place(),spot));
+ if let Some(route)=route{vehicles[index].unit.send(route);}
+}
+/// Puts a new vehicle on the free spot closest to `near`, which becomes its station.
+fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],prototype:&str,near:[f32;2])->Result<Vehicle,String>{
+ let (vertices,indices,batches)=loader.model(renderer,prototype)?;
+ let home=parking(grid,others,None,near).ok_or("no free ground nearby")?;
+ let bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
+  (std::array::from_fn(|i|low[i].min(v.pos[i])),std::array::from_fn(|i|high[i].max(v.pos[i]))));
+ let ground=surface_z(map,grid,home[0],home[1]);
+ // The lowest point of the model stands on the ground, wherever its origin is.
+ let unit=Unit::new([home[0],home[1],ground-bounds.0[2]],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],ground,bounds);
+ // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
+ let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
+ Ok(Vehicle{unit,model,name:hud::catalog_name(prototype).0.to_string(),home})
 }
 
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
@@ -257,114 +298,187 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (vertices,indices)=terrain_mesh(&map);
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
- let report=load_objects(&mut renderer,&root,&map)?;
+ let catalog=assets::vehicle_prototypes(&root);
+ let mut loader=Loader::new(&mut renderer,root)?;
+ let report=load_objects(&mut renderer,&mut loader,&map)?;
  println!("Loaded {} objects as {} models, {} textures ({} missing), {} persons skipped, in {:.1} s",
-  report.objects,report.models,report.textures,report.missing_textures,report.persons_skipped,started.elapsed().as_secs_f32());
+  report.objects,report.models,loader.loaded,loader.missing,report.persons_skipped,started.elapsed().as_secs_f32());
  if !report.failed.is_empty(){
   eprintln!("{} prototypes ({} objects) could not be loaded:",report.failed.len(),report.failed.iter().map(|f|f.1).sum::<usize>());
   for (prototype,count,error) in report.failed.iter().take(12){eprintln!("  {count}x {prototype}: {error}");}
  }
- for warning in &report.warnings{eprintln!("warning: {warning}");}
- let mut vehicles=report.vehicles;
- let grid=report.grid;
+ for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
+ let (grid,sites)=(report.grid,report.sites);
  if let Some(path)=&options.nav_image {
   let (width,cells)=grid.cells();
   let pixels:Vec<u8>=cells.chunks(width).rev().flatten().map(|&blocked|if blocked{0}else{255}).collect();
   image::save_buffer(path,&pixels,width as u32,(cells.len()/width) as u32,image::ColorType::L8)?;
  }
- println!("{} vehicles can be selected",vehicles.len());
- let ring=renderer.add_texture(64,64,&ring_pixels())?;
+ println!("{} places for incidents, {} vehicles to call",sites.len(),catalog.len());
  let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,0.0],normal:[0.0,0.0,1.0],uv:[(x+1.0)/2.0,(y+1.0)/2.0]};
- let marker=renderer.add_model(&[corner(-1.0,-1.0),corner(1.0,-1.0),corner(1.0,1.0),corner(-1.0,1.0)],&[0,1,2,0,2,3],
-  vec![Batch{indices:0..6,texture:ring}],&[marker_matrix(None)]);
+ let quad=[corner(-1.0,-1.0),corner(1.0,-1.0),corner(1.0,1.0),corner(-1.0,1.0)];
+ let green=renderer.add_texture(64,64,&ring_pixels([90,255,120],0.8))?;
+ let red=renderer.add_texture(64,64,&ring_pixels([255,70,50],0.9))?;
+ let selection_ring=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None)]);
+ let incident_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:red}],&[ring_matrix(None);game::MAX_INCIDENTS]);
+
+ let interface=egui::Context::default();
+ // The default text is small next to a whole city; the system's display scaling still applies on top.
+ interface.set_zoom_factor(1.2);
+ let mut input=egui_winit::State::new(interface.clone(),egui::ViewportId::ROOT,&*window,Some(window.scale_factor() as f32),None);
+ let mut painter=egui_wgpu::Renderer::new(renderer.device(),renderer.format(),None,1);
+ let mut hud=Hud::new(options.call.is_empty());
+ let mut game=Game::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|d|d.as_nanos() as u64));
+ let mut vehicles:Vec<Vehicle>=Vec::new();
  let mut selected:Option<usize>=None;
+ let mut problem:Option<String>=None;
  let mut right_press:Option<(f64,f64)>=None;
 
  let c=options.camera.unwrap_or([0.0,0.0,2500.0,-90.0,50.0]);
  let mut camera=OrbitCamera{target:[c[0],c[1],map.ground_z(c[0],c[1])],distance:c[2],yaw:c[3].to_radians(),pitch:c[4].to_radians()};
+ for wanted in &options.call {
+  let named=|exact:bool|catalog.iter().find(|p|{
+   let name=hud::catalog_name(p).0.to_lowercase();
+   if exact{name==wanted.to_lowercase()}else{name.contains(&wanted.to_lowercase())}
+  });
+  match named(true).or_else(||named(false)) {
+   Some(prototype)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,prototype,[camera.target[0],camera.target[1]]){
+    Ok(vehicle)=>vehicles.push(vehicle),
+    Err(e)=>eprintln!("--call {wanted}: {e}"),
+   },
+   None=>eprintln!("--call {wanted}: no vehicle of that name"),
+  }
+ }
+ selected=vehicles.len().checked_sub(1);
  let half=map.half_extent();
  let mut held:HashSet<KeyCode>=HashSet::new();
  let (mut rotating,mut cursor)=(false,(0.0f64,0.0f64));
  let (mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),0u32);
  event_loop.set_control_flow(ControlFlow::Poll);
  event_loop.run(move |event,target|match event {
-  Event::WindowEvent{window_id,event} if window_id==window.id()=>match event {
-   WindowEvent::CloseRequested=>target.exit(),
-   WindowEvent::Resized(size)=>renderer.resize(size.width,size.height),
-   WindowEvent::KeyboardInput{event,is_synthetic,..}=>if let PhysicalKey::Code(code)=event.physical_key {
-    // Keys already down when the window gains focus belong to another program.
-    if event.state==ElementState::Pressed{if !is_synthetic{held.insert(code);}}else{held.remove(&code);}
-   },
-   WindowEvent::Focused(false)=>{held.clear();rotating=false;},
-   WindowEvent::MouseWheel{delta,..}=>{
-    let steps=match delta{MouseScrollDelta::LineDelta(_,y)=>y,MouseScrollDelta::PixelDelta(p)=>p.y as f32/40.0};
-    camera.distance=(camera.distance*0.88f32.powf(steps)).clamp(150.0,30_000.0);
-   },
-   WindowEvent::MouseInput{state,button,..}=>{
-    let pressed=state==ElementState::Pressed;
-    let (w,h)=renderer.size();
-    let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
-    match button {
-     MouseButton::Left if pressed=>{
-      selected=vehicles.iter().enumerate().filter_map(|(i,v)|v.unit.hit(origin,direction).map(|t|(t,i)))
-       .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,i)|i);
-      renderer.set_instance(marker,0,marker_matrix(selected.map(|i|&vehicles[i].unit)));
-     },
-     MouseButton::Right=>{
-      // A right click is an order to the selected vehicle; dragging with the button held turns the camera.
-      if pressed{right_press=Some(cursor);}
-      else if let (Some(start),Some(i))=(right_press.take(),selected) {
-       if (cursor.0-start.0).hypot(cursor.1-start.1)<5.0 {
-        let unit=&mut vehicles[i].unit;
-        let route=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction)
-         .and_then(|p|grid.path([unit.position[0],unit.position[1]],[p[0],p[1]]));
-        if let Some(route)=route{unit.send(route);}
-       }
-      }
-      rotating=pressed;
-     },
-     MouseButton::Middle=>rotating=pressed,
-     _=>{},
-    }
-   },
-   WindowEvent::CursorMoved{position,..}=>{
-    if rotating {
-     camera.yaw-=(position.x-cursor.0) as f32*0.005;
-     camera.pitch=(camera.pitch+(position.y-cursor.1) as f32*0.005).clamp(0.2,1.5);
-    }
-    cursor=(position.x,position.y);
-   },
-   WindowEvent::RedrawRequested=>{
-    let dt=last_frame.elapsed().as_secs_f32().min(0.1);last_frame=Instant::now();
-    let down=|keys:&[KeyCode]|keys.iter().any(|k|held.contains(k)) as i32 as f32;
-    let ahead=down(&[KeyCode::KeyW,KeyCode::ArrowUp])-down(&[KeyCode::KeyS,KeyCode::ArrowDown]);
-    let side=down(&[KeyCode::KeyD,KeyCode::ArrowRight])-down(&[KeyCode::KeyA,KeyCode::ArrowLeft]);
-    camera.yaw+=(down(&[KeyCode::KeyE])-down(&[KeyCode::KeyQ]))*1.5*dt;
-    let (forward,right)=camera.ground_axes();
-    let speed=camera.distance*1.2*dt;
-    let x=(camera.target[0]+(forward[0]*ahead+right[0]*side)*speed).clamp(-half[0],half[0]);
-    let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(-half[1],half[1]);
-    camera.target=[x,y,map.ground_z(x,y)];
-    for (i,v) in vehicles.iter_mut().enumerate() {
-     if v.unit.step(dt,|x,y|surface_z(&map,&grid,x,y)) {
-      renderer.set_instance(v.model,v.instance,model_matrix(v.unit.position,&v.unit.rotation()));
-      if selected==Some(i){renderer.set_instance(marker,0,marker_matrix(Some(&v.unit)));}
+  Event::WindowEvent{window_id,event} if window_id==window.id()=>{
+   // The interface sees every event first; what its windows use must not reach the map below them.
+   let used=input.on_window_event(&window,&event).consumed;
+   match event {
+    WindowEvent::CloseRequested=>target.exit(),
+    WindowEvent::Resized(size)=>renderer.resize(size.width,size.height),
+    WindowEvent::KeyboardInput{event,is_synthetic,..}=>if let PhysicalKey::Code(code)=event.physical_key {
+     // Keys already down when the window gains focus belong to another program.
+     if event.state==ElementState::Pressed{if !is_synthetic&&!used{held.insert(code);}}else{held.remove(&code);}
+     if let (Some(unit),true)=(selected,event.state==ElementState::Pressed&&!is_synthetic&&!used) {
+      // The number keys alarm the selected vehicle to the incident of that number, H sends it home, space shows it.
+      let incident=[KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3].iter().position(|&key|key==code);
+      if let Some(incident)=incident.and_then(|n|game.incidents.get(n)){order(&grid,&mut vehicles,unit,incident.position);}
+      else if code==KeyCode::KeyH{let home=vehicles[unit].home;order(&grid,&mut vehicles,unit,home);}
+      else if code==KeyCode::Space{let p=vehicles[unit].unit.place();camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];}
      }
-    }
-    match renderer.render(camera.view_proj(renderer.aspect())){
-     Ok(())=>{},
-     Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{let s=window.inner_size();renderer.resize(s.width,s.height);},
-     Err(wgpu::SurfaceError::OutOfMemory)=>target.exit(),
-     Err(wgpu::SurfaceError::Timeout)=>log::warn!("GPU surface timeout"),
-    }
-    frames+=1;
-    if fps_since.elapsed().as_secs_f32()>=1.0 {
-     let unit=selected.map(|i|format!(" | {}",vehicles[i].name)).unwrap_or_default();
-     window.set_title(&format!("openEM4 - {name} | {:.0} fps{unit}",frames as f32/fps_since.elapsed().as_secs_f32()));
-     frames=0;fps_since=Instant::now();
-    }
-   },
-   _=>{},
+    },
+    WindowEvent::Focused(false)=>{held.clear();rotating=false;},
+    WindowEvent::MouseWheel{delta,..} if !used=>{
+     let steps=match delta{MouseScrollDelta::LineDelta(_,y)=>y,MouseScrollDelta::PixelDelta(p)=>p.y as f32/40.0};
+     camera.distance=(camera.distance*0.88f32.powf(steps)).clamp(150.0,30_000.0);
+    },
+    WindowEvent::MouseInput{state,button,..}=>{
+     // Releases always count, so a drag that ends over a window does not keep turning the camera.
+     let pressed=state==ElementState::Pressed&&!used;
+     let (w,h)=renderer.size();
+     let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
+     match button {
+      MouseButton::Left if pressed=>{
+       selected=vehicles.iter().enumerate().filter_map(|(i,v)|v.unit.hit(origin,direction).map(|t|(t,i)))
+        .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,i)|i);
+      },
+      MouseButton::Right=>{
+       // A right click is an order to the selected vehicle; dragging with the button held turns the camera.
+       if pressed{right_press=Some(cursor);}
+       else if let (Some(start),Some(i))=(right_press.take(),selected) {
+        if (cursor.0-start.0).hypot(cursor.1-start.1)<5.0 {
+         if let Some(p)=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction){order(&grid,&mut vehicles,i,[p[0],p[1]]);}
+        }
+       }
+       rotating=pressed;
+      },
+      MouseButton::Middle=>rotating=pressed,
+      _=>{},
+     }
+    },
+    WindowEvent::CursorMoved{position,..}=>{
+     if rotating {
+      camera.yaw-=(position.x-cursor.0) as f32*0.005;
+      camera.pitch=(camera.pitch+(position.y-cursor.1) as f32*0.005).clamp(0.2,1.5);
+     }
+     cursor=(position.x,position.y);
+    },
+    WindowEvent::RedrawRequested=>{
+     let dt=last_frame.elapsed().as_secs_f32().min(0.1);last_frame=Instant::now();
+     let down=|keys:&[KeyCode]|keys.iter().any(|k|held.contains(k)) as i32 as f32;
+     let ahead=down(&[KeyCode::KeyW,KeyCode::ArrowUp])-down(&[KeyCode::KeyS,KeyCode::ArrowDown]);
+     let side=down(&[KeyCode::KeyD,KeyCode::ArrowRight])-down(&[KeyCode::KeyA,KeyCode::ArrowLeft]);
+     camera.yaw+=(down(&[KeyCode::KeyE])-down(&[KeyCode::KeyQ]))*1.5*dt;
+     let (forward,right)=camera.ground_axes();
+     let speed=camera.distance*1.2*dt;
+     let x=(camera.target[0]+(forward[0]*ahead+right[0]*side)*speed).clamp(-half[0],half[0]);
+     let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(-half[1],half[1]);
+     camera.target=[x,y,map.ground_z(x,y)];
+     for v in vehicles.iter_mut() {
+      if v.unit.step(dt,|x,y|surface_z(&map,&grid,x,y)){renderer.set_instance(v.model,0,model_matrix(v.unit.position,&v.unit.rotation()));}
+     }
+     let parked:Vec<[f32;2]>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|v.unit.place()).collect();
+     game.step(dt,&sites,&parked);
+
+     let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),
+      units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
+       status:game::status(v.unit.place(),v.unit.destination(),v.home,&game.incidents)}).collect()};
+     let mut actions=Vec::new();
+     let output=interface.run(input.take_egui_input(&window),|ctx|actions=hud.draw(ctx,&view));
+     input.handle_platform_output(&window,output.platform_output);
+     for action in actions {
+      match action {
+       hud::Action::Select(i)=>selected=Some(i),
+       hud::Action::ShowUnit(i)=>{let p=vehicles[i].unit.place();camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
+       hud::Action::ShowIncident(i)=>{let p=game.incidents[i].position;camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
+       hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&mut vehicles,i,home);},
+       hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&mut vehicles,unit,game.incidents[i].position);},
+       hud::Action::Spawn(i)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]]){
+        Ok(vehicle)=>{vehicles.push(vehicle);selected=Some(vehicles.len()-1);problem=None;},
+        Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",hud::catalog_name(&catalog[i]).0)),
+       },
+      }
+     }
+     renderer.set_instance(selection_ring,0,ring_matrix(selected.map(|i|(vehicles[i].unit.position,vehicles[i].unit.radius()*1.15))));
+     for slot in 0..game::MAX_INCIDENTS {
+      let place=game.incidents.get(slot).map(|i|([i.position[0],i.position[1],surface_z(&map,&grid,i.position[0],i.position[1])],game::WORK_RADIUS));
+      renderer.set_instance(incident_rings,slot as u32,ring_matrix(place));
+     }
+
+     let shapes=interface.tessellate(output.shapes,output.pixels_per_point);
+     let (width,height)=renderer.size();
+     let screen=egui_wgpu::ScreenDescriptor{size_in_pixels:[width,height],pixels_per_point:output.pixels_per_point};
+     let textures=output.textures_delta;
+     let drawn=renderer.render(camera.view_proj(renderer.aspect()),|device,queue,encoder,frame|{
+      for (id,delta) in &textures.set{painter.update_texture(device,queue,*id,delta);}
+      painter.update_buffers(device,queue,encoder,&shapes,&screen);
+      let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("interface"),
+       color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:frame,resolve_target:None,
+        ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],
+       depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+      painter.render(&mut pass,&shapes,&screen);
+     });
+     for id in &textures.free{painter.free_texture(id);}
+     match drawn {
+      Ok(())=>{},
+      Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{let s=window.inner_size();renderer.resize(s.width,s.height);},
+      Err(wgpu::SurfaceError::OutOfMemory)=>target.exit(),
+      Err(wgpu::SurfaceError::Timeout)=>log::warn!("GPU surface timeout"),
+     }
+     frames+=1;
+     if fps_since.elapsed().as_secs_f32()>=1.0 {
+      window.set_title(&format!("openEM4 - {name} | {:.0} fps",frames as f32/fps_since.elapsed().as_secs_f32()));
+      frames=0;fps_since=Instant::now();
+     }
+    },
+    _=>{},
+   }
   },
   Event::AboutToWait=>window.request_redraw(),
   _=>{},

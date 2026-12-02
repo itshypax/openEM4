@@ -46,6 +46,8 @@ impl Unit {
  /// Sends the unit along these corner points, the goal last. An empty list stops it.
  pub fn send(&mut self,mut corners:Vec<[f32;2]>){corners.reverse();self.route=corners;}
  pub fn moving(&self)->bool{!self.route.is_empty()}
+ /// Where the unit is on the map, without its height.
+ pub fn place(&self)->[f32;2]{[self.position[0],self.position[1]]}
  pub fn destination(&self)->Option<[f32;2]>{self.route.first().copied()}
  /// Drives along the route; returns whether the unit moved.
  // shortcut: no steering wheels and no look at other moving units; they drive through each other.
