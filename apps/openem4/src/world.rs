@@ -2,19 +2,21 @@
 //! Vehicles on the map can be selected and sent to a point on the ground.
 use std::{collections::{HashMap,HashSet},error::Error,fs,ops::Range,path::Path,sync::Arc,time::Instant};
 use em4_formats::{e4m::{self,Map},eft,v3o_mesh::Mesh};
-use em4_render::{camera::{model_matrix,Mat4,OrbitCamera},world::{Batch,FloorTiles,ModelId,ModelVertex,TerrainVertex,TextureId,WorldRenderer}};
+use em4_render::{camera::{model_matrix,transform_point,Mat4,OrbitCamera},world::{Batch,FloorTiles,ModelId,ModelVertex,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
  event_loop::{ControlFlow,EventLoop},
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,units::Unit};
+use crate::{assets,nav::{self,Grid},units::Unit};
 
 #[derive(Default)]
 pub struct Options {
  /// Start view: x, y, distance, yaw and pitch in degrees.
  pub camera:Option<[f32;5]>,
+ /// Writes the obstacle grid as an image, north up, for checking what blocks vehicles.
+ pub nav_image:Option<std::path::PathBuf>,
 }
 
 pub fn terrain_mesh(map:&Map)->(Vec<TerrainVertex>,Vec<u32>){
@@ -55,11 +57,10 @@ pub fn model_buffers(mesh:&Mesh)->(Vec<ModelVertex>,Vec<u32>,Vec<(Range<u32>,usi
  (vertices,indices,runs)
 }
 
-/// Where a ray meets the terrain, if it does so inside the map.
-fn ground_hit(map:&Map,origin:[f32;3],direction:[f32;3])->Option<[f32;3]>{
+/// Where a ray meets the ground given by `height`, if it does so inside the map.
+fn ground_hit(half:[f32;2],height:impl Fn(f32,f32)->f32,origin:[f32;3],direction:[f32;3])->Option<[f32;3]>{
  let at=|t:f32|[origin[0]+direction[0]*t,origin[1]+direction[1]*t,origin[2]+direction[2]*t];
- let above=|t:f32|{let p=at(t);p[2]-map.ground_z(p[0],p[1])};
- let half=map.half_extent();
+ let above=|t:f32|{let p=at(t);p[2]-height(p[0],p[1])};
  // Steps of half a cell cannot jump over a hill.
  let step=e4m::CELL/2.0;
  let mut t=0.0;
@@ -75,6 +76,77 @@ fn ground_hit(map:&Map,origin:[f32;3],direction:[f32;3])->Option<[f32;3]>{
  None
 }
 
+/// Height above the ground between which geometry stops a vehicle; kerbs are below it, roofs and overhead wires above.
+const OBSTACLE_BAND:(f32,f32)=(25.0,150.0);
+/// Top of the band for trees, so that only the trunk counts and vehicles pass under the crown.
+const TRUNK_TOP:f32=50.0;
+
+/// Gates and barriers, which the game opens for vehicles.
+// shortcut: told by name and always passable, so vehicles drive through the closed model; open them once doors can move.
+fn opens(prototype:&str)->bool{
+ let name=prototype.rsplit('/').next().unwrap_or(prototype);
+ ["gate","schranke","barrier","tor_"].iter().any(|word|name.contains(word))
+}
+/// Where one placed model has something between `band.0` and `band.1` above the ground there.
+fn footprint(vertices:&[ModelVertex],indices:&[u32],transform:Mat4,band:(f32,f32),ground:impl Fn(f32,f32)->f32)->Vec<[f32;2]>{
+ let mut points=Vec::new();
+ let world:Vec<[f32;4]>=vertices.iter().map(|v|transform_point(transform,v.pos)).collect();
+ for triangle in indices.chunks_exact(3) {
+  let [a,b,c]=[world[triangle[0] as usize],world[triangle[1] as usize],world[triangle[2] as usize]];
+  let (u,v)=([b[0]-a[0],b[1]-a[1],b[2]-a[2]],[c[0]-a[0],c[1]-a[1],c[2]-a[2]]);
+  // Sample the whole face finer than the grid: a long wall has no edge inside the band except at its ends.
+  let length=|e:[f32;3]|(e[0]*e[0]+e[1]*e[1]+e[2]*e[2]).sqrt();
+  let steps=(length(u).max(length(v))/(nav::CELL/2.0)).ceil().max(1.0) as usize;
+  for i in 0..=steps {for j in 0..=steps-i {
+   let (s,t)=(i as f32/steps as f32,j as f32/steps as f32);
+   let p=[a[0]+u[0]*s+v[0]*t,a[1]+u[1]*s+v[1]*t,a[2]+u[2]*s+v[2]*t];
+   let above=p[2]-ground(p[0],p[1]);
+   if above>=band.0&&above<=band.1{points.push([p[0],p[1]]);}
+  }}
+ }
+ points
+}
+/// Prototypes whose top side vehicles drive on.
+// shortcut: told by name, and one level only, so a road under such a bridge is cut; read the real marker once it is known.
+fn is_deck(prototype:&str)->bool{
+ ["bridge","bruecke","brucke"].iter().any(|word|prototype.contains(word))&&!prototype.contains("railway")
+}
+/// Records the upward faces of one placed model as a surface to drive on.
+fn raise_deck(grid:&mut Grid,vertices:&[ModelVertex],indices:&[u32],transform:Mat4){
+ let world:Vec<[f32;4]>=vertices.iter().map(|v|transform_point(transform,v.pos)).collect();
+ for triangle in indices.chunks_exact(3) {
+  let [a,b,c]=[world[triangle[0] as usize],world[triangle[1] as usize],world[triangle[2] as usize]];
+  let (u,v)=([b[0]-a[0],b[1]-a[1],b[2]-a[2]],[c[0]-a[0],c[1]-a[1],c[2]-a[2]]);
+  let normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+  let area=(normal[0].powi(2)+normal[1].powi(2)+normal[2].powi(2)).sqrt();
+  if area<1e-3||normal[2].abs()/area<0.7{continue;}
+  // Sample the face finer than the grid so that no cell under it is missed.
+  let steps=((u[0].hypot(u[1])).max(v[0].hypot(v[1]))/(nav::CELL/2.0)).ceil().max(1.0) as usize;
+  for i in 0..=steps {for j in 0..=steps-i {
+   let (s,t)=(i as f32/steps as f32,j as f32/steps as f32);
+   grid.raise([a[0]+u[0]*s+v[0]*t,a[1]+u[1]*s+v[1]*t],a[2]+u[2]*s+v[2]*t);
+  }}
+ }
+}
+/// Height vehicles drive at: the terrain or a bridge deck above it.
+fn surface_z(map:&Map,grid:&Grid,x:f32,y:f32)->f32{
+ let ground=map.ground_z(x,y);
+ grid.deck([x,y]).map_or(ground,|deck|deck.max(ground))
+}
+/// Blocks ground too steep to drive on, such as river banks and the edges of bridges, and the beds of rivers and lakes.
+fn block_slopes(grid:&mut Grid,map:&Map){
+ let reach=nav::CELL;
+ // shortcut: water is taken to be the lowest level of a map that has height differences; read the real water areas once known.
+ let (lowest,highest)=map.heights.iter().fold((u16::MAX,0),|(low,high),&h|(low.min(h),high.max(h)));
+ let water=if highest>lowest{e4m::height_to_z(lowest)+1.0}else{f32::MIN};
+ let steep:Vec<[f32;2]>=grid.centres().filter(|p|{
+  let dx=surface_z(map,grid,p[0]+reach,p[1])-surface_z(map,grid,p[0]-reach,p[1]);
+  let dy=surface_z(map,grid,p[0],p[1]+reach)-surface_z(map,grid,p[0],p[1]-reach);
+  dx.hypot(dy)>2.0*reach*0.6||surface_z(map,grid,p[0],p[1])<water
+ }).collect();
+ for p in steep{grid.block(p);}
+}
+
 /// A unit and the model instance that shows it.
 struct Vehicle {unit:Unit,model:ModelId,instance:u32,name:String}
 
@@ -88,14 +160,14 @@ fn ring_pixels()->Vec<u8>{
 fn marker_matrix(unit:Option<&Unit>)->Mat4{
  // Without a selection the ring waits far below the map.
  let (p,r)=unit.map_or(([0.0,0.0,-1e6],1.0),|u|(u.position,u.radius()*1.15));
- [[r,0.0,0.0,0.0],[0.0,r,0.0,0.0],[0.0,0.0,1.0,0.0],[p[0],p[1],p[2]+6.0,1.0]]
+ [[r,0.0,0.0,0.0],[0.0,r,0.0,0.0],[0.0,0.0,1.0,0.0],[p[0],p[1],p[2]+15.0,1.0]]
 }
 
-#[derive(Default)]
-struct LoadReport {vehicles:Vec<Vehicle>,objects:usize,models:usize,textures:usize,missing_textures:usize,persons_skipped:usize,failed:Vec<(String,usize,String)>,warnings:std::collections::BTreeSet<String>}
+struct LoadReport {grid:Grid,vehicles:Vec<Vehicle>,objects:usize,models:usize,textures:usize,missing_textures:usize,persons_skipped:usize,failed:Vec<(String,usize,String)>,warnings:std::collections::BTreeSet<String>}
 
 fn load_objects(renderer:&mut WorldRenderer,root:&Path,map:&Map)->Result<LoadReport,String>{
- let mut report=LoadReport::default();
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),vehicles:Vec::new(),objects:0,models:0,textures:0,missing_textures:0,
+  persons_skipped:0,failed:Vec::new(),warnings:Default::default()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -105,6 +177,8 @@ fn load_objects(renderer:&mut WorldRenderer,root:&Path,map:&Map)->Result<LoadRep
   instances.entry(key.clone()).or_insert_with(||{order.push(key);(object.prototype.clone(),Vec::new())})
    .1.push(index);
  }
+ // Decks go first: what stands under a bridge must not block the road on top of it.
+ order.sort_by_key(|key|!is_deck(key));
  let fallback=renderer.add_texture(2,2,&[220,220,220,255,120,120,120,255,120,120,120,255,220,220,220,255])?;
  let mut textures:HashMap<String,TextureId>=HashMap::new();
  for key in &order {
@@ -134,18 +208,33 @@ fn load_objects(renderer:&mut WorldRenderer,root:&Path,map:&Map)->Result<LoadRep
    batches.push(Batch{indices:range,texture});
   }
   let model=renderer.add_model(&vertices,&indices,batches,&transforms);
-  if key.contains("/vehicles/") {
+  if is_deck(key) {
+   for &transform in &transforms {raise_deck(&mut report.grid,&vertices,&indices,transform);}
+  } else if opens(key) {
+  } else if !key.contains("/vehicles/") {
+   // shortcut: trees are told by their folder, a tree model elsewhere blocks with its whole crown.
+   let band=(OBSTACLE_BAND.0,if key.contains("/trees/"){TRUNK_TOP}else{OBSTACLE_BAND.1});
+   for &transform in &transforms {
+    let points=footprint(&vertices,&indices,transform,band,|x,y|surface_z(map,&report.grid,x,y));
+    for p in points{report.grid.block(p);}
+   }
+  } else {
    let bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
     (std::array::from_fn(|i|low[i].min(v.pos[i])),std::array::from_fn(|i|high[i].max(v.pos[i]))));
    let name=Path::new(prototype).file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default();
    for (instance,&i) in placed.iter().enumerate() {
     let o=&map.objects[i];
-    let unit=Unit::new(o.position,o.rotation,map.ground_z(o.position[0],o.position[1]),bounds);
+    // Bridges may load after the vehicles standing on them, so the height is taken from the placement itself.
+    let unit=Unit::new(o.position,o.rotation,o.position[2],bounds);
     report.vehicles.push(Vehicle{unit,model,instance:instance as u32,name:name.clone()});
    }
   }
   report.models+=1;report.objects+=transforms.len();
  }
+ block_slopes(&mut report.grid,map);
+ // Two cells are about the half width of a truck.
+ report.grid.inflate(2);
+ report.grid.keep_largest_region();
  Ok(report)
 }
 
@@ -177,6 +266,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  for warning in &report.warnings{eprintln!("warning: {warning}");}
  let mut vehicles=report.vehicles;
+ let grid=report.grid;
+ if let Some(path)=&options.nav_image {
+  let (width,cells)=grid.cells();
+  let pixels:Vec<u8>=cells.chunks(width).rev().flatten().map(|&blocked|if blocked{0}else{255}).collect();
+  image::save_buffer(path,&pixels,width as u32,(cells.len()/width) as u32,image::ColorType::L8)?;
+ }
  println!("{} vehicles can be selected",vehicles.len());
  let ring=renderer.add_texture(64,64,&ring_pixels())?;
  let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,0.0],normal:[0.0,0.0,1.0],uv:[(x+1.0)/2.0,(y+1.0)/2.0]};
@@ -220,7 +315,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       if pressed{right_press=Some(cursor);}
       else if let (Some(start),Some(i))=(right_press.take(),selected) {
        if (cursor.0-start.0).hypot(cursor.1-start.1)<5.0 {
-        if let Some(p)=ground_hit(&map,origin,direction){vehicles[i].unit.target=Some([p[0],p[1]]);}
+        let unit=&mut vehicles[i].unit;
+        let route=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction)
+         .and_then(|p|grid.path([unit.position[0],unit.position[1]],[p[0],p[1]]));
+        if let Some(route)=route{unit.send(route);}
        }
       }
       rotating=pressed;
@@ -248,7 +346,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
     let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(-half[1],half[1]);
     camera.target=[x,y,map.ground_z(x,y)];
     for (i,v) in vehicles.iter_mut().enumerate() {
-     if v.unit.step(dt,|x,y|map.ground_z(x,y)) {
+     if v.unit.step(dt,|x,y|surface_z(&map,&grid,x,y)) {
       renderer.set_instance(v.model,v.instance,model_matrix(v.unit.position,&v.unit.rotation()));
       if selected==Some(i){renderer.set_instance(marker,0,marker_matrix(Some(&v.unit)));}
      }
@@ -292,10 +390,38 @@ mod tests {
  #[test] fn rays_find_the_ground_inside_the_map_only(){
   let map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],
    floor_texture:String::new(),declared_objects:None,objects:Vec::new(),warnings:Vec::new()};
-  let hit=ground_hit(&map,[0.0,0.0,100.0],[0.3,0.4,-1.0]).unwrap();
+  let ground=|x:f32,y:f32|map.ground_z(x,y);
+  let hit=ground_hit(map.half_extent(),ground,[0.0,0.0,100.0],[0.3,0.4,-1.0]).unwrap();
   assert!((hit[0]-30.0).abs()<0.1&&(hit[1]-40.0).abs()<0.1&&hit[2].abs()<0.1);
-  assert!(ground_hit(&map,[0.0,0.0,100.0],[2.0,0.0,-1.0]).is_none());
-  assert!(ground_hit(&map,[0.0,0.0,100.0],[0.0,0.0,1.0]).is_none());
+  assert!(ground_hit(map.half_extent(),ground,[0.0,0.0,100.0],[2.0,0.0,-1.0]).is_none());
+  assert!(ground_hit(map.half_extent(),ground,[0.0,0.0,100.0],[0.0,0.0,1.0]).is_none());
+ }
+ #[test] fn a_bridge_deck_carries_vehicles_over_low_ground(){
+  let map=Map{version:0x123,width:9,height:9,heights:vec![32512;81],
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),warnings:Vec::new()};
+  let mut grid=Grid::new(map.half_extent());
+  let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,50.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
+  let deck=[corner(-100.0,-40.0),corner(100.0,-40.0),corner(100.0,40.0),corner(-100.0,40.0)];
+  raise_deck(&mut grid,&deck,&[0,1,2,0,2,3],model_matrix([0.0,100.0,10.0],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]));
+  assert_eq!(surface_z(&map,&grid,0.0,100.0),60.0);
+  assert_eq!(surface_z(&map,&grid,90.0,130.0),60.0);
+  assert_eq!(surface_z(&map,&grid,0.0,-100.0),0.0);
+  // The same face 50 above the ground stops vehicles, but not when only tree trunks count or when it hangs higher.
+  let mut walls=Grid::new(map.half_extent());
+  let ground=|x:f32,y:f32|map.ground_z(x,y);
+  let place=|z:f32|model_matrix([0.0,-100.0,z],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  assert!(footprint(&deck,&[0,1,2,0,2,3],place(10.0),(OBSTACLE_BAND.0,TRUNK_TOP),ground).is_empty());
+  assert!(footprint(&deck,&[0,1,2,0,2,3],place(200.0),OBSTACLE_BAND,ground).is_empty());
+  for p in footprint(&deck,&[0,1,2,0,2,3],place(0.0),OBSTACLE_BAND,ground){walls.block(p);}
+  assert!(!walls.is_free([0.0,-100.0])&&!walls.is_free([90.0,-70.0])&&walls.is_free([0.0,-200.0]));
+  // Under the deck nothing blocks the road on top of it.
+  assert!(footprint(&deck,&[0,1,2,0,2,3],model_matrix([0.0,100.0,-20.0],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]),OBSTACLE_BAND,
+   |x,y|surface_z(&map,&grid,x,y)).is_empty());
+  assert!(opens("mod:prototypes/objects/_auenburg/schranke_a.e4p")&&!opens("mod:prototypes/houses/gate house/wall.e4p"));
+  assert!(is_deck("mod:prototypes/objects/bridges/bridge02c.e4p")&&!is_deck("mod:prototypes/objects/bridges/railwaybridge02.e4p"));
+  // The drop at the edge of the deck is too steep to drive over, its middle is not.
+  block_slopes(&mut grid,&map);
+  assert!(grid.is_free([0.0,100.0])&&!grid.is_free([0.0,150.0]));
  }
  #[test] fn triangles_are_grouped_by_surface(){
   let v=|x:f32|Vertex{position:[x,0.0,0.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};

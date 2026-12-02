@@ -7,13 +7,16 @@ const ACCELERATION:f32=300.0;
 const BRAKING:f32=700.0;
 const TURN_RATE:f32=1.5;
 const ARRIVAL_RADIUS:f32=40.0;
+/// Corners of a route count as reached from this far away, which rounds them off.
+const PASSING_RADIUS:f32=90.0;
 
 pub struct Unit {
  pub position:[f32;3],
  /// Direction of the model's +x axis on the ground; vehicle models face that way.
  pub heading:f32,
  pub speed:f32,
- pub target:Option<[f32;2]>,
+ /// Remaining corner points of the way, the next one last.
+ route:Vec<[f32;2]>,
  /// Model-space bounding box, for picking.
  pub bounds:([f32;3],[f32;3]),
  placed_rotation:[f32;9],
@@ -28,7 +31,7 @@ impl Unit {
  /// `rotation` is row-major as in the map file, `ground_z` the terrain height below `position`.
  pub fn new(position:[f32;3],rotation:[f32;9],ground_z:f32,bounds:([f32;3],[f32;3]))->Self{
   let heading=rotation[3].atan2(rotation[0]);
-  Unit{position,heading,speed:0.0,target:None,bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
+  Unit{position,heading,speed:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
  }
  /// The placed orientation turned about the vertical axis to the current heading.
  pub fn rotation(&self)->[f32;9]{
@@ -40,17 +43,31 @@ impl Unit {
   let (low,high)=self.bounds;
   low[0].abs().max(high[0].abs()).max(low[1].abs()).max(high[1].abs())
  }
- /// Drives towards the target; returns whether the unit moved.
- // shortcut: straight line, no roads, no collisions, no steering wheels; replace with pathfinding once roads are read.
+ /// Sends the unit along these corner points, the goal last. An empty list stops it.
+ pub fn send(&mut self,mut corners:Vec<[f32;2]>){corners.reverse();self.route=corners;}
+ pub fn moving(&self)->bool{!self.route.is_empty()}
+ pub fn destination(&self)->Option<[f32;2]>{self.route.first().copied()}
+ /// Drives along the route; returns whether the unit moved.
+ // shortcut: no steering wheels and no look at other moving units; they drive through each other.
  pub fn step(&mut self,dt:f32,ground:impl Fn(f32,f32)->f32)->bool{
-  let Some(target)=self.target else{return false};
-  let (dx,dy)=(target[0]-self.position[0],target[1]-self.position[1]);
+  let ahead=|p:[f32;2],at:&[f32;3]|(p[0]-at[0],p[1]-at[1]);
+  while let Some(&next)=self.route.last() {
+   let (dx,dy)=ahead(next,&self.position);
+   if dx.hypot(dy)>=if self.route.len()==1{ARRIVAL_RADIUS}else{PASSING_RADIUS}{break;}
+   self.route.pop();
+  }
+  let Some(&next)=self.route.last() else{self.speed=0.0;return false};
+  let (dx,dy)=ahead(next,&self.position);
   let distance=dx.hypot(dy);
-  if distance<ARRIVAL_RADIUS{self.target=None;self.speed=0.0;return false;}
   let error=wrap(dy.atan2(dx)-self.heading);
   self.heading=wrap(self.heading+error.clamp(-TURN_RATE*dt,TURN_RATE*dt));
-  // Crawling through sharp turns and near the goal keeps the turning circle smaller than the arrival radius.
-  let wanted=MAX_SPEED*error.cos().clamp(0.15,1.0)*(distance/400.0).clamp(0.2,1.0);
+  // Speed allowed at the next point: a crawl at the goal, less the sharper a corner is.
+  let at_point=match self.route.len() {
+   1=>0.2,
+   n=>{let after=self.route[n-2];wrap((after[1]-next[1]).atan2(after[0]-next[0])-dy.atan2(dx)).cos().clamp(0.25,1.0)},
+  };
+  // Crawling through sharp turns keeps the turning circle smaller than the radius a point is reached at.
+  let wanted=MAX_SPEED*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
   self.speed+=(wanted-self.speed).clamp(-BRAKING*dt,ACCELERATION*dt);
   self.position[0]+=self.heading.cos()*self.speed*dt;
   self.position[1]+=self.heading.sin()*self.speed*dt;
@@ -90,9 +107,10 @@ mod tests {
  }
  #[test] fn drives_ahead_and_follows_the_ground(){
   let mut unit=Unit::new([0.0,0.0,5.0],IDENTITY,0.0,BOX);
-  unit.target=Some([3000.0,0.0]);
+  unit.send(vec![[3000.0,0.0]]);
+  assert_eq!(unit.destination(),Some([3000.0,0.0]));
   let top=drive(&mut unit,20.0);
-  assert!(unit.target.is_none()&&unit.speed==0.0);
+  assert!(!unit.moving()&&unit.speed==0.0);
   assert!((unit.position[0]-3000.0).abs()<ARRIVAL_RADIUS&&unit.position[1].abs()<1.0);
   assert!((unit.position[2]-(unit.position[0]*0.1+5.0)).abs()<1e-3);
   assert!(top>MAX_SPEED*0.9&&top<=MAX_SPEED);
@@ -100,10 +118,20 @@ mod tests {
  #[test] fn reaches_a_goal_right_behind_it(){
   for goal in [[-100.0,5.0],[-600.0,-20.0],[0.0,90.0]] {
    let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
-   unit.target=Some(goal);
+   unit.send(vec![goal]);
    drive(&mut unit,40.0);
-   assert!(unit.target.is_none(),"never arrived at {goal:?}");
+   assert!(!unit.moving(),"never arrived at {goal:?}");
   }
+ }
+ #[test] fn follows_a_route_round_a_corner(){
+  let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
+  unit.send(vec![[2000.0,0.0],[2000.0,2000.0],[0.0,2000.0]]);
+  let mut furthest=0.0f32;
+  for _ in 0..60*60 {unit.step(1.0/60.0,|_,_|0.0);furthest=furthest.max(unit.position[0]).max(unit.position[1]);}
+  assert!(!unit.moving());
+  assert!((unit.position[0]).hypot(unit.position[1]-2000.0)<ARRIVAL_RADIUS);
+  // Corners are cut short, never overshot by much.
+  assert!(furthest<2000.0+PASSING_RADIUS);
  }
  #[test] fn placed_rotation_gives_the_heading_and_survives_turning(){
   // A quarter turn to the left: the model's +x axis points along world +y.
