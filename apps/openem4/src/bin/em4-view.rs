@@ -9,6 +9,7 @@ mod scene_mesh;
 #[path = "../scene_entities.rs"]
 mod scene_entities;
 use std::{env, fs, mem, path::Path, sync::Arc, time::Instant};
+use openem4::assets::{append_model,data_root,decode_image,lookup_in_root,resolve_game_ref,resolve_texture};
 use wgpu::util::DeviceExt;
 use winit::{
  event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent},
@@ -1090,94 +1091,11 @@ fn find_corona_file(model_path:&Path,name:&str)->Option<std::path::PathBuf>{
 fn load_surface_image(model_path:&Path,filename:&str)->(u32,u32,Vec<u8>){
  let fallback=|| (2,2,vec![220,220,220,255,120,120,120,255,120,120,120,255,220,220,220,255]);
  if filename.trim().is_empty(){return fallback();}
- let requested=filename.replace('\\',"/");
- let path=Path::new(&requested);
- // Texture paths may be local V3O filenames, explicit mod: game references,
- // or an absolute child-model texture path produced by E4P assembly.
- let found=if path.is_absolute() {
-  path.is_file().then(||path.to_path_buf())
- }else if let Some(game_ref)=requested.strip_prefix("mod:"){
-  data_root(model_path).ok().and_then(|root|resolve_game_ref(&root,game_ref))
- }else {
-  let local=model_path.parent().and_then(|folder|lookup_in_root(folder,&requested));
-  local.or_else(||data_root(model_path).ok().and_then(|root|resolve_game_ref(&root,&requested)))
- };
- let Some(found)=found else{eprintln!("Missing texture: {filename}");return fallback()};
- let Ok(bytes)=fs::read(&found)else{eprintln!("Cannot read texture: {}",found.display());return fallback()};
- let decoded=if found.extension().is_some_and(|e|e.to_string_lossy().eq_ignore_ascii_case("dds")){
-  em4_formats::dds::decode_dds(&bytes).map(|im|(im.width,im.height,im.pixels)).map_err(|e|e.to_string())
- }else{
-  image::load_from_memory(&bytes).map(|im|{let rgba=im.to_rgba8();(rgba.width(),rgba.height(),rgba.into_raw())}).map_err(|e|e.to_string())
- };
- match decoded{Ok(result)=>{println!("Loaded texture: {}",found.display());result},
+ let Some(found)=resolve_texture(model_path,filename) else{eprintln!("Missing texture: {filename}");return fallback()};
+ match decode_image(&found){Ok(result)=>{println!("Loaded texture: {}",found.display());result},
   Err(e)=>{eprintln!("Texture unsupported {}: {e}",found.display());fallback()}}
 }
 
-fn data_root(path:&Path)->Result<std::path::PathBuf,String>{
- // Standalone games use Data/, while mods live under Mods/<mod name>/.
- for ancestor in path.ancestors(){
-  let Some(name)=ancestor.file_name()else{continue};
-  if name.to_string_lossy().eq_ignore_ascii_case("Data"){return Ok(ancestor.to_path_buf());}
-  if ancestor.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods")){
-   return Ok(ancestor.to_path_buf());
-  }
- }
- Err("E4P must be inside Data/ or Mods/<mod name>/".into())
-}
-fn lookup_in_root(root:&Path,relative:&str)->Option<std::path::PathBuf>{
- let mut current=root.to_path_buf();
- for component in relative.split('/'){
-  if component.is_empty()||component=="."{continue;}
-  if component==".."||component.contains(':'){return None;}
-  current=std::fs::read_dir(&current).ok()?.flatten().find(|e|
-   e.file_name().to_string_lossy().eq_ignore_ascii_case(component))?.path();
- }
- if current.is_file() && current.canonicalize().ok()?.starts_with(root.canonicalize().ok()?){Some(current)}else{None}
-}
-fn resolve_game_ref(root:&Path,reference:&str)->Option<std::path::PathBuf>{
- let reference=reference.strip_prefix("mod:").unwrap_or(reference).trim_start_matches('/');
- let relative=reference.replace('\\',"/");
- if relative.is_empty()||relative.contains(':'){return None;}
- // Prefer mod overrides, falling back to original Data when an asset is not bundled.
- if let Some(path)=lookup_in_root(root,&relative){return Some(path);}
- let is_mod=root.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods"));
- if is_mod {
-  let base=root.parent()?.parent()?.join("Data");
-  if base.is_dir(){return lookup_in_root(&base,&relative);}
- }
- None
-}
-
-fn append_model(target:&mut em4_formats::v3o_mesh::Mesh,source:em4_formats::v3o_mesh::Mesh,
- attachment:Option<&em4_formats::e4p_assembly::Attachment>,transpose_rotation:bool){
- let vertex_start=target.vertices.len() as u32;
- let surface_start=target.surfaces.len();
- let mut verts=source.vertices;
- if let Some(a)=attachment {
-  for v in &mut verts {
-   let p=v.position;let r=&a.rotation;
-   let matrix=|row:usize,col:usize|if transpose_rotation{r[col*3+row]}else{r[row*3+col]};
-   // V3O coordinates are already converted in v3o_mesh; E4P attachment
-   // offsets are in the same working coordinate units and must not be divided again.
-   v.position=[
-    matrix(0,0)*p[0]+matrix(0,1)*p[1]+matrix(0,2)*p[2]+a.position[0],
-    matrix(1,0)*p[0]+matrix(1,1)*p[1]+matrix(1,2)*p[2]+a.position[1],
-    matrix(2,0)*p[0]+matrix(2,1)*p[1]+matrix(2,2)*p[2]+a.position[2],
-   ];
-   let n=v.normal;
-   v.normal=[matrix(0,0)*n[0]+matrix(0,1)*n[1]+matrix(0,2)*n[2],
-    matrix(1,0)*n[0]+matrix(1,1)*n[1]+matrix(1,2)*n[2],
-    matrix(2,0)*n[0]+matrix(2,1)*n[1]+matrix(2,2)*n[2]];
-  }
- }
- target.vertices.extend(verts);
- target.surfaces.extend(source.surfaces);
- for mut t in source.triangles{
-  for i in &mut t.indices{*i+=vertex_start;}
-  t.surface_index+=surface_start;
-  target.triangles.push(t);
- }
-}
 fn load_vehicle(path:&Path,transpose_rotation:bool)->Result<(em4_formats::v3o_mesh::Mesh,std::path::PathBuf,Vec<DoorPreview>),Box<dyn std::error::Error>>{
  let root=data_root(path)?;
  let prototype=em4_formats::e4p_assembly::parse_file(path)?;

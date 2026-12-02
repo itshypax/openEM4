@@ -1,0 +1,153 @@
+//! Locating and loading game assets below `Data/` or `Mods/<name>/`. Never writes.
+use std::{fs,path::{Path,PathBuf}};
+use em4_formats::{e4p_assembly::{self,Attachment},v3o_mesh::{self,Mesh}};
+
+fn is_mod_root(root:&Path)->bool{
+ root.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods"))
+}
+/// The original game's `Data` directory that a mod falls back to.
+fn base_data(root:&Path)->Option<PathBuf>{
+ if !is_mod_root(root){return Some(root.to_path_buf());}
+ let base=root.parent()?.parent()?.join("Data");
+ base.is_dir().then_some(base)
+}
+pub fn data_root(path:&Path)->Result<PathBuf,String>{
+ // Standalone games use Data/, while mods live under Mods/<mod name>/.
+ for ancestor in path.ancestors(){
+  let Some(name)=ancestor.file_name()else{continue};
+  if name.to_string_lossy().eq_ignore_ascii_case("Data"){return Ok(ancestor.to_path_buf());}
+  if is_mod_root(ancestor){return Ok(ancestor.to_path_buf());}
+ }
+ Err("file must be inside Data/ or Mods/<mod name>/".into())
+}
+pub fn lookup_in_root(root:&Path,relative:&str)->Option<PathBuf>{
+ if relative.split('/').any(|c|c==".."||c.contains(':')){return None;}
+ // Exact spelling is the common case and skips one directory listing per path component.
+ let direct=root.join(relative);
+ if direct.is_file(){return Some(direct);}
+ let mut current=root.to_path_buf();
+ for component in relative.split('/'){
+  if component.is_empty()||component=="."{continue;}
+  current=fs::read_dir(&current).ok()?.flatten().find(|e|
+   e.file_name().to_string_lossy().eq_ignore_ascii_case(component))?.path();
+ }
+ current.is_file().then_some(current)
+}
+pub fn resolve_game_ref(root:&Path,reference:&str)->Option<PathBuf>{
+ let reference=reference.strip_prefix("mod:").unwrap_or(reference).trim_start_matches('/');
+ let relative=reference.replace('\\',"/");
+ if relative.is_empty()||relative.contains(':'){return None;}
+ // Prefer mod overrides, falling back to original Data when an asset is not bundled.
+ if let Some(path)=lookup_in_root(root,&relative){return Some(path);}
+ if is_mod_root(root){return lookup_in_root(&base_data(root)?,&relative);}
+ None
+}
+/// Texture names in models are local file names, `mod:` references or absolute paths.
+pub fn resolve_texture(model_path:&Path,filename:&str)->Option<PathBuf>{
+ let requested=filename.trim().replace('\\',"/");
+ if requested.is_empty(){return None;}
+ let path=Path::new(&requested);
+ if path.is_absolute(){return path.is_file().then(||path.to_path_buf());}
+ let root=data_root(model_path).ok();
+ if let Some(game_ref)=requested.strip_prefix("mod:"){return resolve_game_ref(root.as_deref()?,game_ref);}
+ model_path.parent().and_then(|folder|lookup_in_root(folder,&requested))
+  .or_else(||resolve_game_ref(root.as_deref()?,&requested))
+  // Many original house and object textures live in the flat basedata folder.
+  .or_else(||lookup_in_root(&base_data(root.as_deref()?)?.join("basedata"),path.file_name()?.to_str()?))
+}
+pub fn decode_image(path:&Path)->Result<(u32,u32,Vec<u8>),String>{
+ let bytes=fs::read(path).map_err(|e|e.to_string())?;
+ if path.extension().is_some_and(|e|e.to_string_lossy().eq_ignore_ascii_case("dds")){
+  em4_formats::dds::decode_dds(&bytes).map(|im|(im.width,im.height,im.pixels)).map_err(|e|e.to_string())
+ }else{
+  image::load_from_memory(&bytes).map(|im|{let rgba=im.to_rgba8();(rgba.width(),rgba.height(),rgba.into_raw())}).map_err(|e|e.to_string())
+ }
+}
+
+pub fn append_model(target:&mut Mesh,source:Mesh,attachment:Option<&Attachment>,transpose_rotation:bool){
+ let vertex_start=target.vertices.len() as u32;
+ let surface_start=target.surfaces.len();
+ let mut verts=source.vertices;
+ if let Some(a)=attachment {
+  for v in &mut verts {
+   let p=v.position;let r=&a.rotation;
+   let matrix=|row:usize,col:usize|if transpose_rotation{r[col*3+row]}else{r[row*3+col]};
+   // V3O coordinates are already converted in v3o_mesh; E4P attachment
+   // offsets are in the same working coordinate units and must not be divided again.
+   v.position=[
+    matrix(0,0)*p[0]+matrix(0,1)*p[1]+matrix(0,2)*p[2]+a.position[0],
+    matrix(1,0)*p[0]+matrix(1,1)*p[1]+matrix(1,2)*p[2]+a.position[1],
+    matrix(2,0)*p[0]+matrix(2,1)*p[1]+matrix(2,2)*p[2]+a.position[2],
+   ];
+   let n=v.normal;
+   v.normal=[matrix(0,0)*n[0]+matrix(0,1)*n[1]+matrix(0,2)*n[2],
+    matrix(1,0)*n[0]+matrix(1,1)*n[1]+matrix(1,2)*n[2],
+    matrix(2,0)*n[0]+matrix(2,1)*n[1]+matrix(2,2)*n[2]];
+  }
+ }
+ target.vertices.extend(verts);
+ target.surfaces.extend(source.surfaces);
+ for mut t in source.triangles{
+  for i in &mut t.indices{*i+=vertex_start;}
+  t.surface_index+=surface_start;
+  target.triangles.push(t);
+ }
+}
+
+/// A model with every surface texture replaced by its resolved absolute path, or empty if missing.
+fn load_part(root:&Path,model_ref:&str)->Result<Mesh,String>{
+ let path=resolve_game_ref(root,model_ref).ok_or_else(||format!("model not found: {model_ref}"))?;
+ let bytes=fs::read(&path).map_err(|e|format!("{}: {e}",path.display()))?;
+ let mut mesh=v3o_mesh::parse(&bytes).map_err(|e|format!("{}: {e}",path.display()))?;
+ for surface in &mut mesh.surfaces {
+  surface.texture=resolve_texture(&path,&surface.texture).map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
+ }
+ Ok(mesh)
+}
+/// A prototype as one mesh in its closed, resting pose: body plus directly attached children.
+pub fn load_static(root:&Path,prototype:&str)->Result<Mesh,String>{
+ let path=resolve_game_ref(root,prototype).ok_or("prototype file not found")?;
+ let assembly=e4p_assembly::parse_file(&path).map_err(|e|e.to_string())?;
+ let mut mesh=load_part(root,&assembly.body_model.ok_or("prototype names no model")?)?;
+ for child in &assembly.attachments {
+  // A missing or unreadable child must not cost the whole object.
+  let part=resolve_game_ref(root,&child.prototype).and_then(|p|e4p_assembly::parse_file(&p).ok())
+   .and_then(|d|d.body_model).and_then(|m|load_part(root,&m).ok());
+  if let Some(part)=part{append_model(&mut mesh,part,Some(child),false);}
+ }
+ Ok(mesh)
+}
+
+#[cfg(test)]
+mod tests {
+ use super::*;
+ /// Builds Data/ and Mods/Test/ trees in a temp folder.
+ fn tree(name:&str)->PathBuf{
+  let base=std::env::temp_dir().join(format!("openem4_assets_{name}_{}",std::process::id()));
+  let _=fs::remove_dir_all(&base);
+  for dir in ["Data/Models/Cars","Data/basedata","Mods/Test/Models/Cars"]{fs::create_dir_all(base.join(dir)).unwrap();}
+  fs::write(base.join("Data/Models/Cars/car.dds"),b"base").unwrap();
+  fs::write(base.join("Data/basedata/wall.dds"),b"wall").unwrap();
+  fs::write(base.join("Mods/Test/Models/Cars/Car.DDS"),b"mod").unwrap();
+  base
+ }
+ #[test] fn mod_overrides_base_and_falls_back(){
+  let base=tree("refs");
+  let (data,modded)=(base.join("Data"),base.join("Mods/Test"));
+  assert_eq!(data_root(&modded.join("Maps/freeplay.e4m")).unwrap(),modded);
+  assert_eq!(fs::read(resolve_game_ref(&modded,"mod:Models/Cars/car.dds").unwrap()).unwrap(),b"mod");
+  fs::remove_file(modded.join("Models/Cars/Car.DDS")).unwrap();
+  assert_eq!(fs::read(resolve_game_ref(&modded,"mod:Models/Cars/car.dds").unwrap()).unwrap(),b"base");
+  assert!(resolve_game_ref(&data,"mod:../secret").is_none());
+  fs::remove_dir_all(base).unwrap();
+ }
+ #[test] fn textures_resolve_next_to_the_model_then_in_basedata(){
+  let base=tree("tex");
+  let model=base.join("Mods/Test/Models/Cars/car.v3o");
+  assert!(resolve_texture(&model,"car.dds").unwrap().starts_with(base.join("Mods")));
+  assert!(resolve_texture(&model,"wall.dds").unwrap().ends_with("basedata/wall.dds"));
+  assert!(resolve_texture(&model,"missing.dds").is_none());
+  assert!(resolve_texture(&model,"").is_none());
+  fs::remove_dir_all(base).unwrap();
+ }
+}

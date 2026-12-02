@@ -5,8 +5,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("openEM4 v0.1.0-dev\n  --help                 Show this message\n  --scan <directory>     Output installation and mod inventory as JSON\n  --headless             Do not create a GPU window (requires --scan)");
+        println!("openEM4 v0.1.0-dev\n  --help                 Show this message\n  --map <file.e4m>       Open a map from Data/Maps or Mods/<name>/Maps\n  --camera x,y,distance,yaw,pitch   Start view for --map (angles in degrees)\n  --scan <directory>     Output installation and mod inventory as JSON\n  --headless             Do not create a GPU window (requires --scan)\n\nMap controls: WASD or arrows move, mouse wheel zooms, right mouse button or Q/E turns.");
         return Ok(());
+    }
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+    if let Some(map) = value("--map") {
+        let camera = match value("--camera") {
+            Some(text) => {
+                let parts: Vec<f32> = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+                Some(<[f32; 5]>::try_from(parts).map_err(|_| "--camera needs five numbers: x,y,distance,yaw,pitch")?)
+            }
+            None => None,
+        };
+        return openem4::world::run(&PathBuf::from(map), openem4::world::Options { camera });
     }
     if let Some(index) = args.iter().position(|a| a == "--scan") {
         let path = args.get(index + 1).ok_or("--scan requires a directory argument")?;
