@@ -1,4 +1,6 @@
-//! Self-contained wgpu diagnostic renderer: grid mesh and surface.
+//! wgpu renderers: the startup diagnostic grid and the world renderer.
+pub mod camera;
+pub mod world;
 use std::sync::Arc;
 use winit::window::Window;
 use wgpu::util::DeviceExt;
@@ -18,13 +20,14 @@ impl Vertex {
         }
     }
 }
-pub struct Renderer {
-    surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration, pipeline: wgpu::RenderPipeline,
-    vertex_buffer: wgpu::Buffer, vertex_count: u32,
+/// Window surface and device, shared by the renderers in this crate.
+pub(crate) struct Gpu {
+    pub(crate) surface: wgpu::Surface<'static>, pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue, pub(crate) config: wgpu::SurfaceConfiguration,
 }
-impl Renderer {
-    pub async fn new(window: Arc<Window>) -> Result<Self, String> {
+impl Gpu {
+    /// `wanted` features are enabled only where the adapter has them.
+    pub(crate) async fn new(window: Arc<Window>, wanted: wgpu::Features) -> Result<Self, String> {
         let size = window.inner_size();
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
@@ -33,7 +36,7 @@ impl Renderer {
             compatible_surface: Some(&surface), force_fallback_adapter: false,
         }).await.ok_or("No suitable GPU adapter found")?;
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("openEM4 device"), required_features: wgpu::Features::empty(),
+            label: Some("openEM4 device"), required_features: adapter.features() & wanted,
             required_limits: wgpu::Limits::default(),
         }, None).await.map_err(|e| e.to_string())?;
         log::info!("GPU: {}", adapter.get_info().name);
@@ -44,6 +47,21 @@ impl Renderer {
             present_mode: wgpu::PresentMode::Fifo, alpha_mode: caps.alpha_modes[0],
             view_formats: vec![], desired_maximum_frame_latency: 2 };
         surface.configure(&device, &config);
+        Ok(Self { surface, device, queue, config })
+    }
+    pub(crate) fn resize(&mut self, width: u32, height: u32) {
+        self.config.width = width; self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+    }
+}
+pub struct Renderer {
+    gpu: Gpu, pipeline: wgpu::RenderPipeline,
+    vertex_buffer: wgpu::Buffer, vertex_count: u32,
+}
+impl Renderer {
+    pub async fn new(window: Arc<Window>) -> Result<Self, String> {
+        let gpu = Gpu::new(window, wgpu::Features::empty()).await?;
+        let (device, format) = (&gpu.device, gpu.config.format);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("diagnostic shader"), source: wgpu::ShaderSource::Wgsl(include_str!("grid.wgsl").into()),
         });
@@ -72,17 +90,16 @@ impl Renderer {
             label: Some("grid vertices"), contents: bytemuck::cast_slice(&vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        Ok(Self { surface, device, queue, config, pipeline, vertex_buffer, vertex_count: vertices.len() as u32 })
+        Ok(Self { gpu, pipeline, vertex_buffer, vertex_count: vertices.len() as u32 })
     }
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 { return; }
-        self.config.width = width; self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        self.gpu.resize(width, height);
     }
     pub fn render(&mut self) -> Result<(), wgpu::SurfaceError> {
-        let frame = self.surface.get_current_texture()?;
+        let frame = self.gpu.surface.get_current_texture()?;
         let view = frame.texture.create_view(&Default::default());
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label: Some("openEM4 frame")});
+        let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label: Some("openEM4 frame")});
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("grid pass"), color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -95,6 +112,6 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.draw(0..self.vertex_count, 0..1);
         }
-        self.queue.submit(Some(encoder.finish())); frame.present(); Ok(())
+        self.gpu.queue.submit(Some(encoder.finish())); frame.present(); Ok(())
     }
 }

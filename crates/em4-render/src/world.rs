@@ -1,0 +1,252 @@
+//! World renderer: heightmap terrain with a tiled BC1 floor texture, plus instanced textured models.
+//! Takes plain vertex and pixel data so it does not depend on the legacy file formats.
+use std::{ops::Range,sync::Arc};
+use wgpu::util::DeviceExt;
+use winit::window::Window;
+use crate::camera::Mat4;
+
+#[repr(C)]
+#[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
+pub struct ModelVertex {pub pos:[f32;3],pub normal:[f32;3],pub uv:[f32;2]}
+#[repr(C)]
+#[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
+pub struct TerrainVertex {pub pos:[f32;3],pub normal:[f32;3]}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct TextureId(usize);
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct ModelId(usize);
+/// A run of indices drawn with one texture.
+pub struct Batch {pub indices:Range<u32>,pub texture:TextureId}
+/// Floor texture as the map stores it: `tiles_x * tiles_y` square BC1 tiles, row by row.
+pub struct FloorTiles<'a> {pub tiles_x:u32,pub tiles_y:u32,pub tile_size:u32,pub bc1:&'a [u8]}
+
+#[repr(C)]
+#[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
+struct CameraUniform {view_proj:Mat4,terrain:[f32;4]}
+struct Texture {bind:wgpu::BindGroup,blended:bool}
+struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,instances:wgpu::Buffer,instance_count:u32}
+struct Terrain {vertices:wgpu::Buffer,indices:wgpu::Buffer,index_count:u32,bind:wgpu::BindGroup}
+
+const DEPTH:wgpu::TextureFormat=wgpu::TextureFormat::Depth32Float;
+
+pub struct WorldRenderer {
+ gpu:crate::Gpu,depth:wgpu::TextureView,
+ camera_buffer:wgpu::Buffer,camera_bind:wgpu::BindGroup,terrain_params:[f32;4],
+ texture_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
+ solid:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
+ textures:Vec<Texture>,models:Vec<Model>,terrain:Option<Terrain>,
+}
+
+fn depth_view(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration)->wgpu::TextureView{
+ device.create_texture(&wgpu::TextureDescriptor{label:Some("depth"),
+  size:wgpu::Extent3d{width:config.width,height:config.height,depth_or_array_layers:1},
+  mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:DEPTH,
+  usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]}).create_view(&Default::default())
+}
+fn texture_entry(binding:u32,dimension:wgpu::TextureViewDimension)->wgpu::BindGroupLayoutEntry{
+ wgpu::BindGroupLayoutEntry{binding,visibility:wgpu::ShaderStages::FRAGMENT,count:None,
+  ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:dimension,multisampled:false}}
+}
+fn sampler_entry(binding:u32)->wgpu::BindGroupLayoutEntry{
+ wgpu::BindGroupLayoutEntry{binding,visibility:wgpu::ShaderStages::FRAGMENT,count:None,
+  ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)}
+}
+/// Halves an RGBA image with a 2x2 box filter.
+fn half_image(w:u32,h:u32,pixels:&[u8])->(u32,u32,Vec<u8>){
+ let (nw,nh)=((w/2).max(1),(h/2).max(1));
+ let mut out=Vec::with_capacity((nw*nh*4) as usize);
+ for y in 0..nh{for x in 0..nw{for c in 0..4{
+  let at=|dx:u32,dy:u32|pixels[(((y*2+dy).min(h-1)*w+(x*2+dx).min(w-1))*4+c) as usize] as u32;
+  out.push(((at(0,0)+at(1,0)+at(0,1)+at(1,1)+2)/4) as u8);
+ }}}
+ (nw,nh,out)
+}
+
+impl WorldRenderer {
+ pub async fn new(window:Arc<Window>)->Result<Self,String>{
+  let gpu=crate::Gpu::new(window,wgpu::Features::TEXTURE_COMPRESSION_BC).await?;
+  let device=&gpu.device;
+  let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("world shader"),
+   source:wgpu::ShaderSource::Wgsl(include_str!("world.wgsl").into())});
+  let camera_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("camera"),
+   entries:&[wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,count:None,
+    ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None}}]});
+  let texture_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("model texture"),
+   entries:&[texture_entry(0,wgpu::TextureViewDimension::D2),sampler_entry(1)]});
+  let floor_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("floor texture"),
+   entries:&[texture_entry(2,wgpu::TextureViewDimension::D2Array),sampler_entry(3)]});
+  let camera_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:std::mem::size_of::<CameraUniform>() as u64,
+   usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+  let camera_bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("camera"),layout:&camera_layout,
+   entries:&[wgpu::BindGroupEntry{binding:0,resource:camera_buffer.as_entire_binding()}]});
+  let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,
+   mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,
+   anisotropy_clamp:8,..Default::default()});
+  const MODEL:[wgpu::VertexAttribute;3]=wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2];
+  const INSTANCE:[wgpu::VertexAttribute;4]=wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4];
+  const TERRAIN:[wgpu::VertexAttribute;2]=wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3];
+  let model_buffers=[
+   wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<ModelVertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&MODEL},
+   wgpu::VertexBufferLayout{array_stride:64,step_mode:wgpu::VertexStepMode::Instance,attributes:&INSTANCE}];
+  let terrain_buffers=[wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<TerrainVertex>() as u64,
+   step_mode:wgpu::VertexStepMode::Vertex,attributes:&TERRAIN}];
+  let format=gpu.config.format;
+  let pipeline=|label:&str,group:&wgpu::BindGroupLayout,vs:&str,fs:&str,buffers:&[wgpu::VertexBufferLayout],blend:bool|{
+   let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some(label),
+    bind_group_layouts:&[&camera_layout,group],push_constant_ranges:&[]});
+   device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some(label),layout:Some(&layout),
+    vertex:wgpu::VertexState{module:&shader,entry_point:vs,buffers,compilation_options:Default::default()},
+    fragment:Some(wgpu::FragmentState{module:&shader,entry_point:fs,compilation_options:Default::default(),
+     targets:&[Some(wgpu::ColorTargetState{format,write_mask:wgpu::ColorWrites::ALL,
+      blend:Some(if blend{wgpu::BlendState::ALPHA_BLENDING}else{wgpu::BlendState::REPLACE})})]}),
+    // Legacy models have no consistent winding, so nothing is culled.
+    primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
+    depth_stencil:Some(wgpu::DepthStencilState{format:DEPTH,depth_write_enabled:true,depth_compare:wgpu::CompareFunction::Less,
+     stencil:Default::default(),bias:Default::default()}),
+    multisample:Default::default(),multiview:None})
+  };
+  let solid=pipeline("solid models",&texture_layout,"vs_model","fs_solid",&model_buffers,false);
+  let blended=pipeline("blended models",&texture_layout,"vs_model","fs_blended",&model_buffers,true);
+  let terrain_pipeline=pipeline("terrain",&floor_layout,"vs_terrain","fs_terrain",&terrain_buffers,false);
+  let depth=depth_view(device,&gpu.config);
+  Ok(Self{gpu,depth,camera_buffer,camera_bind,terrain_params:[1.0;4],texture_layout,floor_layout,sampler,
+   solid,blended,terrain_pipeline,textures:Vec::new(),models:Vec::new(),terrain:None})
+ }
+ pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
+ pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
+ pub fn resize(&mut self,width:u32,height:u32){
+  if width==0||height==0{return;}
+  self.gpu.resize(width,height);
+  self.depth=depth_view(&self.gpu.device,&self.gpu.config);
+ }
+
+ /// `half_extent` is the distance from the map centre to its edge along x and y.
+ pub fn set_terrain(&mut self,vertices:&[TerrainVertex],indices:&[u32],half_extent:[f32;2],floor:FloorTiles)->Result<(),String>{
+  let (device,queue)=(&self.gpu.device,&self.gpu.queue);
+  if !device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC){return Err("GPU lacks BC texture compression, needed for the floor texture".into());}
+  let layers=floor.tiles_x*floor.tiles_y;
+  let blocks=floor.tile_size/4;
+  let tile_bytes=(blocks*blocks*8) as usize;
+  if layers==0||floor.tile_size%4!=0||floor.bc1.len()!=tile_bytes*layers as usize{return Err("floor texture size does not match its tile grid".into());}
+  // shortcut: no mip chain, so the ground shimmers when zoomed far out. Build BC1 mips when that matters.
+  let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("floor tiles"),
+   size:wgpu::Extent3d{width:floor.tile_size,height:floor.tile_size,depth_or_array_layers:layers},
+   mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+   usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+  for layer in 0..layers {
+   queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:0,origin:wgpu::Origin3d{x:0,y:0,z:layer},aspect:wgpu::TextureAspect::All},
+    &floor.bc1[layer as usize*tile_bytes..(layer as usize+1)*tile_bytes],
+    wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(blocks*8),rows_per_image:Some(blocks)},
+    wgpu::Extent3d{width:floor.tile_size,height:floor.tile_size,depth_or_array_layers:1});
+  }
+  let view=texture.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::D2Array),..Default::default()});
+  let clamp=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
+  let bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("floor"),layout:&self.floor_layout,entries:&[
+   wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&view)},
+   wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::Sampler(&clamp)}]});
+  self.terrain_params=[half_extent[0],half_extent[1],floor.tiles_x as f32,floor.tiles_y as f32];
+  self.terrain=Some(Terrain{
+   vertices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("terrain vertices"),contents:bytemuck::cast_slice(vertices),usage:wgpu::BufferUsages::VERTEX}),
+   indices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("terrain indices"),contents:bytemuck::cast_slice(indices),usage:wgpu::BufferUsages::INDEX}),
+   index_count:indices.len() as u32,bind});
+  Ok(())
+ }
+
+ /// Uploads an RGBA8 sRGB image with a full mip chain. Textures with soft alpha are drawn blended.
+ pub fn add_texture(&mut self,width:u32,height:u32,pixels:&[u8])->Result<TextureId,String>{
+  if width==0||height==0||pixels.len()!=(width as usize)*(height as usize)*4{return Err("invalid RGBA texture dimensions".into());}
+  let (device,queue)=(&self.gpu.device,&self.gpu.queue);
+  let limit=device.limits().max_texture_dimension_2d;
+  if width>limit||height>limit{return Err(format!("texture {width}x{height} exceeds the GPU limit {limit}"));}
+  let blended=pixels.chunks_exact(4).any(|p|(24..=231).contains(&p[3]));
+  let mips=32-width.max(height).leading_zeros();
+  let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("model texture"),
+   size:wgpu::Extent3d{width,height,depth_or_array_layers:1},mip_level_count:mips,sample_count:1,
+   dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,
+   usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+  let (mut w,mut h,mut level)=(width,height,pixels.to_vec());
+  for mip in 0..mips {
+   queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:mip,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+    &level,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(w*4),rows_per_image:Some(h)},
+    wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1});
+   (w,h,level)=half_image(w,h,&level);
+  }
+  let view=texture.create_view(&Default::default());
+  let bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("model texture"),layout:&self.texture_layout,entries:&[
+   wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
+   wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&self.sampler)}]});
+  self.textures.push(Texture{bind,blended});
+  Ok(TextureId(self.textures.len()-1))
+ }
+
+ /// One mesh drawn once per instance transform.
+ pub fn add_model(&mut self,vertices:&[ModelVertex],indices:&[u32],batches:Vec<Batch>,instances:&[Mat4])->ModelId{
+  let device=&self.gpu.device;
+  self.models.push(Model{
+   vertices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model vertices"),contents:bytemuck::cast_slice(vertices),usage:wgpu::BufferUsages::VERTEX}),
+   indices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model indices"),contents:bytemuck::cast_slice(indices),usage:wgpu::BufferUsages::INDEX}),
+   batches,
+   instances:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model instances"),contents:bytemuck::cast_slice(instances),
+    usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST}),
+   instance_count:instances.len() as u32});
+  ModelId(self.models.len()-1)
+ }
+ /// Moves existing instances; the instance count of a model is fixed when it is added.
+ pub fn update_instances(&mut self,model:ModelId,instances:&[Mat4]){
+  let m=&self.models[model.0];
+  let count=(m.instance_count as usize).min(instances.len());
+  self.gpu.queue.write_buffer(&m.instances,0,bytemuck::cast_slice(&instances[..count]));
+ }
+
+ pub fn render(&mut self,view_proj:Mat4)->Result<(),wgpu::SurfaceError>{
+  let frame=self.gpu.surface.get_current_texture()?;
+  let view=frame.texture.create_view(&Default::default());
+  self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&CameraUniform{view_proj,terrain:self.terrain_params}));
+  let mut encoder=self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("world frame")});
+  {
+   let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("world pass"),
+    color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{
+     load:wgpu::LoadOp::Clear(wgpu::Color{r:0.32,g:0.45,b:0.62,a:1.0}),store:wgpu::StoreOp::Store}})],
+    depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,
+     depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None}),
+    timestamp_writes:None,occlusion_query_set:None});
+   pass.set_bind_group(0,&self.camera_bind,&[]);
+   if let Some(t)=&self.terrain {
+    pass.set_pipeline(&self.terrain_pipeline);
+    pass.set_bind_group(1,&t.bind,&[]);
+    pass.set_vertex_buffer(0,t.vertices.slice(..));
+    pass.set_index_buffer(t.indices.slice(..),wgpu::IndexFormat::Uint32);
+    pass.draw_indexed(0..t.index_count,0,0..1);
+   }
+   // Blended surfaces go last so they see everything solid behind them.
+   for (pipeline,want_blended) in [(&self.solid,false),(&self.blended,true)] {
+    pass.set_pipeline(pipeline);
+    for m in &self.models {
+     if m.instance_count==0||!m.batches.iter().any(|b|self.textures[b.texture.0].blended==want_blended){continue;}
+     pass.set_vertex_buffer(0,m.vertices.slice(..));
+     pass.set_vertex_buffer(1,m.instances.slice(..));
+     pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);
+     for b in &m.batches {
+      let texture=&self.textures[b.texture.0];
+      if texture.blended!=want_blended{continue;}
+      pass.set_bind_group(1,&texture.bind,&[]);
+      pass.draw_indexed(b.indices.clone(),0,0..m.instance_count);
+     }
+    }
+   }
+  }
+  self.gpu.queue.submit(Some(encoder.finish()));
+  frame.present();
+  Ok(())
+ }
+}
+#[cfg(test)]
+mod tests {
+ use super::*;
+ #[test] fn half_image_averages_and_handles_odd_sizes(){
+  let (w,h,p)=half_image(2,2,&[0,0,0,255, 100,0,0,255, 0,200,0,255, 100,200,0,255]);
+  assert_eq!((w,h,p),(1,1,vec![50,100,0,255]));
+  let (w,h,p)=half_image(3,1,&[10,10,10,10, 30,30,30,30, 90,90,90,90]);
+  assert_eq!((w,h,p.len()),(1,1,4));
+ }
+}
