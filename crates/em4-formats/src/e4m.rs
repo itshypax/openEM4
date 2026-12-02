@@ -1,0 +1,182 @@
+//! Read-only `.e4m` map reader: header, heightmap, floor texture reference and object placements.
+//! Layout learned from the map files of the game and of mods, checked against all of them.
+use std::io::{self,ErrorKind};
+use serde::Serialize;
+
+/// World units between two heightmap samples.
+pub const CELL:f32=64.0;
+const MAX_GRID:usize=4097;
+
+fn bad(s:&str)->io::Error{io::Error::new(ErrorKind::InvalidData,s.to_owned())}
+
+#[derive(Debug,Clone,Serialize)]
+pub struct Placement {
+ pub prototype:String,
+ pub position:[f32;3],
+ /// Row-major 3x3: world = rotation * local.
+ pub rotation:[f32;9],
+}
+#[derive(Debug,Serialize)]
+pub struct Map {
+ pub version:u32,
+ pub width:usize,
+ pub height:usize,
+ #[serde(skip)]
+ pub heights:Vec<u16>,
+ pub floor_texture:String,
+ /// Object count from the file header; absent in map versions older than 0x123.
+ pub declared_objects:Option<u32>,
+ pub objects:Vec<Placement>,
+ pub warnings:Vec<String>,
+}
+pub fn height_to_z(h:u16)->f32{(h as f32-32512.0)/16.0}
+
+impl Map {
+ /// The grid is centred on the origin; rows run towards -y.
+ pub fn half_extent(&self)->[f32;2]{[(self.width-1) as f32*CELL/2.0,(self.height-1) as f32*CELL/2.0]}
+ pub fn vertex(&self,ix:usize,iy:usize)->[f32;3]{
+  let half=self.half_extent();
+  [ix as f32*CELL-half[0],half[1]-iy as f32*CELL,height_to_z(self.heights[iy*self.width+ix])]
+ }
+ /// Bilinear ground height, clamped to the map edge.
+ pub fn ground_z(&self,x:f32,y:f32)->f32{
+  let half=self.half_extent();
+  let gx=((x+half[0])/CELL).clamp(0.0,(self.width-1) as f32);
+  let gy=((half[1]-y)/CELL).clamp(0.0,(self.height-1) as f32);
+  let (ix,iy)=((gx as usize).min(self.width-2),(gy as usize).min(self.height-2));
+  let (fx,fy)=(gx-ix as f32,gy-iy as f32);
+  let h=|x:usize,y:usize|height_to_z(self.heights[y*self.width+x]);
+  h(ix,iy)*(1.0-fx)*(1.0-fy)+h(ix+1,iy)*fx*(1.0-fy)+h(ix,iy+1)*(1.0-fx)*fy+h(ix+1,iy+1)*fx*fy
+ }
+}
+
+struct Reader<'a>{bytes:&'a [u8],at:usize}
+impl Reader<'_> {
+ fn take(&mut self,n:usize)->io::Result<&[u8]>{
+  let end=self.at.checked_add(n).filter(|&e|e<=self.bytes.len()).ok_or_else(||bad("truncated E4M"))?;
+  let slice=&self.bytes[self.at..end];self.at=end;Ok(slice)
+ }
+ fn u32(&mut self)->io::Result<u32>{Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))}
+}
+
+pub fn parse(bytes:&[u8])->io::Result<Map>{
+ let mut r=Reader{bytes,at:0};
+ if r.take(4)?!=b"EM3M"{return Err(bad("not an E4M map (missing EM3M magic)"));}
+ let _container=r.u32()?;
+ let version=r.u32()?;
+ // 0x124 inserts one byte here and shifts everything after it.
+ if version>=0x124{r.take(1)?;}
+ let _next_id=r.u32()?;
+ let (width,height)=(r.u32()? as usize,r.u32()? as usize);
+ if !(2..=MAX_GRID).contains(&width)||!(2..=MAX_GRID).contains(&height){return Err(bad("implausible E4M heightmap size"));}
+ let heights=r.take(width*height*2)?.chunks_exact(2).map(|c|u16::from_le_bytes([c[0],c[1]])).collect();
+ let name_len=r.u32()? as usize;
+ if name_len>512{return Err(bad("implausible E4M floor texture name"));}
+ let floor_texture=r.take(name_len)?.iter().map(|&b|b as char).collect();
+ let mut warnings=Vec::new();
+ let declared_objects=if version>=0x123{declared_count(&mut r).ok()}else{None};
+ let objects=scan_placements(&bytes[r.at.min(bytes.len())..]);
+ if let Some(n)=declared_objects {
+  if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
+ }
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,warnings})
+}
+
+/// Skips the string terminator and the boundary polygons that precede the object count.
+fn declared_count(r:&mut Reader)->io::Result<u32>{
+ r.take(1)?;
+ loop {
+  let tag=r.u32()?;
+  if tag!=0x102{return Ok(tag);}
+  let points=r.u32()? as usize;
+  if points>4096{return Err(bad("implausible E4M boundary polygon"));}
+  r.take(points*12+4+24)?;
+ }
+}
+
+// shortcut: placements are found by their shape (prototype path, small u32, position, orthonormal
+// 3x3) instead of walking every object record, whose tail is not decoded yet. The result matches the
+// header count on all 28 original maps and on AUBMP/AUBPlus. Walk the records once names, layers
+// or object properties are needed.
+fn scan_placements(bytes:&[u8])->Vec<Placement>{
+ const SUFFIX:&[u8]=b".\0e\x004\0p\0\0\0";
+ let mut out=Vec::new();
+ let mut at=0;
+ while let Some(found)=bytes[at..].windows(SUFFIX.len()).position(|w|w==SUFFIX){
+  let end=at+found+SUFFIX.len();
+  at=end;
+  let Some(tail)=bytes.get(end..end+52)else{break};
+  if u32::from_le_bytes(tail[..4].try_into().unwrap())>16{continue;}
+  let mut f=[0f32;12];
+  for (i,v) in f.iter_mut().enumerate(){*v=f32::from_le_bytes(tail[4+i*4..8+i*4].try_into().unwrap());}
+  if !f.iter().all(|v|v.is_finite()&&v.abs()<1e6){continue;}
+  if !(0..3).all(|row|(f[3+row*3..6+row*3].iter().map(|v|v*v).sum::<f32>()-1.0).abs()<0.05){continue;}
+  let text_end=end-2;
+  let mut start=text_end;
+  while start>=2&&bytes[start-1]==0&&bytes[start-2]>=0x20{start-=2;}
+  let chars=(text_end-start)/2;
+  if start<4||u32::from_le_bytes(bytes[start-4..start].try_into().unwrap()) as usize!=chars{continue;}
+  let prototype=bytes[start..text_end].chunks_exact(2).map(|c|c[0] as char).collect();
+  out.push(Placement{prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap()});
+ }
+ out
+}
+
+#[cfg(test)]
+mod tests {
+ use super::*;
+ fn wide(s:&str,out:&mut Vec<u8>){
+  out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+  for c in s.encode_utf16(){out.extend_from_slice(&c.to_le_bytes());}
+  out.extend_from_slice(&[0,0]);
+ }
+ /// A 2x2 map with one boundary polygon and the given placements.
+ fn sample(version:u32,objects:&[(&str,[f32;3])])->Vec<u8>{
+  let mut b=b"EM3M".to_vec();
+  b.extend_from_slice(&0x103u32.to_le_bytes());b.extend_from_slice(&version.to_le_bytes());
+  if version>=0x124{b.push(0);}
+  for v in [7u32,2,2]{b.extend_from_slice(&v.to_le_bytes());}
+  for h in [32512u16,32528,32512,32512]{b.extend_from_slice(&h.to_le_bytes());}
+  let name=b"mod:Maps/test.eft";
+  b.extend_from_slice(&(name.len() as u32).to_le_bytes());b.extend_from_slice(name);b.push(0);
+  b.extend_from_slice(&0x102u32.to_le_bytes());b.extend_from_slice(&1u32.to_le_bytes());
+  b.extend_from_slice(&[0;12+4+24]);
+  b.extend_from_slice(&(objects.len() as u32).to_le_bytes());b.extend_from_slice(&1u32.to_le_bytes());
+  wide("mod:Prototypes/table_entry.e4p",&mut b);
+  for (prototype,position) in objects {
+   wide("Unnamed",&mut b);wide("Street",&mut b);wide(prototype,&mut b);
+   b.extend_from_slice(&0u32.to_le_bytes());
+   for v in position.iter().chain(&[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]){b.extend_from_slice(&v.to_le_bytes());}
+   b.extend_from_slice(&[0xff;16]);
+  }
+  b
+ }
+ #[test] fn reads_both_header_versions(){
+  for version in [0x123,0x124] {
+   let map=parse(&sample(version,&[("mod:Prototypes/Objects/Street/hydrant01.e4p",[10.0,-20.0,3.0])])).unwrap();
+   assert_eq!((map.width,map.height,map.floor_texture.as_str()),(2,2,"mod:Maps/test.eft"));
+   assert_eq!(map.declared_objects,Some(1));
+   assert_eq!(map.objects.len(),1);
+   assert_eq!(map.objects[0].prototype,"mod:Prototypes/Objects/Street/hydrant01.e4p");
+   assert_eq!(map.objects[0].position,[10.0,-20.0,3.0]);
+   assert_eq!(map.objects[0].rotation[1],-1.0);
+   assert!(map.warnings.is_empty());
+  }
+ }
+ #[test] fn heights_and_grid_orientation(){
+  let map=parse(&sample(0x123,&[])).unwrap();
+  assert_eq!(map.vertex(0,0),[-32.0,32.0,0.0]);
+  assert_eq!(map.vertex(1,0),[32.0,32.0,1.0]);
+  assert_eq!(map.ground_z(32.0,32.0),1.0);
+  assert_eq!(map.ground_z(0.0,32.0),0.5);
+  assert_eq!(map.ground_z(9999.0,-9999.0),0.0);
+ }
+ #[test] fn count_mismatch_warns_and_garbage_fails(){
+  let mut bytes=sample(0x123,&[("a.e4p",[0.0;3])]);
+  let cut=bytes.len()-40;bytes.truncate(cut);
+  let map=parse(&bytes).unwrap();
+  assert_eq!((map.objects.len(),map.warnings.len()),(0,1));
+  assert!(parse(b"EM3Mshort").is_err());
+  assert!(parse(b"not a map at all").is_err());
+ }
+}
