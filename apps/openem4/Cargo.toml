@@ -3,6 +3,7 @@ name = "openem4"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+default-run = "openem4"
 
 [dependencies]
 em4-render = { path = "../../crates/em4-render" }
