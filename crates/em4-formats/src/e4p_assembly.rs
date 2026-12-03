@@ -132,6 +132,14 @@ pub fn task_type(bytes:&[u8])->Option<u32>{
  let at=bytes.windows(key.len()).rposition(|window|window==key)?;
  value_int(bytes,at+key.len())
 }
+/// The animation a prototype shows while nothing else is asked of it: the name in its `defanim` field.
+pub fn default_animation(bytes:&[u8])->Option<String>{
+ let key:Vec<u8>=7u32.to_le_bytes().into_iter().chain("defanim".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+ let at=bytes.windows(key.len()).position(|window|window==key)?+key.len();
+ // The field is a group of one entry, `name`.
+ let (name,end)=word(bytes,at+8)?;
+ (name=="name").then(||value_string(bytes,end))?
+}
 pub fn parse_file(path:&Path)->io::Result<Assembly>{
  if fs::metadata(path)?.len()>16*1024*1024{return Err(invalid("E4P exceeds 16 MiB"));}
  parse(&fs::read(path)?)
@@ -157,6 +165,14 @@ mod tests{
   }
   assert_eq!(task_type(&b),Some(24));
   assert_eq!(task_type(&b[..40]),None);
+ }
+ #[test]fn the_default_animation_is_the_name_in_its_group(){
+  let mut b=Vec::new();strfield("ModelName","mod:Models/a.V3O",&mut b);
+  b.extend_from_slice(&7u32.to_le_bytes());for c in "defanim".encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
+  b.extend_from_slice(&0u32.to_le_bytes());b.extend_from_slice(&1u32.to_le_bytes());
+  strfield("name","idle_i",&mut b);
+  assert_eq!(default_animation(&b).as_deref(),Some("idle_i"));
+  assert_eq!(default_animation(&b[..40]),None);
  }
  #[test]fn reads_door_axis_and_angle(){
   let mut b=Vec::new();strfield("ModelName","mod:Models/car.V3O",&mut b);

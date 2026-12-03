@@ -397,18 +397,16 @@ struct LoadReport {grid:Grid,
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
  /// Where incidents may turn up: the vehicles the map comes with.
  sites:Vec<[f32;2]>,
- objects:usize,models:usize,persons_skipped:usize,failed:Vec<(String,usize,String)>}
+ objects:usize,models:usize,failed:Vec<(String,usize,String)>}
 
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),sites:Vec::new(),objects:0,models:0,persons_skipped:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
   let key=object.prototype.to_ascii_lowercase();
-  // shortcut: persons need skeletal animation to look like anything, so they are left out.
-  if key.contains("/persons/"){report.persons_skipped+=1;continue;}
   instances.entry(key.clone()).or_insert_with(||{order.push(key);(object.prototype.clone(),Vec::new())})
    .1.push(index);
  }
@@ -427,7 +425,8 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
   let (placed,transforms):(Vec<usize>,Vec<Mat4>)=placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(&i,&t)|(i,t)).unzip();
   if is_deck(key) {
    for &transform in &transforms {raise_deck(&mut report.grid,&vertices,&indices,transform);}
-  } else if !opens(key) {
+  // Persons stand where vehicles drive; they are no wall.
+  } else if !opens(key)&&!key.contains("/persons/") {
    // shortcut: trees are told by their folder, a tree model elsewhere blocks with its whole crown.
    let band=(OBSTACLE_BAND.0,if key.contains("/trees/"){TRUNK_TOP}else{OBSTACLE_BAND.1});
    for &transform in &transforms {
@@ -710,8 +709,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   renderer.add_model(&vertices,&indices,vec![Batch{indices:0..indices.len() as u32,texture}],&[model_matrix([0.0;3],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0])]);
  }
  let report=load_objects(&mut renderer,&mut loader,&map,&unseen)?;
- println!("Loaded {} objects as {} models, {} textures ({} missing), {} persons skipped, in {:.1} s",
-  report.objects,report.models,loader.loaded,loader.missing,report.persons_skipped,started.elapsed().as_secs_f32());
+ println!("Loaded {} objects as {} models, {} textures ({} missing), in {:.1} s",
+  report.objects,report.models,loader.loaded,loader.missing,started.elapsed().as_secs_f32());
  if !report.failed.is_empty(){
   eprintln!("{} prototypes ({} objects) could not be loaded:",report.failed.len(),report.failed.iter().map(|f|f.1).sum::<usize>());
   for (prototype,count,error) in report.failed.iter().take(12){eprintln!("  {count}x {prototype}: {error}");}

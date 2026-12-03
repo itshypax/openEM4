@@ -28,6 +28,17 @@ The verified uploaded `asf.V3O` uses `D` rows for vertices, `P` rows for polygon
 The parser validates record counts and indices, converts coordinates to provisional metres (integer / 100), normals (integer / 256) and UVs (integer / 1024). These scales need visual confirmation on varied models. Packed original game files are unpacked in memory automatically; no game assets are checked into Git.
 **Not yet included:** GPU model display, final materials, nontriangular faces, animated meshes and production format coverage.
 
+## Models with bones: V3O rows and VMO
+A model with bones says `[SKELETAL]` in its header and has two more kinds of rows. Its `D` vertices are not in the space of the model but each in the space of one bone.
+
+`K, name, parent, sibling, child, ...` is a bone. The three numbers count bones from 1, 0 for none. Then come a box of 6 numbers, a matrix of 16 (16384 is 1.0; the identity in every file looked at), 8 numbers, a count and that many pairs of a vertex (from 1) and its weight (1024 is 1.0).
+
+`BP, x, y, z, nx, ny, nz, vertex, bone` gives a vertex that hangs on more than one bone its position and normal in the space of a further bone, in the units of a `D` row. The `D` row itself belongs to the first bone that lists the vertex.
+
+The poses are in a VMO file beside the model, same name. Adults with the usual 20 bones have only their `BindPose` there and share `Models/Persons/adult_anim.vmo` with 187 animations (`idle_i`, `walk`, `run`). The file is binary: `VMOTC`, a byte 1, the number of animations as a u16, of all frames as a u32, of bones as a u32. Each animation is its name ending in a zero byte, 17 bytes, the number of frames and of bones as u16, then for all frames a box of 6 i32 each, a duration in milliseconds as u32 each and 24 more bytes each. After that, for each bone: its name ending in a zero byte and for each frame 16 floats, a 4x4 matrix by rows with the translation in the fourth column, relative to the bone it hangs on.
+
+A bone's place in the model is its parent's place times its own matrix. A vertex is the sum over its bones of weight times the bone's place times the position in that bone. The bind pose of `Civilworker02` computed this way fills exactly the box in the header of the model. The `defanim` field of a prototype (a group with one string `name`) names the animation a person shows by default.
+
 ## Binary E4P sample (ASF recovery vehicle)
 Actual `asf.e4p` (29,228 bytes) contains length-prefixed UTF-16LE strings, rather than the V3O zlib container. The `em4-e4p-inspect` tool now extracts candidate model paths and wheel/door child E4P paths from binary strings. This is not full binary parsing: transforms, vehicle properties and hierarchy semantics still need research. No original E4P file is committed.
 

@@ -1,6 +1,6 @@
 //! Locating and loading game assets below `Data/` or `Mods/<name>/`. Never writes.
 use std::{fs,path::{Path,PathBuf}};
-use em4_formats::{e4p_assembly::{self,Attachment},v3o_mesh::{self,Mesh}};
+use em4_formats::{e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Mesh}};
 
 fn is_mod_root(root:&Path)->bool{
  root.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods"))
@@ -112,11 +112,32 @@ pub fn append_model(target:&mut Mesh,source:Mesh,attachment:Option<&Attachment>,
  }
 }
 
+/// The poses all grown persons share; a model's own file has little more than its bind pose.
+const SHARED_POSES:&str="mod:Models/Persons/adult_anim.vmo";
+/// Puts the vertices of a skeletal model where the first frame of an animation has them: of the one
+/// named, or else of the bind pose. The model's own poses go before the shared ones.
+fn stand(root:&Path,model_ref:&str,skeleton:&skeletal::Skeleton,mesh:&mut Mesh,animation:Option<&str>)->Result<(),String>{
+ // A mod that brings its own model may leave the poses to the game.
+ let own=model_ref.rsplit_once('.').and_then(|(stem,_)|resolve_game_ref(root,&format!("{stem}.vmo")));
+ let files:Vec<Vec<u8>>=own.into_iter().chain(resolve_game_ref(root,SHARED_POSES)).filter_map(|path|fs::read(path).ok()).collect();
+ // Some models have no `BindPose`; the first animation of their file starts with one.
+ for name in animation.into_iter().chain(["BindPose",""]) {
+  for file in &files {
+   let posed=skeletal::animation(file,name).ok().flatten().and_then(|animation|animation.pose(0,skeleton,&mesh.vertices));
+   if let Some(vertices)=posed{mesh.vertices=vertices;return Ok(());}
+  }
+ }
+ Err("no pose for the bones of the model".into())
+}
 /// A model with every surface texture replaced by its resolved absolute path, or empty if missing.
-fn load_part(root:&Path,model_ref:&str)->Result<Mesh,String>{
+/// A skeletal model stands as the first frame of `animation` has it.
+fn load_part(root:&Path,model_ref:&str,animation:Option<&str>)->Result<Mesh,String>{
  let path=resolve_game_ref(root,model_ref).ok_or_else(||format!("model not found: {model_ref}"))?;
  let bytes=fs::read(&path).map_err(|e|format!("{}: {e}",path.display()))?;
  let mut mesh=v3o_mesh::parse(&bytes).map_err(|e|format!("{}: {e}",path.display()))?;
+ if let Some(skeleton)=skeletal::skeleton(&bytes).map_err(|e|format!("{}: {e}",path.display()))? {
+  stand(root,model_ref,&skeleton,&mut mesh,animation).map_err(|e|format!("{}: {e}",path.display()))?;
+ }
  for surface in &mut mesh.surfaces {
   let found=resolve_texture(&path,&surface.texture);
   if found.is_none()&&!surface.texture.trim().is_empty(){mesh.warnings.push(format!("texture not found: {}",surface.texture));}
@@ -179,13 +200,14 @@ pub fn units(root:&Path)->Vec<UnitSpec>{
 /// switch named children on and off.
 pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)>),String>{
  let path=resolve_game_ref(root,prototype).ok_or("prototype file not found")?;
- let assembly=e4p_assembly::parse_file(&path).map_err(|e|e.to_string())?;
- let mut mesh=load_part(root,&assembly.body_model.ok_or("prototype names no model")?)?;
+ let bytes=fs::read(&path).map_err(|e|e.to_string())?;
+ let assembly=e4p_assembly::parse(&bytes).map_err(|e|e.to_string())?;
+ let mut mesh=load_part(root,&assembly.body_model.ok_or("prototype names no model")?,e4p_assembly::default_animation(&bytes).as_deref())?;
  let mut wheels=Vec::new();
  for child in assembly.attachments {
   // A missing or unreadable child must not cost the whole object.
   let part=resolve_game_ref(root,&child.prototype).and_then(|p|e4p_assembly::parse_file(&p).ok())
-   .and_then(|d|d.body_model).and_then(|m|load_part(root,&m).ok());
+   .and_then(|d|d.body_model).and_then(|m|load_part(root,&m,None).ok());
   let Some(mut part)=part else{continue};
   mesh.warnings.append(&mut part.warnings);
   if child.category=="wheel"||!child.name.is_empty(){wheels.push((child,part));}else{append_model(&mut mesh,part,Some(&child),false);}

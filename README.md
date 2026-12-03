@@ -39,7 +39,7 @@ The wheels of a called vehicle are parts of their own: they roll with the distan
 
 The map brings its own traffic. A spawn point names a path, a list of prototypes and an interval; every interval one of the prototypes appears there and follows the path to its end, at the speed the path gives (taken as metres a second). That covers cars, buses, taxis and the ships of AUBPlus, which float at the level of the water. A car stops behind the one ahead and behind your vehicles, so a vehicle left on a road builds a jam, and of two cars in each other's way at a crossing the earlier one goes. Your vehicles wait for a car in their lane like for each other. There are no traffic lights, cars do not pull over for blue lights, and at most 16 cars of one spawn point are on the road. Persons have spawn points too; those are read and not used yet.
 
-Water is a flat sheet with the picture of its look, mixed with a fixed blue because the pictures are nearly black; it neither moves nor mirrors the sky. Persons and particle effects are not drawn yet, and only the direct child parts of a prototype are attached. Game files are only read.
+Water is a flat sheet with the picture of its look, mixed with a fixed blue because the pictures are nearly black; it neither moves nor mirrors the sky. Persons, animals and other models with bones stand in the first frame of the animation their prototype names, or in their bind pose; nothing moves them yet, and vehicles drive through them. Particle effects are not drawn, and only the direct child parts of a prototype are attached. Game files are only read.
 
 `cargo run -p openem4 --bin em4-e4m-inspect -- <file.e4m>` prints the header and object counts as JSON; `--objects` adds every placement.
 
