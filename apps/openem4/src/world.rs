@@ -1,7 +1,7 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::Arc,time::Instant};
-use em4_formats::{e4m::{self,Map},e4p_lights,eft,v3o_mesh::Mesh};
+use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,v3o_mesh::Mesh};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,FloorTiles,ModelId,ModelVertex,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
@@ -137,36 +137,78 @@ fn surface_z(map:&Map,grid:&Grid,x:f32,y:f32)->f32{
  let ground=map.ground_z(x,y);
  grid.deck([x,y]).map_or(ground,|deck|deck.max(ground))
 }
-/// Blocks ground too steep to drive on, such as river banks and the edges of bridges, and the beds of rivers and lakes.
+/// Blocks ground too steep to drive on, such as river banks and the edges of bridges.
 fn block_slopes(grid:&mut Grid,map:&Map){
  let reach=nav::CELL;
- // shortcut: water is taken to be the lowest level of a map that has height differences; read the real water areas once known.
- let (lowest,highest)=map.heights.iter().fold((u16::MAX,0),|(low,high),&h|(low.min(h),high.max(h)));
- let water=if highest>lowest{e4m::height_to_z(lowest)+1.0}else{f32::MIN};
  let steep:Vec<[f32;2]>=grid.centres().filter(|p|{
   let dx=surface_z(map,grid,p[0]+reach,p[1])-surface_z(map,grid,p[0]-reach,p[1]);
   let dy=surface_z(map,grid,p[0],p[1]+reach)-surface_z(map,grid,p[0],p[1]-reach);
-  dx.hypot(dy)>2.0*reach*0.6||surface_z(map,grid,p[0],p[1])<water
+  dx.hypot(dy)>2.0*reach*0.6
  }).collect();
  for p in steep{grid.block(p);}
 }
-/// Blocks the water that boats float on: from each boat outwards over all ground that lies lower than it.
-/// A bridge deck over the water stays open.
-// shortcut: water with no boat on it stays open unless it is the lowest level of the map; read the liquid areas of the map once their layout is known.
-fn block_water(grid:&mut Grid,map:&Map,boats:&mut [[f32;3]]){
- let (step,half)=(nav::CELL,map.half_extent());
- // The highest water first: what it covers includes what lower water next to it covers.
- boats.sort_by(|a,b|b[2].total_cmp(&a[2]));
- let mut seen=HashSet::new();
- for boat in boats.iter() {
-  let mut open=vec![((boat[0]/step).floor() as i32,(boat[1]/step).floor() as i32)];
-  while let Some(cell)=open.pop() {
-   let p=[(cell.0 as f32+0.5)*step,(cell.1 as f32+0.5)*step];
-   if p[0].abs()>half[0]||p[1].abs()>half[1]||map.ground_z(p[0],p[1])>=boat[2]||!seen.insert(cell){continue;}
-   if surface_z(map,grid,p[0],p[1])<boat[2]{grid.block(p);}
-   open.extend([(cell.0+1,cell.1),(cell.0-1,cell.1),(cell.0,cell.1+1),(cell.0,cell.1-1)]);
-  }
+/// Whether the water of a liquid lies over a point, whatever the ground does there.
+fn covers(liquid:&Liquid,p:[f32;2])->bool{
+ let points=&liquid.points;
+ match liquid.half_width {
+  Some(reach)=>points.windows(2).any(|s|{
+   // How far the point is from this stretch of the river's course.
+   let (d,v)=([s[1][0]-s[0][0],s[1][1]-s[0][1]],[p[0]-s[0][0],p[1]-s[0][1]]);
+   let t=((v[0]*d[0]+v[1]*d[1])/(d[0]*d[0]+d[1]*d[1]).max(1e-6)).clamp(0.0,1.0);
+   (v[0]-d[0]*t).hypot(v[1]-d[1]*t)<=reach
+  }),
+  // A line from the point to the right crosses the outline an odd number of times.
+  None=>(0..points.len()).filter(|&i|{
+   let (a,b)=(points[i],points[(i+1)%points.len()]);
+   (a[1]>p[1])!=(b[1]>p[1])&&p[0]<a[0]+(p[1]-a[1])/(b[1]-a[1])*(b[0]-a[0])
+  }).count()%2==1,
  }
+}
+/// Blocks the ground that lies under the water of the map. A bridge deck over the water stays open.
+fn block_water(grid:&mut Grid,map:&Map){
+ for liquid in &map.liquids {
+  let Some(level)=liquid.points.first().map(|p|p[2]) else{continue};
+  let wet:Vec<[f32;2]>=grid.centres().filter(|&p|surface_z(map,grid,p[0],p[1])<level&&covers(liquid,p)).collect();
+  for p in wet{grid.block(p);}
+ }
+}
+/// Cuts an outline into triangles by taking off, one after the other, a corner that has no other point inside.
+fn ears(points:&[[f32;3]])->Vec<u32>{
+ let cross=|a:[f32;3],b:[f32;3],c:[f32;3]|(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+ let area:f32=(0..points.len()).map(|i|{let (a,b)=(points[i],points[(i+1)%points.len()]);a[0]*b[1]-b[0]*a[1]}).sum();
+ // Counter-clockwise from here on, so that an ear is a corner that turns left.
+ let mut left:Vec<u32>=if area>=0.0{(0..points.len() as u32).collect()}else{(0..points.len() as u32).rev().collect()};
+ let mut out=Vec::new();
+ while left.len()>3 {
+  let n=left.len();
+  let corner=|i:usize|[left[(i+n-1)%n],left[i],left[(i+1)%n]].map(|k|points[k as usize]);
+  // shortcut: an outline that crosses itself runs out of ears; the first corner is cut off then, which can draw a wrong triangle.
+  let ear=(0..n).find(|&i|{
+   let [a,b,c]=corner(i);
+   cross(a,b,c)>0.0&&!left.iter().map(|&k|points[k as usize]).any(|p|p!=a&&p!=b&&p!=c&&cross(a,b,p)>=0.0&&cross(b,c,p)>=0.0&&cross(c,a,p)>=0.0)
+  }).unwrap_or(0);
+  out.extend([left[(ear+n-1)%n],left[ear],left[(ear+1)%n]]);
+  left.remove(ear);
+ }
+ if left.len()==3{out.extend(left);}
+ out
+}
+/// The surface of a liquid: an outline cut into triangles, or a band along the course of a river.
+fn water_mesh(liquid:&Liquid)->(Vec<ModelVertex>,Vec<u32>){
+ // shortcut: one repeat of the picture every 512 units and no movement; the two numbers a liquid carries may say both.
+ let vertex=|p:[f32;3]|ModelVertex{pos:p,normal:[0.0,0.0,1.0],uv:[p[0]/512.0,p[1]/512.0]};
+ let points=&liquid.points;
+ let Some(reach)=liquid.half_width else{return (points.iter().map(|&p|vertex(p)).collect(),ears(points))};
+ let mut vertices=Vec::new();
+ for (i,p) in points.iter().enumerate() {
+  // Across the course: at right angles to the line between the neighbours of the point.
+  let (a,b)=(points[i.saturating_sub(1)],points[(i+1).min(points.len()-1)]);
+  let (dx,dy)=(b[0]-a[0],b[1]-a[1]);
+  let scale=reach/dx.hypot(dy).max(1e-6);
+  vertices.extend([vertex([p[0]-dy*scale,p[1]+dx*scale,p[2]]),vertex([p[0]+dy*scale,p[1]-dx*scale,p[2]])]);
+ }
+ let indices=(0..points.len().saturating_sub(1) as u32).flat_map(|i|[i*2,i*2+1,i*2+2,i*2+2,i*2+1,i*2+3]).collect();
+ (vertices,indices)
 }
 
 /// A wheel of a vehicle: its own model, placed in the vehicle as the prototype says.
@@ -304,6 +346,23 @@ impl Loader {
   self.textures.insert(key,id);
   Some(id)
  }
+ /// The picture of a liquid by the name of its look, made half clear so that the ground shows through.
+ fn water(&mut self,renderer:&mut WorldRenderer,look:&str)->TextureId{
+  let key=format!("liquid:{look}");
+  if let Some(&id)=self.textures.get(&key){return id;}
+  // `Liquid10` and `River2` are the pictures `liquid10` and `liquid2`.
+  let number=look.trim_start_matches(|c:char|!c.is_ascii_digit());
+  let picture=assets::resolve_game_ref(&self.root,&format!("Textures/liquid{number}.dds")).and_then(|path|assets::decode_image(&path).ok());
+  let (width,height,mut pixels)=picture.unwrap_or((1,1,vec![20,30,35,255]));
+  // shortcut: the pictures are nearly black and the game lets the sky shine on them; a fixed blue is mixed in until water has a shader of its own.
+  for pixel in pixels.chunks_exact_mut(4){
+   for (c,sky) in pixel.iter_mut().zip([110u16,150,190]){*c=((*c as u16*11+sky*9)/20) as u8;}
+   pixel[3]=200;
+  }
+  let id=renderer.add_texture(width,height,&pixels).unwrap_or(self.fallback);
+  self.textures.insert(key,id);
+  id
+ }
  fn model(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
   let mesh=assets::load_static(&self.root,prototype)?;
   self.buffers(renderer,&mesh)
@@ -345,7 +404,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
  let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),sites:Vec::new(),objects:0,models:0,persons_skipped:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
- let (mut order,mut boats)=(Vec::new(),Vec::new());
+ let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
   let key=object.prototype.to_ascii_lowercase();
   // shortcut: persons need skeletal animation to look like anything, so they are left out.
@@ -376,13 +435,12 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
     for p in points{report.grid.block(p);}
    }
    // The vehicles a map comes with are scenery: they stand in the way and incidents happen at them.
-   if key.contains("/water craft/"){boats.extend(placed.iter().map(|&i|map.objects[i].position));}
-   else if key.contains("/vehicles/"){report.sites.extend(placed.iter().map(|&i|[map.objects[i].position[0],map.objects[i].position[1]]));}
+   if key.contains("/vehicles/")&&!key.contains("/water craft/"){report.sites.extend(placed.iter().map(|&i|[map.objects[i].position[0],map.objects[i].position[1]]));}
   }
   report.models+=1;report.objects+=transforms.len();
  }
  block_slopes(&mut report.grid,map);
- block_water(&mut report.grid,map,&mut boats);
+ block_water(&mut report.grid,map);
  // Two cells are about the half width of a truck.
  report.grid.inflate(2);
  report.grid.keep_largest_region();
@@ -542,6 +600,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
  let catalog=assets::units(&root);
  let mut loader=Loader::new(&mut renderer,root)?;
+ for liquid in &map.liquids {
+  let (vertices,indices)=water_mesh(liquid);
+  if indices.is_empty(){continue;}
+  let texture=loader.water(&mut renderer,&liquid.material);
+  renderer.add_model(&vertices,&indices,vec![Batch{indices:0..indices.len() as u32,texture}],&[model_matrix([0.0;3],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0])]);
+ }
  let report=load_objects(&mut renderer,&mut loader,&map,&unseen)?;
  println!("Loaded {} objects as {} models, {} textures ({} missing), {} persons skipped, in {:.1} s",
   report.objects,report.models,loader.loaded,loader.missing,report.persons_skipped,started.elapsed().as_secs_f32());
@@ -781,7 +845,7 @@ mod tests {
  use em4_formats::v3o_mesh::{Surface,Triangle,Vertex};
  #[test] fn terrain_covers_the_grid_with_upward_normals(){
   let map=Map{version:0x123,width:3,height:2,heights:vec![32512,32512,32512+1024,32512,32512,32512+1024],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),warnings:Vec::new()};
   let (vertices,indices)=terrain_mesh(&map);
   assert_eq!((vertices.len(),indices.len()),(6,12));
   assert_eq!(vertices[0].pos,[-64.0,32.0,0.0]);
@@ -792,7 +856,7 @@ mod tests {
  }
  #[test] fn rays_find_the_ground_inside_the_map_only(){
   let map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),warnings:Vec::new()};
   let ground=|x:f32,y:f32|map.ground_z(x,y);
   let hit=ground_hit(map.half_extent(),ground,[0.0,0.0,100.0],[0.3,0.4,-1.0]).unwrap();
   assert!((hit[0]-30.0).abs()<0.1&&(hit[1]-40.0).abs()<0.1&&hit[2].abs()<0.1);
@@ -801,7 +865,7 @@ mod tests {
  }
  #[test] fn a_bridge_deck_carries_vehicles_over_low_ground(){
   let map=Map{version:0x123,width:9,height:9,heights:vec![32512;81],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,50.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
   let deck=[corner(-100.0,-40.0),corner(100.0,-40.0),corner(100.0,40.0),corner(-100.0,40.0)];
@@ -903,21 +967,42 @@ mod tests {
   stop_short(&grid,&mut route,from,150.0);
   assert_eq!(route,vec![[0.0,0.0],[0.0,300.0]]);
  }
- #[test] fn water_is_blocked_as_far_as_it_lies_below_the_boat(){
+ #[test] fn water_is_blocked_where_the_ground_lies_under_it(){
   // A basin 16 units deep in the middle of a 17 x 17 map, with a deck across its middle row.
   let low=|i:usize|(4..13).contains(&(i%17))&&(4..13).contains(&(i/17));
-  let map=Map{version:0x123,width:17,height:17,heights:(0..289).map(|i|if low(i){32512-256}else{32512}).collect(),
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),warnings:Vec::new()};
+  let lake=Liquid{name:"lake".into(),id:1,points:[[-400.0,-400.0],[400.0,-400.0],[400.0,400.0],[-400.0,400.0]].map(|p|[p[0],p[1],-4.0]).to_vec(),half_width:None,material:"Liquid2".into()};
+  let mut map=Map{version:0x123,width:17,height:17,heights:(0..289).map(|i|if low(i){32512-256}else{32512}).collect(),
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:vec![lake],warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let mut x=-300.0;
   while x<=300.0{grid.raise([x,0.0],0.0);x+=16.0;}
-  block_water(&mut grid,&map,&mut [[100.0,100.0,-4.0]]);
-  assert!(!grid.is_free([100.0,100.0])&&!grid.is_free([-150.0,-150.0])&&grid.is_free([400.0,400.0]));
+  block_water(&mut grid,&map);
+  // The basin is under water, its rim inside the outline is dry, and so is the deck.
+  assert!(!grid.is_free([100.0,100.0])&&!grid.is_free([-150.0,-150.0])&&grid.is_free([350.0,350.0])&&grid.is_free([450.0,450.0]));
   assert!(grid.is_free([0.0,0.0])&&grid.is_free([150.0,0.0]));
-  // A boat that lies on dry ground floods nothing.
-  let mut dry=Grid::new(map.half_extent());
-  block_water(&mut dry,&map,&mut [[400.0,400.0,-4.0]]);
-  assert!(dry.is_free([100.0,100.0]));
+  // A river covers what lies within its reach of its course.
+  map.liquids=vec![Liquid{name:"river".into(),id:2,points:vec![[-100.0,-500.0,-4.0],[-100.0,500.0,-4.0]],half_width:Some(60.0),material:"River2".into()}];
+  let mut grid=Grid::new(map.half_extent());
+  block_water(&mut grid,&map);
+  assert!(!grid.is_free([-100.0,100.0])&&!grid.is_free([-150.0,-150.0])&&grid.is_free([100.0,100.0]));
+ }
+ #[test] fn an_outline_is_cut_into_triangles_that_fill_it(){
+  // An L, once in each direction round.
+  let mut outline:Vec<[f32;3]>=[[0.0,0.0],[4.0,0.0],[4.0,1.0],[1.0,1.0],[1.0,3.0],[0.0,3.0]].map(|p|[p[0],p[1],7.0]).to_vec();
+  for _ in 0..2 {
+   let indices=ears(&outline);
+   let area:f32=indices.chunks_exact(3).map(|t|{
+    let [a,b,c]=[t[0],t[1],t[2]].map(|i|outline[i as usize]);
+    ((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])).abs()/2.0
+   }).sum();
+   assert_eq!((indices.len(),area),(12,6.0));
+   outline.reverse();
+  }
+  let lake=Liquid{name:String::new(),id:0,points:outline,half_width:None,material:String::new()};
+  assert_eq!(water_mesh(&lake).0.len(),6);
+  let river=Liquid{name:String::new(),id:0,points:vec![[0.0,0.0,7.0],[0.0,10.0,7.0],[0.0,30.0,7.0]],half_width:Some(2.0),material:String::new()};
+  let (vertices,indices)=water_mesh(&river);
+  assert_eq!((vertices.len(),indices.len(),vertices[0].pos,vertices[5].pos),(6,12,[-2.0,0.0,7.0],[2.0,30.0,7.0]));
  }
  #[test] fn a_corona_faces_the_camera_and_stands_before_its_light(){
   // The camera looks along +y from 100 away, so the quad stands 10 nearer and spans x and z.

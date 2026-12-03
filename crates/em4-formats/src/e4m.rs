@@ -35,10 +35,23 @@ pub struct Map {
  pub objects:Vec<Placement>,
  /// The virtual objects: named boxes without a model, which mark places such as a parking spot.
  pub areas:Vec<Area>,
+ pub liquids:Vec<Liquid>,
  pub warnings:Vec<String>,
 }
 #[derive(Debug,Clone,PartialEq,Serialize)]
 pub struct Area {pub name:String,pub id:u32,pub min:[f32;3],pub max:[f32;3]}
+/// The water of a river, a lake or the sea. All points lie at the level of the water.
+#[derive(Debug,Clone,PartialEq,Serialize)]
+pub struct Liquid {
+ pub name:String,
+ pub id:u32,
+ /// The outline of the water, or for a river the line of its course.
+ pub points:Vec<[f32;3]>,
+ /// How far the water of a river reaches to each side of its course; None for water with an outline.
+ pub half_width:Option<f32>,
+ /// The look of the water, such as `Liquid10` or `River2`.
+ pub material:String,
+}
 pub fn height_to_z(h:u16)->f32{(h as f32-32512.0)/16.0}
 
 impl Map {
@@ -87,10 +100,11 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let declared_objects=if version>=0x123{declared_count(&mut r).ok()}else{None};
  let objects=scan_placements(&bytes[r.at.min(bytes.len())..]);
  let areas=scan_areas(&bytes[r.at.min(bytes.len())..]);
+ let liquids=scan_liquids(&bytes[r.at.min(bytes.len())..]);
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,liquids,warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -136,7 +150,9 @@ fn scan_placements(bytes:&[u8])->Vec<Placement>{
 
 const RECORD:u32=0x103;
 const VIRTUAL:u32=64;
+const LIQUID:u32=32;
 fn u32_at(bytes:&[u8],at:usize)->Option<u32>{Some(u32::from_le_bytes(bytes.get(at..at+4)?.try_into().ok()?))}
+fn f32_at(bytes:&[u8],at:usize)->Option<f32>{u32_at(bytes,at).map(f32::from_bits)}
 fn wide_text(bytes:&[u8])->Option<String>{
  bytes.chunks_exact(2).map(|c|char::from_u32(u16::from_le_bytes([c[0],c[1]]) as u32).filter(|c|*c>=' ')).collect()
 }
@@ -159,27 +175,48 @@ fn head_before(bytes:&[u8],path:usize)->Option<(String,u32,u32)>{
  (u32_at(bytes,head)?==RECORD).then_some(())?;
  Some((name,u32_at(bytes,head+8)?,u32_at(bytes,head+4)?))
 }
-/// The virtual objects, found by the head of their record as the placements are by their shape.
-fn scan_areas(bytes:&[u8])->Vec<Area>{
- let mark=[RECORD.to_le_bytes(),VIRTUAL.to_le_bytes()].concat();
+/// The records of one kind, found by their head as the placements are by their shape: name, id,
+/// bounding box and where the rest of the record starts.
+fn records(bytes:&[u8],kind:u32)->Vec<(String,u32,[f32;6],usize)>{
+ let mark=[RECORD.to_le_bytes(),kind.to_le_bytes()].concat();
  let mut out=Vec::new();
  let mut at=0;
  while let Some(found)=bytes[at..].windows(8).position(|w|w==mark){
   let head=at+found;
   at=head+8;
-  let area=(||{
+  out.extend((||{
    let chars=u32_at(bytes,head+12)? as usize;
    if chars>255{return None;}
    let text_end=head+16+chars*2;
    let name=wide_text(bytes.get(head+16..text_end)?)?;
    let mut f=[0f32;6];
-   for (i,v) in f.iter_mut().enumerate(){*v=f32::from_le_bytes(bytes.get(text_end+2+i*4..text_end+6+i*4)?.try_into().ok()?);}
+   for (i,v) in f.iter_mut().enumerate(){*v=f32_at(bytes,text_end+2+i*4)?;}
+   // A box whose corners are the wrong way round is a chance hit.
    (bytes[text_end..text_end+2]==[0,0]&&f.iter().all(|v|v.is_finite()&&v.abs()<1e6)&&(0..3).all(|i|f[i]<=f[i+3]))
-    .then(||Area{name,id:u32_at(bytes,head+8).unwrap_or(0),min:[f[0],f[1],f[2]],max:[f[3],f[4],f[5]]})
-  })();
-  out.extend(area);
+    .then(||(name,u32_at(bytes,head+8).unwrap_or(0),f,text_end+26))
+  })());
  }
  out
+}
+fn scan_areas(bytes:&[u8])->Vec<Area>{
+ records(bytes,VIRTUAL).into_iter().map(|(name,id,f,_)|Area{name,id,min:[f[0],f[1],f[2]],max:[f[3],f[4],f[5]]}).collect()
+}
+fn scan_liquids(bytes:&[u8])->Vec<Liquid>{
+ records(bytes,LIQUID).into_iter().filter_map(|(name,id,_,body)|{
+  // A version, then the points as a boundary polygon has them: mark, count, points, colour, box.
+  (u32_at(bytes,body+4)?==0x102).then_some(())?;
+  let count=u32_at(bytes,body+8)? as usize;
+  if count>4096{return None;}
+  let point=|i:usize|Some([f32_at(bytes,body+12+i*12)?,f32_at(bytes,body+16+i*12)?,f32_at(bytes,body+20+i*12)?]);
+  let points=(0..count).map(point).collect::<Option<Vec<_>>>()?;
+  // Two numbers, whether it is a river, and the look as plain text. For a river the first number is how far it reaches to each side.
+  let rest=body+12+count*12+28;
+  let river=u32_at(bytes,rest+8)?==1;
+  let chars=u32_at(bytes,rest+12)? as usize;
+  if chars>64{return None;}
+  let material=bytes.get(rest+16..rest+16+chars)?.iter().map(|&b|b as char).collect();
+  Some(Liquid{name,id,points,half_width:river.then_some(f32_at(bytes,rest)?),material})
+ }).collect()
 }
 
 #[cfg(test)]
@@ -237,6 +274,22 @@ mod tests {
   wide("x",&mut bytes);
   for v in [9.0f32,2.0,3.0,4.0,5.0,6.0]{bytes.extend_from_slice(&v.to_le_bytes());}
   assert_eq!(parse(&bytes).unwrap().areas,[Area{name:"1_RTW_1".into(),id:9,min:[1.0,2.0,3.0],max:[4.0,5.0,6.0]}]);
+ }
+ #[test] fn reads_lakes_and_rivers(){
+  let mut bytes=sample(0x123,&[]);
+  for (id,name,points,numbers,river,look) in [(3u32,"Teich",vec![[0.0f32,0.0,-5.0],[8.0,0.0,-5.0],[8.0,8.0,-5.0]],[150.0f32,50.0],0u32,"Liquid10"),
+   (4,"Bach",vec![[0.0,0.0,-9.0],[0.0,90.0,-9.0]],[40.0,1.0],1,"River2")] {
+   for v in [RECORD,LIQUID,id]{bytes.extend_from_slice(&v.to_le_bytes());}
+   wide(name,&mut bytes);bytes.extend_from_slice(&[0;24]);
+   for v in [0x105u32,0x102,points.len() as u32]{bytes.extend_from_slice(&v.to_le_bytes());}
+   for v in points.iter().flatten().chain(&[0.0;7]).chain(&numbers){bytes.extend_from_slice(&v.to_le_bytes());}
+   for v in [river,look.len() as u32]{bytes.extend_from_slice(&v.to_le_bytes());}
+   bytes.extend_from_slice(look.as_bytes());bytes.push(0);
+  }
+  let liquids=parse(&bytes).unwrap().liquids;
+  assert_eq!(liquids.len(),2);
+  assert_eq!((liquids[0].name.as_str(),liquids[0].id,liquids[0].points.len(),liquids[0].half_width,liquids[0].material.as_str()),("Teich",3,3,None,"Liquid10"));
+  assert_eq!((liquids[1].points[1],liquids[1].half_width,liquids[1].material.as_str()),([0.0,90.0,-9.0],Some(40.0),"River2"));
  }
  #[test] fn heights_and_grid_orientation(){
   let map=parse(&sample(0x123,&[])).unwrap();
