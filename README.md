@@ -6,18 +6,65 @@ Independent modern 64-bit Rust/wgpu engine project targeting compatibility with 
 
 ## Progress
 
-Estimated by the work that is left, as of 3 December 2026. The numbers move with the code; [docs/ROADMAP.md](docs/ROADMAP.md) has the milestones.
+**27 %** of the way to 1.0. Estimated by the work that is left, as of 3 December 2026. The numbers move with the code; [docs/ROADMAP.md](docs/ROADMAP.md) has the milestones.
 
-| Area | Progress | Where it stands |
-|---|---|---|
-| **All of it, up to 1.0** | `█████░░░░░░░░░░░░░░░` 27 % | A map loads and comes alive, the calls of AUBPlus come in, and four kinds of call can be worked to their end: the oil spill, a lightly hurt person, a badly hurt one, who is driven to hospital, and a small fire. There is no game to win yet. |
-| Maps, models, textures, water | `██████████████░░░░░░` 70 % | Terrain, objects, water, bridges. A fire shows as one flickering flame at each place that burns. Particles, nested child parts, shadows and anti-aliasing are missing. |
-| Vehicles, pathfinding, traffic | `██████████░░░░░░░░░░` 50 % | Call, select, send; they give way and park. Cars, buses and ships follow the map's paths. The trams and trains of AUBPlus run their lines from one end of the map to the other, without stopping. No traffic lights, no turning circle. |
-| Persons | `██████████░░░░░░░░░░` 50 % | They stand in their pose and walk the map's paths. A crew that scripts put into a vehicle gets out at its doors. A click selects one of them, a right click sends it to a point or into a vehicle, and it walks there and gets in through a door while there is a seat. They walk through each other and through vehicles. A firefighter of AUBPlus fetches binder and a broom from his vehicle and works on oil with them. A person scripts created stands in the animation they give it, so he is seen at work; what he holds is not drawn. A stretcher team takes up a hurt person, is drawn with the patient on the stretcher and carries it into an ambulance. The patient is up at once, without the animation of lifting. A witness or passer-by the mod sends home walks to the nearest path for persons and along it off the map. |
-| Script API for mods | `█████████░░░░░░░░░░░` 45 % | All 4882 scripts parse and run; a mod's mission sets up its map and fleet and gets its `Update` with every frame. A selected vehicle shows the commands its scripts offer; they run on a click or take a target on the map, and a script can send a vehicle on its way. A script can put a crew into a vehicle, so the alarm of AUBPlus runs to its end: gong, crew, status 3, the drive, status 4. The crew gets out beside the vehicle, and a person a script sends somewhere walks there. What a script tells the player shows at the bottom of the window, and scripts switch a vehicle's blue lights. The dispatch desks of AUBPlus work: a click on a vehicle's picture puts it on the list, and the alarm command sends all on the list to the point clicked. A right click without a button picks the command with the highest priority that takes the target, as the game does. Scripts play samples and ask whether they still sound. Objects have the commands their map gives them, scripts select things and put them on number keys, find what stands near a thing, and add and scale vectors. They give a thing another prototype, turn persons towards a place, keep what a person holds and put it in an animation. They hurt persons and have others treat them, mark a patient as triaged, have a stretcher team lift it and keep the patients a vehicle transports. A variable holds to the end of its function wherever it was declared, as in CINT, which the scripts of AUBPlus count on. A method can answer through its arguments, as `GetRotation` does with the nine numbers of a turn, and a thing wrapped as a vehicle or a person is valid only if it is one. Scripts hide a thing as a step of its list of actions, and a vehicle they delete takes along who sits or lies in it. A thing can burn at the places its prototype names, each as hot as `materials.xml` lets its material get; scripts light them, read and set their temperature and put them out, and a vehicle carries a fire extinguisher if the flags of its prototype say so. Scripts find the paths of the map by name, ask for their points and the place nearest to a thing, and set a thing on a path, which it then follows to the end, where it leaves the map. In its first minute AUBPlus still asks for 127 names of the game in vain, among them dialogs, and no callback for triggers or commands reaches a mission. |
-| Incidents: fire, medical, police, technical rescue | `███████░░░░░░░░░░░░░` 33 % | Incidents are rings with a progress bar that the right vehicles fill. In AUBPlus the mod's own call manager runs beside them: the shift starts, calls come in, and when an alarmed vehicle arrives the mod sets up the scene, for an oil spill a vehicle, the oil and a witness. The oil spill can be worked to its end: a firefighter spreads binder on each patch and sweeps it up, the group leader questions the witness, and the mod reports the call as finished. A hurt person lies down and loses life until it is treated. A paramedic with the emergency case treats a lightly hurt person on the spot, and the mod reports that call as finished too. A badly hurt one he can only keep as it is; the emergency doctor brings it back to full life. For the way to hospital the doctor triages the patient, the second paramedic fetches the stretcher from the ambulance and comes back as a team of two, a right click on the patient has the team take it up, and one on the ambulance loads it. Once its crew is back on board, and the doctor too for a patient in a bad state, the ambulance drives to hospital and the doctor's car follows. There the mod takes the patient in, reports the call as finished and puts a rested crew into a fresh ambulance, which drives back to its station about a minute later. Rubbish bags and camp fires burn until somebody puts them out: a firefighter takes an extinguisher from his engine, a right click on the fire has him walk there and spray it, and when nothing burns any more the mod reports the call as finished. One extinguisher is good for one fire. Fire neither spreads nor does damage, nothing smokes, and hoses and water supply are missing. |
-| Menus, sound, radio, saving | `██░░░░░░░░░░░░░░░░░░` 10 % | A list of incidents and one of vehicles. The samples scripts play are heard: the gong, the status tone and the siren of AUBPlus, quieter the farther from the camera. No music, no speech, and vehicles and events of the base game make no sound. |
-| Multiplayer, editor | `░░░░░░░░░░░░░░░░░░░░` 0 % | Not started. |
+<img src="docs/progress/25.svg" width="640" alt="">
+
+A map loads and comes alive, the calls of AUBPlus come in, and four kinds of call can be worked to their end: the oil spill, a lightly hurt person, a badly hurt one, who is driven to hospital, and a small fire. There is no game to win yet.
+
+| Area | Progress | |
+|---|---|--:|
+| Maps, models, textures, water | <img src="docs/progress/70.svg" width="300" alt=""> | **70 %** |
+| Vehicles, pathfinding, traffic | <img src="docs/progress/50.svg" width="300" alt=""> | **50 %** |
+| Persons | <img src="docs/progress/50.svg" width="300" alt=""> | **50 %** |
+| Script API for mods | <img src="docs/progress/45.svg" width="300" alt=""> | **45 %** |
+| Incidents: fire, medical, police, technical rescue | <img src="docs/progress/35.svg" width="300" alt=""> | **33 %** |
+| Menus, sound, radio, saving | <img src="docs/progress/10.svg" width="300" alt=""> | **10 %** |
+| Multiplayer, editor | <img src="docs/progress/00.svg" width="300" alt=""> | **0 %** |
+
+Where each area stands:
+
+<details><summary><b>Maps, models, textures, water</b>, 70 %</summary>
+
+Terrain, objects, water, bridges. A fire shows as one flickering flame at each place that burns. Particles, nested child parts, shadows and anti-aliasing are missing.
+
+</details>
+
+<details><summary><b>Vehicles, pathfinding, traffic</b>, 50 %</summary>
+
+Call, select, send; they give way and park. Cars, buses and ships follow the map's paths. The trams and trains of AUBPlus run their lines from one end of the map to the other, without stopping. No traffic lights, no turning circle.
+
+</details>
+
+<details><summary><b>Persons</b>, 50 %</summary>
+
+They stand in their pose and walk the map's paths. A crew that scripts put into a vehicle gets out at its doors. A click selects one of them, a right click sends it to a point or into a vehicle, and it walks there and gets in through a door while there is a seat. They walk through each other and through vehicles. A firefighter of AUBPlus fetches binder and a broom from his vehicle and works on oil with them. A person scripts created stands in the animation they give it, so he is seen at work; what he holds is not drawn. A stretcher team takes up a hurt person, is drawn with the patient on the stretcher and carries it into an ambulance. The patient is up at once, without the animation of lifting. A witness or passer-by the mod sends home walks to the nearest path for persons and along it off the map.
+
+</details>
+
+<details><summary><b>Script API for mods</b>, 45 %</summary>
+
+All 4882 scripts parse and run; a mod's mission sets up its map and fleet and gets its `Update` with every frame. A selected vehicle shows the commands its scripts offer; they run on a click or take a target on the map, and a script can send a vehicle on its way. A script can put a crew into a vehicle, so the alarm of AUBPlus runs to its end: gong, crew, status 3, the drive, status 4. The crew gets out beside the vehicle, and a person a script sends somewhere walks there. What a script tells the player shows at the bottom of the window, and scripts switch a vehicle's blue lights. The dispatch desks of AUBPlus work: a click on a vehicle's picture puts it on the list, and the alarm command sends all on the list to the point clicked. A right click without a button picks the command with the highest priority that takes the target, as the game does. Scripts play samples and ask whether they still sound. Objects have the commands their map gives them, scripts select things and put them on number keys, find what stands near a thing, and add and scale vectors. They give a thing another prototype, turn persons towards a place, keep what a person holds and put it in an animation. They hurt persons and have others treat them, mark a patient as triaged, have a stretcher team lift it and keep the patients a vehicle transports. A variable holds to the end of its function wherever it was declared, as in CINT, which the scripts of AUBPlus count on. A method can answer through its arguments, as `GetRotation` does with the nine numbers of a turn, and a thing wrapped as a vehicle or a person is valid only if it is one. Scripts hide a thing as a step of its list of actions, and a vehicle they delete takes along who sits or lies in it. A thing can burn at the places its prototype names, each as hot as `materials.xml` lets its material get; scripts light them, read and set their temperature and put them out, and a vehicle carries a fire extinguisher if the flags of its prototype say so. Scripts find the paths of the map by name, ask for their points and the place nearest to a thing, and set a thing on a path, which it then follows to the end, where it leaves the map. In its first minute AUBPlus still asks for 127 names of the game in vain, among them dialogs, and no callback for triggers or commands reaches a mission.
+
+</details>
+
+<details><summary><b>Incidents: fire, medical, police, technical rescue</b>, 33 %</summary>
+
+Incidents are rings with a progress bar that the right vehicles fill. In AUBPlus the mod's own call manager runs beside them: the shift starts, calls come in, and when an alarmed vehicle arrives the mod sets up the scene, for an oil spill a vehicle, the oil and a witness. The oil spill can be worked to its end: a firefighter spreads binder on each patch and sweeps it up, the group leader questions the witness, and the mod reports the call as finished. A hurt person lies down and loses life until it is treated. A paramedic with the emergency case treats a lightly hurt person on the spot, and the mod reports that call as finished too. A badly hurt one he can only keep as it is; the emergency doctor brings it back to full life. For the way to hospital the doctor triages the patient, the second paramedic fetches the stretcher from the ambulance and comes back as a team of two, a right click on the patient has the team take it up, and one on the ambulance loads it. Once its crew is back on board, and the doctor too for a patient in a bad state, the ambulance drives to hospital and the doctor's car follows. There the mod takes the patient in, reports the call as finished and puts a rested crew into a fresh ambulance, which drives back to its station about a minute later. Rubbish bags and camp fires burn until somebody puts them out: a firefighter takes an extinguisher from his engine, a right click on the fire has him walk there and spray it, and when nothing burns any more the mod reports the call as finished. One extinguisher is good for one fire. Fire neither spreads nor does damage, nothing smokes, and hoses and water supply are missing.
+
+</details>
+
+<details><summary><b>Menus, sound, radio, saving</b>, 10 %</summary>
+
+A list of incidents and one of vehicles. The samples scripts play are heard: the gong, the status tone and the siren of AUBPlus, quieter the farther from the camera. No music, no speech, and vehicles and events of the base game make no sound.
+
+</details>
+
+<details><summary><b>Multiplayer, editor</b>, 0 %</summary>
+
+Not started.
+
+</details>
 
 ## Build
 
