@@ -183,15 +183,21 @@ pub struct Thing {
  actions:VecDeque<Action>,
  /// The line of the map a script set it on, as its number in `Stage::paths`, and whether it follows it from first to last.
  path:Option<(usize,bool)>,
+ /// The thing it came into the world with as a part of, and its place and turn on that.
+ part:Option<(u64,[f32;3],[f32;9])>,
+ /// Whether parts of it stand in the world as objects of their own.
+ apart:bool,
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),part:None,apart:false}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
  /// What its hose is coupled to.
  pub fn hose(&self)->Option<u64>{self.hose}
+ /// Whether parts of it stand in the world as objects of their own, so that its model is to be drawn without them.
+ pub fn apart(&self)->bool{self.apart}
  /// Whether it is on fire.
  pub fn burning(&self)->bool{self.fires.iter().any(|fire|fire.0)}
  /// Whether somebody carries it, so that it is not on the map by itself.
@@ -290,6 +296,8 @@ fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_
 /// the game's own `paramedic` and `paramedicinjured`.
 #[derive(Default)]
 struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
+ /// Its named parts that the game makes objects of their own: name, prototype, place and turn on it.
+ own:Vec<(String,String,[f32;3],[f32;9])>,
  /// The places where its objects can burn: name, place on the model and the temperature its material gets to.
  fires:Vec<(String,[f32;3],f64)>,
  /// The bits of its `Flags` field.
@@ -327,7 +335,9 @@ impl Stage {
  fn prototype(&mut self,path:&str)->&Prototype{
   if !self.prototypes.contains_key(path) {
    let bytes=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
-   let parts=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments.into_iter().filter(|part|!part.name.is_empty()).map(|part|(part.name,part.position)).collect());
+   let named:Vec<_>=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments.into_iter().filter(|part|!part.name.is_empty()).collect());
+   let own=named.iter().filter(|part|part.own).map(|part|(part.name.clone(),part.prototype.clone(),part.position,part.rotation)).collect();
+   let parts=named.into_iter().map(|part|(part.name,part.position)).collect();
    let (passengers,transports)=e4p_assembly::seats(&bytes);
    let stem=path.strip_suffix(".e4p").unwrap_or(path);
    let other=Some(stem.strip_suffix("injured").map_or_else(||format!("{stem}injured.e4p"),|empty|format!("{empty}.e4p")))
@@ -340,7 +350,7 @@ impl Stage {
     let hottest=self.materials.as_ref().and_then(|materials|materials.get(&fire.material.to_lowercase())).copied().unwrap_or(0.0);
     (fire.name,fire.position,hottest)
    }).collect();
-   self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,
+   self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
     passengers:passengers.into(),transports:transports.into(),other,fires,flags:e4p_assembly::flags(&bytes).into()});
   }
   &self.prototypes[path]
@@ -439,6 +449,17 @@ impl Stage {
   self.next_id=self.next_id.max(thing.id+1);
   self.by_id.insert(thing.id,self.things.len());
   self.things.push(thing);
+ }
+ /// Puts the parts of a thing that are objects of their own where it has them now.
+ // shortcut: they follow where scripts put the thing, not where it drives or is carried; move them with every step once such a thing moves.
+ fn settle(&mut self,id:u64){
+  let Some((place,turn))=self.thing(id).filter(|whole|whole.apart).map(|whole|(whole.position,whole.rotation)) else{return};
+  for part in self.things.iter_mut().filter(|part|!part.gone) {
+   let Some((_,at,by))=part.part.filter(|of|of.0==id) else{continue};
+   part.position=world(place,&turn,at);
+   part.rotation=std::array::from_fn(|i|(0..3).map(|k|turn[3*(i/3)+k]*f64::from(by[3*k+i%3])).sum());
+   self.changes.push(Change::Moved(part.id));
+  }
  }
  pub fn thing(&self,id:u64)->Option<&Thing>{self.by_id.get(&id).map(|&i|&self.things[i]).filter(|t|!t.gone)}
  fn thing_mut(&mut self,id:u64)->Option<&mut Thing>{self.by_id.get(&id).map(|&i|&mut self.things[i]).filter(|t|!t.gone)}
@@ -671,7 +692,27 @@ impl Stage {
     thing.blue=kind==VEHICLE;
     self.add(thing);
     self.changes.push(Change::Created(id));
+    // The roof of a house that can burn is an object of its own, which comes into the world with the house under its own name.
+    // shortcut: only for objects scripts create, and not for parts of parts; the houses of the map keep such parts in their model.
+    if kind==OBJECT {
+     for (name,prototype,place,turn) in self.prototype(&text(0)).own.clone() {
+      let mut part=Thing::new(self.next_id,&name,&prototype,OBJECT,[0.0;3]);
+      part.part=Some((id,place,turn));
+      self.changes.push(Change::Created(part.id));
+      self.add(part);
+      if let Some(whole)=self.thing_mut(id){whole.apart=true;}
+     }
+     self.settle(id);
+    }
     handle(id)
+   },
+   "Game::RemoveGameObject"=>{
+    if let Some(thing)=id_of(args.first()).and_then(|gone|self.thing_mut(gone)){
+     thing.gone=true;
+     let gone=thing.id;
+     self.changes.push(Change::Deleted(gone));
+    }
+    Value::Void
    },
    "Game::FindFreePosition"=>{
     let spot=id_of(args.first()).zip(args.get(1).and_then(Value::as_vector)).and_then(|(person,at)|self.free_spot(person,at,args.get(2).map_or(0.0,Value::float)));
@@ -1016,6 +1057,7 @@ impl Stage {
    },
    _=>return None,
   };
+  if let Some(Change::Moved(id))=change{self.settle(id);}
   self.changes.extend(change);
   Some(value)
  }
@@ -1647,6 +1689,32 @@ mod tests {
   scripts.step(0.1);
   let stage=scripts.stage();
   assert_eq!((stage.thing(5).unwrap().animation(),stage.changes.len()),("closed",3));
+ }
+ #[test] fn the_parts_of_an_object_that_are_objects_of_their_own_come_with_it_and_follow_it(){
+  let mut stage=stage();
+  stage.prototypes.insert("house.e4p".into(),Prototype{own:vec![("roof1".into(),"roof.e4p".into(),[10.0,0.0,50.0],[-1.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,1.0])],..Prototype::default()});
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object House : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     GameObject house = Game::CreateObject(\"house.e4p\", \"house\");
+     house.SetPosition(Vector(100, 200, 0));
+     house.SetRotation(0.f, -1.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f);
+     GameObjectList roofs = Game::GetGameObjectsWithPrefix(\"roof\");
+     Caller->SetUserData(roofs.GetNumObjects());
+     if (childID == 1) Game::RemoveGameObject(roofs.GetObject(0)); } };").unwrap();
+  scripts.stage().push(5,INSERT,Action::Execute{command:"House".into(),target:5,child:0});
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  let (house,roof)=(stage.things().find(|thing|thing.name=="house").unwrap(),stage.things().find(|thing|thing.name=="roof1").unwrap());
+  assert_eq!((house.apart(),roof.prototype.as_str(),roof.position,roof.rotation),(true,"roof.e4p",[100.0,210.0,50.0],[0.0,1.0,0.0,-1.0,0.0,0.0,0.0,0.0,1.0]));
+  assert_eq!(stage.thing(5).unwrap().data,1);
+  let first=roof.id;
+  assert!(stage.changes.contains(&Change::Created(first))&&stage.changes.contains(&Change::Moved(first)));
+  scripts.stage().push(5,INSERT,Action::Execute{command:"House".into(),target:5,child:1});
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  assert_eq!((stage.thing(5).unwrap().data,stage.things().filter(|thing|thing.name=="roof1").count(),stage.thing(first).is_none()),(2,1,true));
+  assert!(stage.changes.contains(&Change::Deleted(first)));
  }
  #[test] fn a_person_stands_in_the_animation_a_script_asks_for(){
   let mut stage=stage();

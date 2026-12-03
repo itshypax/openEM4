@@ -243,6 +243,12 @@ pub fn load_static(root:&Path,prototype:&str)->Result<Mesh,String>{
  for (place,wheel) in wheels{append_model(&mut mesh,wheel,Some(&place),false);}
  Ok(mesh)
 }
+/// A prototype without the parts that are objects of their own, for where those stand in the world as such.
+pub fn load_bare(root:&Path,prototype:&str)->Result<Mesh,String>{
+ let (mut mesh,parts)=load_parts(root,prototype)?;
+ for (place,part) in parts{if !place.own{append_model(&mut mesh,part,Some(&place),false);}}
+ Ok(mesh)
+}
 /// A prototype as it stands at the end of an animation its model brings itself, a garage with its door open. Nothing for
 /// a model without that animation.
 // shortcut: the last frame at once, as nothing shows the frames before it; go through them once a door is to be seen opening.

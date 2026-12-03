@@ -8,7 +8,9 @@ pub struct Attachment {
  /// The name scripts switch the part by; empty for most.
  pub name:String,
  /// Whether a wheel turns with the steering.
- pub steering:bool
+ pub steering:bool,
+ /// Whether the game makes it an object of its own, which scripts find by its name: the roof of a house, a bed.
+ pub own:bool
 }
 #[derive(Debug,Serialize)]
 pub struct Assembly {
@@ -46,7 +48,7 @@ fn scan(bytes:&[u8])->Vec<(usize,String,usize)>{
  while at+8<=bytes.len(){
   if let Some((name,end))=word(bytes,at){
    // only recognize known keys, so other bytes are not interpreted as values
-   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"Name"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"){
+   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"Name"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"|"Instantiate"){
     result.push((at,name,end));at=end;continue;
    }
   }
@@ -66,7 +68,7 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
   let Some(filename)=value_string(bytes,*end) else{continue};
   if !filename.to_ascii_lowercase().ends_with(".e4p"){continue;}
   // Attachment position lives in the fields immediately following Filename.
-  let mut pos=[None;3];let mut rotation=None;
+  let mut pos=[None;3];let mut rotation=None;let mut own=false;
   let stop=(i+8).min(tokens.len());
   for (_,k,e) in tokens.iter().take(stop).skip(i+1){
    if matches!(k.as_str(),"Filename"|"Child"|"ModelName"){break;}
@@ -74,6 +76,7 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
     "PosX"=>pos[0]=value_float(bytes,*e),
     "PosY"=>pos[1]=value_float(bytes,*e),
     "PosZ"=>pos[2]=value_float(bytes,*e),
+    "Instantiate"=>own=value_int(bytes,*e)==Some(1),
     "Rotation"=>{
      if let Some(s)=value_string(bytes,*e){
       let a:Vec<f32>=s.split_whitespace().filter_map(|p|p.parse::<f32>().ok()).collect();
@@ -117,7 +120,7 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
   attachments.push(Attachment{name,prototype:filename,
    position:[pos[0].unwrap(),pos[1].unwrap(),pos[2].unwrap()],
    rotation:rotation.unwrap_or([1.,0.,0.,0.,1.,0.,0.,0.,1.]),
-   category:category.to_string(),door_axis,open_angle,steering});
+   category:category.to_string(),door_axis,open_angle,steering,own});
  }
  let mut warnings=Vec::new();
  if body_model.is_none(){warnings.push("Could not locate ModelName V3O reference".into());}
@@ -274,5 +277,16 @@ mod tests{
   floatfield("PosX",2.,&mut b);floatfield("PosY",3.,&mut b);floatfield("PosZ",4.,&mut b);
   strfield("Rotation","1 0 0 0 1 0 0 0 1",&mut b);
   let a=parse(&b).unwrap();assert_eq!(a.attachments.len(),1);assert_eq!(a.attachments[0].position,[2.,3.,4.]);
+ }
+ #[test]fn a_child_says_whether_it_is_an_object_of_its_own(){
+  let mut b=Vec::new();strfield("ModelName","mod:Models/house.V3O",&mut b);
+  for (name,own) in [("roof1",1u32),("lamp",0)] {
+   strfield("Name",name,&mut b);strfield("Filename","mod:Prototypes/part.e4p",&mut b);
+   floatfield("PosX",1.,&mut b);floatfield("PosY",2.,&mut b);floatfield("PosZ",3.,&mut b);
+   strfield("Rotation","1 0 0 0 1 0 0 0 1",&mut b);
+   b.extend(key("Instantiate"));b.extend_from_slice(&1u32.to_le_bytes());b.extend_from_slice(&own.to_le_bytes());
+  }
+  let a=parse(&b).unwrap();
+  assert_eq!(a.attachments.iter().map(|part|(part.name.as_str(),part.own)).collect::<Vec<_>>(),[("roof1",true),("lamp",false)]);
  }
 }

@@ -413,6 +413,11 @@ impl Loader {
   let mesh=assets::load_static(&self.root,prototype)?;
   self.buffers(renderer,&mesh)
  }
+ /// A prototype without the parts that stand in the world as objects of their own.
+ fn bare(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
+  let mesh=assets::load_bare(&self.root,prototype)?;
+  self.buffers(renderer,&mesh)
+ }
  /// A prototype at the end of an animation of its model, or nothing if the model has none of that name.
  fn posed(&mut self,renderer:&mut WorldRenderer,prototype:&str,animation:&str)->Option<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>)>{
   let mesh=assets::load_posed(&self.root,prototype,animation).ok()??;
@@ -827,12 +832,13 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
 const PROPS:usize=64;
 /// An object scripts created: which model shows it and which instance of that.
 struct Prop {thing:u64,kind:usize,slot:u32}
-/// Where among `kinds` the model of a prototype is, as it is or at the end of an animation of its model. It is built
-/// when first asked for, with `PROPS` instances, and is nothing for a prototype without a model or a model without that animation.
-fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,prototype:&str,animation:&str)->usize{
- let key=if animation.is_empty(){prototype.to_string()}else{format!("{prototype}\n{animation}")};
+/// Where among `kinds` the model of a prototype is: as it is, at the end of an animation of its model, or `bare`, without
+/// the parts that are objects of their own. It is built when first asked for, with `PROPS` instances, and is nothing for a
+/// prototype without a model or a model without that animation.
+fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,prototype:&str,animation:&str,bare:bool)->usize{
+ let key=if animation.is_empty(){format!("{prototype}\n\n{bare}")}else{format!("{prototype}\n{animation}")};
  if let Some(at)=kinds.iter().position(|(known,_)|*known==key){return at;}
- let buffers=if animation.is_empty(){loader.model(renderer,prototype).ok()}else{loader.posed(renderer,prototype,animation)};
+ let buffers=if bare{loader.bare(renderer,prototype).ok()}else if animation.is_empty(){loader.model(renderer,prototype).ok()}else{loader.posed(renderer,prototype,animation)};
  // Scripts create many objects that are only there to run commands; their prototype has no model.
  let model=buffers.filter(|(vertices,..)|!vertices.is_empty()).map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;PROPS]));
  kinds.push((key,model));
@@ -844,8 +850,8 @@ fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Op
 fn put(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,props:&mut Vec<Prop>,id:u64,thing:Option<&Thing>){
  // It shows in the animation scripts gave it, a gate standing open, if its model has that one.
  let wanted=thing.map(|thing|{
-  let posed=Some(thing.animation()).filter(|animation|!animation.is_empty()).map(|animation|kind(renderer,loader,kinds,&thing.prototype,animation));
-  posed.filter(|&at|kinds[at].1.is_some()).unwrap_or_else(||kind(renderer,loader,kinds,&thing.prototype,""))
+  let posed=Some(thing.animation()).filter(|animation|!animation.is_empty()).map(|animation|kind(renderer,loader,kinds,&thing.prototype,animation,false));
+  posed.filter(|&at|kinds[at].1.is_some()).unwrap_or_else(||kind(renderer,loader,kinds,&thing.prototype,"",thing.apart()))
  });
  let mut known=props.iter().position(|p|p.thing==id);
  // One that is gone leaves its place, and so does one that shows as another model now: that follows below.
@@ -1257,7 +1263,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if let Some(&(model,instance,transform))=placed.get(&id) {
         // A gate of the map that scripts opened shows as the model of that animation, in the place of its own.
         let shown=thing.filter(|thing|!thing.hidden);
-        let posed=shown.filter(|thing|!thing.animation().is_empty()&&{let at=kind(&mut renderer,&mut loader,&mut kinds,&thing.prototype,thing.animation());kinds[at].1.is_some()});
+        let posed=shown.filter(|thing|!thing.animation().is_empty()&&{let at=kind(&mut renderer,&mut loader,&mut kinds,&thing.prototype,thing.animation(),false);kinds[at].1.is_some()});
         put(&mut renderer,&mut loader,&mut kinds,&mut props,id,posed);
         let stands_in=props.iter().any(|p|p.thing==id);
         renderer.set_instance(model,instance,if shown.is_some()&&!stands_in{transform}else{NOWHERE});
