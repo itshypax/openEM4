@@ -734,7 +734,12 @@ impl Figure {
 /// Draws a person of scripts where it stands, or takes it away: `thing` is `None` for one that is gone, hidden or in a vehicle.
 /// Returns whether that ended a walk, which scripts then have to hear of.
 fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,figures:&mut Vec<Figure>,id:u64,thing:Option<&Thing>,ground:impl Fn(f32,f32)->f32)->bool{
- let known=figures.iter().position(|f|f.thing==id);
+ let mut known=figures.iter().position(|f|f.thing==id);
+ // One a script gave another prototype, as a stretcher team that takes up a patient, gets a new figure below.
+ if let Some(at)=known.filter(|&at|thing.is_some_and(|thing|looks[figures[at].kind].prototype!=thing.prototype)) {
+  figures.remove(at).show(renderer,None,NOWHERE);
+  known=None;
+ }
  let Some(thing)=thing else{
   let Some(mut f)=known.map(|at|figures.remove(at)) else{return false};
   f.show(renderer,None,NOWHERE);
@@ -1183,7 +1188,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         continue;
        }
        if thing.is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id) {
-        let walked=stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,thing.filter(|thing|!thing.hidden&&!thing.seated()),|x,y|surface_z(&map,&grid,x,y));
+        let walked=stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,thing.filter(|thing|!thing.hidden&&!thing.seated()&&!thing.carried()),|x,y|surface_z(&map,&grid,x,y));
         if walked{scripts.stage().arrived(id);}
         continue;
        }

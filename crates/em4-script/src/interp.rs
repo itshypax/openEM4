@@ -99,7 +99,9 @@ enum Flow {Next,Break,Continue,Return(Value)}
 enum Place {Cell(Cell),Item(Shared<Vec<Value>>,usize),Char(Shared<String>,usize)}
 
 /// `helper` is the class whose method runs on an object of another class, so that it still finds its own methods.
-struct Frame {locals:Vec<HashMap<String,Cell>>,this:Option<Shared<Instance>>,scope:Rc<Scope>,helper:Option<Rc<ClassDef>>}
+/// The locals are one set for the whole function: CINT knows no block scope, and the scripts of AUBPlus declare
+/// a variable inside a loop or a branch and go on with it after.
+struct Frame {locals:HashMap<String,Cell>,this:Option<Shared<Instance>>,scope:Rc<Scope>,helper:Option<Rc<ClassDef>>}
 
 /// Statements one call from outside may run before it is stopped, so that a loop without end cannot hang the game.
 const BUDGET:u64=5_000_000;
@@ -248,7 +250,7 @@ impl<H:Host> Interp<H> {
   matches!(object,Value::Object(instance) if Self::method(&instance.borrow().class,method,0).is_some())
  }
 
- fn frame(scope:&Rc<Scope>,this:Option<Shared<Instance>>)->Frame{Frame{locals:vec![HashMap::new()],this,scope:scope.clone(),helper:None}}
+ fn frame(scope:&Rc<Scope>,this:Option<Shared<Instance>>)->Frame{Frame{locals:HashMap::new(),this,scope:scope.clone(),helper:None}}
 
  fn declare(&mut self,items:&[Item],scope:&Rc<Scope>){
   for item in items {
@@ -419,7 +421,7 @@ impl<H:Host> Interp<H> {
     (None,Init::Value(default))=>{let value=self.eval(default,frame)?;shared(Var{kind:kind_of(&param.ty),value:coerce(kind_of(&param.ty),value)})},
     (None,_)=>shared(Var{kind:kind_of(&param.ty),value:coerce(kind_of(&param.ty),Value::Void)}),
    };
-   frame.locals[0].insert(param.name.clone(),cell);
+   frame.locals.insert(param.name.clone(),cell);
   }
   Ok(())
  }
@@ -499,7 +501,7 @@ impl<H:Host> Interp<H> {
  }
 
  fn cell(name:&str,frame:&Frame)->Option<Cell>{
-  if let Some(cell)=frame.locals.iter().rev().find_map(|scope|scope.get(name)){return Some(cell.clone());}
+  if let Some(cell)=frame.locals.get(name){return Some(cell.clone());}
   if let Some(cell)=frame.this.as_ref().and_then(|this|this.borrow().fields.get(name).cloned()){return Some(cell);}
   let mut at=Some(frame.scope.clone());
   while let Some(scope)=at {
@@ -830,14 +832,11 @@ impl<H:Host> Interp<H> {
  }
 
  fn block(&mut self,statements:&[Stmt],frame:&mut Frame)->Run<Flow>{
-  frame.locals.push(HashMap::new());
-  let mut flow=Ok(Flow::Next);
   for statement in statements {
-   flow=self.exec(statement,frame);
-   if !matches!(flow,Ok(Flow::Next)){break;}
+   let flow=self.exec(statement,frame)?;
+   if !matches!(flow,Flow::Next){return Ok(flow);}
   }
-  frame.locals.pop();
-  flow
+  Ok(Flow::Next)
  }
  /// One round of a loop; whether the loop goes on, or what ends it.
  fn round(&mut self,body:&Stmt,frame:&mut Frame)->Run<Option<Flow>>{
@@ -852,7 +851,7 @@ impl<H:Host> Interp<H> {
    Stmt::Expr(expr)=>{self.eval(expr,frame)?;},
    Stmt::Variables(variables)=>for variable in variables {
     let cell=self.variable(variable,frame)?;
-    frame.locals.last_mut().unwrap().insert(variable.name.clone(),cell);
+    frame.locals.insert(variable.name.clone(),cell);
    },
    Stmt::If(condition,then,otherwise)=>{
     if self.eval(condition,frame)?.truth(){return self.exec(then,frame);}
@@ -866,18 +865,12 @@ impl<H:Host> Interp<H> {
     if !self.eval(condition,frame)?.truth(){break;}
    },
    Stmt::For(start,condition,step,body)=>{
-    frame.locals.push(HashMap::new());
-    let result=(||{
-     if let Some(start)=start{self.exec(start,frame)?;}
-     loop {
-      if let Some(condition)=condition{if !self.eval(condition,frame)?.truth(){break;}}
-      if let Some(flow)=self.round(body,frame)?{return Ok(flow);}
-      if let Some(step)=step{self.eval(step,frame)?;}
-     }
-     Ok(Flow::Next)
-    })();
-    frame.locals.pop();
-    return result;
+    if let Some(start)=start{self.exec(start,frame)?;}
+    loop {
+     if let Some(condition)=condition{if !self.eval(condition,frame)?.truth(){break;}}
+     if let Some(flow)=self.round(body,frame)?{return Ok(flow);}
+     if let Some(step)=step{self.eval(step,frame)?;}
+    }
    },
    Stmt::Switch(value,arms)=>{
     let value=self.eval(value,frame)?;
@@ -944,6 +937,13 @@ mod tests {
  #[test] fn numbers_follow_the_type_of_their_variable(){
   assert_eq!(said("int a = 7 / 2; float f = 7 / 2; float g = 7 / 2.0; int t = g * 2; bool b = 3 > 2 && !0;
    System::Log(\"%d %.1f %.2f %d %d %05d|%-4s|\", a, f, g, t, b, 42, \"ab\");"),["3 3.0 3.50 7 1 00042|ab  |"]);
+ }
+ #[test] fn a_variable_declared_in_a_block_holds_to_the_end_of_the_function(){
+  assert_eq!(said("void run() { int found = -1;
+    for (int k = 0; k < 4; k++) { if (k == 2) int found = k * 10; }
+    if (found > 0) int twice = found * 2; else twice = 0;
+    System::Log(\"%d %d %d\", found, twice, k); }
+   run();"),["20 40 4"]);
  }
  #[test] fn loops_switches_and_arrays(){
   assert_eq!(said("int sum = 0; int odd[4];
