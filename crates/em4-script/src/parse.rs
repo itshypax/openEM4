@@ -307,8 +307,42 @@ impl Parser {
  fn block(&mut self)->Parsed<Vec<Stmt>>{
   self.expect("{")?;
   let mut statements=Vec::new();
-  while !self.eat("}"){statements.push(self.statement()?);}
+  while !self.eat("}") {
+   let start=self.at;
+   match self.statement() {
+    Ok(statement)=>statements.push(statement),
+    // The game reads a statement when it runs it, so one that makes no sense fails only there.
+    Err(error)=>{
+     self.at=start;
+     if !self.skip_statement(){return Err(error);}
+     statements.push(Stmt::Broken(error.to_string()));
+     self.warnings.push(error);
+    },
+   }
+  }
   Ok(statements)
+ }
+ /// Passes over a statement that could not be read: up to its `;`, to the end of a block it opens, or to
+ /// the end of the block it stands in. Round brackets that do not match must not cost that block its end,
+ /// so only the curly ones decide where it is. `false` at the end of the file.
+ fn skip_statement(&mut self)->bool{
+  let (mut curly,mut round)=(0usize,0usize);
+  loop {
+   match self.peek(0) {
+    Token::End=>return false,
+    Token::Sign("{")=>curly+=1,
+    Token::Sign("}") if curly==0=>return true,
+    Token::Sign("}")=>{
+     curly-=1;
+     if curly==0{self.at+=1;return true;}
+    },
+    Token::Sign("(")=>round+=1,
+    Token::Sign(")")=>round=round.saturating_sub(1),
+    Token::Sign(";") if curly==0&&round==0=>{self.at+=1;return true;},
+    _=>{},
+   }
+   self.at+=1;
+  }
  }
 
  /// Whether a function or variables are declared at the cursor, outside of a function.
@@ -607,6 +641,14 @@ mod tests {
  #[test] fn a_switch_groups_its_labels(){
   let Stmt::Switch(_,arms)=&body("switch (x) { case 1: case 2: a(); break; default: b(); }")[0] else{panic!()};
   assert_eq!(arms.iter().map(|(labels,body)|(labels.len(),body.len())).collect::<Vec<_>>(),[(2,2),(1,1)]);
+ }
+ #[test] fn a_statement_that_makes_no_sense_costs_only_itself(){
+  // As AUBPlus writes it; the game only stumbles when it gets there.
+  let statements=body("a(); if (t.Near(1.0f, x).GetNumObjects(); == 0) { b(); } c();");
+  assert!(matches!(&statements[..],[Stmt::Expr(_),Stmt::Broken(_),Stmt::Expr(_)]));
+  // A round bracket left open takes the rest of its block with it, and no more.
+  let statements=body("a(); { b(1, 2; c(); } d();");
+  assert!(matches!(&statements[..],[Stmt::Expr(_),Stmt::Block(inner),Stmt::Expr(_)] if matches!(&inner[..],[Stmt::Broken(_)])));
  }
  #[test] fn a_function_that_makes_no_sense_costs_only_itself(){
   let script=parse("void f()\n{\n  int a = ;\n}\nclass C { int n; void g(int a; int b){} Init(){ n = 1; } };\nint ok(){ return 1 < = 2; }").unwrap();

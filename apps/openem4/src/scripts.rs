@@ -31,6 +31,8 @@ pub enum Action {
  Execute{command:String,target:u64,child:i64},
  /// The world takes the thing there; `going` once it has been told.
  Move{to:[f64;3],going:bool},
+ /// Boards this vehicle, or with `false` gets out of it.
+ Board(u64,bool),
  Delete,
 }
 
@@ -64,13 +66,16 @@ pub struct Thing {
  pub data:i64,
  /// Whether the player may give it orders.
  pub commandable:bool,
- /// Commands it has that are switched off.
+ /// Who sits in it, and for a person the vehicle it sits in.
+ passengers:Vec<u64>,
+ inside:Option<u64>,
+ /// Commands it has that are switched off, in small letters.
  disabled:BTreeSet<String>,
  actions:VecDeque<Action>,
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,disabled:BTreeSet::new(),actions:VecDeque::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),actions:VecDeque::new()}
  }
  /// The name of the prototype's file without folder and ending, which is how scripts tell prototypes apart.
  pub fn prototype_name(&self)->&str{
@@ -150,6 +155,19 @@ impl Stage {
   if moving{thing.actions.pop_front();}
   moving
  }
+ /// Puts a person into a vehicle, or with `false` out of it and beside it.
+ fn board(&mut self,person:u64,vehicle:u64,enter:bool){
+  let Some(place)=self.thing(vehicle).map(|vehicle|vehicle.position) else{return};
+  let Some(rider)=self.thing_mut(person) else{return};
+  if let Some(old)=rider.inside.take(){if let Some(old)=self.thing_mut(old){old.passengers.retain(|&p|p!=person);}}
+  let Some(rider)=self.thing_mut(person) else{return};
+  if enter{rider.inside=Some(vehicle);}else{rider.position=place;}
+  if enter{if let Some(vehicle)=self.thing_mut(vehicle){vehicle.passengers.push(person);}}
+ }
+ /// Those who sit in a vehicle and are still in the game.
+ fn riders(&self,vehicle:u64)->Vec<u64>{
+  self.thing(vehicle).map_or(Vec::new(),|v|v.passengers.iter().copied().filter(|&p|self.thing(p).is_some()).collect())
+ }
  /// The ground as the target of a command: one thing that lies wherever the player clicked last.
  fn ground(&mut self,at:[f64;3])->u64{
   let id=self.floor.unwrap_or(self.next_id);
@@ -221,6 +239,14 @@ impl Stage {
   if name=="IsValid"{return Some(truth(self.thing(id).is_some()));}
   // `SetRotation` takes the nine numbers of a matrix, or a thing to stand like.
   let like=id_of(args.first()).and_then(|other|self.thing(other)).map(|other|other.rotation);
+  let other=id_of(args.first());
+  match (name,other) {
+   ("AddPassenger",Some(person))=>{self.board(person,id,true);return Some(Value::Void);},
+   ("RemovePassenger",Some(person))=>{self.board(person,id,false);return Some(Value::Void);},
+   ("GetNumPassengers",_)=>return Some(Value::Int(self.riders(id).len() as i64)),
+   ("GetPassengers",_)=>return Some(Value::List(Rc::new(self.riders(id).into_iter().map(handle).collect::<Vec<_>>().into()))),
+   _=>{},
+  }
   if name=="GetVehicleType" {
    let prototype=self.thing(id)?.prototype.clone();
    return Some(Value::Int(self.prototype(&prototype).0));
@@ -247,22 +273,33 @@ impl Stage {
     if let Some(rotation)=given{thing.rotation=rotation;change=Some(Change::Moved(id));}
     Value::Void
    },
-   "HasCommand"=>truth(thing.commands.contains(&text(0))),
-   "IsCommandEnabled"=>truth(!thing.disabled.contains(&text(0))),
+   // The game tells commands apart without regard to case: AUBPlus registers `VCmdSiren` and asks for `VcmdSiren`.
+   "HasCommand"=>truth(thing.commands.iter().any(|command|command.eq_ignore_ascii_case(&text(0)))),
+   "IsCommandEnabled"=>truth(!thing.disabled.contains(&text(0).to_lowercase())),
    "EnableCommand"=>{
-    if args.get(1).is_some_and(Value::truth){thing.disabled.remove(&text(0));}else{thing.disabled.insert(text(0));}
+    if args.get(1).is_some_and(Value::truth){thing.disabled.remove(&text(0).to_lowercase());}else{thing.disabled.insert(text(0).to_lowercase());}
     Value::Void
    },
    "IsCommandable"=>truth(thing.commandable),
    "SetCommandable"=>{thing.commandable=args.first().is_some_and(Value::truth);Value::Void},
    "GetUserData"=>Value::Int(thing.data),
    "SetUserData"=>{thing.data=args.first().map_or(0,Value::int);Value::Void},
-   "AssignCommand"=>{thing.commands.insert(text(0));Value::Void},
-   "RemoveCommand"=>{thing.commands.remove(&text(0));Value::Void},
+   "AssignCommand"=>{
+    if !thing.commands.iter().any(|command|command.eq_ignore_ascii_case(&text(0))){thing.commands.insert(text(0));}
+    Value::Void
+   },
+   "RemoveCommand"=>{thing.commands.retain(|command|!command.eq_ignore_ascii_case(&text(0)));Value::Void},
    // shortcut: a part no script has touched counts as shown, also one the prototype does not have; ask the prototype once scripts rely on the difference.
    "IsChildEnabled"=>truth(thing.children.get(&text(0)).copied().unwrap_or(true)),
    "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
    "Hide"|"Show"=>{thing.hidden=name=="Hide";change=Some(Change::Hidden(id));Value::Void},
+   "IsHidden"=>truth(thing.hidden),
+   // Scripts compare this with the number of a vehicle, which is never negative.
+   "GetEnteredCarID"=>Value::Int(thing.inside.map_or(-1,|vehicle|vehicle as i64)),
+   "PushActionEnterCar"|"PushActionLeaveCar"=>{
+    if let Some(vehicle)=id_of(args.get(1)){self.push(id,order,Action::Board(vehicle,name=="PushActionEnterCar"));}
+    Value::Void
+   },
    "PushActionWait"=>{self.push(id,order,Action::Wait(args.get(1).map_or(0.0,Value::float) as f32));Value::Void},
    "PushActionExecuteCommand"=>{
     let target=id_of(args.get(2)).unwrap_or(0);
@@ -367,7 +404,7 @@ impl Scripts {
    let given=self.interp.host.named.iter().find(|(named,_)|matches!(named,Value::Object(n) if Rc::ptr_eq(n,instance))).map(|(_,name)|name.clone());
    let is=|list:&[Value]|list.iter().any(|listed|matches!(listed,Value::Object(o) if Rc::ptr_eq(o,instance)));
    let command=Command{object:object.clone(),shown:is(&self.interp.host.icons),direct:is(&self.interp.host.direct)};
-   self.commands.insert(given.unwrap_or_else(||instance.borrow().class.name.clone()),command);
+   self.commands.insert(given.unwrap_or_else(||instance.borrow().class.name.clone()).to_lowercase(),command);
   }
   Ok(module)
  }
@@ -431,9 +468,9 @@ impl Scripts {
  /// once: those it has switched on, that a script shows and that this script holds possible.
  pub fn offers(&mut self,id:u64)->Vec<(String,bool)>{
   let Some(thing)=self.interp.host.thing(id) else{return Vec::new()};
-  let has:Vec<String>=thing.commands.difference(&thing.disabled).cloned().collect();
+  let has:Vec<String>=thing.commands.iter().filter(|command|!thing.disabled.contains(&command.to_lowercase())).cloned().collect();
   has.into_iter().filter_map(|name|{
-   let command=self.commands.get(&name).filter(|command|command.shown)?;
+   let command=self.commands.get(&name.to_lowercase()).filter(|command|command.shown)?;
    let (object,direct)=(command.object.clone(),command.direct);
    let possible=!self.interp.has_method(&object,"CheckPossible")||self.interp.call(&object,"CheckPossible",vec![handle(id)]).is_ok_and(|possible|possible.truth());
    possible.then_some((name,direct))
@@ -442,7 +479,7 @@ impl Scripts {
  /// Gives a thing a command that asks for a target: another thing, or the ground at `at`.
  /// `false` if the script of the command does not take that target.
  pub fn aim(&mut self,id:u64,command:&str,target:Option<u64>,at:[f64;3])->bool{
-  let Some(object)=self.commands.get(command).map(|command|command.object.clone()) else{return false};
+  let Some(object)=self.commands.get(&command.to_lowercase()).map(|command|command.object.clone()) else{return false};
   let ground=self.interp.host.ground(at);
   let target=target.unwrap_or(ground);
   let takes=!self.interp.has_method(&object,"CheckTarget")||match self.interp.call(&object,"CheckTarget",vec![handle(id),handle(target),Value::Int(0)]) {
@@ -483,6 +520,11 @@ impl Scripts {
       if !std::mem::replace(going,true){stage.changes.push(Change::Sent(id));}
       break;
      },
+     // shortcut: persons do not walk yet, so they are in the vehicle or beside it at once; let them walk there once the world moves persons.
+     Some(&mut Action::Board(vehicle,enter))=>{
+      thing.actions.pop_front();
+      stage.board(id,vehicle,enter);
+     },
      Some(Action::Delete)=>{
       thing.gone=true;
       stage.changes.push(Change::Deleted(id));
@@ -490,7 +532,7 @@ impl Scripts {
      },
      Some(Action::Execute{..})=>{
       let Some(Action::Execute{command,target,child})=thing.actions.pop_front() else{unreachable!()};
-      let Some(object)=self.commands.get(&command).map(|command|command.object.clone()) else{self.problems.insert(format!("no command {command}"));continue};
+      let Some(object)=self.commands.get(&command.to_lowercase()).map(|command|command.object.clone()) else{self.problems.insert(format!("no command {command}"));continue};
       let target=if target==0{Value::Void}else{handle(target)};
       if let Err(error)=self.interp.call(&object,"PushActions",vec![handle(id),target,Value::Int(child)]){self.problems.insert(format!("{command}: {error}"));}
      },
@@ -552,7 +594,7 @@ mod tests {
     v.SetPosition(Game::GetActors(\"FzSpawn\").GetActor(0)->GetPosition());
     v.AssignCommand(\"VCmdInit\");
     v.PushActionWait(ACTION_APPEND, 0.5f);
-    v.PushActionExecuteCommand(ACTION_APPEND, \"VCmdInit\", &v, 0, false);
+    v.PushActionExecuteCommand(ACTION_APPEND, \"VcmdInit\", &v, 0, false);
     Caller->PushActionDeleteOwner(ACTION_APPEND); } }; CLASS_SpawnAll SpawnAll;
   object VCmdInit : CommandScript {
    VCmdInit() { SetIcon(\"init\"); SetRestrictions(RESTRICT_SELFEXECUTE | RESTRICT_IDLE); }
@@ -563,7 +605,7 @@ mod tests {
     home.z = 10; v.SetPosition(home);
     float mat[9]; float yaw = (180 * Math::atan(4000.0f / 1)) / 3.1415f; Math::EulerToMatrix(yaw, 0.f, 0.f, mat);
     v.SetRotation(mat[0], mat[1], mat[2], mat[3], mat[4], mat[5], mat[6], mat[7], mat[8]);
-    if (v.HasCommand(\"VCmdInit\")) v.RemoveCommand(\"VCmdInit\");
+    if (v.HasCommand(\"vcmdinit\")) v.RemoveCommand(\"VCMDINIT\");
     if (v.IsChildEnabled(\"adi\")) v.SetChildEnabled(\"adi\", false);
     v.PushActionExecuteCommand(ACTION_NEWLIST, \"Missing\", &v, 0, false); } };";
 
@@ -625,6 +667,18 @@ mod tests {
   scripts.stage().arrived(9);
   scripts.step(0.1);
   assert_eq!((scripts.stage().goal(9),scripts.problems.len()),(None,1));
+  // A person boards and is counted until it leaves the game.
+  let stage=scripts.stage();
+  stage.add(Thing::new(20,"fm","",16,[1.0;3]));
+  stage.push(20,1,Action::Board(9,true));
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  assert_eq!((stage.riders(9),stage.thing(20).unwrap().inside),(vec![20],Some(9)));
+  stage.board(20,9,false);
+  assert_eq!((stage.riders(9),stage.thing(20).unwrap().position),(Vec::new(),[0.0;3]));
+  stage.board(20,9,true);
+  stage.thing_mut(20).unwrap().gone=true;
+  assert!(stage.riders(9).is_empty());
   // A new list ends a move that is under way, and the world hears of it.
   assert!(scripts.aim(9,"Go",None,[0.0;3]));
   scripts.step(0.1);
