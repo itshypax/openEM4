@@ -34,6 +34,8 @@ pub struct Unit {
  /// Direction of the model's +x axis on the ground; vehicle models face that way.
  pub heading:f32,
  pub speed:f32,
+ /// The speed it reaches on a free stretch.
+ pub top_speed:f32,
  /// Set while something is in the way ahead: the unit brakes to a stop but keeps its route.
  pub hold:bool,
  /// Angle of the steered wheels against the body, to the left if positive.
@@ -64,7 +66,7 @@ impl Unit {
  /// `rotation` is row-major as in the map file, `ground_z` the terrain height below `position`.
  pub fn new(position:[f32;3],rotation:[f32;9],ground_z:f32,bounds:([f32;3],[f32;3]))->Self{
   let heading=rotation[3].atan2(rotation[0]);
-  Unit{position,heading,speed:0.0,hold:false,steer:0.0,rolled:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
+  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,hold:false,steer:0.0,rolled:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
  }
  /// The placed orientation turned about the vertical axis to the current heading.
  pub fn rotation(&self)->[f32;9]{
@@ -132,7 +134,7 @@ impl Unit {
    n=>{let after=self.route[n-2];wrap((after[1]-next[1]).atan2(after[0]-next[0])-dy.atan2(dx)).cos().clamp(0.25,1.0)},
   };
   // Crawling through sharp turns keeps the turning circle smaller than the radius a point is reached at.
-  let wanted=if self.hold{0.0}else{1.0}*MAX_SPEED*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
+  let wanted=if self.hold{0.0}else{1.0}*self.top_speed*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
   self.speed+=(wanted-self.speed).clamp(-BRAKING*dt,ACCELERATION*dt);
   self.rolled+=self.speed*dt;
   self.position[0]+=self.heading.cos()*self.speed*dt;

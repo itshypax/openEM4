@@ -36,6 +36,8 @@ pub struct Map {
  /// The virtual objects: named boxes without a model, which mark places such as a parking spot.
  pub areas:Vec<Area>,
  pub liquids:Vec<Liquid>,
+ pub paths:Vec<Path>,
+ pub spawn_points:Vec<SpawnPoint>,
  pub warnings:Vec<String>,
 }
 #[derive(Debug,Clone,PartialEq,Serialize)]
@@ -51,6 +53,32 @@ pub struct Liquid {
  pub half_width:Option<f32>,
  /// The look of the water, such as `Liquid10` or `River2`.
  pub material:String,
+}
+/// A line that vehicles or persons follow, such as a lane of the traffic.
+#[derive(Debug,Clone,PartialEq,Serialize)]
+pub struct Path {
+ pub name:String,
+ pub id:u32,
+ pub points:Vec<[f32;3]>,
+ /// Whether it is followed from its last point to its first.
+ pub backwards:bool,
+ /// How fast what follows it moves: 6 on the roads of the game, 2 where persons walk.
+ pub speed:f32,
+}
+/// A place where vehicles or persons appear one after the other, to follow a path.
+#[derive(Debug,Clone,PartialEq,Serialize)]
+pub struct SpawnPoint {
+ pub name:String,
+ pub id:u32,
+ /// Whether vehicles appear here; persons otherwise.
+ pub vehicles:bool,
+ /// Seconds from one to the next.
+ pub interval:f32,
+ /// The name of the path they follow; empty where they stay.
+ pub path:String,
+ pub position:[f32;3],
+ /// What can appear, one of these each time.
+ pub prototypes:Vec<String>,
 }
 pub fn height_to_z(h:u16)->f32{(h as f32-32512.0)/16.0}
 
@@ -100,11 +128,12 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let declared_objects=if version>=0x123{declared_count(&mut r).ok()}else{None};
  let objects=scan_placements(&bytes[r.at.min(bytes.len())..]);
  let areas=scan_areas(&bytes[r.at.min(bytes.len())..]);
- let liquids=scan_liquids(&bytes[r.at.min(bytes.len())..]);
+ let rest=&bytes[r.at.min(bytes.len())..];
+ let (liquids,paths,spawn_points)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest));
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,liquids,warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,liquids,paths,spawn_points,warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -151,6 +180,8 @@ fn scan_placements(bytes:&[u8])->Vec<Placement>{
 const RECORD:u32=0x103;
 const VIRTUAL:u32=64;
 const LIQUID:u32=32;
+const PATH:u32=256;
+const SPAWN_POINT:u32=16384;
 fn u32_at(bytes:&[u8],at:usize)->Option<u32>{Some(u32::from_le_bytes(bytes.get(at..at+4)?.try_into().ok()?))}
 fn f32_at(bytes:&[u8],at:usize)->Option<f32>{u32_at(bytes,at).map(f32::from_bits)}
 fn wide_text(bytes:&[u8])->Option<String>{
@@ -201,16 +232,50 @@ fn records(bytes:&[u8],kind:u32)->Vec<(String,u32,[f32;6],usize)>{
 fn scan_areas(bytes:&[u8])->Vec<Area>{
  records(bytes,VIRTUAL).into_iter().map(|(name,id,f,_)|Area{name,id,min:[f[0],f[1],f[2]],max:[f[3],f[4],f[5]]}).collect()
 }
+/// A string with its length in front, and where it ends.
+fn text_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
+ let chars=u32_at(bytes,at)? as usize;
+ if chars>1024{return None;}
+ Some((wide_text(bytes.get(at+4..at+4+chars*2)?)?,at+4+chars*2))
+}
+/// The points of a line as a boundary polygon has them (mark, count, points, colour, box), and where the record goes on.
+fn line(bytes:&[u8],at:usize)->Option<(Vec<[f32;3]>,usize)>{
+ (u32_at(bytes,at)?==0x102).then_some(())?;
+ let count=u32_at(bytes,at+4)? as usize;
+ if count>4096{return None;}
+ let point=|i:usize|Some([f32_at(bytes,at+8+i*12)?,f32_at(bytes,at+12+i*12)?,f32_at(bytes,at+16+i*12)?]);
+ Some(((0..count).map(point).collect::<Option<Vec<_>>>()?,at+8+count*12+28))
+}
+fn scan_paths(bytes:&[u8])->Vec<Path>{
+ records(bytes,PATH).into_iter().filter_map(|(name,id,_,body)|{
+  let (points,rest)=line(bytes,body+4)?;
+  // The direction, a number for each stretch between two points, and the speed.
+  let speed=f32_at(bytes,rest+points.len().checked_sub(1)?*4+4)?;
+  Some(Path{name,id,points,backwards:u32_at(bytes,rest)?==1,speed})
+ }).collect()
+}
+fn scan_spawn_points(bytes:&[u8])->Vec<SpawnPoint>{
+ records(bytes,SPAWN_POINT).into_iter().filter_map(|(name,id,_,body)|{
+  let (vehicles,interval)=(u32_at(bytes,body+4)?==1,f32_at(bytes,body+8)?);
+  let (path,at)=text_at(bytes,body+18)?;
+  let position=[f32_at(bytes,at+8)?,f32_at(bytes,at+12)?,f32_at(bytes,at+16)?];
+  let count=u32_at(bytes,at+24)? as usize;
+  if count>1024||!interval.is_finite(){return None;}
+  let mut at=at+28;
+  let mut prototypes=Vec::new();
+  for _ in 0..count {
+   let (prototype,end)=text_at(bytes,at)?;
+   prototypes.push(prototype);
+   // Two bytes and a number, 1 wherever it was looked at, follow each.
+   at=end+6;
+  }
+  Some(SpawnPoint{name,id,vehicles,interval,path,position,prototypes})
+ }).collect()
+}
 fn scan_liquids(bytes:&[u8])->Vec<Liquid>{
  records(bytes,LIQUID).into_iter().filter_map(|(name,id,_,body)|{
-  // A version, then the points as a boundary polygon has them: mark, count, points, colour, box.
-  (u32_at(bytes,body+4)?==0x102).then_some(())?;
-  let count=u32_at(bytes,body+8)? as usize;
-  if count>4096{return None;}
-  let point=|i:usize|Some([f32_at(bytes,body+12+i*12)?,f32_at(bytes,body+16+i*12)?,f32_at(bytes,body+20+i*12)?]);
-  let points=(0..count).map(point).collect::<Option<Vec<_>>>()?;
+  let (points,rest)=line(bytes,body+4)?;
   // Two numbers, whether it is a river, and the look as plain text. For a river the first number is how far it reaches to each side.
-  let rest=body+12+count*12+28;
   let river=u32_at(bytes,rest+8)?==1;
   let chars=u32_at(bytes,rest+12)? as usize;
   if chars>64{return None;}
@@ -290,6 +355,35 @@ mod tests {
   assert_eq!(liquids.len(),2);
   assert_eq!((liquids[0].name.as_str(),liquids[0].id,liquids[0].points.len(),liquids[0].half_width,liquids[0].material.as_str()),("Teich",3,3,None,"Liquid10"));
   assert_eq!((liquids[1].points[1],liquids[1].half_width,liquids[1].material.as_str()),([0.0,90.0,-9.0],Some(40.0),"River2"));
+ }
+ #[test] fn reads_paths_and_spawn_points(){
+  let mut bytes=sample(0x123,&[]);
+  for v in [RECORD,PATH,5]{bytes.extend_from_slice(&v.to_le_bytes());}
+  wide("lane",&mut bytes);bytes.extend_from_slice(&[0;24]);
+  for v in [0x105u32,0x102,3]{bytes.extend_from_slice(&v.to_le_bytes());}
+  for v in [0.0f32,0.0,1.0, 50.0,0.0,1.0, 50.0,80.0,1.0].iter().chain(&[0.0;7]){bytes.extend_from_slice(&v.to_le_bytes());}
+  bytes.extend_from_slice(&1u32.to_le_bytes());
+  for v in [140.0f32,140.0,6.0]{bytes.extend_from_slice(&v.to_le_bytes());}
+  bytes.push(1);
+  for v in [RECORD,SPAWN_POINT,6]{bytes.extend_from_slice(&v.to_le_bytes());}
+  wide("cars",&mut bytes);bytes.extend_from_slice(&[0;24]);
+  for v in [0x103u32,1]{bytes.extend_from_slice(&v.to_le_bytes());}
+  for v in [14.0f32,5.0]{bytes.extend_from_slice(&v.to_le_bytes());}
+  bytes.extend_from_slice(&[1,1]);
+  bytes.extend_from_slice(&4u32.to_le_bytes());
+  for c in "lane".encode_utf16(){bytes.extend_from_slice(&c.to_le_bytes());}
+  bytes.extend_from_slice(&[0;8]);
+  for v in [48.0f32,90.0,1.0,100.0]{bytes.extend_from_slice(&v.to_le_bytes());}
+  bytes.extend_from_slice(&2u32.to_le_bytes());
+  for prototype in ["mod:a.e4p","mod:bus.e4p"] {
+   bytes.extend_from_slice(&(prototype.len() as u32).to_le_bytes());
+   for c in prototype.encode_utf16(){bytes.extend_from_slice(&c.to_le_bytes());}
+   bytes.extend_from_slice(&[0,0]);bytes.extend_from_slice(&1.0f32.to_le_bytes());
+  }
+  let map=parse(&bytes).unwrap();
+  assert_eq!(map.paths,[Path{name:"lane".into(),id:5,points:vec![[0.0,0.0,1.0],[50.0,0.0,1.0],[50.0,80.0,1.0]],backwards:true,speed:6.0}]);
+  assert_eq!(map.spawn_points,[SpawnPoint{name:"cars".into(),id:6,vehicles:true,interval:14.0,path:"lane".into(),position:[48.0,90.0,1.0],
+   prototypes:vec!["mod:a.e4p".into(),"mod:bus.e4p".into()]}]);
  }
  #[test] fn heights_and_grid_orientation(){
   let map=parse(&sample(0x123,&[])).unwrap();

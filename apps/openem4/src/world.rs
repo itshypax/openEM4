@@ -503,13 +503,13 @@ fn order(grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:us
  vehicles[index].unit.send(route);
  vehicles[index].job=incidents.iter().map(|i|i.position).find(|p|(p[0]-goal[0]).hypot(p[1]-goal[1])<=game::WORK_RADIUS);
 }
-/// Holds every vehicle that has another one in the lane ahead of it.
-fn give_way(grid:&Grid,vehicles:&mut [Vehicle],dt:f32){
+/// Holds every vehicle that has another one, or a car of the traffic, in the lane ahead of it.
+fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[Quad],dt:f32){
  let bodies:Vec<Quad>=vehicles.iter().map(|v|v.unit.body(0.0)).collect();
  for i in 0..vehicles.len() {
   let lane=vehicles[i].unit.lane();
   let ahead:Vec<usize>=if vehicles[i].unit.moving(){(0..bodies.len()).filter(|&j|j!=i&&overlap(&lane,&bodies[j])).collect()}else{Vec::new()};
-  let blocked=!ahead.is_empty();
+  let blocked=!ahead.is_empty()||vehicles[i].unit.moving()&&traffic.iter().any(|car|overlap(&lane,car));
   let waited=vehicles[i].wait;
   vehicles[i].wait=if blocked{waited+dt}else{0.0};
   vehicles[i].unit.hold=blocked&&vehicles[i].wait<PATIENCE;
@@ -521,7 +521,6 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],dt:f32){
   }
  }
 }
-/// Puts a new vehicle on the free spot closest to `near`, which becomes its station.
 /// Puts a vehicle into the world: on free ground close to `near`, or with `exact` right there.
 fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],spec:&assets::UnitSpec,near:[f32;2],exact:bool)->Result<Vehicle,String>{
  let (body,parts)=assets::load_parts(&loader.root,&spec.prototype)?;
@@ -567,6 +566,110 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  let vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0};
  vehicle.show(renderer);
  Ok(vehicle)
+}
+
+/// Most cars a spawn point keeps on its path, so that a jam does not fill the map with them.
+const LANE_CARS:usize=16;
+/// World units a second for each unit of speed a path gives: metres a second, at about 40 units a metre.
+const PATH_SPEED:f32=40.0;
+/// Nothing appears while something is this close to the start of a lane.
+const START_GAP:f32=300.0;
+
+/// The traffic one spawn point sends down its path.
+struct Lane {
+ /// The path, which two spawn points can share.
+ path:u32,
+ /// Where a car appears.
+ start:[f32;2],
+ /// The points it drives to from there, the end of the path last.
+ route:Vec<[f32;2]>,
+ speed:f32,
+ interval:f32,
+ /// Seconds until the next car is due.
+ due:f32,
+ prototypes:Vec<String>,
+ /// The last of the numbers that pick a prototype.
+ pick:u32,
+}
+/// A car of the traffic. It drives its lane to the end and waits there, drawn nowhere, to be sent again.
+struct Car {vehicle:Vehicle,lane:usize}
+
+/// The lanes of a map: each spawn point for vehicles with the path it names.
+fn traffic_lanes(map:&Map)->Vec<Lane>{
+ map.spawn_points.iter().filter(|s|s.vehicles&&!s.prototypes.is_empty()&&s.interval>0.0).filter_map(|s|{
+  let path=map.paths.iter().find(|p|p.name.eq_ignore_ascii_case(&s.path)&&p.speed>0.0)?;
+  let mut points:Vec<[f32;2]>=path.points.iter().map(|p|[p[0],p[1]]).collect();
+  if path.backwards{points.reverse();}
+  let start=[s.position[0],s.position[1]];
+  let off=|p:[f32;2]|(p[0]-start[0]).hypot(p[1]-start[1]);
+  // A car joins the path at the point closest to where it appears, or at the one after it if that point lies behind it.
+  let near=(0..points.len()).min_by(|&a,&b|off(points[a]).total_cmp(&off(points[b])))?;
+  let behind=points.get(near+1).is_some_and(|next|(next[0]-points[near][0])*(start[0]-points[near][0])+(next[1]-points[near][1])*(start[1]-points[near][1])>0.0);
+  let route=points.split_off(near+behind as usize);
+  Some(Lane{path:path.id,start,route,speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),pick:s.id})
+ }).collect()
+}
+/// The height traffic moves at: the ground, or the water where it lies over the ground, for the ships.
+fn float_z(map:&Map,grid:&Grid,x:f32,y:f32)->f32{
+ map.liquids.iter().filter(|liquid|covers(liquid,[x,y])).filter_map(|liquid|liquid.points.first())
+  .fold(surface_z(map,grid,x,y),|z,p|z.max(p[2]))
+}
+/// What holds each car up: something it queues behind (one of the player's vehicles, a car on its own path),
+/// and a car of another path that is in its way.
+fn held_up(cars:&[Car],lanes:&[Lane],units:&[Quad])->Vec<(bool,bool)>{
+ let on_road:Vec<Option<(Quad,Quad)>>=cars.iter().map(|c|c.vehicle.unit.moving().then(||(c.vehicle.unit.lane(),c.vehicle.unit.body(0.0)))).collect();
+ on_road.iter().enumerate().map(|(i,car)|{
+  let Some((lane,body))=car else{return (false,false)};
+  let mut held=(units.iter().any(|unit|overlap(lane,unit)),false);
+  for (j,other) in on_road.iter().enumerate() {
+   let Some((other_lane,other_body))=other else{continue};
+   // Of two cars in each other's way the earlier one goes.
+   if j==i||!overlap(lane,other_body)||i<j&&overlap(other_lane,body){continue;}
+   if lanes[cars[i].lane].path==lanes[cars[j].lane].path{held.0=true;}else{held.1=true;}
+  }
+  held
+ }).collect()
+}
+/// Runs the traffic for a frame: sends cars down the lanes, stops those with something ahead and takes
+/// those that reached the end of their path off the road.
+#[allow(clippy::too_many_arguments)]
+fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],cars:&mut Vec<Car>,units:&[Quad],failed:&mut HashSet<String>,dt:f32){
+ let ground=|x:f32,y:f32|float_z(map,grid,x,y);
+ for (index,lane) in lanes.iter_mut().enumerate() {
+  lane.due-=dt;
+  let close=|quad:&Quad|quad.iter().any(|c|(c[0]-lane.start[0]).hypot(c[1]-lane.start[1])<START_GAP);
+  // A car that is due waits until the start is free.
+  if lane.due>0.0||units.iter().any(close)||cars.iter().any(|c|c.vehicle.unit.moving()&&close(&c.vehicle.unit.body(0.0))){continue;}
+  lane.due=lane.interval;
+  let mut car=cars.iter().position(|c|c.lane==index&&!c.vehicle.unit.moving());
+  if car.is_none()&&cars.iter().filter(|c|c.lane==index).count()<LANE_CARS {
+   lane.pick=lane.pick.wrapping_mul(1664525).wrapping_add(1013904223);
+   let prototype=&lane.prototypes[(lane.pick>>16) as usize%lane.prototypes.len()];
+   // A prototype that cannot be built is tried once.
+   if failed.contains(prototype){continue;}
+   let spec=assets::UnitSpec{name:String::new(),group:String::new(),prototype:prototype.clone()};
+   match spawn(renderer,loader,map,grid,&[],&spec,lane.start,true) {
+    Ok(vehicle)=>{cars.push(Car{vehicle,lane:index});car=Some(cars.len()-1);},
+    Err(error)=>{eprintln!("traffic {prototype}: {error}");failed.insert(prototype.clone());},
+   }
+  }
+  let Some(car)=car else{continue};
+  let (unit,first)=(&mut cars[car].vehicle.unit,lane.route[0]);
+  unit.position=[lane.start[0],lane.start[1],ground(lane.start[0],lane.start[1])];
+  unit.heading=(first[1]-lane.start[1]).atan2(first[0]-lane.start[0]);
+  (unit.speed,unit.top_speed)=(0.0,lane.speed);
+  unit.send(lane.route.clone());
+ }
+ let held=held_up(cars,lanes,units);
+ for (car,(queued,crossed)) in cars.iter_mut().zip(held) {
+  let v=&mut car.vehicle;
+  if !v.unit.moving(){continue;}
+  // Two paths that block each other where they cross must not stand for good.
+  v.wait=if crossed{v.wait+dt}else{0.0};
+  v.unit.hold=queued||crossed&&v.wait<PATIENCE;
+  v.unit.step(dt,ground);
+  if v.unit.moving(){v.show(renderer);}else{v.remove(renderer);}
+ }
 }
 
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
@@ -635,6 +738,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut hud=Hud::new(options.call.is_empty()&&scripts.is_none());
  let mut game=Game::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|d|d.as_nanos() as u64));
  let mut vehicles:Vec<Vehicle>=Vec::new();
+ let (mut lanes,mut cars)=(traffic_lanes(&map),Vec::<Car>::new());
+ println!("{} lanes of traffic",lanes.len());
  let mut problem:Option<String>=None;
  let mut right_press:Option<(f64,f64)>=None;
 
@@ -768,10 +873,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
       }
      }
-     give_way(&grid,&mut vehicles,dt);
+     let on_road:Vec<Quad>=cars.iter().filter(|c|c.vehicle.unit.moving()).map(|c|c.vehicle.unit.body(0.0)).collect();
+     give_way(&grid,&mut vehicles,&on_road,dt);
      for v in vehicles.iter_mut() {
       if v.unit.step(dt,|x,y|surface_z(&map,&grid,x,y)){v.show(&mut renderer);}
      }
+     let units:Vec<Quad>=vehicles.iter().map(|v|v.unit.body(0.0)).collect();
+     drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&mut reported,dt);
      let parked:Vec<([f32;2],u8)>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|(v.post(),v.services)).collect();
      game.step(dt,&sites,&parked);
      for v in vehicles.iter_mut() {
@@ -845,7 +953,7 @@ mod tests {
  use em4_formats::v3o_mesh::{Surface,Triangle,Vertex};
  #[test] fn terrain_covers_the_grid_with_upward_normals(){
   let map=Map{version:0x123,width:3,height:2,heights:vec![32512,32512,32512+1024,32512,32512,32512+1024],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),warnings:Vec::new()};
   let (vertices,indices)=terrain_mesh(&map);
   assert_eq!((vertices.len(),indices.len()),(6,12));
   assert_eq!(vertices[0].pos,[-64.0,32.0,0.0]);
@@ -856,7 +964,7 @@ mod tests {
  }
  #[test] fn rays_find_the_ground_inside_the_map_only(){
   let map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),warnings:Vec::new()};
   let ground=|x:f32,y:f32|map.ground_z(x,y);
   let hit=ground_hit(map.half_extent(),ground,[0.0,0.0,100.0],[0.3,0.4,-1.0]).unwrap();
   assert!((hit[0]-30.0).abs()<0.1&&(hit[1]-40.0).abs()<0.1&&hit[2].abs()<0.1);
@@ -865,7 +973,7 @@ mod tests {
  }
  #[test] fn a_bridge_deck_carries_vehicles_over_low_ground(){
   let map=Map{version:0x123,width:9,height:9,heights:vec![32512;81],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,50.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
   let deck=[corner(-100.0,-40.0),corner(100.0,-40.0),corner(100.0,40.0),corner(-100.0,40.0)];
@@ -898,11 +1006,45 @@ mod tests {
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
   let mut touched=false;
   for _ in 0..(seconds*60.0) as usize {
-   give_way(grid,vehicles,1.0/60.0);
+   give_way(grid,vehicles,&[],1.0/60.0);
    for v in vehicles.iter_mut(){v.unit.step(1.0/60.0,|_,_|0.0);}
    touched|=overlap(&vehicles[0].unit.body(0.0),&vehicles[1].unit.body(0.0));
   }
   touched
+ }
+ #[test] fn a_lane_runs_from_its_spawn_point_down_the_path(){
+  let path=e4m::Path{name:"Lane".into(),id:7,points:vec![[0.0,0.0,0.0],[1000.0,0.0,0.0],[1000.0,900.0,0.0]],backwards:true,speed:6.0};
+  let spawn=|position:[f32;3],vehicles:bool|e4m::SpawnPoint{name:String::new(),id:1,vehicles,interval:14.0,path:"lane".into(),position,prototypes:vec!["a".into()]};
+  let mut map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),
+   liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],warnings:Vec::new()};
+  let lanes=traffic_lanes(&map);
+  // The path is driven from its last point; a car that appears past a point does not turn back to it. Persons get no lane.
+  assert_eq!(lanes.len(),2);
+  assert_eq!((lanes[0].start,lanes[0].route.clone(),lanes[0].speed,lanes[0].path),([1100.0,950.0],vec![[1000.0,900.0],[1000.0,0.0],[0.0,0.0]],240.0,7));
+  assert_eq!(lanes[1].route,vec![[1000.0,0.0],[0.0,0.0]]);
+  // Over water traffic floats at its level.
+  map.liquids=vec![Liquid{name:String::new(),id:0,points:[[-50.0,-50.0],[50.0,-50.0],[50.0,50.0],[-50.0,50.0]].map(|p|[p[0],p[1],30.0]).to_vec(),half_width:None,material:String::new()}];
+  let grid=Grid::new(map.half_extent());
+  assert_eq!((float_z(&map,&grid,0.0,0.0),float_z(&map,&grid,60.0,0.0)),(30.0,0.0));
+ }
+ #[test] fn cars_queue_and_give_way_where_paths_cross(){
+  let lane=|path:u32|Lane{path,start:[0.0;2],route:Vec::new(),speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0};
+  let lanes=[lane(1),lane(2)];
+  let car=|at:[f32;2],heading:f32,lane:usize|{
+   let mut vehicle=truck(at);
+   vehicle.unit.heading=heading;
+   vehicle.unit.send(vec![[at[0]+heading.cos()*5000.0,at[1]+heading.sin()*5000.0]]);
+   Car{vehicle,lane}
+  };
+  // Two on one path, the second close behind the first; a third that has reached its end is off the road.
+  let mut cars=vec![car([400.0,0.0],0.0,0),car([70.0,0.0],0.0,0),car([250.0,0.0],0.0,0)];
+  cars[2].vehicle.unit.send(Vec::new());
+  assert_eq!(held_up(&cars,&lanes,&[]),[(false,false),(true,false),(false,false)]);
+  // One of the player's vehicles ahead of the first holds it too.
+  assert_eq!(held_up(&cars,&lanes,&[truck([730.0,0.0]).unit.body(0.0)])[0],(true,false));
+  // Two on crossing paths, each with its nose before the other: the earlier one goes.
+  let cars=[car([-170.0,0.0],0.0,0),car([0.0,-190.0],std::f32::consts::FRAC_PI_2,1)];
+  assert_eq!(held_up(&cars,&lanes,&[]),[(false,false),(false,true)]);
  }
  #[test] fn vehicles_go_round_each_other_and_park_apart(){
   let grid=Grid::new([2048.0,2048.0]);
@@ -972,7 +1114,7 @@ mod tests {
   let low=|i:usize|(4..13).contains(&(i%17))&&(4..13).contains(&(i/17));
   let lake=Liquid{name:"lake".into(),id:1,points:[[-400.0,-400.0],[400.0,-400.0],[400.0,400.0],[-400.0,400.0]].map(|p|[p[0],p[1],-4.0]).to_vec(),half_width:None,material:"Liquid2".into()};
   let mut map=Map{version:0x123,width:17,height:17,heights:(0..289).map(|i|if low(i){32512-256}else{32512}).collect(),
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:vec![lake],warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let mut x=-300.0;
   while x<=300.0{grid.raise([x,0.0],0.0);x+=16.0;}
