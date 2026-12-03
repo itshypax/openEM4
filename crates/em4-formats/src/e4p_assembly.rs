@@ -132,14 +132,20 @@ pub fn task_type(bytes:&[u8])->Option<u32>{
  let at=bytes.windows(key.len()).rposition(|window|window==key)?;
  value_int(bytes,at+key.len())
 }
-/// The animation a prototype shows while nothing else is asked of it: the name in its `defanim` field.
-pub fn default_animation(bytes:&[u8])->Option<String>{
- let key:Vec<u8>=7u32.to_le_bytes().into_iter().chain("defanim".encode_utf16().flat_map(u16::to_le_bytes)).collect();
- let at=bytes.windows(key.len()).position(|window|window==key)?+key.len();
- // The field is a group of one entry, `name`.
- let (name,end)=word(bytes,at+8)?;
- (name=="name").then(||value_string(bytes,end))?
+/// The `name` in every group of this key; `defanim` and `command` are groups of that one entry.
+fn names(bytes:&[u8],key:&str)->Vec<String>{
+ let key:Vec<u8>=(key.len() as u32).to_le_bytes().into_iter().chain(key.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+ let (mut found,mut at)=(Vec::new(),0);
+ while let Some(hit)=bytes[at..].windows(key.len()).position(|window|window==key) {
+  at+=hit+key.len();
+  found.extend(word(bytes,at+8).filter(|(name,_)|name=="name").and_then(|(_,end)|value_string(bytes,end)));
+ }
+ found
 }
+/// The animation a prototype shows while nothing else is asked of it: the name in its `defanim` field.
+pub fn default_animation(bytes:&[u8])->Option<String>{names(bytes,"defanim").into_iter().next()}
+/// The commands the objects of a prototype have from the start.
+pub fn commands(bytes:&[u8])->Vec<String>{names(bytes,"command")}
 pub fn parse_file(path:&Path)->io::Result<Assembly>{
  if fs::metadata(path)?.len()>16*1024*1024{return Err(invalid("E4P exceeds 16 MiB"));}
  parse(&fs::read(path)?)
@@ -171,8 +177,14 @@ mod tests{
   b.extend_from_slice(&7u32.to_le_bytes());for c in "defanim".encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
   b.extend_from_slice(&0u32.to_le_bytes());b.extend_from_slice(&1u32.to_le_bytes());
   strfield("name","idle_i",&mut b);
+  for command in ["MoveTo","VCmdBlue"] {
+   b.extend_from_slice(&7u32.to_le_bytes());for c in "command".encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
+   b.extend_from_slice(&0u32.to_le_bytes());b.extend_from_slice(&1u32.to_le_bytes());
+   strfield("name",command,&mut b);
+  }
   assert_eq!(default_animation(&b).as_deref(),Some("idle_i"));
   assert_eq!(default_animation(&b[..40]),None);
+  assert_eq!(commands(&b),["MoveTo","VCmdBlue"]);
  }
  #[test]fn reads_door_axis_and_angle(){
   let mut b=Vec::new();strfield("ModelName","mod:Models/car.V3O",&mut b);

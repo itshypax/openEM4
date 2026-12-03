@@ -2,7 +2,7 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use std::{collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::e4m::Map;
+use em4_formats::{e4m::Map,e4p_assembly};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::assets;
 
@@ -86,8 +86,8 @@ pub struct Stage {
  next_id:u64,
  /// Where the prototypes of the map are found: the folder of the mod or of the game.
  pub root:Option<PathBuf>,
- /// The vehicle types read from prototype files so far.
- types:HashMap<String,i64>,
+ /// What the prototype files read so far say: the type of a vehicle and the commands of its objects.
+ prototypes:HashMap<String,(i64,Vec<String>)>,
  /// The things the player has selected.
  pub selected:Vec<u64>,
  /// Seconds the game has run.
@@ -98,7 +98,17 @@ fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
 fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_,id)=>Some(id),_=>None}}
 
 impl Stage {
- pub fn add(&mut self,thing:Thing){
+ fn prototype(&mut self,path:&str)->&(i64,Vec<String>){
+  if !self.prototypes.contains_key(path) {
+   let bytes=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
+   self.prototypes.insert(path.to_string(),(e4p_assembly::task_type(&bytes).map_or(0,i64::from),e4p_assembly::commands(&bytes)));
+  }
+  &self.prototypes[path]
+ }
+ /// Takes a thing in, with the commands its prototype gives it.
+ pub fn add(&mut self,mut thing:Thing){
+  let commands=self.prototype(&thing.prototype).1.clone();
+  thing.commands.extend(commands);
   self.next_id=self.next_id.max(thing.id+1);
   self.by_id.insert(thing.id,self.things.len());
   self.things.push(thing);
@@ -170,9 +180,7 @@ impl Stage {
   let like=id_of(args.first()).and_then(|other|self.thing(other)).map(|other|other.rotation);
   if name=="GetVehicleType" {
    let prototype=self.thing(id)?.prototype.clone();
-   let root=self.root.clone();
-   let read=||assets::resolve_game_ref(&root?,&prototype).and_then(|path|std::fs::read(path).ok()).and_then(|bytes|em4_formats::e4p_assembly::task_type(&bytes));
-   return Some(Value::Int(*self.types.entry(prototype.clone()).or_insert_with(||read().map_or(0,i64::from))));
+   return Some(Value::Int(self.prototype(&prototype).0));
   }
   let thing=self.thing_mut(id)?;
   let mut change=None;
@@ -290,7 +298,7 @@ impl Scripts {
  /// The scripts of a map: every command of the game and of the mod, the mod's first, and the
  /// script of the mission, with the things and places of the map.
  pub fn load(root:&Path,map:&Map,map_name:&str)->Scripts{
-  let mut stage=Stage::default();
+  let mut stage=Stage{root:Some(root.to_path_buf()),..Default::default()};
   for object in &map.objects {
    let mut thing=Thing::new(object.id as u64,&object.name,&object.prototype,object.kind as i64,object.position.map(f64::from));
    thing.rotation=object.rotation.map(f64::from);
@@ -300,7 +308,6 @@ impl Scripts {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
    stage.add(Thing::new(area.id as u64,&area.name,"",VIRTUAL,centre));
   }
-  stage.root=Some(root.to_path_buf());
   let mut scripts=Scripts::new(stage);
   let bases=[assets::base_data(root).filter(|base|base!=root),Some(root.to_path_buf())];
   for base in bases.iter().flatten() {
@@ -494,7 +501,10 @@ mod tests {
   let root=std::env::temp_dir().join(format!("openem4-types-{}",std::process::id()));
   fs::create_dir_all(root.join("Prototypes")).unwrap();
   let field:Vec<u8>=8u32.to_le_bytes().into_iter().chain("TaskType".encode_utf16().flat_map(u16::to_le_bytes))
-   .chain(1u32.to_le_bytes()).chain(24u32.to_le_bytes()).collect();
+   .chain(1u32.to_le_bytes()).chain(24u32.to_le_bytes())
+   .chain(7u32.to_le_bytes()).chain("command".encode_utf16().flat_map(u16::to_le_bytes)).chain([0;4]).chain(1u32.to_le_bytes())
+   .chain(4u32.to_le_bytes()).chain("name".encode_utf16().flat_map(u16::to_le_bytes))
+   .chain(4u32.to_le_bytes()).chain(6u32.to_le_bytes()).chain("MoveTo".encode_utf16().flat_map(u16::to_le_bytes)).collect();
   fs::write(root.join("Prototypes/rtw.e4p"),field).unwrap();
   let mut stage=stage();
   stage.root=Some(root.clone());
@@ -503,10 +513,11 @@ mod tests {
   let mut scripts=Scripts::new(stage);
   scripts.mission=Some(scripts.add("bool OnLoad() { VehicleList rtw(\"rtw\"); VehicleList car(\"car\");
    System::Log(\"%d %d %d\", rtw.GetVehicle(0)->GetVehicleType() == VT_AMBULANCE_RTW, car.GetVehicle(0)->GetVehicleType() == VT_NOSQUAD,
-    car.GetVehicle(0)->GetVehicleType() == VT_AMBULANCE_RTW); return true; }").unwrap());
+    car.GetVehicle(0)->GetVehicleType() == VT_AMBULANCE_RTW);
+   System::Log(\"%d %d\", rtw.GetVehicle(0)->HasCommand(\"MoveTo\"), car.GetVehicle(0)->HasCommand(\"MoveTo\")); return true; }").unwrap());
   scripts.start();
   fs::remove_dir_all(&root).unwrap();
-  assert_eq!(scripts.stage().log,["1 1 0"]);
+  assert_eq!(scripts.stage().log,["1 1 0","1 0"]);
  }
  #[test] fn texts_are_read_from_language_files(){
   assert_eq!(stage().strings["Q"],"a & b");
