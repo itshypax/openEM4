@@ -695,20 +695,20 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
 
 /// Most persons of one prototype that walk at a time; each takes an instance of every pose of the walk.
 const WALKERS:usize=6;
-/// A person's model in every pose of its walk, and the seconds one cycle of them takes.
+/// A person's model in every pose of an animation, and the seconds one cycle of them takes.
 struct Gait {poses:Vec<ModelId>,cycle:f32}
 /// A person on a path. At its end it waits, drawn nowhere, until its prototype is due again.
 struct Walker {unit:Unit,gait:usize,slot:u32,drawn:usize}
 
-fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str,count:usize)->Result<Gait,String>{
- let (mut mesh,poses,cycle)=assets::load_walk(&loader.root,prototype)?;
+fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str,animation:&str,count:usize)->Result<Gait,String>{
+ let (mut mesh,poses,cycle)=assets::load_poses(&loader.root,prototype,animation)?;
  let mut models=Vec::with_capacity(poses.len());
  for vertices in poses {
   mesh.vertices=vertices;
   let (vertices,indices,batches)=loader.buffers(renderer,&mesh)?;
   models.push(renderer.add_model(&vertices,&indices,batches,&vec![NOWHERE;count]));
  }
- if models.is_empty()||cycle<=0.0{return Err("the walk has no poses".into());}
+ if models.is_empty(){return Err("the animation has no poses".into());}
  Ok(Gait{poses:models,cycle})
 }
 /// Most persons of one prototype that scripts have standing in the world at a time.
@@ -717,18 +717,27 @@ const FIGURES:usize=24;
 const PERSON_SPEED:f32=70.0;
 /// The box a click has to hit to select a person, wider than the person so that it can be hit from far away.
 const PERSON_BOUNDS:([f32;3],[f32;3])=([-25.0,-25.0,0.0],[25.0,25.0,80.0]);
-/// How the persons of one prototype look: standing, and in the poses of their walk if they have one.
-struct Look {prototype:String,still:Option<ModelId>,gait:Option<Gait>}
+/// How the persons of one prototype look: standing, in the poses of their walk if they have one, and in those of the
+/// animations scripts asked for so far, each by its name and with nothing if the model has no poses for it.
+struct Look {prototype:String,still:Option<ModelId>,gait:Option<Gait>,moves:Vec<(String,Option<Gait>)>}
 /// A person scripts created: which look shows it, which instance of that, and where it is. `sent` while it walks.
-struct Figure {thing:u64,kind:usize,slot:u32,unit:Unit,sent:bool,drawn:usize}
+/// `drawn` is the model that shows it now, `playing` the animation of its look it stands in and `since` the seconds it has.
+struct Figure {thing:u64,kind:usize,slot:u32,unit:Unit,sent:bool,drawn:Option<ModelId>,playing:Option<usize>,since:f32}
+impl Figure {
+ /// Shows it as this model of its look, and takes it out of the one that showed it before.
+ fn show(&mut self,renderer:&mut WorldRenderer,model:Option<ModelId>,place:Mat4){
+  if let Some(old)=self.drawn.filter(|&old|Some(old)!=model){renderer.set_instance(old,self.slot,NOWHERE);}
+  if let Some(model)=model{renderer.set_instance(model,self.slot,place);}
+  self.drawn=model;
+ }
+}
 /// Draws a person of scripts where it stands, or takes it away: `thing` is `None` for one that is gone, hidden or in a vehicle.
 /// Returns whether that ended a walk, which scripts then have to hear of.
 fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,figures:&mut Vec<Figure>,id:u64,thing:Option<&Thing>,ground:impl Fn(f32,f32)->f32)->bool{
  let known=figures.iter().position(|f|f.thing==id);
  let Some(thing)=thing else{
-  let Some(f)=known.map(|at|figures.remove(at)) else{return false};
-  if let Some(model)=looks[f.kind].still{renderer.set_instance(model,f.slot,NOWHERE);}
-  if let Some(gait)=&looks[f.kind].gait{renderer.set_instance(gait.poses[f.drawn],f.slot,NOWHERE);}
+  let Some(mut f)=known.map(|at|figures.remove(at)) else{return false};
+  f.show(renderer,None,NOWHERE);
   return f.sent;
  };
  let (x,y,rotation)=(thing.position[0] as f32,thing.position[1] as f32,thing.rotation.map(|v|v as f32));
@@ -740,20 +749,22 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
    // A prototype that cannot be built is tried once, not for every person of it.
    let still=loader.model(renderer,&thing.prototype).map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;FIGURES]))
     .map_err(|error|eprintln!("script person {}: {error}",thing.prototype)).ok();
-   let gait=still.and_then(|_|gait(renderer,loader,&thing.prototype,FIGURES).ok());
-   looks.push(Look{prototype:thing.prototype.clone(),still,gait});
+   let gait=still.and_then(|_|gait(renderer,loader,&thing.prototype,"walk",FIGURES).ok());
+   looks.push(Look{prototype:thing.prototype.clone(),still,gait,moves:Vec::new()});
    looks.len()-1
   });
   looks[kind].still?;
   let slot=(0..FIGURES as u32).find(|slot|!figures.iter().any(|f|f.kind==kind&&f.slot==*slot))?;
-  figures.push(Figure{thing:id,kind,slot,unit:unit(),sent:false,drawn:0});
+  figures.push(Figure{thing:id,kind,slot,unit:unit(),sent:false,drawn:None,playing:None,since:0.0});
   Some(figures.len()-1)
  });
  let Some(f)=at.map(|at|&mut figures[at]) else{return false};
  // One that walks keeps its way and is drawn by its walk; scripts may have put it somewhere else all the same.
  if f.sent{f.unit.position=position;return false;}
  f.unit=unit();
- if let Some(model)=looks[f.kind].still{renderer.set_instance(model,f.slot,model_matrix(position,&rotation));}
+ // One that stands in an animation keeps the pose it is in.
+ let model=f.drawn.filter(|_|f.playing.is_some()).or(looks[f.kind].still);
+ f.show(renderer,model,model_matrix(position,&rotation));
  false
 }
 /// Most objects of one prototype that scripts have in the world at a time.
@@ -797,21 +808,39 @@ fn object_at(objects:impl Iterator<Item=(u64,[f64;3])>,at:[f64;3])->Option<u64>{
  objects.map(|(id,place)|((place[0]-at[0]).hypot(place[1]-at[1]),id)).filter(|(far,_)|*far<=REACH).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,id)|id)
 }
 /// Walks the persons scripts sent somewhere, and tells scripts where they are and when they are there.
+/// The others stand in the animation scripts gave them.
 // shortcut: they walk through each other and through vehicles, like the persons on the paths.
-fn walk_figures(renderer:&mut WorldRenderer,looks:&[Look],figures:&mut [Figure],stage:&mut Stage,ground:impl Fn(f32,f32)->f32,dt:f32){
- for f in figures.iter_mut().filter(|f|f.sent) {
-  let look=&looks[f.kind];
-  f.unit.step(dt,&ground);
-  let (place,walking)=(model_matrix(f.unit.position,&f.unit.rotation()),f.unit.moving());
-  stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));
-  if let Some(gait)=&look.gait {
-   renderer.set_instance(gait.poses[f.drawn],f.slot,NOWHERE);
+fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look],figures:&mut [Figure],stage:&mut Stage,ground:impl Fn(f32,f32)->f32,dt:f32){
+ for f in figures.iter_mut() {
+  let look=&mut looks[f.kind];
+  let place=|f:&Figure|model_matrix(f.unit.position,&f.unit.rotation());
+  if f.sent {
+   f.unit.step(dt,&ground);
+   let walking=f.unit.moving();
+   stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));
    // The legs go as far as the person has come, as on the paths.
-   f.drawn=((f.unit.rolled/f.unit.top_speed/gait.cycle).fract()*gait.poses.len() as f32) as usize%gait.poses.len();
-   if walking{renderer.set_instance(gait.poses[f.drawn],f.slot,place);}
+   let pose=look.gait.as_ref().filter(|_|walking).map(|gait|gait.poses[((f.unit.rolled/f.unit.top_speed/gait.cycle).fract()*gait.poses.len() as f32) as usize%gait.poses.len()]);
+   f.show(renderer,pose.or(look.still),place(f));
+   f.playing=None;
+   if !walking{f.sent=false;stage.arrived(f.thing);}
+   continue;
   }
-  if let Some(model)=look.still{renderer.set_instance(model,f.slot,if walking&&look.gait.is_some(){NOWHERE}else{place});}
-  if !walking{f.sent=false;stage.arrived(f.thing);}
+  let name=stage.thing(f.thing).map_or("",|thing|thing.animation());
+  let playing=(!name.is_empty()).then(||look.moves.iter().position(|(known,_)|known.eq_ignore_ascii_case(name)).unwrap_or_else(||{
+   // An animation the model has no poses for is tried once, not with every frame.
+   let built=gait(renderer,loader,&look.prototype,name,FIGURES).map_err(|error|eprintln!("script person {}: {name}: {error}",look.prototype)).ok();
+   look.moves.push((name.to_string(),built));
+   look.moves.len()-1
+  }));
+  if playing!=f.playing{f.playing=playing;f.since=0.0;}
+  let model=match playing.and_then(|at|look.moves[at].1.as_ref()) {
+   Some(gait)=>{
+    f.since+=dt;
+    Some(gait.poses[((f.since/gait.cycle).fract()*gait.poses.len() as f32) as usize%gait.poses.len()])
+   },
+   None=>look.still,
+  };
+  if model!=f.drawn{f.show(renderer,model,place(f));}
  }
 }
 /// Lets persons appear at the spawn points for them and walk the paths these name.
@@ -826,7 +855,7 @@ fn walk_paths(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid
   let prototype=&lane.prototypes[(lane.pick>>16) as usize%lane.prototypes.len()];
   let kind=gaits.iter().position(|(name,_)|name==prototype).unwrap_or_else(||{
    // A prototype that cannot walk is tried once.
-   let built=gait(renderer,loader,prototype,WALKERS).map_err(|error|eprintln!("person {prototype}: {error}")).ok();
+   let built=gait(renderer,loader,prototype,"walk",WALKERS).map_err(|error|eprintln!("person {prototype}: {error}")).ok();
    gaits.push((prototype.clone(),built));
    gaits.len()-1
   });
@@ -1190,7 +1219,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         (None,None)=>{},
        }
       }
-      walk_figures(&mut renderer,&looks,&mut figures,scripts.stage(),|x,y|surface_z(&map,&grid,x,y),dt);
+      walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y|surface_z(&map,&grid,x,y),dt);
      }
      let on_road:Vec<Quad>=cars.iter().filter(|c|c.vehicle.unit.moving()).map(|c|c.vehicle.unit.body(0.0)).collect();
      give_way(&grid,&mut vehicles,&on_road,dt);

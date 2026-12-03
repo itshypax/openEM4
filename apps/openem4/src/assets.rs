@@ -151,17 +151,20 @@ fn load_part(root:&Path,model_ref:&str,animation:Option<&str>)->Result<Mesh,Stri
  find_textures(&path,&mut mesh);
  Ok(mesh)
 }
-/// Poses a walk is drawn with, evenly spread over one cycle.
-const WALK_POSES:usize=20;
-/// The body of a person's prototype, its vertices in every pose of its walk, and the seconds one cycle takes.
-pub fn load_walk(root:&Path,prototype:&str)->Result<(Mesh,Vec<Vec<Vertex>>,f32),String>{
+/// Poses an animation is drawn with for each second it lasts, and the most for one.
+const POSES_A_SECOND:f32=20.0;
+const MOST_POSES:usize=60;
+/// The body of a person's prototype, its vertices in the poses of an animation, evenly spread over one cycle, and the seconds a cycle takes.
+pub fn load_poses(root:&Path,prototype:&str,animation:&str)->Result<(Mesh,Vec<Vec<Vertex>>,f32),String>{
  let model_ref=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|assembly.body_model)
   .ok_or("prototype names no model")?;
  let (path,mut mesh,skeleton)=read_model(root,&model_ref)?;
  let skeleton=skeleton.ok_or("the model has no bones")?;
- let walk=animation_for(root,&model_ref,&skeleton,&mesh,&["walk"]).ok_or("no walk for the bones of the model")?;
- let cycle=walk.durations.iter().sum::<u32>() as f32/1000.0;
- let poses=(0..WALK_POSES).filter_map(|i|walk.pose(walk.frame_at(cycle*i as f32/WALK_POSES as f32),&skeleton,&mesh.vertices)).collect();
+ let found=animation_for(root,&model_ref,&skeleton,&mesh,&[animation]).ok_or("no such animation for the bones of the model")?;
+ // A single pose lasts no time and is a cycle all the same, for those who divide by it.
+ let cycle=(found.durations.iter().sum::<u32>() as f32/1000.0).max(0.001);
+ let count=((cycle*POSES_A_SECOND).round() as usize).clamp(1,MOST_POSES);
+ let poses=(0..count).filter_map(|i|found.pose(found.frame_at(cycle*i as f32/count as f32),&skeleton,&mesh.vertices)).collect();
  find_textures(&path,&mut mesh);
  Ok((mesh,poses,cycle))
 }

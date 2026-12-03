@@ -43,6 +43,8 @@ pub enum Action {
  Board(u64,bool),
  /// Turns to face this place.
  Turn([f64;3]),
+ /// Stands in this animation from now on.
+ Animate(String),
  Delete,
 }
 
@@ -94,14 +96,21 @@ pub struct Thing {
  role:i64,
  /// What a person holds, as the number scripts gave it: `EQUIP_NONE` is 0.
  equipment:i64,
+ /// The animation a script put a person in, and the one it stands in while it has none.
+ animation:String,
+ idle:String,
+ /// Whether an action put it in its animation, which then lasts as long as its actions do.
+ acting:bool,
  actions:VecDeque<Action>,
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,actions:VecDeque::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,actions:VecDeque::new()}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
+ /// The animation scripts have a person stand in; empty for the pose of its prototype.
+ pub fn animation(&self)->&str{if self.animation.is_empty(){&self.idle}else{&self.animation}}
  /// The name of the prototype's file without folder and ending, which is how scripts tell prototypes apart.
  pub fn prototype_name(&self)->&str{
   let file=self.prototype.rsplit(['/','\\']).next().unwrap_or("");
@@ -511,6 +520,11 @@ impl Stage {
    "GetEquipment"=>Value::Int(thing.equipment),
    "SetEquipment"=>{thing.equipment=flag;Value::Void},
    "RemoveEquipment"=>{thing.equipment=0;Value::Void},
+   // shortcut: only persons are drawn in it, play the animations of doors and gates once objects have theirs.
+   "SetAnimation"=>{thing.animation=text(0);thing.acting=false;Value::Void},
+   "SetIdleAnimation"=>{thing.idle=text(0);Value::Void},
+   "IsCurrentAnimation"=>truth(thing.animation().eq_ignore_ascii_case(&text(0))),
+   "PushActionSwitchAnim"=>{self.push(id,order,Action::Animate(text(1)));Value::Void},
    // shortcut: nothing takes damage, burns, is arrested or carried, or enters a house yet.
    "IsBurning"|"IsCarryingAnything"|"IsLinkedWithPerson"=>truth(false),
    // Scripts compare this with -1 for nobody.
@@ -784,7 +798,8 @@ impl Scripts {
      },
      // The world drives, and the list waits until it reports the arrival.
      Some(Action::Move{going,..})=>{
-      if !std::mem::replace(going,true){stage.changes.push(Change::Sent(id));}
+      // A walk ends what the person was doing on the spot.
+      if !std::mem::replace(going,true){thing.animation.clear();stage.changes.push(Change::Sent(id));}
       break;
      },
      // Scripts and the player send a person to the vehicle first; from there it is in at once.
@@ -795,6 +810,11 @@ impl Scripts {
      Some(&mut Action::Turn(to))=>{
       thing.actions.pop_front();
       stage.face(id,to);
+     },
+     Some(Action::Animate(_))=>{
+      let Some(Action::Animate(name))=thing.actions.pop_front() else{unreachable!()};
+      thing.animation=name;
+      thing.acting=true;
      },
      Some(Action::Delete)=>{
       thing.gone=true;
@@ -809,6 +829,9 @@ impl Scripts {
      },
     }
    }
+   // With nothing left to do a person stands idle again: the commands of AUBPlus put it in an animation for their
+   // work and never take it out. What the game does there has not been observed.
+   if let Some(thing)=self.interp.host.thing_mut(id).filter(|thing|thing.acting&&thing.actions.is_empty()){thing.acting=false;thing.animation.clear();}
   }
  }
 }
@@ -1025,6 +1048,38 @@ mod tests {
   assert!(scripts.problems.is_empty());
   let stage=scripts.stage();
   assert_eq!((stage.thing(11).unwrap().data,stage.thing(12).unwrap().prototype.as_str()),(111111,"mod:OEL2b.e4p"));
+ }
+ #[test] fn a_person_stands_in_the_animation_a_script_asks_for(){
+  let mut stage=stage();
+  stage.add(Thing::new(11,"fm","",PERSON,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Work : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Person p(Caller);
+     if (childID == 1) { p.SetUserData(p.GetUserData() + p.IsCurrentAnimation(\"usejackhammer\") + 10 * p.IsCurrentAnimation(\"sit02\")); return; }
+     if (childID == 2) { p.PushActionSwitchAnim(ACTION_NEWLIST, \"usesaw\"); p.PushActionWait(ACTION_APPEND, 1.0f); return; }
+     p.SetIdleAnimation(\"idleequipped\");
+     p.SetAnimation(\"sit02\");
+     p.SetUserData(100 * p.IsCurrentAnimation(\"SIT02\"));
+     p.PushActionSwitchAnim(ACTION_NEWLIST, \"usejackhammer\");
+     p.PushActionWait(ACTION_APPEND, 2.0f);
+     p.PushActionExecuteCommand(ACTION_APPEND, \"Work\", Caller, 1, false);
+     p.PushActionMove(ACTION_APPEND, Vector(100.0f, 0.0f, 0.0f)); } };").unwrap();
+  scripts.stage().push(11,INSERT,Action::Execute{command:"Work".into(),target:11,child:0});
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(11).unwrap().animation(),"usejackhammer");
+  // The work is seen while the wait lasts; the walk after it ends it, and the person is back in its idle pose.
+  scripts.step(2.0);
+  let worker=scripts.stage().thing(11).unwrap();
+  assert_eq!((worker.data,worker.animation()),(101,"idleequipped"));
+  // An animation an action began is over when the last action is.
+  scripts.stage().arrived(11);
+  scripts.stage().push(11,INSERT,Action::Execute{command:"Work".into(),target:11,child:2});
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(11).unwrap().animation(),"usesaw");
+  scripts.step(1.0);
+  assert_eq!(scripts.stage().thing(11).unwrap().animation(),"idleequipped");
+  assert_eq!(scripts.problems,BTreeSet::new());
  }
  #[test] fn a_script_selects_marks_and_finds_what_is_near(){
   let mut stage=stage();
