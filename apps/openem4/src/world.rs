@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},units::{overlap,wheel_rotation,Quad,Unit}};
+use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},scripts::{self,Change,Scripts,Thing},units::{overlap,wheel_rotation,Quad,Unit}};
 
 #[derive(Default)]
 pub struct Options {
@@ -19,6 +19,8 @@ pub struct Options {
  pub nav_image:Option<std::path::PathBuf>,
  /// Names of vehicles that are in service from the start.
  pub call:Vec<String>,
+ /// Runs the scripts of the game and of the mod on the map.
+ pub scripts:bool,
 }
 
 pub fn terrain_mesh(map:&Map)->(Vec<TerrainVertex>,Vec<u32>){
@@ -170,6 +172,12 @@ fn block_water(grid:&mut Grid,map:&Map,boats:&mut [[f32;3]]){
 /// A wheel of a vehicle: its own model, placed in the vehicle as the prototype says.
 struct Wheel {model:ModelId,position:[f32;3],rotation:[f32;9],radius:f32,steering:bool}
 
+/// A child of a vehicle that scripts switch on and off by its name.
+struct Part {name:String,model:ModelId,position:[f32;3],rotation:[f32;9],shown:bool}
+
+/// A matrix of zeros draws nothing.
+const NOWHERE:Mat4=[[0.0;4];4];
+
 /// One of the lights a vehicle flashes on a job: an instance of a corona model.
 struct Beacon {model:ModelId,index:u32,position:[f32;3],size:f32,frequency:f32,offset:f32}
 
@@ -188,7 +196,9 @@ fn billboard(at:[f32;3],eye:[f32;3],right:[f32;3],up:[f32;3],half:f32)->Mat4{
 }
 
 /// A unit and the model instances that show it.
-struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,beacons:Vec<Beacon>,
+struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacons:Vec<Beacon>,
+ /// The object scripts know the vehicle as, if they created it.
+ thing:Option<u64>,
  /// Whether the beacons were shown in the last frame.
  lit:bool,name:String,
  /// The services it belongs to, as the bits of `game`.
@@ -211,6 +221,28 @@ impl Vehicle {
    let rotation=wheel_rotation(&w.rotation,if w.steering{self.unit.steer}else{0.0},self.unit.rolled/w.radius);
    renderer.set_instance(w.model,0,mul(body,model_matrix(w.position,&rotation)));
   }
+  for p in &self.parts {
+   renderer.set_instance(p.model,0,if p.shown{mul(body,model_matrix(p.position,&p.rotation))}else{NOWHERE});
+  }
+ }
+ /// Takes over what a script set: the parts it switched, and with `placed` where the vehicle stands and faces.
+ fn follow(&mut self,thing:&Thing,placed:bool,ground:impl Fn(f32,f32)->f32){
+  for p in &mut self.parts{p.shown=thing.children.get(&p.name).copied().unwrap_or(true);}
+  if !placed{return;}
+  let (x,y)=(thing.position[0] as f32,thing.position[1] as f32);
+  let heading=(thing.rotation[3] as f32).atan2(thing.rotation[0] as f32);
+  // AUBPlus divides zero by zero for the turn of a vehicle that has no station.
+  if !(x.is_finite()&&y.is_finite()&&heading.is_finite()){return;}
+  // The lowest point of the model stands on the ground, whatever height the script gave.
+  self.unit.position=[x,y,ground(x,y)-self.unit.bounds.0[2]];
+  self.unit.heading=heading;
+  self.home=[x,y];
+ }
+ // shortcut: the models of a vehicle that leaves the game stay in the renderer, drawn nowhere; free them once vehicles come and go all game long.
+ fn remove(&self,renderer:&mut WorldRenderer){
+  let models=[self.model].into_iter().chain(self.wheels.iter().map(|w|w.model)).chain(self.parts.iter().map(|p|p.model));
+  for model in models{renderer.set_instance(model,0,NOWHERE);}
+  for b in &self.beacons{renderer.set_instance(b.model,b.index,NOWHERE);}
  }
  /// Flashes the beacons while the vehicle is on a job.
  fn flash(&mut self,renderer:&mut WorldRenderer,camera:&OrbitCamera,seconds:f32){
@@ -222,8 +254,7 @@ impl Vehicle {
   for b in &self.beacons {
    let shown=on&&e4p_lights::preview_flash_on(seconds,b.frequency,b.offset);
    let p=transform_point(body,b.position);
-   // A matrix of zeros draws nothing.
-   renderer.set_instance(b.model,b.index,if shown{billboard([p[0],p[1],p[2]],eye,right,up,b.size/2.0)}else{[[0.0;4];4]});
+   renderer.set_instance(b.model,b.index,if shown{billboard([p[0],p[1],p[2]],eye,right,up,b.size/2.0)}else{NOWHERE});
   }
  }
 }
@@ -303,12 +334,16 @@ impl Loader {
 }
 
 struct LoadReport {grid:Grid,
+ /// Where each object of the map is drawn, by its id: the model, the instance and its place.
+ placed:HashMap<u64,(ModelId,u32,Mat4)>,
  /// Where incidents may turn up: the vehicles the map comes with.
  sites:Vec<[f32;2]>,
  objects:usize,models:usize,persons_skipped:usize,failed:Vec<(String,usize,String)>}
 
-fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map)->Result<LoadReport,String>{
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),sites:Vec::new(),objects:0,models:0,persons_skipped:0,failed:Vec::new()};
+/// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
+fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
+ let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),sites:Vec::new(),objects:0,models:0,persons_skipped:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let (mut order,mut boats)=(Vec::new(),Vec::new());
  for (index,object) in map.objects.iter().enumerate() {
@@ -327,7 +362,10 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map)->Result
    Ok(model)=>model,
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
   };
-  renderer.add_model(&vertices,&indices,batches,&transforms);
+  let drawn:Vec<Mat4>=placed.iter().zip(&transforms).map(|(i,&transform)|if seen(i){transform}else{NOWHERE}).collect();
+  let model=renderer.add_model(&vertices,&indices,batches,&drawn);
+  report.placed.extend(placed.iter().zip(&transforms).enumerate().map(|(n,(&i,&transform))|(map.objects[i].id as u64,(model,n as u32,transform))));
+  let (placed,transforms):(Vec<usize>,Vec<Mat4>)=placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(&i,&t)|(i,t)).unzip();
   if is_deck(key) {
    for &transform in &transforms {raise_deck(&mut report.grid,&vertices,&indices,transform);}
   } else if !opens(key) {
@@ -426,14 +464,20 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],dt:f32){
  }
 }
 /// Puts a new vehicle on the free spot closest to `near`, which becomes its station.
-fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],spec:&assets::UnitSpec,near:[f32;2])->Result<Vehicle,String>{
+/// Puts a vehicle into the world: on free ground close to `near`, or with `exact` right there.
+fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],spec:&assets::UnitSpec,near:[f32;2],exact:bool)->Result<Vehicle,String>{
  let (body,parts)=assets::load_parts(&loader.root,&spec.prototype)?;
  let (vertices,indices,batches)=loader.buffers(renderer,&body)?;
  let mut bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
   (std::array::from_fn(|i|low[i].min(v.pos[i])),std::array::from_fn(|i|high[i].max(v.pos[i]))));
- let mut wheels=Vec::new();
+ let (mut wheels,mut named)=(Vec::new(),Vec::new());
  for (place,mesh) in parts {
   let Ok((vertices,indices,batches))=loader.buffers(renderer,&mesh) else{continue};
+  if place.category!="wheel" {
+   let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(place.position,&place.rotation)]);
+   named.push(Part{name:place.name,model,position:place.position,rotation:place.rotation,shown:true});
+   continue;
+  }
   let radius=vertices.iter().fold(1.0f32,|r,v|r.max(v.pos[2].abs()));
   // The vehicle stands on its wheels, which reach below the body.
   bounds.0[2]=bounds.0[2].min(place.position[2]-radius);
@@ -457,12 +501,12 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
   for w in &mut wheels{w.steering=w.position[0]>front-w.radius;}
  }
  let mut unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,bounds);
- let home=parking(grid,others,None,near,unit.radius()).ok_or("no free ground nearby")?;
+ let home=if exact{near}else{parking(grid,others,None,near,unit.radius()).ok_or("no free ground nearby")?};
  // The lowest point of the model stands on the ground, wherever its origin is.
  unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-bounds.0[2]];
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
- let vehicle=Vehicle{unit,model,wheels,beacons,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0};
+ let vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0};
  vehicle.show(renderer);
  Ok(vehicle)
 }
@@ -477,9 +521,19 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   .ok_or_else(||format!("floor texture not found: {}",map.floor_texture))?;
  let floor=eft::parse(&fs::read(&floor_path)?)?;
  println!("Map {}: {}x{} grid, {} objects",map_path.display(),map.width,map.height,map.objects.len());
+ let name=map_path.file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default();
+ // The mission sets the map up before anything is shown: what it hides is never drawn.
+ let mut scripts=options.scripts.then(||Scripts::load(&root,&map,&name));
+ let mut unseen=HashSet::new();
+ if let Some(scripts)=&mut scripts {
+  scripts.start();
+  unseen=scripts.stage().things().filter(|thing|thing.hidden).map(|thing|thing.id).collect();
+  println!("{} commands of scripts, the mission hides {} objects",scripts.commands(),unseen.len());
+ }
+ // What went wrong in scripts or with what they asked for, so that each is said once.
+ let mut reported:HashSet<String>=HashSet::new();
 
  let event_loop=EventLoop::new()?;
- let name=map_path.file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default();
  let window=Arc::new(WindowBuilder::new().with_title(format!("openEM4 - {name}"))
   .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).build(&event_loop)?);
  let mut renderer=pollster::block_on(WorldRenderer::new(window.clone()))?;
@@ -488,7 +542,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
  let catalog=assets::units(&root);
  let mut loader=Loader::new(&mut renderer,root)?;
- let report=load_objects(&mut renderer,&mut loader,&map)?;
+ let report=load_objects(&mut renderer,&mut loader,&map,&unseen)?;
  println!("Loaded {} objects as {} models, {} textures ({} missing), {} persons skipped, in {:.1} s",
   report.objects,report.models,loader.loaded,loader.missing,report.persons_skipped,started.elapsed().as_secs_f32());
  if !report.failed.is_empty(){
@@ -496,7 +550,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   for (prototype,count,error) in report.failed.iter().take(12){eprintln!("  {count}x {prototype}: {error}");}
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
- let (grid,sites)=(report.grid,report.sites);
+ let (grid,sites,placed)=(report.grid,report.sites,report.placed);
  if let Some(path)=&options.nav_image {
   let (width,cells)=grid.cells();
   let pixels:Vec<u8>=cells.chunks(width).rev().flatten().map(|&blocked|if blocked{0}else{255}).collect();
@@ -514,7 +568,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  interface.set_zoom_factor(1.2);
  let mut input=egui_winit::State::new(interface.clone(),egui::ViewportId::ROOT,&*window,Some(window.scale_factor() as f32),None);
  let mut painter=egui_wgpu::Renderer::new(renderer.device(),renderer.format(),None,1);
- let mut hud=Hud::new(options.call.is_empty());
+ let mut hud=Hud::new(options.call.is_empty()&&scripts.is_none());
  let mut game=Game::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|d|d.as_nanos() as u64));
  let mut vehicles:Vec<Vehicle>=Vec::new();
  let mut problem:Option<String>=None;
@@ -528,7 +582,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
    if exact{name==wanted.to_lowercase()}else{name.contains(&wanted.to_lowercase())}
   });
   match named(true).or_else(||named(false)) {
-   Some(prototype)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,prototype,[camera.target[0],camera.target[1]]){
+   Some(prototype)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,prototype,[camera.target[0],camera.target[1]],false){
     Ok(vehicle)=>vehicles.push(vehicle),
     Err(e)=>eprintln!("--call {wanted}: {e}"),
    },
@@ -606,6 +660,50 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let x=(camera.target[0]+(forward[0]*ahead+right[0]*side)*speed).clamp(-half[0],half[0]);
      let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(-half[1],half[1]);
      camera.target=[x,y,map.ground_z(x,y)];
+     if let Some(scripts)=&mut scripts {
+      for v in &vehicles {
+       if let Some(id)=v.thing{scripts.stage().place(id,v.unit.position.map(f64::from),v.unit.rotation().map(f64::from));}
+      }
+      scripts.step(dt);
+      for line in scripts.stage().log.drain(..){println!("script: {line}");}
+      for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}
+      for change in std::mem::take(&mut scripts.stage().changes) {
+       let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id))=change;
+       let thing=scripts.stage().thing(id);
+       // An object of the map is drawn or not; a vehicle scripts created is in the world while it can be seen.
+       if let Some(&(model,instance,transform))=placed.get(&id) {
+        renderer.set_instance(model,instance,if thing.is_some_and(|thing|!thing.hidden){transform}else{NOWHERE});
+        continue;
+       }
+       let wanted=thing.filter(|thing|thing.kind==scripts::VEHICLE&&!thing.hidden);
+       match (vehicles.iter().position(|v|v.thing==Some(id)),wanted) {
+        (Some(i),None)=>{
+         vehicles[i].remove(&mut renderer);
+         vehicles.remove(i);
+         selected=selected.filter(|&s|s!=i).map(|s|if s>i{s-1}else{s});
+        },
+        (Some(i),Some(thing))=>{
+         vehicles[i].follow(thing,matches!(change,Change::Moved(_)),|x,y|surface_z(&map,&grid,x,y));
+         vehicles[i].show(&mut renderer);
+        },
+        (None,Some(thing))=>{
+         // A prototype that cannot be built is tried once, not at every change.
+         if reported.contains(&thing.prototype){continue;}
+         let spec=assets::UnitSpec{name:thing.name.clone(),group:String::new(),prototype:thing.prototype.clone()};
+         match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&spec,[thing.position[0] as f32,thing.position[1] as f32],true) {
+          Ok(mut vehicle)=>{
+           vehicle.thing=Some(id);
+           vehicle.follow(thing,true,|x,y|surface_z(&map,&grid,x,y));
+           vehicle.show(&mut renderer);
+           vehicles.push(vehicle);
+          },
+          Err(error)=>{eprintln!("script vehicle {}: {error}",thing.prototype);reported.insert(thing.prototype.clone());},
+         }
+        },
+        (None,None)=>{},
+       }
+      }
+     }
      give_way(&grid,&mut vehicles,dt);
      for v in vehicles.iter_mut() {
       if v.unit.step(dt,|x,y|surface_z(&map,&grid,x,y)){v.show(&mut renderer);}
@@ -630,7 +728,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::ShowIncident(i)=>{let p=game.incidents[i].position;camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
        hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&game.incidents,&mut vehicles,i,home);},
        hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&game.incidents,&mut vehicles,unit,game.incidents[i].position);},
-       hud::Action::Spawn(i)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]]){
+       hud::Action::Spawn(i)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false){
         Ok(vehicle)=>{vehicles.push(vehicle);selected=Some(vehicles.len()-1);problem=None;},
         Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",catalog[i].name)),
        },
@@ -730,7 +828,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),beacons:Vec::new(),lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
@@ -766,6 +864,20 @@ mod tests {
   order(&grid,&[],&mut vehicles,1,[-1500.0,400.0]);
   assert!(!drive(&grid,&mut vehicles,40.0));
   assert!(vehicles.iter().all(|v|!v.unit.moving()));
+ }
+ #[test] fn a_vehicle_follows_what_a_script_set_unless_it_makes_no_sense(){
+  let mut vehicle=truck([0.0,0.0]);
+  vehicle.parts.push(Part{name:"adi".into(),model:ModelId::default(),position:[0.0;3],rotation:[0.0;9],shown:true});
+  let mut thing=Thing::new(1,"1_RTW_1","rtw.e4p",scripts::VEHICLE,[300.0,-200.0,0.0]);
+  thing.rotation=[0.0,-1.0,0.0, 1.0,0.0,0.0, 0.0,0.0,1.0];
+  thing.children.insert("adi".into(),false);
+  vehicle.follow(&thing,true,|_,_|0.0);
+  assert_eq!((vehicle.unit.place(),vehicle.home,vehicle.parts[0].shown),([300.0,-200.0],[300.0,-200.0],false));
+  assert!((vehicle.unit.heading-std::f32::consts::FRAC_PI_2).abs()<1e-6);
+  thing.rotation=[f64::NAN;9];
+  thing.position=[900.0,900.0,0.0];
+  vehicle.follow(&thing,true,|_,_|0.0);
+  assert_eq!(vehicle.unit.place(),[300.0,-200.0]);
  }
  #[test] fn a_vehicle_with_no_way_round_waits_and_then_drives_through(){
   // A lane between two walls, too narrow to pass the vehicle that stands in it.

@@ -5,6 +5,8 @@ use std::{fs,io::{self,ErrorKind},path::Path};
 #[derive(Debug,Clone,Serialize)]
 pub struct Attachment {
  pub prototype:String,pub position:[f32;3],pub rotation:[f32;9],pub category:String,pub door_axis:Option<[f32;3]>,pub open_angle:Option<f32>,
+ /// The name scripts switch the part by; empty for most.
+ pub name:String,
  /// Whether a wheel turns with the steering.
  pub steering:bool
 }
@@ -44,7 +46,7 @@ fn scan(bytes:&[u8])->Vec<(usize,String,usize)>{
  while at+8<=bytes.len(){
   if let Some((name,end))=word(bytes,at){
    // only recognize known keys, so other bytes are not interpreted as values
-   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"){
+   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"Name"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"){
     result.push((at,name,end));at=end;continue;
    }
   }
@@ -110,7 +112,9 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
     }
    }
   }
-  attachments.push(Attachment{prototype:filename,
+  // A child's name stands right before its file.
+  let name=i.checked_sub(1).filter(|&j|tokens[j].1=="Name").and_then(|j|value_string(bytes,tokens[j].2)).unwrap_or_default();
+  attachments.push(Attachment{name,prototype:filename,
    position:[pos[0].unwrap(),pos[1].unwrap(),pos[2].unwrap()],
    rotation:rotation.unwrap_or([1.,0.,0.,0.,1.,0.,0.,0.,1.]),
    category:category.to_string(),door_axis,open_angle,steering});
@@ -159,7 +163,11 @@ mod tests{
    strfield("Filename","mod:Prototypes/a_rad.e4p",&mut b);
    floatfield("PosX",1.,&mut b);floatfield("PosY",2.,&mut b);floatfield("PosZ",3.,&mut b);
   }
+  strfield("Name","adi",&mut b);strfield("Filename","mod:Prototypes/mark.e4p",&mut b);
+  floatfield("PosX",1.,&mut b);floatfield("PosY",2.,&mut b);floatfield("PosZ",3.,&mut b);
   let a=parse(&b).unwrap();
+  assert_eq!(a.attachments.iter().map(|w|w.name.as_str()).collect::<Vec<_>>(),["","","adi"]);
+  let a=Assembly{attachments:a.attachments[..2].to_vec(),..a};
   assert_eq!(a.attachments.iter().map(|w|(w.category.as_str(),w.steering)).collect::<Vec<_>>(),[("wheel",true),("wheel",false)]);
  }
  #[test]fn reads_attachment(){

@@ -174,8 +174,9 @@ pub fn units(root:&Path)->Vec<UnitSpec>{
  }
  Vec::new()
 }
-/// A prototype's body with its directly attached children in their closed, resting pose,
-/// and its wheels apart, each with where it sits, so that they can turn.
+/// A prototype's body with its directly attached children in their closed, resting pose. Its wheels
+/// and the children that have a name come apart, each with where it sits: wheels turn, and scripts
+/// switch named children on and off.
 pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)>),String>{
  let path=resolve_game_ref(root,prototype).ok_or("prototype file not found")?;
  let assembly=e4p_assembly::parse_file(&path).map_err(|e|e.to_string())?;
@@ -187,7 +188,7 @@ pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)
    .and_then(|d|d.body_model).and_then(|m|load_part(root,&m).ok());
   let Some(mut part)=part else{continue};
   mesh.warnings.append(&mut part.warnings);
-  if child.category=="wheel"{wheels.push((child,part));}else{append_model(&mut mesh,part,Some(&child),false);}
+  if child.category=="wheel"||!child.name.is_empty(){wheels.push((child,part));}else{append_model(&mut mesh,part,Some(&child),false);}
  }
  Ok((mesh,wheels))
 }

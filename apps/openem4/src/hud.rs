@@ -3,6 +3,8 @@ use egui::{Align2,Color32,RichText};
 use crate::{assets::UnitSpec,game::{Incident,SERVICES}};
 
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8}
+/// Rows of vehicles shown at once; a mod's fleet is longer than the screen.
+const FLEET_HEIGHT:f32=420.0;
 
 /// What the windows show in one frame.
 pub struct View<'a> {
@@ -62,7 +64,7 @@ impl Hud {
    if ui.button("Fahrzeug rufen").clicked(){self.calling=!self.calling;}
    if let Some(problem)=view.problem{ui.colored_label(Color32::from_rgb(235,120,100),problem);}
    if view.units.is_empty(){ui.label("Noch kein Fahrzeug im Dienst.");}
-   for (i,unit) in view.units.iter().enumerate() {
+   egui::ScrollArea::vertical().max_height(FLEET_HEIGHT).show(ui,|ui|for (i,unit) in view.units.iter().enumerate() {
     let (colour,meaning)=status_look(unit.status);
     ui.horizontal(|ui|{
      ui.label(RichText::new(format!(" {} ",unit.status)).strong().color(Color32::WHITE).background_color(colour)).on_hover_text(meaning);
@@ -75,7 +77,7 @@ impl Hud {
       if ui.small_button("Zur Wache").on_hover_text("Taste H").clicked(){actions.push(Action::Home(i));}
      });
     }
-   }
+   });
   });
   let mut open=self.calling;
   egui::Window::new("Fahrzeug rufen").open(&mut open).default_width(340.0).default_pos([300.0,60.0]).show(ctx,|ui|{

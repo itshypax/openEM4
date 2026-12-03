@@ -7,7 +7,8 @@ use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::assets;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
-const KINDS:[(&str,i64);6]=[("ACTOR_OBJECT",2),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",8),("ACTOR_PERSON",16),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192)];
+const KINDS:[(&str,i64);6]=[("ACTOR_OBJECT",2),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",16),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192)];
+pub const VEHICLE:i64=8;
 const VIRTUAL:i64=64;
 /// Where a new action goes in the list of a thing. Scripts only pass these names on, so the numbers are free.
 const ORDERS:[(&str,i64);3]=[("ACTION_NEWLIST",NEW_LIST),("ACTION_APPEND",1),("ACTION_INSERT",INSERT)];
@@ -27,6 +28,8 @@ pub struct Thing {
  pub prototype:String,
  pub kind:i64,
  pub position:[f64;3],
+ /// Row-major 3x3 as in the map file: world = rotation * local.
+ pub rotation:[f64;9],
  pub commands:BTreeSet<String>,
  /// The parts a script switched on or off, by name.
  pub children:HashMap<String,bool>,
@@ -37,7 +40,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,actions:VecDeque::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,actions:VecDeque::new()}
  }
  /// The name of the prototype's file without folder and ending, which is how scripts tell prototypes apart.
  pub fn prototype_name(&self)->&str{
@@ -46,7 +49,7 @@ impl Thing {
  }
 }
 
-/// What a script did to a thing that the world has to follow.
+/// What a script did to a thing that the world has to follow. `Moved` is also a turn.
 #[derive(Debug,Clone,Copy,PartialEq)]
 pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64)}
 
@@ -77,6 +80,10 @@ impl Stage {
  pub fn thing(&self,id:u64)->Option<&Thing>{self.by_id.get(&id).map(|&i|&self.things[i]).filter(|t|!t.gone)}
  fn thing_mut(&mut self,id:u64)->Option<&mut Thing>{self.by_id.get(&id).map(|&i|&mut self.things[i]).filter(|t|!t.gone)}
  pub fn things(&self)->impl Iterator<Item=&Thing>{self.things.iter().filter(|t|!t.gone)}
+ /// Tells scripts where a thing is now that the world has moved it.
+ pub fn place(&mut self,id:u64,position:[f64;3],rotation:[f64;9]){
+  if let Some(thing)=self.thing_mut(id){thing.position=position;thing.rotation=rotation;}
+ }
  /// The things a script asks for as a list: all, or those of a name; virtual objects only among actors.
  fn list(&self,name:Option<&Value>,actors:bool)->Value{
   let name=name.map(Value::to_text);
@@ -101,11 +108,19 @@ impl Stage {
     Value::Void
    },
    "Game::CreateVehicle"|"Game::CreateObject"|"Game::CreatePerson"=>{
-    let kind=match name{"Game::CreateVehicle"=>8,"Game::CreatePerson"=>16,_=>2};
+    let kind=match name{"Game::CreateVehicle"=>VEHICLE,"Game::CreatePerson"=>16,_=>2};
     let id=self.next_id;
     self.add(Thing::new(id,&text(1),&text(0),kind,[0.0;3]));
     self.changes.push(Change::Created(id));
     handle(id)
+   },
+   // shortcut: only the turn about the vertical axis is taken, which is all scripts ask for when they park vehicles; pitch and roll are ignored.
+   "Math::EulerToMatrix"=>{
+    let (sin,cos)=args.first().map_or(0.0,Value::float).to_radians().sin_cos();
+    if let Some(Value::List(out))=args.get(3) {
+     for (slot,number) in out.borrow_mut().iter_mut().zip([cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0]){*slot=Value::Float(number);}
+    }
+    Value::Void
    },
    "Game::ExecuteCommand"=>{
     if let Some(caller)=id_of(args.get(1)){self.push(caller,INSERT,Action::Execute{command:text(0),target:id_of(args.get(2)).unwrap_or(0),child:0});}
@@ -120,6 +135,8 @@ impl Stage {
   let order=args.first().map_or(1,Value::int);
   let truth=|b:bool|Value::Int(b as i64);
   if name=="IsValid"{return Some(truth(self.thing(id).is_some()));}
+  // `SetRotation` takes the nine numbers of a matrix, or a thing to stand like.
+  let like=id_of(args.first()).and_then(|other|self.thing(other)).map(|other|other.rotation);
   let thing=self.thing_mut(id)?;
   let mut change=None;
   let value=match name {
@@ -133,6 +150,11 @@ impl Stage {
    "GetPosition"=>Value::vector(thing.position),
    "SetPosition"=>{
     if let Some(position)=args.first().and_then(Value::as_vector){thing.position=position;change=Some(Change::Moved(id));}
+    Value::Void
+   },
+   "SetRotation"=>{
+    let given=like.or_else(||(args.len()==9).then(||std::array::from_fn(|i|args[i].float())));
+    if let Some(rotation)=given{thing.rotation=rotation;change=Some(Change::Moved(id));}
     Value::Void
    },
    "HasCommand"=>truth(thing.commands.contains(&text(0))),
@@ -221,7 +243,9 @@ impl Scripts {
  pub fn load(root:&Path,map:&Map,map_name:&str)->Scripts{
   let mut stage=Stage::default();
   for object in &map.objects {
-   stage.add(Thing::new(object.id as u64,&object.name,&object.prototype,object.kind as i64,object.position.map(f64::from)));
+   let mut thing=Thing::new(object.id as u64,&object.name,&object.prototype,object.kind as i64,object.position.map(f64::from));
+   thing.rotation=object.rotation.map(f64::from);
+   stage.add(thing);
   }
   for area in &map.areas {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
@@ -357,6 +381,8 @@ mod tests {
     Vehicle v(Caller);
     Vector home = Game::GetActors(v.GetPrototypeName()).GetActor(0)->GetPosition();
     home.z = 10; v.SetPosition(home);
+    float mat[9]; float yaw = (180 * Math::atan(4000.0f / 1)) / 3.1415f; Math::EulerToMatrix(yaw, 0.f, 0.f, mat);
+    v.SetRotation(mat[0], mat[1], mat[2], mat[3], mat[4], mat[5], mat[6], mat[7], mat[8]);
     if (v.HasCommand(\"VCmdInit\")) v.RemoveCommand(\"VCmdInit\");
     if (v.IsChildEnabled(\"adi\")) v.SetChildEnabled(\"adi\", false);
     v.PushActionExecuteCommand(ACTION_NEWLIST, \"Missing\", &v, 0, false); } };";
@@ -379,7 +405,9 @@ mod tests {
   scripts.step(0.6);
   let vehicle=scripts.stage().thing(8).unwrap();
   assert_eq!((vehicle.position,vehicle.children.get("adi"),vehicle.commands.len()),([500.0,600.0,10.0],Some(&false),0));
-  assert_eq!(scripts.stage().changes[3..],[Change::Moved(8),Change::Child(8)]);
+  // The vehicle faces up the map: its +x axis points along y.
+  assert!(vehicle.rotation[0].abs()<0.001&&(vehicle.rotation[3]-1.0).abs()<0.001);
+  assert_eq!(scripts.stage().changes[3..],[Change::Moved(8),Change::Moved(8),Change::Child(8)]);
   // What a command hands on without a wait runs in the same step.
   assert_eq!(scripts.problems.iter().collect::<Vec<_>>(),["no command Missing"]);
  }
