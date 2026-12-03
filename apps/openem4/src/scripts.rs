@@ -107,7 +107,7 @@ pub struct Stage {
  /// Script objects with the name their constructor gave to `CommandScript`.
  named:Vec<(Value,String)>,
  /// Commands whose constructor set an icon, and those it made run at once.
- icons:Vec<Value>,
+ icons:Vec<(Value,String)>,
  direct:Vec<Value>,
  pub changes:Vec<Change>,
  /// What scripts wrote with `System::Log`.
@@ -351,7 +351,7 @@ impl Host for Stage {
     self.named.push((object.clone(),args.get(1).map(Value::to_text).unwrap_or_default()));
     Some(Value::Void)
    },
-   Some(object @ Value::Object(_)) if name=="SetIcon"=>{self.icons.push(object.clone());Some(Value::Void)},
+   Some(object @ Value::Object(_)) if name=="SetIcon"=>{self.icons.push((object.clone(),args.first().map(Value::to_text).unwrap_or_default()));Some(Value::Void)},
    Some(object @ Value::Object(_)) if name=="SetRestrictions"=>{
     if args.first().map_or(0,Value::int)&SELF_EXECUTE!=0{self.direct.push(object.clone());}
     Some(Value::Void)
@@ -391,6 +391,8 @@ struct Command {
  object:Value,
  /// Whether it shows among the commands of a thing: those without a picture only mark what a thing has.
  shown:bool,
+ /// The file of its picture, where there is one.
+ picture:Option<PathBuf>,
  /// Whether a click runs it at once; the others ask for a target first.
  direct:bool,
 }
@@ -423,9 +425,10 @@ impl Scripts {
    let given=self.interp.host.named.iter().find(|(named,_)|matches!(named,Value::Object(n) if Rc::ptr_eq(n,instance))).map(|(_,name)|name.clone());
    let is=|list:&[Value]|list.iter().any(|listed|matches!(listed,Value::Object(o) if Rc::ptr_eq(o,instance)));
    let name=given.unwrap_or_else(||instance.borrow().class.name.clone());
+   let icon=self.interp.host.icons.iter().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|(_,icon)|icon.clone());
    // The game's own commands set no icon: theirs is the picture that is named like the command.
-   let pictured=self.interp.host.root.as_deref().is_some_and(|root|assets::resolve_game_ref(root,&format!("UI/Game/Icons/Commands/{name}_normal.dds")).is_some());
-   let command=Command{object:object.clone(),shown:pictured||is(&self.interp.host.icons),direct:is(&self.interp.host.direct)};
+   let picture=self.interp.host.root.as_deref().and_then(|root|assets::resolve_game_ref(root,&format!("UI/Game/Icons/Commands/{}_normal.dds",icon.as_deref().unwrap_or(&name))));
+   let command=Command{object:object.clone(),shown:picture.is_some()||icon.is_some(),picture,direct:is(&self.interp.host.direct)};
    self.commands.insert(name.to_lowercase(),command);
   }
   Ok(module)
@@ -498,6 +501,8 @@ impl Scripts {
    possible.then_some((name,direct))
   }).collect()
  }
+ /// The file with the picture of a command.
+ pub fn picture(&self,command:&str)->Option<&Path>{self.commands.get(&command.to_lowercase())?.picture.as_deref()}
  /// Gives a thing a command that asks for a target: another thing, or the ground at `at`.
  /// `false` if the script of the command does not take that target.
  pub fn aim(&mut self,id:u64,command:&str,target:Option<u64>,at:[f64;3])->bool{
@@ -739,6 +744,7 @@ mod tests {
   let mut scripts=Scripts::new(stage);
   scripts.add("object Halt : CommandScript { Halt() { SetRestrictions(RESTRICT_SELFEXECUTE); } }; object HasHose : CommandScript { HasHose() {} };").unwrap();
   assert_eq!(scripts.offers(9),[("Halt".to_string(),true)]);
+  assert!(scripts.picture("HALT").is_some_and(|file|file.is_file())&&scripts.picture("HasHose").is_none());
   let _=fs::remove_dir_all(root);
  }
  #[test] fn a_script_tells_the_player_something_and_switches_blue_lights(){

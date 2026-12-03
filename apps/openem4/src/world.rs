@@ -843,6 +843,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut messages:Vec<(String,f32)>=Vec::new();
  // What scripts offer the selected vehicle, asked anew twice a second.
  let (mut offers,mut offered,mut offer_age)=(Vec::<(String,bool)>::new(),None::<u64>,0.0f32);
+ // The pictures of the commands seen so far, by the name of the command; `None` where there is no file to read.
+ let mut pictures:HashMap<String,Option<egui::TextureHandle>>=HashMap::new();
  // The command the player clicked that waits for a target on the map.
  let mut armed:Option<String>=None;
  let mut right_press:Option<(f64,f64)>=None;
@@ -960,6 +962,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       if chosen!=offered||offer_age>0.5 {
        (offered,offer_age)=(chosen,0.0);
        offers=chosen.map_or(Vec::new(),|id|scripts.offers(id));
+       for (name,_) in &offers {
+        if pictures.contains_key(name){continue;}
+        let picture=scripts.picture(name).and_then(|path|assets::decode_image(path).ok()).map(|(width,height,pixels)|
+         interface.load_texture(name.as_str(),egui::ColorImage::from_rgba_unmultiplied([width as usize,height as usize],&pixels),egui::TextureOptions::LINEAR));
+        pictures.insert(name.clone(),picture);
+       }
       }
       for line in scripts.stage().log.drain(..){println!("script: {line}");}
       messages.extend(scripts.stage().messages.drain(..).map(|text|(text,0.0)));
@@ -1033,6 +1041,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      messages.retain(|(_,age)|*age<MESSAGE_SECONDS);
      let first=messages.len().saturating_sub(MESSAGES);
      let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),commands:&offers,armed:armed.as_deref(),
+      pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).collect(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&game.incidents)}).collect()};

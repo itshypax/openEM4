@@ -15,6 +15,8 @@ pub struct View<'a> {
  pub problem:Option<&'a str>,
  /// The commands scripts offer the selected vehicle, each with whether a click runs it at once.
  pub commands:&'a [(String,bool)],
+ /// The pictures of these commands, where they have one.
+ pub pictures:Vec<Option<egui::TextureId>>,
  /// The command that waits for its target.
  pub armed:Option<&'a str>,
  /// What scripts tell the player, the newest last.
@@ -29,6 +31,9 @@ impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{Hud{calling,search:String::new()}}
 }
+
+/// The files of command pictures are 64 pixels square and hold the picture in their top left corner, this wide and high.
+const ICON:[f32;2]=[46.0,35.0];
 
 fn status_look(status:u8)->(Color32,&'static str){
  match status {
@@ -83,9 +88,13 @@ impl Hud {
       if ui.small_button("Zur Wache").on_hover_text("Taste H").clicked(){actions.push(Action::Home(i));}
      });
      ui.horizontal_wrapped(|ui|for (c,(command,direct)) in view.commands.iter().enumerate() {
-      let button=egui::Button::new(command).small().selected(view.armed==Some(command.as_str()));
+      let button=match view.pictures.get(c).copied().flatten() {
+       Some(picture)=>egui::Button::image(egui::Image::new(egui::load::SizedTexture::new(picture,ICON)).uv(egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(ICON[0]/64.0,ICON[1]/64.0)))),
+       None=>egui::Button::new(command).small(),
+      };
       let hint=if *direct{"Läuft sofort."}else{"Danach mit Rechtsklick das Ziel auf der Karte wählen."};
-      if ui.add(button).on_hover_text(hint).clicked(){actions.push(Action::Command(c));}
+      if ui.add(button.selected(view.armed==Some(command.as_str()))).on_hover_text(format!("{command}
+{hint}")).clicked(){actions.push(Action::Command(c));}
      });
     }
    });
@@ -124,7 +133,7 @@ mod tests {
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
   let catalog=[UnitSpec{name:"LF".into(),group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into()}];
-  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None,commands:&[],armed:None,messages:vec!["Status 3"]};
+  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None,commands:&[],pictures:Vec::new(),armed:None,messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{
