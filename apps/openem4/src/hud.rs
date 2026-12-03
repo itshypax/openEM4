@@ -13,7 +13,9 @@ pub struct View<'a> {
  pub catalog:&'a [UnitSpec],
  /// Why the last call for a vehicle failed.
  pub problem:Option<&'a str>,
- /// The commands scripts offer the selected vehicle, each with whether a click runs it at once.
+ /// The name of the person that is selected in place of a vehicle.
+ pub person:Option<&'a str>,
+ /// The commands scripts offer the selected vehicle or person, each with whether a click runs it at once.
  pub commands:&'a [(String,bool)],
  /// The pictures of these commands, where they have one.
  pub pictures:Vec<Option<egui::TextureId>>,
@@ -35,6 +37,17 @@ impl Hud {
 /// The files of command pictures are 64 pixels square and hold the picture in their top left corner, this wide and high.
 const ICON:[f32;2]=[46.0,35.0];
 
+/// The buttons for what scripts offer the selected vehicle or person.
+fn commands(ui:&mut egui::Ui,view:&View,actions:&mut Vec<Action>){
+ ui.horizontal_wrapped(|ui|for (c,(command,direct)) in view.commands.iter().enumerate() {
+  let button=match view.pictures.get(c).copied().flatten() {
+   Some(picture)=>egui::Button::image(egui::Image::new(egui::load::SizedTexture::new(picture,ICON)).uv(egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(ICON[0]/64.0,ICON[1]/64.0)))),
+   None=>egui::Button::new(command).small(),
+  };
+  let hint=if *direct{"Läuft sofort."}else{"Danach mit Rechtsklick das Ziel auf der Karte wählen."};
+  if ui.add(button.selected(view.armed==Some(command.as_str()))).on_hover_text(format!("{command}\n{hint}")).clicked(){actions.push(Action::Command(c));}
+ });
+}
 fn status_look(status:u8)->(Color32,&'static str){
  match status {
   2=>(Color32::from_rgb(70,170,90),"Einsatzbereit auf Wache"),
@@ -87,17 +100,15 @@ impl Hud {
       if ui.small_button("Zeigen").on_hover_text("Leertaste").clicked(){actions.push(Action::ShowUnit(i));}
       if ui.small_button("Zur Wache").on_hover_text("Taste H").clicked(){actions.push(Action::Home(i));}
      });
-     ui.horizontal_wrapped(|ui|for (c,(command,direct)) in view.commands.iter().enumerate() {
-      let button=match view.pictures.get(c).copied().flatten() {
-       Some(picture)=>egui::Button::image(egui::Image::new(egui::load::SizedTexture::new(picture,ICON)).uv(egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(ICON[0]/64.0,ICON[1]/64.0)))),
-       None=>egui::Button::new(command).small(),
-      };
-      let hint=if *direct{"Läuft sofort."}else{"Danach mit Rechtsklick das Ziel auf der Karte wählen."};
-      if ui.add(button.selected(view.armed==Some(command.as_str()))).on_hover_text(format!("{command}
-{hint}")).clicked(){actions.push(Action::Command(c));}
-     });
+     commands(ui,view,&mut actions);
     }
    });
+   if let Some(name)=view.person {
+    ui.separator();
+    ui.label(RichText::new(format!("Person {name}")).strong())
+     .on_hover_text("Rechtsklick auf die Karte schickt sie dorthin, Rechtsklick auf ein Fahrzeug lässt sie einsteigen.");
+    commands(ui,view,&mut actions);
+   }
   });
   let mut open=self.calling;
   egui::Window::new("Fahrzeug rufen").open(&mut open).default_width(340.0).default_pos([300.0,60.0]).show(ctx,|ui|{
@@ -133,7 +144,7 @@ mod tests {
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
   let catalog=[UnitSpec{name:"LF".into(),group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into()}];
-  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None,commands:&[],pictures:Vec::new(),armed:None,messages:vec!["Status 3"]};
+  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{

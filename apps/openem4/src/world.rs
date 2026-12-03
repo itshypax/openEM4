@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},scripts::{self,Change,Scripts,Thing},units::{overlap,wheel_rotation,Quad,Unit}};
+use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},scripts::{self,Change,Scripts,Stage,Thing},units::{overlap,wheel_rotation,Quad,Unit}};
 
 #[derive(Default)]
 pub struct Options {
@@ -687,44 +687,79 @@ struct Gait {poses:Vec<ModelId>,cycle:f32}
 /// A person on a path. At its end it waits, drawn nowhere, until its prototype is due again.
 struct Walker {unit:Unit,gait:usize,slot:u32,drawn:usize}
 
-fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str)->Result<Gait,String>{
+fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str,count:usize)->Result<Gait,String>{
  let (mut mesh,poses,cycle)=assets::load_walk(&loader.root,prototype)?;
  let mut models=Vec::with_capacity(poses.len());
  for vertices in poses {
   mesh.vertices=vertices;
   let (vertices,indices,batches)=loader.buffers(renderer,&mesh)?;
-  models.push(renderer.add_model(&vertices,&indices,batches,&[NOWHERE;WALKERS]));
+  models.push(renderer.add_model(&vertices,&indices,batches,&vec![NOWHERE;count]));
  }
  if models.is_empty()||cycle<=0.0{return Err("the walk has no poses".into());}
  Ok(Gait{poses:models,cycle})
 }
 /// Most persons of one prototype that scripts have standing in the world at a time.
 const FIGURES:usize=24;
-/// A person scripts created: which model of `stands` shows it, and which instance of that.
-struct Figure {thing:u64,kind:usize,slot:u32}
+/// World units a second a person of scripts walks.
+const PERSON_SPEED:f32=70.0;
+/// The box a click has to hit to select a person, wider than the person so that it can be hit from far away.
+const PERSON_BOUNDS:([f32;3],[f32;3])=([-25.0,-25.0,0.0],[25.0,25.0,80.0]);
+/// How the persons of one prototype look: standing, and in the poses of their walk if they have one.
+struct Look {prototype:String,still:Option<ModelId>,gait:Option<Gait>}
+/// A person scripts created: which look shows it, which instance of that, and where it is. `sent` while it walks.
+struct Figure {thing:u64,kind:usize,slot:u32,unit:Unit,sent:bool,drawn:usize}
 /// Draws a person of scripts where it stands, or takes it away: `thing` is `None` for one that is gone, hidden or in a vehicle.
-fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,stands:&mut Vec<(String,Option<ModelId>)>,figures:&mut Vec<Figure>,id:u64,thing:Option<&Thing>,ground:impl Fn(f32,f32)->f32){
+/// Returns whether that ended a walk, which scripts then have to hear of.
+fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,figures:&mut Vec<Figure>,id:u64,thing:Option<&Thing>,ground:impl Fn(f32,f32)->f32)->bool{
  let known=figures.iter().position(|f|f.thing==id);
  let Some(thing)=thing else{
-  if let Some(f)=known.map(|at|figures.remove(at)){if let Some(model)=stands[f.kind].1{renderer.set_instance(model,f.slot,NOWHERE);}}
-  return;
+  let Some(f)=known.map(|at|figures.remove(at)) else{return false};
+  if let Some(model)=looks[f.kind].still{renderer.set_instance(model,f.slot,NOWHERE);}
+  if let Some(gait)=&looks[f.kind].gait{renderer.set_instance(gait.poses[f.drawn],f.slot,NOWHERE);}
+  return f.sent;
  };
+ let (x,y,rotation)=(thing.position[0] as f32,thing.position[1] as f32,thing.rotation.map(|v|v as f32));
+ if !(x.is_finite()&&y.is_finite()&&rotation.iter().all(|v|v.is_finite())){return false;}
+ let position=[x,y,ground(x,y)];
+ let unit=||{let mut unit=Unit::new(position,rotation,position[2],PERSON_BOUNDS);unit.top_speed=PERSON_SPEED;unit};
  let at=known.or_else(||{
-  let kind=stands.iter().position(|(name,_)|*name==thing.prototype).unwrap_or_else(||{
+  let kind=looks.iter().position(|look|look.prototype==thing.prototype).unwrap_or_else(||{
    // A prototype that cannot be built is tried once, not for every person of it.
-   let built=loader.model(renderer,&thing.prototype).map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;FIGURES]));
-   stands.push((thing.prototype.clone(),built.map_err(|error|eprintln!("script person {}: {error}",thing.prototype)).ok()));
-   stands.len()-1
+   let still=loader.model(renderer,&thing.prototype).map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;FIGURES]))
+    .map_err(|error|eprintln!("script person {}: {error}",thing.prototype)).ok();
+   let gait=still.and_then(|_|gait(renderer,loader,&thing.prototype,FIGURES).ok());
+   looks.push(Look{prototype:thing.prototype.clone(),still,gait});
+   looks.len()-1
   });
-  stands[kind].1?;
+  looks[kind].still?;
   let slot=(0..FIGURES as u32).find(|slot|!figures.iter().any(|f|f.kind==kind&&f.slot==*slot))?;
-  figures.push(Figure{thing:id,kind,slot});
+  figures.push(Figure{thing:id,kind,slot,unit:unit(),sent:false,drawn:0});
   Some(figures.len()-1)
  });
- let (Some(at),(x,y))=(at,(thing.position[0] as f32,thing.position[1] as f32)) else{return};
- let rotation=thing.rotation.map(|v|v as f32);
- if !(x.is_finite()&&y.is_finite()&&rotation.iter().all(|v|v.is_finite())){return;}
- if let Some(model)=stands[figures[at].kind].1{renderer.set_instance(model,figures[at].slot,model_matrix([x,y,ground(x,y)],&rotation));}
+ let Some(f)=at.map(|at|&mut figures[at]) else{return false};
+ // One that walks keeps its way and is drawn by its walk; scripts may have put it somewhere else all the same.
+ if f.sent{f.unit.position=position;return false;}
+ f.unit=unit();
+ if let Some(model)=looks[f.kind].still{renderer.set_instance(model,f.slot,model_matrix(position,&rotation));}
+ false
+}
+/// Walks the persons scripts sent somewhere, and tells scripts where they are and when they are there.
+// shortcut: they walk through each other and through vehicles, like the persons on the paths.
+fn walk_figures(renderer:&mut WorldRenderer,looks:&[Look],figures:&mut [Figure],stage:&mut Stage,ground:impl Fn(f32,f32)->f32,dt:f32){
+ for f in figures.iter_mut().filter(|f|f.sent) {
+  let look=&looks[f.kind];
+  f.unit.step(dt,&ground);
+  let (place,walking)=(model_matrix(f.unit.position,&f.unit.rotation()),f.unit.moving());
+  stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));
+  if let Some(gait)=&look.gait {
+   renderer.set_instance(gait.poses[f.drawn],f.slot,NOWHERE);
+   // The legs go as far as the person has come, as on the paths.
+   f.drawn=((f.unit.rolled/f.unit.top_speed/gait.cycle).fract()*gait.poses.len() as f32) as usize%gait.poses.len();
+   if walking{renderer.set_instance(gait.poses[f.drawn],f.slot,place);}
+  }
+  if let Some(model)=look.still{renderer.set_instance(model,f.slot,if walking&&look.gait.is_some(){NOWHERE}else{place});}
+  if !walking{f.sent=false;stage.arrived(f.thing);}
+ }
 }
 /// Lets persons appear at the spawn points for them and walk the paths these name.
 // shortcut: persons walk through each other and through vehicles, and cars do not stop for them; give them a place in `held_up` once that shows on the roads.
@@ -738,7 +773,7 @@ fn walk_paths(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid
   let prototype=&lane.prototypes[(lane.pick>>16) as usize%lane.prototypes.len()];
   let kind=gaits.iter().position(|(name,_)|name==prototype).unwrap_or_else(||{
    // A prototype that cannot walk is tried once.
-   let built=gait(renderer,loader,prototype).map_err(|error|eprintln!("person {prototype}: {error}")).ok();
+   let built=gait(renderer,loader,prototype,WALKERS).map_err(|error|eprintln!("person {prototype}: {error}")).ok();
    gaits.push((prototype.clone(),built));
    gaits.len()-1
   });
@@ -836,7 +871,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut vehicles:Vec<Vehicle>=Vec::new();
  let (mut lanes,mut cars)=(spawn_lanes(&map,true),Vec::<Car>::new());
  let (mut walks,mut gaits,mut walkers)=(spawn_lanes(&map,false),Vec::new(),Vec::<Walker>::new());
- let (mut stands,mut figures)=(Vec::new(),Vec::<Figure>::new());
+ let (mut looks,mut figures)=(Vec::<Look>::new(),Vec::<Figure>::new());
+ // The person of scripts the player has selected, in place of a vehicle.
+ let mut person:Option<u64>=None;
  println!("{} lanes of traffic, {} of persons",lanes.len(),walks.len());
  let mut problem:Option<String>=None;
  // What scripts told the player, each with its age in seconds.
@@ -903,23 +940,30 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
      match button {
       MouseButton::Left if pressed=>{
-       selected=vehicles.iter().enumerate().filter_map(|(i,v)|v.unit.hit(origin,direction).map(|t|(t,i)))
-        .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,i)|i);
+       let vehicle=vehicles.iter().enumerate().filter_map(|(i,v)|v.unit.hit(origin,direction).map(|t|(t,i))).min_by(|a,b|a.0.total_cmp(&b.0));
+       let figure=figures.iter().filter_map(|f|f.unit.hit(origin,direction).map(|t|(t,f.thing))).min_by(|a,b|a.0.total_cmp(&b.0));
+       // Whichever the click hits first is selected, so a person in front of a vehicle can be picked.
+       (selected,person)=match (vehicle,figure) {
+        (Some((far,_)),Some((near,id))) if near<=far=>(None,Some(id)),
+        (None,Some((_,id)))=>(None,Some(id)),
+        (vehicle,_)=>(vehicle.map(|(_,i)|i),None),
+       };
       },
       MouseButton::Right=>{
-       // A right click is an order to the selected vehicle; dragging with the button held turns the camera.
+       // A right click is an order to the selected vehicle or person; dragging with the button held turns the camera.
        if pressed{right_press=Some(cursor);}
-       else if let (Some(start),Some(i))=(right_press.take(),selected) {
-        if (cursor.0-start.0).hypot(cursor.1-start.1)<5.0 {
-         if let Some(p)=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction) {
-          match (armed.take(),&mut scripts,vehicles[i].thing) {
-           (Some(command),Some(scripts),Some(id))=>{
-            let target=vehicles.iter().enumerate().filter(|&(j,_)|j!=i).filter_map(|(_,v)|Some((v.unit.hit(origin,direction)?,v.thing?)))
-             .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,thing)|thing);
-            problem=(!scripts.aim(id,&command,target,p.map(f64::from))).then(||format!("{command} nimmt dieses Ziel nicht."));
-           },
-           _=>order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]),
-          }
+       else if let Some(start)=right_press.take() {
+        let ordered=person.map(|id|(id,None)).or_else(||selected.and_then(|i|vehicles[i].thing.map(|id|(id,Some(i)))));
+        let ground=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction).filter(|_|(cursor.0-start.0).hypot(cursor.1-start.1)<5.0);
+        if let Some(p)=ground {
+         // The vehicle under the click, other than the one that is ordered about.
+         let hit=|but:Option<usize>|vehicles.iter().enumerate().filter(|&(j,_)|Some(j)!=but).filter_map(|(_,v)|Some((v.unit.hit(origin,direction)?,v.thing?)))
+          .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,thing)|thing);
+         match (armed.take(),&mut scripts,ordered) {
+          (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,&command,hit(but),p.map(f64::from))).then(||format!("{command} nimmt dieses Ziel nicht.")),
+          // A person walks to where the click went, and gets into the vehicle it hit.
+          (None,Some(scripts),Some((id,None)))=>match hit(None){Some(vehicle)=>scripts.stage().enter(id,vehicle),None=>scripts.stage().send(id,p.map(f64::from))},
+          _=>if let Some(i)=selected{order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]);},
          }
         }
        }
@@ -953,7 +997,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        scripts.stage().place(id,v.unit.position.map(f64::from),v.unit.rotation().map(f64::from));
        if v.sent&&!v.unit.moving()&&scripts.stage().arrived(id){v.sent=false;}
       }
-      let chosen=selected.and_then(|i|vehicles[i].thing);
+      person=person.filter(|id|figures.iter().any(|f|f.thing==*id));
+      let chosen=person.or(selected.and_then(|i|vehicles[i].thing));
       scripts.stage().selected=chosen.into_iter().collect();
       scripts.update();
       scripts.step(dt);
@@ -975,11 +1020,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for change in std::mem::take(&mut scripts.stage().changes) {
        let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id))=change;
        if let Change::Sent(_)=change {
-        match (vehicles.iter().position(|v|v.thing==Some(id)),scripts.stage().goal(id)) {
-         (Some(i),Some(to))=>{order(&grid,&game.incidents,&mut vehicles,i,[to[0] as f32,to[1] as f32]);vehicles[i].sent=true;},
-         (Some(i),None)=>vehicles[i].unit.send(Vec::new()),
-         // shortcut: what the world does not drive, such as a person, counts as there at once; move it once persons walk where they are sent.
-         (None,_)=>{scripts.stage().arrived(id);},
+        let goal=scripts.stage().goal(id).map(|to|[to[0] as f32,to[1] as f32]);
+        match (vehicles.iter().position(|v|v.thing==Some(id)),figures.iter_mut().find(|f|f.thing==id),goal) {
+         (Some(i),_,Some(to))=>{order(&grid,&game.incidents,&mut vehicles,i,to);vehicles[i].sent=true;},
+         (Some(i),_,None)=>vehicles[i].unit.send(Vec::new()),
+         // shortcut: a person takes the way of the vehicles, and the straight line where they have none; give persons a grid of their own once they walk into houses.
+         (None,Some(f),goal)=>{
+          f.unit.send(goal.map_or(Vec::new(),|to|grid.path(f.unit.place(),to).unwrap_or_else(||vec![to])));
+          f.sent=true;
+         },
+         // What the world does not show, such as a person in a vehicle, counts as there at once.
+         (None,None,_)=>{scripts.stage().arrived(id);},
         }
         continue;
        }
@@ -990,7 +1041,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         continue;
        }
        if thing.is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id) {
-        stand(&mut renderer,&mut loader,&mut stands,&mut figures,id,thing.filter(|thing|!thing.hidden&&!thing.seated()),|x,y|surface_z(&map,&grid,x,y));
+        let walked=stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,thing.filter(|thing|!thing.hidden&&!thing.seated()),|x,y|surface_z(&map,&grid,x,y));
+        if walked{scripts.stage().arrived(id);}
         continue;
        }
        let wanted=thing.filter(|thing|thing.kind==scripts::VEHICLE&&!thing.hidden);
@@ -1021,6 +1073,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         (None,None)=>{},
        }
       }
+      walk_figures(&mut renderer,&looks,&mut figures,scripts.stage(),|x,y|surface_z(&map,&grid,x,y),dt);
      }
      let on_road:Vec<Quad>=cars.iter().filter(|c|c.vehicle.unit.moving()).map(|c|c.vehicle.unit.body(0.0)).collect();
      give_way(&grid,&mut vehicles,&on_road,dt);
@@ -1040,7 +1093,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for (_,age) in &mut messages{*age+=dt;}
      messages.retain(|(_,age)|*age<MESSAGE_SECONDS);
      let first=messages.len().saturating_sub(MESSAGES);
-     let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),commands:&offers,armed:armed.as_deref(),
+     let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|thing.name.clone()));
+     let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_deref(),commands:&offers,armed:armed.as_deref(),
       pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).collect(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
@@ -1050,7 +1104,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      input.handle_platform_output(&window,output.platform_output);
      for action in actions {
       match action {
-       hud::Action::Select(i)=>selected=Some(i),
+       hud::Action::Select(i)=>(selected,person)=(Some(i),None),
        hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some((command,direct)))=(&mut scripts,offered,offers.get(c)) {
         // A second click on a command that waits for its target takes it back.
         if *direct{scripts.order(id,command);armed=None;}else{armed=(armed.as_deref()!=Some(command.as_str())).then(||command.clone());}
@@ -1060,12 +1114,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&game.incidents,&mut vehicles,i,home);},
        hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&game.incidents,&mut vehicles,unit,game.incidents[i].position);},
        hud::Action::Spawn(i)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false){
-        Ok(vehicle)=>{vehicles.push(vehicle);selected=Some(vehicles.len()-1);problem=None;},
+        Ok(vehicle)=>{vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
         Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",catalog[i].name)),
        },
       }
      }
-     renderer.set_instance(selection_ring,0,ring_matrix(selected.map(|i|(vehicles[i].unit.position,vehicles[i].unit.radius()*1.15))));
+     let ringed=selected.map(|i|(vehicles[i].unit.position,vehicles[i].unit.radius()*1.15))
+      .or_else(||figures.iter().find(|f|Some(f.thing)==person).map(|f|(f.unit.position,PERSON_BOUNDS.1[0]*1.5)));
+     renderer.set_instance(selection_ring,0,ring_matrix(ringed));
      for slot in 0..game::MAX_INCIDENTS {
       let place=game.incidents.get(slot).map(|i|([i.position[0],i.position[1],surface_z(&map,&grid,i.position[0],i.position[1])],game::WORK_RADIUS));
       renderer.set_instance(incident_rings,slot as u32,ring_matrix(place));

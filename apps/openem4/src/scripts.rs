@@ -20,7 +20,8 @@ const FLOOR:i64=1;
 const STREET:i64=1<<20;
 const VIRTUAL:i64=64;
 /// Where a new action goes in the list of a thing. Scripts only pass these names on, so the numbers are free.
-const ORDERS:[(&str,i64);3]=[("ACTION_NEWLIST",NEW_LIST),("ACTION_APPEND",1),("ACTION_INSERT",INSERT)];
+const ORDERS:[(&str,i64);3]=[("ACTION_NEWLIST",NEW_LIST),("ACTION_APPEND",APPEND),("ACTION_INSERT",INSERT)];
+const APPEND:i64=1;
 const NEW_LIST:i64=0;
 /// The bit in the restrictions of a command that makes a click run it at once, on the caller itself.
 /// Scripts join restrictions with `|`, so it lies above every number an unknown name stands for.
@@ -128,6 +129,12 @@ pub struct Stage {
  floor:Option<u64>,
 }
 
+/// Where a person stands beside a vehicle: there it gets out, and there it walks to before it gets in.
+// shortcut: the game uses the doors; here persons line up along the vehicle's right side until doors are read from the model.
+fn beside(vehicle:&Thing,seat:usize)->[f64;3]{
+ let (place,turn,along,aside)=(vehicle.position,vehicle.rotation,(1.0-seat as f64)*APART,-BESIDE);
+ [place[0]+turn[0]*along+turn[1]*aside,place[1]+turn[3]*along+turn[4]*aside,place[2]]
+}
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
 fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_,id)=>Some(id),_=>None}}
 
@@ -165,18 +172,22 @@ impl Stage {
   if moving{thing.actions.pop_front();}
   moving
  }
+ /// The player sends a thing to a point, in place of what it was doing.
+ pub fn send(&mut self,id:u64,to:[f64;3]){self.push(id,NEW_LIST,Action::Move{to,going:false});}
+ /// The player has a person walk to a vehicle and get in.
+ // shortcut: any person gets into any vehicle; ask `Commands::CheckEnterCarConditions` once the host has it.
+ pub fn enter(&mut self,person:u64,vehicle:u64){
+  let Some(spot)=self.thing(vehicle).map(|v|beside(v,0)) else{return};
+  self.send(person,spot);
+  self.push(person,APPEND,Action::Board(vehicle,true));
+ }
  /// Puts a person into a vehicle, or with `false` out of it and beside it.
  fn board(&mut self,person:u64,vehicle:u64,enter:bool){
-  let Some((place,turn,seat))=self.thing(vehicle).map(|v|(v.position,v.rotation,v.passengers.iter().position(|&p|p==person).unwrap_or(0))) else{return};
+  let Some((spot,turn))=self.thing(vehicle).map(|v|(beside(v,v.passengers.iter().position(|&p|p==person).unwrap_or(0)),v.rotation)) else{return};
   let Some(rider)=self.thing_mut(person) else{return};
   if let Some(old)=rider.inside.take(){if let Some(old)=self.thing_mut(old){old.passengers.retain(|&p|p!=person);}}
   let Some(rider)=self.thing_mut(person) else{return};
-  if enter{rider.inside=Some(vehicle);}else{
-   // shortcut: the game lets each out at a door; here they line up along the vehicle's right side until doors are read from the model.
-   let (along,aside)=((1.0-seat as f64)*APART,-BESIDE);
-   rider.position=[place[0]+turn[0]*along+turn[1]*aside,place[1]+turn[3]*along+turn[4]*aside,place[2]];
-   rider.rotation=turn;
-  }
+  if enter{rider.inside=Some(vehicle);}else{rider.position=spot;rider.rotation=turn;}
   self.changes.push(Change::Moved(person));
   if enter{if let Some(vehicle)=self.thing_mut(vehicle){vehicle.passengers.push(person);}}
  }
@@ -550,7 +561,7 @@ impl Scripts {
       if !std::mem::replace(going,true){stage.changes.push(Change::Sent(id));}
       break;
      },
-     // shortcut: persons do not walk yet, so they are in the vehicle or beside it at once; let them walk there once the world moves persons.
+     // Scripts and the player send a person to the vehicle first; from there it is in at once.
      Some(&mut Action::Board(vehicle,enter))=>{
       thing.actions.pop_front();
       stage.board(id,vehicle,enter);
@@ -706,7 +717,14 @@ mod tests {
   assert_eq!((stage.riders(9),stage.thing(20).unwrap().inside),(vec![20],Some(9)));
   stage.board(20,9,false);
   assert_eq!((stage.riders(9),stage.thing(20).unwrap().position),(Vec::new(),[40.0,-90.0,0.0]));
-  stage.board(20,9,true);
+  // Sent to a vehicle by the player, a person walks to its side and gets in.
+  stage.enter(20,9);
+  scripts.step(0.1);
+  assert_eq!((scripts.stage().changes.last().copied(),scripts.stage().goal(20)),(Some(Change::Sent(20)),Some([40.0,-90.0,0.0])));
+  scripts.stage().arrived(20);
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  assert_eq!(stage.riders(9),vec![20]);
   stage.thing_mut(20).unwrap().gone=true;
   assert!(stage.riders(9).is_empty());
   // A new list ends a move that is under way, and the world hears of it.
