@@ -251,7 +251,9 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  /// room left to park was outside the ring.
  job:Option<[f32;2]>,
  /// Seconds it has been held up by another vehicle ahead.
- wait:f32}
+ wait:f32,
+ /// Whether it drives for an action list of scripts, which waits for it to stand.
+ sent:bool}
 impl Vehicle {
  /// Where the vehicle is for the game: at its incident if it has one.
  fn post(&self)->[f32;2]{self.job.unwrap_or(self.unit.place())}
@@ -562,7 +564,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-bounds.0[2]];
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
- let vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0};
+ let vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false};
  vehicle.show(renderer);
  Ok(vehicle)
 }
@@ -804,6 +806,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut problem:Option<String>=None;
  // What scripts offer the selected vehicle, asked anew twice a second.
  let (mut offers,mut offered,mut offer_age)=(Vec::<(String,bool)>::new(),None::<u64>,0.0f32);
+ // The command the player clicked that waits for a target on the map.
+ let mut armed:Option<String>=None;
  let mut right_press:Option<(f64,f64)>=None;
 
  let c=options.camera.unwrap_or([0.0,0.0,2500.0,-90.0,50.0]);
@@ -852,7 +856,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
     },
     WindowEvent::MouseInput{state,button,..}=>{
      // Releases always count, so a drag that ends over a window does not keep turning the camera.
-     let pressed=state==ElementState::Pressed&&!used;
+     // A window under the pointer takes the press even if the interface has not seen the pointer there yet.
+     let scale=interface.pixels_per_point();
+     let over=interface.layer_id_at(egui::pos2(cursor.0 as f32/scale,cursor.1 as f32/scale)).is_some_and(|layer|layer.order!=egui::Order::Background);
+     let pressed=state==ElementState::Pressed&&!used&&!over;
      let (w,h)=renderer.size();
      let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
      match button {
@@ -865,7 +872,16 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if pressed{right_press=Some(cursor);}
        else if let (Some(start),Some(i))=(right_press.take(),selected) {
         if (cursor.0-start.0).hypot(cursor.1-start.1)<5.0 {
-         if let Some(p)=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction){order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]);}
+         if let Some(p)=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction) {
+          match (armed.take(),&mut scripts,vehicles[i].thing) {
+           (Some(command),Some(scripts),Some(id))=>{
+            let target=vehicles.iter().enumerate().filter(|&(j,_)|j!=i).filter_map(|(_,v)|Some((v.unit.hit(origin,direction)?,v.thing?)))
+             .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,thing)|thing);
+            problem=(!scripts.aim(id,&command,target,p.map(f64::from))).then(||format!("{command} nimmt dieses Ziel nicht."));
+           },
+           _=>order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]),
+          }
+         }
         }
        }
        rotating=pressed;
@@ -893,14 +909,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(-half[1],half[1]);
      camera.target=[x,y,map.ground_z(x,y)];
      if let Some(scripts)=&mut scripts {
-      for v in &vehicles {
-       if let Some(id)=v.thing{scripts.stage().place(id,v.unit.position.map(f64::from),v.unit.rotation().map(f64::from));}
+      for v in &mut vehicles {
+       let Some(id)=v.thing else{continue};
+       scripts.stage().place(id,v.unit.position.map(f64::from),v.unit.rotation().map(f64::from));
+       if v.sent&&!v.unit.moving()&&scripts.stage().arrived(id){v.sent=false;}
       }
       let chosen=selected.and_then(|i|vehicles[i].thing);
       scripts.stage().selected=chosen.into_iter().collect();
       scripts.update();
       scripts.step(dt);
       offer_age+=dt;
+      if chosen!=offered{armed=None;}
       if chosen!=offered||offer_age>0.5 {
        (offered,offer_age)=(chosen,0.0);
        offers=chosen.map_or(Vec::new(),|id|scripts.offers(id));
@@ -908,7 +927,16 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for line in scripts.stage().log.drain(..){println!("script: {line}");}
       for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}
       for change in std::mem::take(&mut scripts.stage().changes) {
-       let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id))=change;
+       let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id))=change;
+       if let Change::Sent(_)=change {
+        match (vehicles.iter().position(|v|v.thing==Some(id)),scripts.stage().goal(id)) {
+         (Some(i),Some(to))=>{order(&grid,&game.incidents,&mut vehicles,i,[to[0] as f32,to[1] as f32]);vehicles[i].sent=true;},
+         (Some(i),None)=>vehicles[i].unit.send(Vec::new()),
+         // shortcut: what the world does not drive, such as a person, counts as there at once; move it once persons walk where they are sent.
+         (None,_)=>{scripts.stage().arrived(id);},
+        }
+        continue;
+       }
        let thing=scripts.stage().thing(id);
        // An object of the map is drawn or not; a vehicle scripts created is in the world while it can be seen.
        if let Some(&(model,instance,transform))=placed.get(&id) {
@@ -959,7 +987,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       v.flash(&mut renderer,&camera,started.elapsed().as_secs_f32());
      }
 
-     let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),commands:&offers,
+     let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),commands:&offers,armed:armed.as_deref(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&game.incidents)}).collect()};
      let mut actions=Vec::new();
@@ -968,7 +996,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for action in actions {
       match action {
        hud::Action::Select(i)=>selected=Some(i),
-       hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some(command))=(&mut scripts,offered,offers.get(c)){scripts.order(id,&command.0);},
+       hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some((command,direct)))=(&mut scripts,offered,offers.get(c)) {
+        // A second click on a command that waits for its target takes it back.
+        if *direct{scripts.order(id,command);armed=None;}else{armed=(armed.as_deref()!=Some(command.as_str())).then(||command.clone());}
+       },
        hud::Action::ShowUnit(i)=>{let p=vehicles[i].unit.place();camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
        hud::Action::ShowIncident(i)=>{let p=game.incidents[i].position;camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
        hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&game.incidents,&mut vehicles,i,home);},
@@ -1073,7 +1104,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{

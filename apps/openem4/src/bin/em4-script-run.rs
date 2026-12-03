@@ -11,12 +11,18 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  let mut scripts=Scripts::load(&assets::data_root(path)?,&map,&path.file_stem().unwrap_or_default().to_string_lossy());
  println!("{} commands and {} texts loaded in {:.1} s",scripts.commands(),scripts.stage().strings.len(),started.elapsed().as_secs_f32());
  scripts.start();
- for _ in 0..(seconds*10.0) as usize{scripts.update();scripts.step(0.1);}
+ for _ in 0..(seconds*10.0) as usize {
+  scripts.update();
+  scripts.step(0.1);
+  // Nothing drives here, so whatever is sent somewhere is there at once.
+  let sent:Vec<u64>=scripts.stage().changes.iter().filter_map(|change|match change{Change::Sent(id)=>Some(*id),_=>None}).collect();
+  for id in sent{scripts.stage().arrived(id);}
+ }
  let stage=scripts.stage();
  for line in &stage.log{println!("log: {line}");}
  let mut changes=BTreeMap::new();
  for change in &stage.changes {
-  let kind=match change{Change::Created(_)=>"created",Change::Moved(_)=>"moved",Change::Child(_)=>"parts switched",Change::Hidden(_)=>"hidden or shown",Change::Deleted(_)=>"deleted"};
+  let kind=match change{Change::Created(_)=>"created",Change::Moved(_)=>"moved",Change::Child(_)=>"parts switched",Change::Hidden(_)=>"hidden or shown",Change::Deleted(_)=>"deleted",Change::Sent(_)=>"sent"};
   *changes.entry(kind).or_insert(0)+=1;
  }
  println!("after {seconds} s: {changes:?}");

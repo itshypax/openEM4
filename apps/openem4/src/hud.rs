@@ -15,6 +15,8 @@ pub struct View<'a> {
  pub problem:Option<&'a str>,
  /// The commands scripts offer the selected vehicle, each with whether a click runs it at once.
  pub commands:&'a [(String,bool)],
+ /// The command that waits for its target.
+ pub armed:Option<&'a str>,
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
@@ -79,8 +81,9 @@ impl Hud {
       if ui.small_button("Zur Wache").on_hover_text("Taste H").clicked(){actions.push(Action::Home(i));}
      });
      ui.horizontal_wrapped(|ui|for (c,(command,direct)) in view.commands.iter().enumerate() {
-      let button=ui.add_enabled(*direct,egui::Button::new(command).small()).on_disabled_hover_text("Braucht ein Ziel, das geht noch nicht.");
-      if button.clicked(){actions.push(Action::Command(c));}
+      let button=egui::Button::new(command).small().selected(view.armed==Some(command.as_str()));
+      let hint=if *direct{"Läuft sofort."}else{"Danach mit Rechtsklick das Ziel auf der Karte wählen."};
+      if ui.add(button).on_hover_text(hint).clicked(){actions.push(Action::Command(c));}
      });
     }
    });
@@ -113,7 +116,7 @@ mod tests {
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
   let catalog=[UnitSpec{name:"LF".into(),group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into()}];
-  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None,commands:&[]};
+  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None,commands:&[],armed:None};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{

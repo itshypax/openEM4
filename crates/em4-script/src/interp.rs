@@ -90,6 +90,8 @@ pub trait Host {
  fn constant(&self,name:&str)->Option<Value>;
  /// A value of one of the game's types, as in `Vehicle v(Caller);`.
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>;
+ /// A field of a thing of the game, such as the `Target` of a `MoveResult`.
+ fn field(&self,_on:&Value,_name:&str)->Option<Value>{None}
 }
 
 type Run<T>=Result<T,String>;
@@ -532,6 +534,12 @@ impl<H:Host> Interp<H> {
     Value::List(list) if list.borrow().len()==3&&matches!(field.as_str(),"x"|"y"|"z")=>Ok(Place::Item(list,(field.as_bytes()[0]-b'x') as usize)),
     // Where the game gave nothing, its fields are nothing as well, and what is written there is lost.
     Value::Void=>{self.unknown.insert(format!("nothing.{field}"));Ok(Place::Cell(shared(Var{kind:Kind::Any,value:Value::Void})))},
+    // The game's own things hand out copies: what a script writes into their fields is lost.
+    native @ Value::Native(..)=>{
+     let value=self.host.field(&native,field);
+     if let (None,Value::Native(kind,_))=(&value,&native){self.unknown.insert(format!("{kind}.{field}"));}
+     Ok(Place::Cell(shared(Var{kind:Kind::Any,value:value.unwrap_or(Value::Void)})))
+    },
     _=>Err(format!("{field} is not a field of a script's object")),
    },
    Expr::Index(list,index)=>{

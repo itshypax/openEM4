@@ -8,9 +8,12 @@ use crate::assets;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
-const KINDS:[(&str,i64);10]=[("ACTOR_OBJECT",2),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",16),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192),
+const KINDS:[(&str,i64);12]=[("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",2),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",16),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192),
  ("TYPE_OBJECT",2),("TYPE_HOUSE",4),("TYPE_VEHICLE",VEHICLE),("TYPE_PERSON",16)];
 pub const VEHICLE:i64=8;
+// No object of a map is the ground or a street, so these two numbers are free.
+const FLOOR:i64=1;
+const STREET:i64=1<<20;
 const VIRTUAL:i64=64;
 /// Where a new action goes in the list of a thing. Scripts only pass these names on, so the numbers are free.
 const ORDERS:[(&str,i64);3]=[("ACTION_NEWLIST",NEW_LIST),("ACTION_APPEND",1),("ACTION_INSERT",INSERT)];
@@ -23,7 +26,13 @@ const INSERT:i64=2;
 const ACTIONS_PER_STEP:usize=64;
 
 #[derive(Debug,Clone,PartialEq)]
-pub enum Action {Wait(f32),Execute{command:String,target:u64,child:i64},Delete}
+pub enum Action {
+ Wait(f32),
+ Execute{command:String,target:u64,child:i64},
+ /// The world takes the thing there; `going` once it has been told.
+ Move{to:[f64;3],going:bool},
+ Delete,
+}
 
 /// The types of vehicles by the names scripts use. The numbers are those in the `TaskType` field of the
 /// base game's prototypes; each name is matched to the prototype whose file is called like its ending.
@@ -70,9 +79,10 @@ impl Thing {
  }
 }
 
-/// What a script did to a thing that the world has to follow. `Moved` is also a turn.
+/// What a script did to a thing that the world has to follow. `Moved` is also a turn;
+/// `Sent` asks the world to take the thing to its `Stage::goal`, or to stop it if it has none.
 #[derive(Debug,Clone,Copy,PartialEq)]
-pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64)}
+pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64),Sent(u64)}
 
 /// The game as scripts see it.
 #[derive(Default)]
@@ -98,6 +108,9 @@ pub struct Stage {
  pub selected:Vec<u64>,
  /// Seconds the game has run.
  seconds:f64,
+ /// Where the player clicked to give the last command, and the thing that stands for the ground there.
+ command_pos:[f64;3],
+ floor:Option<u64>,
 }
 
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
@@ -126,17 +139,39 @@ impl Stage {
  pub fn place(&mut self,id:u64,position:[f64;3],rotation:[f64;9]){
   if let Some(thing)=self.thing_mut(id){thing.position=position;thing.rotation=rotation;}
  }
+ /// Where the world shall take a thing whose turn it is to move.
+ pub fn goal(&self,id:u64)->Option<[f64;3]>{
+  match self.thing(id)?.actions.front()?{Action::Move{to,..}=>Some(*to),_=>None}
+ }
+ /// Ends the move of a thing: it is there, or there is no way. `false` while the move is not its turn.
+ pub fn arrived(&mut self,id:u64)->bool{
+  let Some(thing)=self.thing_mut(id) else{return false};
+  let moving=matches!(thing.actions.front(),Some(Action::Move{going:true,..}));
+  if moving{thing.actions.pop_front();}
+  moving
+ }
+ /// The ground as the target of a command: one thing that lies wherever the player clicked last.
+ fn ground(&mut self,at:[f64;3])->u64{
+  let id=self.floor.unwrap_or(self.next_id);
+  if self.floor.is_none(){self.floor=Some(id);self.add(Thing::new(id,"","",FLOOR,at));}
+  if let Some(floor)=self.thing_mut(id){floor.position=at;}
+  self.command_pos=at;
+  id
+ }
  /// The things a script asks for as a list: all, or those of a name; virtual objects only among actors.
  fn list(&self,which:Option<&Value>,actors:bool)->Value{
   // A number asks for a kind, a text for a name.
   let (name,kind)=match which.map(Value::plain){Some(Value::Int(kind))=>(None,Some(kind)),other=>(other.as_ref().map(Value::to_text),None)};
-  Value::List(Rc::new(self.things().filter(|t|(actors||t.kind!=VIRTUAL)&&name.as_ref().is_none_or(|n|t.name==*n)&&kind.is_none_or(|k|t.kind==k))
+  Value::List(Rc::new(self.things().filter(|t|(actors||t.kind!=VIRTUAL)&&t.kind!=FLOOR&&name.as_ref().is_none_or(|n|t.name==*n)&&kind.is_none_or(|k|t.kind==k))
    .map(|t|handle(t.id)).collect::<Vec<_>>().into()))
  }
  fn push(&mut self,id:u64,order:i64,action:Action){
   let Some(thing)=self.thing_mut(id) else{return};
+  // A move the world is carrying out ends with the list it stood in.
+  let dropped=order==NEW_LIST&&thing.actions.iter().any(|action|matches!(action,Action::Move{going:true,..}));
   if order==NEW_LIST{thing.actions.clear();}
   if order==INSERT{thing.actions.push_front(action);}else{thing.actions.push_back(action);}
+  if dropped{self.changes.push(Change::Sent(id));}
  }
 
  fn global(&mut self,name:&str,args:&[Value])->Option<Value>{
@@ -148,6 +183,8 @@ impl Stage {
    "Game::GetActors"=>self.list(args.first(),true),
    "Game::GetSelectedGameObjects"=>Value::List(Rc::new(self.selected.iter().filter(|&&id|self.thing(id).is_some()).map(|&id|handle(id)).collect::<Vec<_>>().into())),
    "Game::GetRealTime"=>Value::Float(self.seconds),
+   "Game::GetCommandPos"=>Value::vector(self.command_pos),
+   "Commands::CheckMoveConditions"=>Value::Native(Rc::from("MoveResult"),id_of(args.get(1)).unwrap_or(0)),
    "Game::HasNamePrefix"=>Value::Int(text(0).starts_with(&text(1)) as i64),
    // A key without a text stands for itself, as the game shows it.
    "Game::GetGameString"|"Lang::GetGameString"=>{
@@ -188,6 +225,8 @@ impl Stage {
    let prototype=self.thing(id)?.prototype.clone();
    return Some(Value::Int(self.prototype(&prototype).0));
   }
+  // A move goes to a point or to where another thing is.
+  let goal=args.get(1).and_then(|to|to.as_vector().or_else(||id_of(Some(to)).and_then(|other|self.thing(other)).map(|other|other.position)));
   let thing=self.thing_mut(id)?;
   let mut change=None;
   let value=match name {
@@ -231,6 +270,10 @@ impl Stage {
     Value::Void
    },
    "PushActionDeleteOwner"=>{self.push(id,order,Action::Delete);Value::Void},
+   "PushActionMove"=>{
+    if let Some(to)=goal.filter(|to|to.iter().all(|n|n.is_finite())){self.push(id,order,Action::Move{to,going:false});}
+    Value::Void
+   },
    _=>return None,
   };
   self.changes.extend(change);
@@ -242,7 +285,7 @@ impl Host for Stage {
  fn call(&mut self,on:Option<&Value>,name:&str,args:&[Value])->Option<Value>{
   match on {
    None=>self.global(name,args),
-   Some(Value::Native(_,id))=>self.method(*id,name,args),
+   Some(Value::Native(kind,id)) if &**kind=="Thing"=>self.method(*id,name,args),
    Some(Value::List(list))=>match name {
     "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"=>Some(Value::Int(list.borrow().len() as i64)),
     "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
@@ -261,7 +304,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
@@ -271,6 +314,17 @@ impl Host for Stage {
     [name @ Value::Text(_)]=>self.list(Some(name),ty=="ActorList"),
     _=>Value::List(Rc::new(Vec::new().into())),
    }),
+   _=>None,
+  }
+ }
+ fn field(&self,on:&Value,name:&str)->Option<Value>{
+  let Value::Native(kind,target)=on else{return None};
+  if &**kind!="MoveResult"{return None;}
+  // shortcut: only the ground is a place to move to; say more once houses and vehicles can be entered.
+  let place=self.thing(*target).filter(|thing|thing.kind==FLOOR||thing.kind==STREET);
+  match name {
+   "Mode"=>Some(Value::Int(place.is_some() as i64)),
+   "Target"=>Some(Value::vector(place.map_or([0.0;3],|thing|thing.position))),
    _=>None,
   }
  }
@@ -385,6 +439,19 @@ impl Scripts {
    possible.then_some((name,direct))
   }).collect()
  }
+ /// Gives a thing a command that asks for a target: another thing, or the ground at `at`.
+ /// `false` if the script of the command does not take that target.
+ pub fn aim(&mut self,id:u64,command:&str,target:Option<u64>,at:[f64;3])->bool{
+  let Some(object)=self.commands.get(command).map(|command|command.object.clone()) else{return false};
+  let ground=self.interp.host.ground(at);
+  let target=target.unwrap_or(ground);
+  let takes=!self.interp.has_method(&object,"CheckTarget")||match self.interp.call(&object,"CheckTarget",vec![handle(id),handle(target),Value::Int(0)]) {
+   Ok(takes)=>takes.truth(),
+   Err(error)=>{self.problems.insert(format!("{command}: {error}"));false},
+  };
+  if takes{self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target,child:0});}
+  takes
+ }
  /// Has a thing carry out one of its commands on itself, before whatever else it is doing.
  pub fn order(&mut self,id:u64,command:&str){
   self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target:0,child:0});
@@ -410,6 +477,11 @@ impl Scripts {
       // The time of this step is spent; a wait that follows starts with the next one.
       passed=0.0;
       thing.actions.pop_front();
+     },
+     // The world drives, and the list waits until it reports the arrival.
+     Some(Action::Move{going,..})=>{
+      if !std::mem::replace(going,true){stage.changes.push(Change::Sent(id));}
+      break;
      },
      Some(Action::Delete)=>{
       thing.gone=true;
@@ -525,6 +597,40 @@ mod tests {
   assert_eq!(scripts.stage().changes[3..],[Change::Moved(8),Change::Moved(8),Change::Child(8)]);
   // What a command hands on without a wait runs in the same step.
   assert_eq!(scripts.problems.iter().collect::<Vec<_>>(),["no command Missing"]);
+ }
+ #[test] fn a_command_takes_the_ground_as_its_target_and_the_world_drives(){
+  let mut stage=stage();
+  stage.add(Thing::new(9,"rtw","",VEHICLE,[0.0;3]));
+  stage.thing_mut(9).unwrap().commands.insert("Go".into());
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Go : CommandScript { Go() { SetIcon(\"go\"); }
+   bool CheckTarget(GameObject *Caller, Actor *Target, int childID) {
+    MoveResult mr = Commands::CheckMoveConditions(Caller, Target, childID);
+    return mr.Mode != MOVE_ABORT; }
+   void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    Vector to = Game::GetCommandPos();
+    MoveResult mr = Commands::CheckMoveConditions(Caller, Target, childID);
+    if (mr.Mode != MOVE_ABORT) to = mr.Target;
+    Caller->PushActionMove(ACTION_NEWLIST, to);
+    Caller->PushActionExecuteCommand(ACTION_APPEND, \"Missing\", Caller, 0, false); } };").unwrap();
+  assert_eq!(scripts.offers(9),[("Go".to_string(),false)]);
+  // An object is no place to go to, the ground is.
+  assert!(!scripts.aim(9,"Go",Some(5),[0.0;3]));
+  assert!(scripts.aim(9,"Go",None,[300.0,400.0,5.0]));
+  scripts.step(0.1);
+  assert_eq!((scripts.stage().changes.clone(),scripts.stage().goal(9)),(vec![Change::Sent(9)],Some([300.0,400.0,5.0])));
+  // The list waits for the world and tells it once.
+  scripts.step(5.0);
+  assert_eq!((scripts.stage().changes.len(),scripts.problems.len()),(1,0));
+  scripts.stage().arrived(9);
+  scripts.step(0.1);
+  assert_eq!((scripts.stage().goal(9),scripts.problems.len()),(None,1));
+  // A new list ends a move that is under way, and the world hears of it.
+  assert!(scripts.aim(9,"Go",None,[0.0;3]));
+  scripts.step(0.1);
+  scripts.stage().changes.clear();
+  scripts.stage().push(9,NEW_LIST,Action::Wait(1.0));
+  assert_eq!((scripts.stage().changes.clone(),scripts.stage().goal(9)),(vec![Change::Sent(9)],None));
  }
  #[test] fn the_mission_sees_every_frame_what_is_selected(){
   let mut stage=stage();
