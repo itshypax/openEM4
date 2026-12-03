@@ -98,7 +98,8 @@ type Run<T>=Result<T,String>;
 enum Flow {Next,Break,Continue,Return(Value)}
 enum Place {Cell(Cell),Item(Shared<Vec<Value>>,usize),Char(Shared<String>,usize)}
 
-struct Frame {locals:Vec<HashMap<String,Cell>>,this:Option<Shared<Instance>>,scope:Rc<Scope>}
+/// `helper` is the class whose method runs on an object of another class, so that it still finds its own methods.
+struct Frame {locals:Vec<HashMap<String,Cell>>,this:Option<Shared<Instance>>,scope:Rc<Scope>,helper:Option<Rc<ClassDef>>}
 
 /// Statements one call from outside may run before it is stopped, so that a loop without end cannot hang the game.
 const BUDGET:u64=5_000_000;
@@ -247,7 +248,7 @@ impl<H:Host> Interp<H> {
   matches!(object,Value::Object(instance) if Self::method(&instance.borrow().class,method,0).is_some())
  }
 
- fn frame(scope:&Rc<Scope>,this:Option<Shared<Instance>>)->Frame{Frame{locals:vec![HashMap::new()],this,scope:scope.clone()}}
+ fn frame(scope:&Rc<Scope>,this:Option<Shared<Instance>>)->Frame{Frame{locals:vec![HashMap::new()],this,scope:scope.clone(),helper:None}}
 
  fn declare(&mut self,items:&[Item],scope:&Rc<Scope>){
   for item in items {
@@ -433,6 +434,13 @@ impl<H:Host> Interp<H> {
  }
  fn call_script(&mut self,function:&Function,scope:&Rc<Scope>,this:Option<Shared<Instance>>,args:Vec<Value>)->Run<Value>{
   let mut frame=Self::frame(scope,this);
+  self.bind(function,&mut frame,args)?;
+  self.body(function,&mut frame)
+ }
+ /// Runs a method of `class` on an object that need not be of that class.
+ fn call_helper(&mut self,function:&Function,class:&Rc<ClassDef>,this:Shared<Instance>,args:Vec<Value>)->Run<Value>{
+  let mut frame=Self::frame(&class.scope,Some(this));
+  frame.helper=Some(class.clone());
   self.bind(function,&mut frame,args)?;
   self.body(function,&mut frame)
  }
@@ -728,8 +736,9 @@ impl<H:Host> Interp<H> {
    Expr::Name(path)=>{
     let name=path.join("::");
     if let [single]=&path[..] {
-     // A method of the object the call comes from, then a function around it.
+     // A method of the class the code is in, of the object the call comes from, then a function around it.
      if let Some(this)=&frame.this {
+      if let Some((helper,function))=frame.helper.as_ref().and_then(|helper|Some((helper,Self::method(helper,single,args.len())?))){return self.call_helper(&function,&helper.clone(),this.clone(),args);}
       let class=this.borrow().class.clone();
       if let Some(function)=Self::method(&class,single,args.len()){return self.call_script(&function,&class.scope,Some(this.clone()),args);}
      }
@@ -745,9 +754,13 @@ impl<H:Host> Interp<H> {
       let found=pick(&space.functions.borrow(),function_name,args.len());
       if let Some(function)=found{return self.call_script(&function,&space,None,args);}
      }
-     // `Helper::Run()` calls a method on the one object of the class.
+     // `Helper::Run()` is a call without an object. CINT runs it on the object the call comes from, which is how a helper
+     // sets up the command that calls it. A helper that keeps fields of its own gets its one object for them.
      if let Some(class)=Self::class(scopes,&frame.scope) {
       if let Some(function)=Self::method(&class,function_name,args.len()) {
+       let chain=|from:&Rc<ClassDef>|std::iter::successors(Some(from.clone()),|c|c.parent.clone());
+       let caller=frame.this.clone().filter(|this|chain(&class).all(|c|c.fields.is_empty())||chain(&this.borrow().class).any(|c|Rc::ptr_eq(&c,&class)));
+       if let Some(this)=caller{return self.call_helper(&function,&class,this,args);}
        let Value::Object(this)=self.single(&class)? else{unreachable!()};
        return self.call_script(&function,&class.scope,Some(this),args);
       }
@@ -964,6 +977,17 @@ mod tests {
   assert_eq!(names,["Child","CLASS_Aim","PickUp"]);
   let Value::Object(aim)=&interp.instances[1] else{panic!()};
   assert_eq!(aim.borrow().native_base(),Some("CommandScript"));
+ }
+ #[test] fn a_call_without_an_object_runs_on_the_one_it_comes_from(){
+  // A helper without fields sets up the command that calls it and still finds its own methods; one with fields keeps
+  // them in its one object; a method of the base runs on the object itself.
+  let interp=run("class Setup : CommandScript { int Twice(int n) { return n * 2; } void Init(int n) { SetIcon(Twice(n)); } void Alarm() {} };
+   class Counter { int count = 0; int Next() { count++; return count; } };
+   class Base { public: int id = 3; int Get() { return id; } };
+   class Child : public Base { public: int Get() { return Base::Get() + 1; } };
+   object Alarm : CommandScript { int Twice(int n) { return n; } Alarm() { Setup::Init(4); Counter::Next(); System::Log(\"%d\", Counter::Next()); } };
+   Child c; System::Log(\"%d\", c.Get());");
+  assert_eq!(interp.host.said,["Alarm.SetIcon(8)","2","4"]);
  }
  #[test] fn a_call_means_the_function_that_takes_its_arguments(){
   assert_eq!(said("int size(int a); int size(int a) { return 1; } int size(int a, int b) { return 2; } int size(int a, int b, int c = 0) { return 3; }

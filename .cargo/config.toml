@@ -1,0 +1,3 @@
+# Scripts may nest 200 calls before they are stopped, which takes more than the 1 MB a main thread gets on Windows.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:16777216"]

@@ -1063,6 +1063,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&spec,[thing.position[0] as f32,thing.position[1] as f32],true) {
           Ok(mut vehicle)=>{
            vehicle.thing=Some(id);
+           // Vehicles of one name are told apart by a number, such as the four dispatch desks of AUBPlus.
+           let same=vehicles.iter().filter(|v|v.thing.is_some()&&(v.name==thing.name||v.name.starts_with(&format!("{} (",thing.name)))).count();
+           if same>0{vehicle.name=format!("{} ({})",thing.name,same+1);}
            vehicle.follow(thing,true,|x,y|surface_z(&map,&grid,x,y));
            vehicle.show(&mut renderer);
            vehicles.push(vehicle);

@@ -227,6 +227,7 @@ impl Stage {
    "Game::IsMultiplayer"=>Value::Int(0),
    "Game::GetGameObjects"=>self.list(args.first(),false),
    "Game::GetActors"=>self.list(args.first(),true),
+   "Game::GetGameObjectsWithPrefix"=>Value::List(Rc::new(self.things().filter(|t|t.kind!=VIRTUAL&&t.kind!=FLOOR&&t.name.starts_with(&text(0))).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
    "Game::GetSelectedGameObjects"=>Value::List(Rc::new(self.selected.iter().filter(|&&id|self.thing(id).is_some()).map(|&id|handle(id)).collect::<Vec<_>>().into())),
    "Game::GetRealTime"=>Value::Float(self.seconds),
    "Game::GetCommandPos"=>Value::vector(self.command_pos),

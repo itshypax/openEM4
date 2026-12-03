@@ -28,10 +28,11 @@ pub struct View<'a> {
 /// What the player asked for; the numbers index the lists of the `View`.
 pub enum Action {Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Spawn(usize),Command(usize)}
 
-pub struct Hud {calling:bool,search:String}
+/// `shown` is the selected vehicle the list has already brought into view.
+pub struct Hud {calling:bool,search:String,shown:Option<usize>}
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
- pub fn new(calling:bool)->Self{Hud{calling,search:String::new()}}
+ pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None}}
 }
 
 /// The files of command pictures are 64 pixels square and hold the picture in their top left corner, this wide and high.
@@ -88,11 +89,15 @@ impl Hud {
    if ui.button("Fahrzeug rufen").clicked(){self.calling=!self.calling;}
    if let Some(problem)=view.problem{ui.colored_label(Color32::from_rgb(235,120,100),problem);}
    if view.units.is_empty(){ui.label("Noch kein Fahrzeug im Dienst.");}
+   if view.selected.is_none(){self.shown=None;}
    egui::ScrollArea::vertical().max_height(FLEET_HEIGHT).show(ui,|ui|for (i,unit) in view.units.iter().enumerate() {
     let (colour,meaning)=status_look(unit.status);
     ui.horizontal(|ui|{
      ui.label(RichText::new(format!(" {} ",unit.status)).strong().color(Color32::WHITE).background_color(colour)).on_hover_text(meaning);
-     if ui.selectable_label(view.selected==Some(i),unit.name).clicked(){actions.push(Action::Select(i));}
+     let row=ui.selectable_label(view.selected==Some(i),unit.name);
+     if row.clicked(){actions.push(Action::Select(i));self.shown=Some(i);}
+     // One that was selected on the map may be far down the list.
+     else if view.selected==Some(i)&&self.shown!=Some(i){row.scroll_to_me(Some(egui::Align::Center));self.shown=Some(i);}
     });
     if view.selected==Some(i) {
      ui.horizontal(|ui|{
