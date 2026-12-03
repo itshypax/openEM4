@@ -2,7 +2,22 @@
 
 Independent modern 64-bit Rust/wgpu engine project targeting compatibility with Emergency 4 / 911: First Responders content and community mods.
 
-**Status:** v0.1.0-dev foundation. This is not yet a playable Emergency 4 replacement. No original copyrighted game files are included.
+**Status:** early development. This is not yet a playable Emergency 4 replacement. No original copyrighted game files are included.
+
+## Progress
+
+Estimated by the work that is left, as of 3 December 2026. The numbers move with the code; [docs/ROADMAP.md](docs/ROADMAP.md) has the milestones.
+
+| Area | Progress | Where it stands |
+|---|---|---|
+| **All of it, up to 1.0** | `███░░░░░░░░░░░░░░░░░` 15 % | A map loads and comes alive; there is no game to win yet. |
+| Maps, models, textures, water | `██████████████░░░░░░` 70 % | Terrain, objects, water, bridges. Particles, nested child parts, shadows and anti-aliasing are missing. |
+| Vehicles, pathfinding, traffic | `██████████░░░░░░░░░░` 50 % | Call, select, send; they give way and park. Cars, buses and ships follow the map's paths. No traffic lights, no turning circle. |
+| Persons | `████░░░░░░░░░░░░░░░░` 20 % | They stand in their pose and walk the map's paths. They cannot be selected, do not leave vehicles and do no work. |
+| Script API for mods | `████░░░░░░░░░░░░░░░░` 20 % | All 4754 scripts parse and run; a mod's mission sets up its map and fleet. 160 names of the game are missing, and so are the mission's `Update` and the callbacks. |
+| Incidents: fire, medical, police, technical rescue | `█░░░░░░░░░░░░░░░░░░░` 5 % | Incidents are rings with a progress bar that the right vehicles fill. |
+| Menus, sound, radio, saving | `█░░░░░░░░░░░░░░░░░░░` 5 % | A list of incidents and one of vehicles. |
+| Multiplayer, editor | `░░░░░░░░░░░░░░░░░░░░` 0 % | Not started. |
 
 ## Build
 
