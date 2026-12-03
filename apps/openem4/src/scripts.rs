@@ -44,9 +44,14 @@ const TREATING:&str="treatinjured1";
 /// What a fire loses of its temperature each second for each unit of energy it is fought with.
 // shortcut: a guess that has an extinguisher put out a burning bag in some ten seconds, measure it in the game.
 const QUENCHING:f64=2.0;
-/// The bit in the `Flags` field of a prototype that says its objects carry a fire extinguisher.
-/// Read off the data: patrol cars and fire engines have it, ambulances and civil cars have not.
+/// The bits in the `Flags` field of a prototype that say what its objects carry.
+/// Read off the data: the info texts of the base game list what is on board of each vehicle, and the flags of their
+/// prototypes differ by just as many bits. The engine has extinguisher and axe, the tanker the hose besides, the
+/// personnel carrier the road block and the van of the special unit the flash grenade besides. Shears, saw and jump
+/// pad are all on the rescue vehicle alone; which of its three bits is which follows from who has them in AUBPlus.
 const HAS_EXTINGUISHER:i64=0x10000;
+const CARRIED:[(&str,i64);8]=[("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
+ ("OF_HAS_JUMPPAD",0x100000),("OF_HAS_ROADBLOCK",0x200000),("OF_HAS_FLASHGRENADE",0x400000),("OF_HAS_FIREAXE",0x800000)];
 /// How far the jet of a hose carries and how hard it hits when its holder picks the fire himself.
 // shortcut: the reach is a guess and the energy is what AUBPlus gives its own order for a hose, measure both in the game.
 const JET:(f64,f64)=(600.0,20.0);
@@ -713,7 +718,7 @@ impl Stage {
    return Some(Value::vector(world(place,&turn,part)));
   }
   // What a vehicle carries from the start is a flag of its prototype.
-  if name=="IsFlagSet"&&flag==HAS_EXTINGUISHER {
+  if name=="IsFlagSet"&&CARRIED.iter().any(|carried|carried.1==flag) {
    let prototype=self.thing(id)?.prototype.clone();
    if self.prototype(&prototype).flags&flag!=0{return Some(truth(true));}
   }
@@ -974,7 +979,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1672,6 +1677,18 @@ mod tests {
   for _ in 0..110{scripts.step(0.1);}
   let man=scripts.stage().thing(53).unwrap();
   assert_eq!((man.data,man.hose(),man.equipment,man.actions.len()),(511111,None,0,0));
+ }
+ #[test] fn a_vehicle_carries_what_the_flags_of_its_prototype_say(){
+  let mut stage=stage();
+  stage.prototypes.insert("engine.e4p".into(),Prototype{flags:0x810000,..Prototype::default()});
+  stage.add(Thing::new(71,"engine","engine.e4p",VEHICLE,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Carry : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Caller->SetUserData(Caller->IsFlagSet(OF_HAS_FIRE_EXTINGUISHER) + 10 * Caller->IsFlagSet(OF_HAS_FIREAXE) + 100 * Caller->IsFlagSet(OF_HAS_HOSE)); } };").unwrap();
+  scripts.stage().push(71,INSERT,Action::Execute{command:"Carry".into(),target:71,child:0});
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(71).unwrap().data,11);
  }
  #[test] fn a_script_turns_a_vector_the_way_a_thing_is_turned(){
   let mut stage=stage();
