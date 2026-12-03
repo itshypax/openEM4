@@ -48,7 +48,7 @@ fn scan(bytes:&[u8])->Vec<(usize,String,usize)>{
  while at+8<=bytes.len(){
   if let Some((name,end))=word(bytes,at){
    // only recognize known keys, so other bytes are not interpreted as values
-   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"Name"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"|"Instantiate"){
+   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"Name"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"|"Instantiate"|"Children"|"Ceiling"|"Walls"){
     result.push((at,name,end));at=end;continue;
    }
   }
@@ -90,7 +90,9 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
   let wheel=tokens[..i].iter().rposition(|(_,k,_)|matches!(k.as_str(),"VehicleWheel"|"Child"|"Filename"|"Door"|"ModelName"))
    .filter(|&j|tokens[j].1=="VehicleWheel");
   let steering=wheel.is_some_and(|j|tokens[j+1..i].iter().any(|(_,k,e)|k=="Steering"&&value_int(bytes,*e)==Some(1)));
-  let category=if wheel.is_some()||filename.to_ascii_lowercase().contains("wheel"){"wheel"}
+  // What covers a house that can be entered stands in a group of its own.
+  let ceiling=tokens[..i].iter().rev().find(|(_,k,_)|matches!(k.as_str(),"Children"|"Ceiling"|"Walls"|"Doors")).is_some_and(|(_,k,_)|k=="Ceiling");
+  let category=if wheel.is_some()||filename.to_ascii_lowercase().contains("wheel"){"wheel"}else if ceiling{"ceiling"}
    else if filename.to_ascii_lowercase().contains("door"){"door"}else{"child"};
   let mut door_axis=None;let mut open_angle=None;
   if category=="door" {
@@ -134,10 +136,16 @@ pub fn task_type(bytes:&[u8])->Option<u32>{number(bytes,"TaskType")}
 pub fn seats(bytes:&[u8])->(u32,u32){(number(bytes,"NumPassengers").unwrap_or(0),number(bytes,"NumTransports").unwrap_or(0))}
 /// A name as it stands in the file in front of its value.
 fn key(name:&str)->Vec<u8>{(name.len() as u32).to_le_bytes().into_iter().chain(name.encode_utf16().flat_map(u16::to_le_bytes)).collect()}
-/// Whether a house that can be entered has a door that leads outside (`Entrance` 1).
-pub fn entrance(bytes:&[u8])->bool{
- let key=key("Entrance");
- bytes.windows(key.len()).enumerate().any(|(at,window)|window==key&&value_int(bytes,at+key.len())==Some(1))
+/// Where the doors of a house that can be entered sit on it, those that lead outside (`Entrance` 1).
+pub fn entrances(bytes:&[u8])->Vec<[f32;3]>{
+ let find=|from:usize,name:&str|{let key=key(name);bytes.get(from..)?.windows(key.len()).position(|window|window==key).map(|hit|from+hit+key.len())};
+ let (mut found,mut at)=(Vec::new(),0);
+ while let Some(door)=find(at,"Entrance") {
+  // The place of a door follows its record, with the file of its model.
+  if value_int(bytes,door)==Some(1){found.extend((||Some([value_float(bytes,find(door,"PosX")?)?,value_float(bytes,find(door,"PosY")?)?,value_float(bytes,find(door,"PosZ")?)?]))());}
+  at=door;
+ }
+ found
 }
 /// What the objects of a prototype are and have, as the bits of its `Flags` field.
 pub fn flags(bytes:&[u8])->u32{number(bytes,"Flags").unwrap_or(0)}
@@ -210,9 +218,19 @@ mod tests{
   b.extend_from_slice(&(val.len() as u32).to_le_bytes());
   for c in val.encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
  }
- #[test] fn a_house_has_an_entrance_if_one_of_its_doors_leads_outside(){
-  let door=|outside:u32|[key("Door"),vec![0;8],key("Entrance"),1u32.to_le_bytes().to_vec(),outside.to_le_bytes().to_vec()].concat();
-  assert_eq!((entrance(&[door(0),door(1)].concat()),entrance(&door(0)),entrance(b"nothing")),(true,false,false));
+ #[test] fn the_doors_of_a_house_that_lead_outside_come_with_their_places_and_its_cover_as_such(){
+  let mut b=Vec::new();
+  strfield("ModelName","mod:Models/floor.v3o",&mut b);
+  for (group,file,outside,x) in [("Children","mod:Prototypes/bed.e4p",None,1.0),("Ceiling","mod:Prototypes/roof.e4p",None,2.0),("Walls","mod:Prototypes/wall.e4p",None,3.0),
+   ("Doors","mod:Prototypes/door01.e4p",Some(0u32),4.0),("Child","mod:Prototypes/door02.e4p",Some(1),5.0)] {
+   b.extend(key(group));
+   if let Some(outside)=outside{b.extend([key("Door"),vec![0;8],key("Entrance"),1u32.to_le_bytes().to_vec(),outside.to_le_bytes().to_vec()].concat());}
+   strfield("Filename",file,&mut b);
+   floatfield("PosX",x,&mut b);floatfield("PosY",-x,&mut b);floatfield("PosZ",0.5,&mut b);
+  }
+  assert_eq!(entrances(&b),[[5.0,-5.0,0.5]]);
+  assert!(entrances(b"nothing").is_empty());
+  assert_eq!(parse(&b).unwrap().attachments.iter().map(|part|part.category.as_str()).collect::<Vec<_>>(),["child","ceiling","child","door","door"]);
  }
  #[test] fn a_prototype_is_called_by_the_last_name_in_its_file(){
   let mut b=Vec::new();

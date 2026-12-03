@@ -218,9 +218,9 @@ pub fn units(root:&Path)->Vec<UnitSpec>{
  }
  Vec::new()
 }
-/// A prototype's body with its directly attached children in their closed, resting pose. Its wheels
-/// and the children that have a name come apart, each with where it sits: wheels turn, and scripts
-/// switch named children on and off.
+/// A prototype's body with its directly attached children in their closed, resting pose. Its wheels,
+/// the children that have a name and what covers a house that can be entered come apart, each with where
+/// it sits: wheels turn, scripts switch named children on and off, and the cover comes off.
 pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)>),String>{
  let path=resolve_game_ref(root,prototype).ok_or("prototype file not found")?;
  let bytes=fs::read(&path).map_err(|e|e.to_string())?;
@@ -233,7 +233,7 @@ pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)
    .and_then(|d|d.body_model).and_then(|m|load_part(root,&m,None).ok());
   let Some(mut part)=part else{continue};
   mesh.warnings.append(&mut part.warnings);
-  if child.category=="wheel"||!child.name.is_empty(){wheels.push((child,part));}else{append_model(&mut mesh,part,Some(&child),false);}
+  if child.category=="wheel"||child.category=="ceiling"||!child.name.is_empty(){wheels.push((child,part));}else{append_model(&mut mesh,part,Some(&child),false);}
  }
  Ok((mesh,wheels))
 }
@@ -242,6 +242,31 @@ pub fn load_static(root:&Path,prototype:&str)->Result<Mesh,String>{
  let (mut mesh,wheels)=load_parts(root,prototype)?;
  for (place,wheel) in wheels{append_model(&mut mesh,wheel,Some(&place),false);}
  Ok(mesh)
+}
+/// A prototype that does not move, and apart from it what covers it: the storeys above the floor of a house that
+/// can be entered, placed as they sit on it.
+pub fn load_covered(root:&Path,prototype:&str)->Result<(Mesh,Option<Mesh>),String>{
+ let (mut mesh,parts)=load_parts(root,prototype)?;
+ let mut cover:Option<Mesh>=None;
+ for (place,part) in parts {
+  let onto=if place.category=="ceiling"{cover.get_or_insert_with(||Mesh{version:String::new(),vertices:Vec::new(),triangles:Vec::new(),surfaces:Vec::new(),warnings:Vec::new()})}else{&mut mesh};
+  append_model(onto,part,Some(&place),false);
+ }
+ Ok((mesh,cover))
+}
+/// The triangles one can stand on of the model a prototype is made of itself, without its children: the floor of a
+/// house that can be entered. Its model has steps and the foot of its walls too.
+pub fn level(root:&Path,prototype:&str)->Vec<[[f32;3];3]>{
+ let model=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|assembly.body_model);
+ let Some((_,mesh,_))=model.and_then(|model|read_model(root,&model).ok()) else{return Vec::new()};
+ mesh.triangles.iter().filter_map(|triangle|{
+  let [a,b,c]=[0,1,2].map(|i|mesh.vertices.get(triangle.indices[i] as usize).map(|vertex|vertex.position));
+  let (a,b,c)=(a?,b?,c?);
+  let (u,v):([f32;3],[f32;3])=(std::array::from_fn(|i|b[i]-a[i]),std::array::from_fn(|i|c[i]-a[i]));
+  let normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+  // No steeper than 45 degrees.
+  (normal[2]*normal[2]>normal[0]*normal[0]+normal[1]*normal[1]).then_some([a,b,c])
+ }).collect()
 }
 /// A prototype without the parts that are objects of their own, for where those stand in the world as such.
 pub fn load_bare(root:&Path,prototype:&str)->Result<Mesh,String>{

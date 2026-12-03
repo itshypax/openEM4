@@ -452,6 +452,11 @@ impl Loader {
   let mesh=assets::load_static(&self.root,prototype)?;
   self.buffers(renderer,&mesh)
  }
+ /// A prototype that does not move, and apart from it what covers a house that can be entered.
+ fn covered(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<[Option<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>)>;2],String>{
+  let (mesh,cover)=assets::load_covered(&self.root,prototype)?;
+  Ok([Some(self.buffers(renderer,&mesh)?),cover.and_then(|cover|self.buffers(renderer,&cover).ok())])
+ }
  /// A prototype without the parts that stand in the world as objects of their own.
  fn bare(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
   let mesh=assets::load_bare(&self.root,prototype)?;
@@ -490,6 +495,8 @@ impl Loader {
 struct LoadReport {grid:Grid,
  /// Where each object of the map is drawn, by its id: the model, the instance and its place.
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
+ /// What covers each house that can be entered, by the id of the house: the model and the instance.
+ lids:HashMap<u64,(ModelId,u32)>,
  /// Where incidents may turn up: the vehicles the map comes with.
  sites:Vec<[f32;2]>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
@@ -497,7 +504,7 @@ struct LoadReport {grid:Grid,
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -510,13 +517,18 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  for key in &order {
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
-  let (vertices,indices,batches)=match loader.model(renderer,prototype){
-   Ok(model)=>model,
+  let ((vertices,indices,batches),cover)=match loader.covered(renderer,prototype){
+   Ok([Some(model),cover])=>(model,cover),
+   Ok(_)=>continue,
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
   };
   let drawn:Vec<Mat4>=placed.iter().zip(&transforms).map(|(i,&transform)|if seen(i){transform}else{NOWHERE}).collect();
   let model=renderer.add_model(&vertices,&indices,batches,&drawn);
   report.placed.extend(placed.iter().zip(&transforms).enumerate().map(|(n,(&i,&transform))|(map.objects[i].id as u64,(model,n as u32,transform))));
+  if let Some((vertices,indices,batches))=cover {
+   let lid=renderer.add_model(&vertices,&indices,batches,&drawn);
+   report.lids.extend(placed.iter().enumerate().map(|(n,&i)|(map.objects[i].id as u64,(lid,n as u32))));
+  }
   let (placed,transforms):(Vec<usize>,Vec<Mat4>)=placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(&i,&t)|(i,t)).unzip();
   if is_deck(key) {
    for &transform in &transforms {raise_deck(&mut report.grid,&vertices,&indices,transform);}
@@ -1078,7 +1090,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   for (prototype,count,error) in report.failed.iter().take(12){eprintln!("  {count}x {prototype}: {error}");}
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
- let (grid,sites,placed)=(report.grid,report.sites,report.placed);
+ let (grid,sites,placed,lids)=(report.grid,report.sites,report.placed,report.lids);
+ // The houses whose cover is off.
+ let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
   let (width,cells)=grid.cells();
   let pixels:Vec<u8>=cells.chunks(width).rev().flatten().map(|&blocked|if blocked{0}else{255}).collect();
@@ -1280,10 +1294,18 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          (Some(i),_,Some(to))=>{order(&grid,&game.incidents,&mut vehicles,i,to);vehicles[i].sent=true;},
          (Some(i),_,None)=>vehicles[i].unit.send(Vec::new()),
          // shortcut: a person takes the way of the vehicles and from its end the straight line, through walls; give persons a grid of their own once walls are to stop them.
-         (None,Some(f),goal)=>{
-          f.unit.send(goal.map_or(Vec::new(),|to|{
-           let from=f.unit.place();
-           on_foot(grid.path(from,to).unwrap_or_default(),from,to)
+         (None,Some(f),_)=>{
+          let goal=scripts.stage().goal(id);
+          f.unit.send(goal.map_or(Vec::new(),|goal|{
+           // Out of a house and into one it goes by the door.
+           let doors=scripts.stage().doors(f.unit.position.map(f64::from),goal);
+           let mut from=f.unit.place();
+           doors.iter().chain([&goal]).flat_map(|stop|{
+            let to=[stop[0] as f32,stop[1] as f32];
+            let leg=on_foot(grid.path(from,to).unwrap_or_default(),from,to);
+            from=to;
+            leg
+           }).collect()
           }));
           f.sent=true;
          },
@@ -1303,6 +1325,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         put(&mut renderer,&mut loader,&mut kinds,&mut props,id,posed);
         let stands_in=props.iter().any(|p|p.thing==id);
         renderer.set_instance(model,instance,if shown.is_some()&&!stands_in{transform}else{NOWHERE});
+        if let Some(&(lid,slot))=lids.get(&id){renderer.set_instance(lid,slot,if shown.is_some()&&!stands_in&&!open.contains(&id){transform}else{NOWHERE});}
         continue;
        }
        if thing.is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id) {
@@ -1348,6 +1371,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
       }
       walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y|surface_z(&map,&grid,x,y),dt);
+      // The cover of a house is off while somebody of the squad is in it, so that the player sees them at work.
+      let entered=scripts.stage().entered();
+      for house in entered.symmetric_difference(&open) {
+       let shown=scripts.stage().thing(*house).is_some_and(|thing|!thing.hidden)&&!entered.contains(house);
+       if let (Some(&(lid,slot)),Some(&(_,_,transform)))=(lids.get(house),placed.get(house)){renderer.set_instance(lid,slot,if shown{transform}else{NOWHERE});}
+      }
+      open=entered;
      }
      let on_road:Vec<Quad>=cars.iter().filter(|c|c.vehicle.unit.moving()).map(|c|c.vehicle.unit.body(0.0)).collect();
      give_way(&grid,&mut vehicles,&on_road,dt);

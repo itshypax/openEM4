@@ -15,6 +15,8 @@ pub const VEHICLE:i64=8;
 pub const PERSON:i64=16;
 /// A house that can be entered.
 const OPEN_HOUSE:i64=8192;
+/// How high a door may lie above the ground to be walked into, and how far from the floor of a house one may stand to be in it. About 40 units are a metre.
+const STEP:f64=100.0;
 /// Where those who leave a vehicle stand: this far from its middle to the side, and this far from each other.
 const BESIDE:f64=90.0;
 const APART:f64=40.0;
@@ -263,6 +265,8 @@ pub struct Stage {
  prototypes:HashMap<String,Prototype>,
  /// How hot each material gets, once the file that says it was read.
  materials:Option<HashMap<String,f64>>,
+ /// The houses that can be entered with the floor of each, once somebody was looked for in them.
+ floors:Option<Vec<(u64,Rc<Floor>)>>,
  /// The ground of the map: its size in points and the height at each.
  pub ground:Option<(usize,usize,Vec<u16>)>,
  /// The lines of the map that persons and vehicles follow, with their names.
@@ -312,8 +316,29 @@ struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(S
  effects:Vec<Vec<(bool,String,[f32;3],f32)>>,
  /// The bits of its `Flags` field.
  flags:i64,
- /// Whether one of its doors leads outside.
- entrance:bool}
+ /// Where its doors that lead outside sit on it, and its floor: what a house that can be entered has.
+ doors:Vec<[f32;3]>,
+ floor:Option<Rc<Floor>>}
+/// The floor of a house that can be entered: the triangles of its model one can stand on and the box around them on the ground.
+struct Floor {low:[f32;2],high:[f32;2],triangles:Vec<[[f32;3];3]>}
+impl Floor {
+ fn new(triangles:Vec<[[f32;3];3]>)->Option<Rc<Floor>>{
+  let reach=|start:f32,pick:fn(f32,f32)->f32|std::array::from_fn(|i|triangles.iter().flatten().fold(start,|far,corner|pick(far,corner[i])));
+  let (low,high)=(reach(f32::MAX,f32::min),reach(f32::MIN,f32::max));
+  (!triangles.is_empty()).then(||Rc::new(Floor{low,high,triangles}))
+ }
+ /// How far above the floor a place lies, as the house has it: above that of its levels which is nearest. Nothing beside the floor.
+ fn above(&self,at:[f64;3])->Option<f64>{
+  if (0..2).any(|i|at[i]<self.low[i].into()||at[i]>self.high[i].into()){return None;}
+  self.triangles.iter().filter_map(|corners|{
+   let [a,b,c]=corners.map(|corner|corner.map(f64::from));
+   let (ab,ac,to)=([b[0]-a[0],b[1]-a[1]],[c[0]-a[0],c[1]-a[1]],[at[0]-a[0],at[1]-a[1]]);
+   let area=ab[0]*ac[1]-ac[0]*ab[1];
+   let (u,v)=((to[0]*ac[1]-ac[0]*to[1])/area,(ab[0]*to[1]-to[0]*ab[1])/area);
+   (u>=0.0&&v>=0.0&&u+v<=1.0).then(||at[2]-(a[2]+u*(b[2]-a[2])+v*(c[2]-a[2])))
+  }).min_by(|a,b|a.abs().total_cmp(&b.abs()))
+ }
+}
 /// Where a place on a thing is in the world.
 fn world(place:[f64;3],turn:&[f64;9],part:[f32;3])->[f64;3]{
  let part=part.map(f64::from);
@@ -362,8 +387,10 @@ impl Stage {
     let hottest=self.materials.as_ref().and_then(|materials|materials.get(&fire.material.to_lowercase())).copied().unwrap_or(0.0);
     ((fire.name,fire.position,hottest),fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
    }).unzip();
+   let doors=e4p_assembly::entrances(&bytes);
+   let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),entrance:e4p_assembly::entrance(&bytes)});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),doors,floor});
   }
   &self.prototypes[path]
  }
@@ -481,6 +508,7 @@ impl Stage {
   let commands=self.prototype(&thing.prototype).commands.clone();
   thing.commands.extend(commands);
   self.next_id=self.next_id.max(thing.id+1);
+  if thing.kind==OPEN_HOUSE{self.floors=None;}
   self.by_id.insert(thing.id,self.things.len());
   self.things.push(thing);
  }
@@ -506,15 +534,54 @@ impl Stage {
  /// Tells scripts where a thing is now that the world has moved it.
  pub fn place(&mut self,id:u64,position:[f64;3],rotation:[f64;9]){
   if let Some(thing)=self.thing_mut(id){thing.position=position;thing.rotation=rotation;}
+  self.rehouse(id);
+ }
+ /// The house that can be entered on whose floor a place lies.
+ fn house_at(&mut self,at:[f64;3])->Option<u64>{
+  if self.floors.is_none() {
+   let houses:Vec<(u64,String)>=self.things.iter().filter(|thing|thing.kind==OPEN_HOUSE).map(|thing|(thing.id,thing.prototype.clone())).collect();
+   self.floors=Some(houses.into_iter().filter_map(|(id,prototype)|self.prototype(&prototype).floor.clone().map(|floor|(id,floor))).collect());
+  }
+  self.floors.as_ref()?.iter().filter_map(|(id,floor)|{
+   let house=self.thing(*id).filter(|house|!house.hidden)?;
+   // The place as the house has it: its turn the other way round.
+   let from:[f64;3]=std::array::from_fn(|i|at[i]-house.position[i]);
+   let own:[f64;3]=std::array::from_fn(|i|house.rotation[i]*from[0]+house.rotation[3+i]*from[1]+house.rotation[6+i]*from[2]);
+   floor.above(own).map(f64::abs).filter(|&above|above<STEP).map(|above|(*id,above))
+  // Flats lie on top of each other: the one whose floor is nearest has it.
+  }).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(id,_)|id)
+ }
+ /// Finds the house a person stands in anew, after it was moved.
+ fn rehouse(&mut self,id:u64){
+  let Some(at)=self.thing(id).filter(|thing|thing.kind==PERSON&&!thing.carried()).map(|thing|thing.position) else{return};
+  let house=self.house_at(at);
+  if let Some(thing)=self.thing_mut(id){thing.house=house;}
+ }
+ /// The houses that can be entered in which somebody of the squad stands.
+ pub fn entered(&self)->BTreeSet<u64>{self.things().filter(|thing|thing.kind==PERSON&&thing.role!=CIVILIAN&&!thing.seated()).filter_map(|thing|thing.house).collect()}
+ /// The doors a person goes through on its way: out of the house it stands in and into the one its goal lies in.
+ // shortcut: one door for each house, the one that keeps the way shortest as the crow flies, and the walls between rooms do not count. The world keeps a walker on the ground, so nobody gets into a flat upstairs; walk the rooms and the stairs once persons have a grid of their own.
+ pub fn doors(&mut self,from:[f64;3],to:[f64;3])->Vec<[f64;3]>{
+  let (out,into)=(self.house_at(from),self.house_at(to));
+  if out==into{return Vec::new();}
+  let (mut way,mut at)=(Vec::new(),from);
+  for house in [out,into].into_iter().flatten() {
+   let Some((prototype,place,turn))=self.thing(house).map(|house|(house.prototype.clone(),house.position,house.rotation)) else{continue};
+   let far=|door:&[f64;3]|(door[0]-at[0]).hypot(door[1]-at[1])+(door[0]-to[0]).hypot(door[1]-to[1]);
+   let door=self.prototype(&prototype).doors.iter().map(|&door|world(place,&turn,door)).min_by(|a,b|far(a).total_cmp(&far(b)));
+   if let Some(door)=door{way.push(door);at=door;}
+  }
+  way
+ }
+ /// Whether a house can be walked into from the ground: one of its doors that lead outside is no higher above it than a
+ /// step. A flat on an upper floor is a house of its own with such a door too.
+ fn ground_entrance(&mut self,house:u64)->bool{
+  let Some((prototype,place,turn))=self.thing(house).map(|house|(house.prototype.clone(),house.position,house.rotation)) else{return false};
+  let doors:Vec<[f64;3]>=self.prototype(&prototype).doors.iter().map(|&door|world(place,&turn,door)).collect();
+  doors.iter().any(|door|self.floor_height(door[0],door[1]).is_none_or(|ground|door[2]-ground<STEP))
  }
  /// How high the ground of the map lies at a place.
  // shortcut: the terrain alone, so a thing on a bridge is put under it; ask the world once scripts place things on bridges.
- /// Whether a house can be walked into from the ground. A flat on an upper floor is a house of its own with a door too.
- // shortcut: the door counts if the house stands on the ground; take the height of the door itself once a house has its entrance on another floor.
- fn ground_entrance(&mut self,house:u64)->bool{
-  let Some((prototype,at))=self.thing(house).map(|thing|(thing.prototype.clone(),thing.position)) else{return false};
-  self.prototype(&prototype).entrance&&self.floor_height(at[0],at[1]).is_none_or(|floor|at[2]-floor<100.0)
- }
  fn floor_height(&self,x:f64,y:f64)->Option<f64>{
   let (width,height,heights)=self.ground.as_ref()?;
   Some(e4m::ground_z(*width,*height,heights,x as f32,y as f32).into())
@@ -578,7 +645,7 @@ impl Stage {
   if self.thing(carrier).map_or(true,|c|c.carries.is_some())||self.thing(patient).map_or(true,|p|p.carrier.is_some()||p.inside.is_some()){return;}
   self.swap(carrier);
   if let Some(c)=self.thing_mut(carrier){c.carries=Some(patient);}
-  // shortcut: one who is taken up is out of its house at once, and nobody walks into one; follow the doors once persons go through them.
+  // One who is carried is in no house until it is put down.
   if let Some(p)=self.thing_mut(patient){p.carrier=Some(carrier);p.house=None;}
   self.changes.push(Change::Hidden(patient));
  }
@@ -587,6 +654,7 @@ impl Stage {
   let (patient,place)=self.thing_mut(carrier).and_then(|c|Some((c.carries.take()?,c.position)))?;
   self.swap(carrier);
   if let Some(p)=self.thing_mut(patient){p.carrier=None;p.position=place;}
+  self.rehouse(patient);
   self.changes.push(Change::Moved(patient));
   Some(patient)
  }
@@ -1111,7 +1179,7 @@ impl Stage {
    },
    _=>return None,
   };
-  if let Some(Change::Moved(id))=change{self.settle(id);}
+  if let Some(Change::Moved(id))=change{self.settle(id);self.rehouse(id);}
   self.changes.extend(change);
   Some(value)
  }
@@ -1894,7 +1962,7 @@ mod tests {
  }
  #[test] fn a_house_that_can_be_entered_knows_who_stands_in_it_and_whether_it_opens_to_the_ground(){
   let mut stage=stage();
-  stage.prototypes.insert("flat.e4p".into(),Prototype{entrance:true,..Prototype::default()});
+  stage.prototypes.insert("flat.e4p".into(),Prototype{doors:vec![[0.0;3]],..Prototype::default()});
   stage.ground=Some((2,2,vec![32512;4]));
   for (id,name,prototype,z) in [(40,"ground","flat.e4p",10.0),(41,"upstairs","flat.e4p",300.0),(42,"shed","shed.e4p",0.0)]{stage.add(Thing::new(id,name,prototype,OPEN_HOUSE,[0.0,0.0,z]));}
   for (id,role,house) in [(50,CIVILIAN,40),(51,CIVILIAN,40),(52,0,40),(53,CIVILIAN,41)] {
@@ -1919,6 +1987,32 @@ mod tests {
   assert_eq!(scripts.stage().thing(5).unwrap().data,100012123+5+3);
   scripts.stage().lift(52,51);
   assert_eq!(scripts.stage().thing(51).unwrap().house,None);
+ }
+ #[test] fn a_person_is_in_the_house_on_whose_floor_it_stands_and_leaves_it_by_its_door(){
+  let mut stage=stage();
+  // The floor is one triangle, half of a square, with the door that leads outside on its edge.
+  stage.prototypes.insert("flat.e4p".into(),Prototype{doors:vec![[40.0,0.0,0.0]],floor:Floor::new(vec![[[-50.0,-50.0,0.0],[50.0,-50.0,0.0],[-50.0,50.0,0.0]]]),..Prototype::default()});
+  for (id,z) in [(40,10.0),(41,300.0)]{stage.add(Thing::new(id,"Unnamed","flat.e4p",OPEN_HOUSE,[1000.0,0.0,z]));}
+  // The flat upstairs is turned a quarter, so its floor covers another half.
+  let (straight,turned)=([1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]);
+  stage.thing_mut(41).unwrap().rotation=turned;
+  for id in 50..53{stage.add(Thing::new(id,"Unnamed","",PERSON,[0.0;3]));}
+  stage.thing_mut(52).unwrap().role=CIVILIAN;
+  let (downstairs,upstairs)=([990.0,-10.0,12.0],[1030.0,0.0,305.0]);
+  let mut houses=Vec::new();
+  for at in [downstairs,upstairs,[1030.0,0.0,12.0],[990.0,-10.0,150.0]]{stage.place(50,at,straight);houses.push(stage.thing(50).unwrap().house);}
+  assert_eq!(houses,[Some(40),Some(41),None,None]);
+  assert!(stage.entered().is_empty());
+  stage.place(50,downstairs,straight);
+  assert_eq!(stage.entered(),BTreeSet::from([40]));
+  assert_eq!((stage.doors(downstairs,[2000.0,0.0,0.0]),stage.doors(downstairs,upstairs),stage.doors(downstairs,[980.0,-20.0,12.0])),
+   (vec![[1040.0,0.0,10.0]],vec![[1040.0,0.0,10.0],[1000.0,40.0,300.0]],Vec::new()));
+  // Who is carried out is in no house, and who is put down in one is in it.
+  stage.place(52,downstairs,straight);
+  stage.lift(51,52);
+  assert_eq!(stage.thing(52).unwrap().house,None);
+  stage.place(51,upstairs,straight);
+  assert_eq!((stage.unload(51),stage.thing(52).unwrap().house),(Some(52),Some(41)));
  }
  #[test] fn a_place_that_burns_shows_its_large_fire_and_below_half_its_heat_the_small_one(){
   let mut stage=stage();
