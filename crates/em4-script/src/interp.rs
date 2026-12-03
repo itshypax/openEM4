@@ -77,6 +77,10 @@ struct Scope {
  spaces:RefCell<HashMap<String,Rc<Scope>>>,
 }
 
+/// A script that was taken in: where its functions and variables live.
+#[derive(Clone)]
+pub struct Module(Rc<Scope>);
+
 /// What the game offers to scripts.
 pub trait Host {
  /// A function of the game, such as `Game::GetTime`, or with `on` a method of that thing.
@@ -210,10 +214,23 @@ impl<H:Host> Interp<H> {
 
  /// Takes a script in: declares what it defines, creates its objects and runs the statements that
  /// stand outside of functions. What fails is kept in `errors` and costs only itself.
- pub fn load(&mut self,script:&Script){
+ pub fn load(&mut self,script:&Script)->Module{
   self.steps=0;
   let root=Rc::new(Scope::default());
   self.declare(&script.items,&root);
+  Module(root)
+ }
+
+ /// Calls a function that a script defines outside of its classes, such as the `OnLoad` of a
+ /// mission. It may stand in a namespace. `None` if the script has no such function.
+ pub fn function(&mut self,module:&Module,name:&str,args:Vec<Value>)->Option<Run<Value>>{
+  fn find(scope:&Rc<Scope>,name:&str,args:usize)->Option<(Rc<Scope>,Rc<Function>)>{
+   if let Some(function)=pick(&scope.functions.borrow(),name,args){return Some((scope.clone(),function));}
+   scope.spaces.borrow().values().find_map(|space|find(space,name,args))
+  }
+  let (scope,function)=find(&module.0,name,args.len())?;
+  self.steps=0;
+  Some(self.call_script(&function,&scope,None,args))
  }
 
  /// Calls a method of an object a script created.
@@ -491,7 +508,13 @@ impl<H:Host> Interp<H> {
   let name=path.join("::");
   if name=="NULL"{return Value::Void;}
   if name=="this"{return frame.this.clone().map_or(Value::Void,Value::Object);}
-  self.host.constant(&name).unwrap_or_else(||{self.unknown.insert(name);Value::Void})
+  self.host.constant(&name).unwrap_or_else(||{
+   // A name nobody knows is most often one of the game's constants. Each gets a number of its
+   // own, far from the small ones in use, so that it equals neither nothing nor another name.
+   let number=name.bytes().fold(0xcbf29ce484222325u64,|hash,byte|(hash^byte as u64).wrapping_mul(0x100000001b3));
+   self.unknown.insert(name);
+   Value::Int(1_000_000_000+(number%1_000_000_000) as i64)
+  })
  }
 
  fn place(&mut self,target:&Expr,frame:&mut Frame)->Run<Place>{
@@ -926,14 +949,18 @@ mod tests {
   assert!(interp.call(&object,"CheckTarget",vec![caller.clone(),Value::Void,Value::Int(4)]).unwrap().truth());
   assert!(!interp.call(&object,"CheckTarget",vec![caller,Value::Void,Value::Int(5)]).unwrap().truth());
   assert!(interp.has_method(&object,"CheckTarget")&&!interp.has_method(&object,"PushActions"));
+  let module=interp.load(&parse("namespace Mission { int loads = 0; bool OnLoad(int by) { loads += by; return loads > 2; } }").unwrap());
+  assert!(!interp.function(&module,"OnLoad",vec![Value::Int(2)]).unwrap().unwrap().truth());
+  assert!(interp.function(&module,"OnLoad",vec![Value::Int(2)]).unwrap().unwrap().truth());
+  assert!(interp.function(&module,"OnSave",Vec::new()).is_none());
   assert_eq!(interp.host.said,["GameObject#12.GetID()","GameObject#12.GetID()"]);
  }
  #[test] fn what_nobody_knows_is_nothing_and_is_listed(){
   let interp=run("GameObjectList all = Game::GetGameObjects(); int n = 0;
    for (int i = 0; i < all.GetNumObjects(); i++) n++;
-   if (!all.GetObject(0)->IsValid()) System::Log(\"none %d %d %.0f\", n, UNKNOWN_FLAG, all.GetObject(0)->GetPosition().x);");
-  assert_eq!(interp.host.said,["none 0 0 0"]);
-  assert_eq!(interp.unknown.iter().map(String::as_str).collect::<Vec<_>>(),["Game::GetGameObjects","UNKNOWN_FLAG","nothing.GetNumObjects","nothing.GetObject","nothing.GetPosition","nothing.IsValid","nothing.x"]);
+   if (!all.GetObject(0)->IsValid()) System::Log(\"none %d %d %d %.0f\", n, UNKNOWN_FLAG == OTHER_FLAG, all.GetType() == UNKNOWN_FLAG, all.GetObject(0)->GetPosition().x);");
+  assert_eq!(interp.host.said,["none 0 0 0 0"]);
+  assert_eq!(interp.unknown.iter().map(String::as_str).collect::<Vec<_>>(),["Game::GetGameObjects","OTHER_FLAG","UNKNOWN_FLAG","nothing.GetNumObjects","nothing.GetObject","nothing.GetPosition","nothing.GetType","nothing.IsValid","nothing.x"]);
  }
  #[test] fn failures_stop_only_what_they_are_in(){
   let mut interp=Interp::new(Game::default());

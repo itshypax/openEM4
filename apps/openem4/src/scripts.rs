@@ -1,0 +1,390 @@
+//! Runs the scripts of the game and of a mod against the things on the map.
+//! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
+//! which the world reads to follow them.
+use std::{collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::Path,rc::Rc};
+use em4_formats::e4m::Map;
+use em4_script::interp::{format,Host,Interp,Module,Value};
+use crate::assets;
+
+/// The kinds of things by the names scripts use, with the numbers the map stores for them.
+const KINDS:[(&str,i64);6]=[("ACTOR_OBJECT",2),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",8),("ACTOR_PERSON",16),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192)];
+const VIRTUAL:i64=64;
+/// Where a new action goes in the list of a thing. Scripts only pass these names on, so the numbers are free.
+const ORDERS:[(&str,i64);3]=[("ACTION_NEWLIST",NEW_LIST),("ACTION_APPEND",1),("ACTION_INSERT",INSERT)];
+const NEW_LIST:i64=0;
+const INSERT:i64=2;
+/// Actions of one thing that may run in one step, so that a command which calls itself without a wait cannot hang the game.
+const ACTIONS_PER_STEP:usize=64;
+
+#[derive(Debug,Clone,PartialEq)]
+pub enum Action {Wait(f32),Execute{command:String,target:u64,child:i64},Delete}
+
+/// A game object as scripts see it.
+pub struct Thing {
+ pub id:u64,
+ pub name:String,
+ /// The path of the prototype as the game writes it, such as `mod:Prototypes/Vehicles/a.e4p`.
+ pub prototype:String,
+ pub kind:i64,
+ pub position:[f64;3],
+ pub commands:BTreeSet<String>,
+ /// The parts a script switched on or off, by name.
+ pub children:HashMap<String,bool>,
+ pub hidden:bool,
+ /// Deleted things keep their place, so that the others keep theirs.
+ pub gone:bool,
+ actions:VecDeque<Action>,
+}
+impl Thing {
+ pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,actions:VecDeque::new()}
+ }
+ /// The name of the prototype's file without folder and ending, which is how scripts tell prototypes apart.
+ pub fn prototype_name(&self)->&str{
+  let file=self.prototype.rsplit(['/','\\']).next().unwrap_or("");
+  file.rsplit_once('.').map_or(file,|(stem,_)|stem)
+ }
+}
+
+/// What a script did to a thing that the world has to follow.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64)}
+
+/// The game as scripts see it.
+#[derive(Default)]
+pub struct Stage {
+ things:Vec<Thing>,
+ by_id:HashMap<u64,usize>,
+ /// The texts of the game by their keys, which `Game::GetGameString` hands out.
+ pub strings:HashMap<String,String>,
+ /// Script objects with the name their constructor gave to `CommandScript`.
+ named:Vec<(Value,String)>,
+ pub changes:Vec<Change>,
+ /// What scripts wrote with `System::Log`.
+ pub log:Vec<String>,
+ next_id:u64,
+}
+
+fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
+fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_,id)=>Some(id),_=>None}}
+
+impl Stage {
+ pub fn add(&mut self,thing:Thing){
+  self.next_id=self.next_id.max(thing.id+1);
+  self.by_id.insert(thing.id,self.things.len());
+  self.things.push(thing);
+ }
+ pub fn thing(&self,id:u64)->Option<&Thing>{self.by_id.get(&id).map(|&i|&self.things[i]).filter(|t|!t.gone)}
+ fn thing_mut(&mut self,id:u64)->Option<&mut Thing>{self.by_id.get(&id).map(|&i|&mut self.things[i]).filter(|t|!t.gone)}
+ pub fn things(&self)->impl Iterator<Item=&Thing>{self.things.iter().filter(|t|!t.gone)}
+ /// The things a script asks for as a list: all, or those of a name; virtual objects only among actors.
+ fn list(&self,name:Option<&Value>,actors:bool)->Value{
+  let name=name.map(Value::to_text);
+  Value::List(Rc::new(self.things().filter(|t|(actors||t.kind!=VIRTUAL)&&name.as_ref().is_none_or(|n|t.name==*n)).map(|t|handle(t.id)).collect::<Vec<_>>().into()))
+ }
+ fn push(&mut self,id:u64,order:i64,action:Action){
+  let Some(thing)=self.thing_mut(id) else{return};
+  if order==NEW_LIST{thing.actions.clear();}
+  if order==INSERT{thing.actions.push_front(action);}else{thing.actions.push_back(action);}
+ }
+
+ fn global(&mut self,name:&str,args:&[Value])->Option<Value>{
+  let text=|i:usize|args.get(i).map(Value::to_text).unwrap_or_default();
+  Some(match name {
+   "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
+   "Game::IsMultiplayer"=>Value::Int(0),
+   "Game::GetGameObjects"=>self.list(args.first(),false),
+   "Game::GetActors"=>self.list(args.first(),true),
+   // A key without a text stands for itself, as the game shows it.
+   "Game::GetGameString"=>{
+    if let Some(Value::Text(out))=args.get(1){*out.borrow_mut()=self.strings.get(&text(0)).cloned().unwrap_or_else(||text(0));}
+    Value::Void
+   },
+   "Game::CreateVehicle"|"Game::CreateObject"|"Game::CreatePerson"=>{
+    let kind=match name{"Game::CreateVehicle"=>8,"Game::CreatePerson"=>16,_=>2};
+    let id=self.next_id;
+    self.add(Thing::new(id,&text(1),&text(0),kind,[0.0;3]));
+    self.changes.push(Change::Created(id));
+    handle(id)
+   },
+   "Game::ExecuteCommand"=>{
+    if let Some(caller)=id_of(args.get(1)){self.push(caller,INSERT,Action::Execute{command:text(0),target:id_of(args.get(2)).unwrap_or(0),child:0});}
+    Value::Void
+   },
+   _=>return None,
+  })
+ }
+
+ fn method(&mut self,id:u64,name:&str,args:&[Value])->Option<Value>{
+  let text=|i:usize|args.get(i).map(Value::to_text).unwrap_or_default();
+  let order=args.first().map_or(1,Value::int);
+  let truth=|b:bool|Value::Int(b as i64);
+  if name=="IsValid"{return Some(truth(self.thing(id).is_some()));}
+  let thing=self.thing_mut(id)?;
+  let mut change=None;
+  let value=match name {
+   "GetID"=>Value::Int(id as i64),
+   "GetName"=>Value::text(&thing.name),
+   "HasName"=>truth(thing.name==text(0)),
+   "HasNamePrefix"=>truth(thing.name.starts_with(&text(0))),
+   "GetPrototypeName"=>Value::text(thing.prototype_name()),
+   "GetPrototypeFileName"=>Value::text(&thing.prototype),
+   "GetType"=>Value::Int(thing.kind),
+   "GetPosition"=>Value::vector(thing.position),
+   "SetPosition"=>{
+    if let Some(position)=args.first().and_then(Value::as_vector){thing.position=position;change=Some(Change::Moved(id));}
+    Value::Void
+   },
+   "HasCommand"=>truth(thing.commands.contains(&text(0))),
+   "AssignCommand"=>{thing.commands.insert(text(0));Value::Void},
+   "RemoveCommand"=>{thing.commands.remove(&text(0));Value::Void},
+   // shortcut: a part no script has touched counts as shown, also one the prototype does not have; ask the prototype once scripts rely on the difference.
+   "IsChildEnabled"=>truth(thing.children.get(&text(0)).copied().unwrap_or(true)),
+   "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
+   "Hide"|"Show"=>{thing.hidden=name=="Hide";change=Some(Change::Hidden(id));Value::Void},
+   "PushActionWait"=>{self.push(id,order,Action::Wait(args.get(1).map_or(0.0,Value::float) as f32));Value::Void},
+   "PushActionExecuteCommand"=>{
+    let target=id_of(args.get(2)).unwrap_or(0);
+    self.push(id,order,Action::Execute{command:text(1),target,child:args.get(3).map_or(0,Value::int)});
+    Value::Void
+   },
+   "PushActionDeleteOwner"=>{self.push(id,order,Action::Delete);Value::Void},
+   _=>return None,
+  };
+  self.changes.extend(change);
+  Some(value)
+ }
+}
+
+impl Host for Stage {
+ fn call(&mut self,on:Option<&Value>,name:&str,args:&[Value])->Option<Value>{
+  match on {
+   None=>self.global(name,args),
+   Some(Value::Native(_,id))=>self.method(*id,name,args),
+   Some(Value::List(list))=>match name {
+    "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"=>Some(Value::Int(list.borrow().len() as i64)),
+    "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
+    _=>None,
+   },
+   Some(object @ Value::Object(_)) if name=="CommandScript"=>{
+    self.named.push((object.clone(),args.get(1).map(Value::to_text).unwrap_or_default()));
+    Some(Value::Void)
+   },
+   _=>None,
+  }
+ }
+ fn constant(&self,name:&str)->Option<Value>{
+  KINDS.iter().chain(&ORDERS).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+ }
+ fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
+  match ty {
+   // All of these are the same thing seen as what it is, as in `Vehicle v(Caller);`.
+   "GameObject"|"Actor"|"Vehicle"|"Person"|"House"|"OpenHouse"=>Some(args.first().map_or(Value::Void,Value::plain)),
+   "GameObjectList"|"ActorList"|"VehicleList"|"PersonList"=>Some(match args {
+    [name @ Value::Text(_)]=>self.list(Some(name),ty=="ActorList"),
+    _=>Value::List(Rc::new(Vec::new().into())),
+   }),
+   _=>None,
+  }
+ }
+}
+
+pub struct Scripts {
+ interp:Interp<Stage>,
+ commands:HashMap<String,Value>,
+ mission:Option<Module>,
+ /// What failed while scripts ran, each kind once.
+ pub problems:BTreeSet<String>,
+}
+
+impl Scripts {
+ pub fn new(stage:Stage)->Scripts{
+  Scripts{interp:Interp::new(stage),commands:HashMap::new(),mission:None,problems:BTreeSet::new()}
+ }
+ /// Takes a script in and learns the commands it defines.
+ pub fn add(&mut self,source:&str)->Result<Module,String>{
+  let script=em4_script::parse(source).map_err(|e|e.to_string())?;
+  let before=self.interp.instances.len();
+  let module=self.interp.load(&script);
+  self.problems.extend(std::mem::take(&mut self.interp.errors));
+  for object in &self.interp.instances[before..] {
+   let Value::Object(instance)=object else{continue};
+   if instance.borrow().native_base()!=Some("CommandScript"){continue;}
+   // The game's own scripts name a command by its class, mods by what its constructor says.
+   let given=self.interp.host.named.iter().find(|(named,_)|matches!(named,Value::Object(n) if Rc::ptr_eq(n,instance))).map(|(_,name)|name.clone());
+   self.commands.insert(given.unwrap_or_else(||instance.borrow().class.name.clone()),object.clone());
+  }
+  Ok(module)
+ }
+ /// The scripts of a map: every command of the game and of the mod, the mod's first, and the
+ /// script of the mission, with the things and places of the map.
+ pub fn load(root:&Path,map:&Map,map_name:&str)->Scripts{
+  let mut stage=Stage::default();
+  for object in &map.objects {
+   stage.add(Thing::new(object.id as u64,&object.name,&object.prototype,object.kind as i64,object.position.map(f64::from)));
+  }
+  for area in &map.areas {
+   let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
+   stage.add(Thing::new(area.id as u64,&area.name,"",VIRTUAL,centre));
+  }
+  let mut scripts=Scripts::new(stage);
+  let bases=[assets::base_data(root).filter(|base|base!=root),Some(root.to_path_buf())];
+  for base in bases.iter().flatten() {
+   for folder in ["Lang/de","Strings"] {
+    for file in files(&base.join(folder),"xml"){scripts.interp.host.strings.extend(strings(&assets::read_text(&file).unwrap_or_default()));}
+   }
+  }
+  // A mod's script replaces the game's script of the same name.
+  let mut commands=BTreeMap::new();
+  for base in bases.iter().flatten() {
+   for file in files(&base.join("Scripts/Game/Command"),"script"){
+    commands.insert(file.file_name().map(|n|n.to_string_lossy().to_lowercase()).unwrap_or_default(),file);
+   }
+  }
+  // shortcut: the mission script is found by the name of the map; read the mission's description once campaigns are played.
+  let mission=[format!("fp_{map_name}.script"),format!("{map_name}.script")].iter().find_map(|name|assets::lookup_in_root(root,&format!("Scripts/Game/Mission/{name}")));
+  for file in commands.values().chain(&mission) {
+   let Some(source)=fs::read(file).ok().and_then(|bytes|em4_script::source(&bytes)) else{continue};
+   match scripts.add(&source) {
+    Ok(module)=>if Some(file)==mission.as_ref(){scripts.mission=Some(module);},
+    Err(error)=>{scripts.problems.insert(format!("{}: {error}",file.display()));},
+   }
+  }
+  scripts
+ }
+
+ pub fn stage(&mut self)->&mut Stage{&mut self.interp.host}
+ pub fn commands(&self)->usize{self.commands.len()}
+ /// What scripts asked the game for that it does not offer yet.
+ pub fn unknown(&self)->&BTreeSet<String>{&self.interp.unknown}
+
+ /// Lets the mission set the map up, as the game does once the map is loaded.
+ pub fn start(&mut self){
+  let Some(mission)=self.mission.clone() else{return};
+  if let Some(Err(error))=self.interp.function(&mission,"OnLoad",Vec::new()){self.problems.insert(format!("OnLoad: {error}"));}
+ }
+
+ /// Works through the actions scripts gave to things: waits pass, commands run, owners are deleted.
+ pub fn step(&mut self,dt:f32){
+  let busy:Vec<u64>=self.interp.host.things().filter(|t|!t.actions.is_empty()).map(|t|t.id).collect();
+  for id in busy {
+   let mut passed=dt;
+   for _ in 0..ACTIONS_PER_STEP {
+    let stage=&mut self.interp.host;
+    let Some(thing)=stage.thing_mut(id) else{break};
+    match thing.actions.front_mut() {
+     None=>break,
+     Some(Action::Wait(left))=>{
+      *left-=passed;
+      if *left>0.0{break;}
+      // The time of this step is spent; a wait that follows starts with the next one.
+      passed=0.0;
+      thing.actions.pop_front();
+     },
+     Some(Action::Delete)=>{
+      thing.gone=true;
+      stage.changes.push(Change::Deleted(id));
+      break;
+     },
+     Some(Action::Execute{..})=>{
+      let Some(Action::Execute{command,target,child})=thing.actions.pop_front() else{unreachable!()};
+      let Some(object)=self.commands.get(&command).cloned() else{self.problems.insert(format!("no command {command}"));continue};
+      let target=if target==0{Value::Void}else{handle(target)};
+      if let Err(error)=self.interp.call(&object,"PushActions",vec![handle(id),target,Value::Int(child)]){self.problems.insert(format!("{command}: {error}"));}
+     },
+    }
+   }
+  }
+ }
+}
+
+/// The files of a folder with this ending, by name.
+fn files(folder:&Path,ending:&str)->Vec<std::path::PathBuf>{
+ let mut found:Vec<_>=fs::read_dir(folder).into_iter().flatten().flatten().map(|e|e.path())
+  .filter(|p|p.is_file()&&p.extension().is_some_and(|e|e.eq_ignore_ascii_case(ending))).collect();
+ found.sort();
+ found
+}
+
+/// The texts of a language file: `<string name="key">text</string>`.
+fn strings(xml:&str)->Vec<(String,String)>{
+ let mut out=Vec::new();
+ let mut rest=xml;
+ while let Some(at)=rest.find("<string name=\"") {
+  rest=&rest[at+14..];
+  let Some((name,after))=rest.split_once('"') else{break};
+  let Some((_,after))=after.split_once('>') else{break};
+  let Some((text,after))=after.split_once("</string>") else{break};
+  out.push((name.to_string(),text.replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"").replace("&amp;","&")));
+  rest=after;
+ }
+ out
+}
+
+#[cfg(test)]
+mod tests {
+ use super::*;
+
+ fn stage()->Stage{
+  let mut stage=Stage::default();
+  stage.add(Thing::new(5,"spawnobject","mod:Prototypes/Objects/dummy.e4p",2,[1.0,2.0,3.0]));
+  stage.add(Thing::new(6,"FzSpawn","",VIRTUAL,[100.0,200.0,0.0]));
+  stage.add(Thing::new(7,"1_RTW_1","",VIRTUAL,[500.0,600.0,0.0]));
+  stage.strings.extend(strings("<strings>\n<!-- a -->\n<string name=\"SPAWN1\">mod:Prototypes/Vehicles/01 Wache/1_RTW_1.e4p</string><string name=\"Q\">a &amp; b</string></strings>"));
+  stage
+ }
+ const MISSION:&str="namespace fp { bool OnLoad() {
+   GameObjectList all = Game::GetGameObjects(); ActorList actors = Game::GetActors();
+   System::Log(\"%d objects, %d actors\", all.GetNumObjects(), actors.GetNumActors());
+   GameObjectList gl(\"spawnobject\");
+   if (gl.GetNumObjects() > 0 && gl.GetObject(0)->GetType() == ACTOR_OBJECT) {
+    GameObject spawn(gl.GetObject(0));
+    spawn.PushActionWait(ACTION_APPEND, 1.0f);
+    spawn.PushActionExecuteCommand(ACTION_APPEND, \"SpawnAll\", &spawn, 0, false);
+   }
+   return true; } }";
+ const COMMANDS:&str="class CLASS_SpawnAll : public CommandScript { public: CLASS_SpawnAll() : CommandScript(\"CLASS_SpawnAll\", \"SpawnAll\") {}
+   void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    char file[256]; Game::GetGameString(\"SPAWN1\", file, 256);
+    Vehicle v = Game::CreateVehicle(file, \"DummyInit\");
+    v.SetPosition(Game::GetActors(\"FzSpawn\").GetActor(0)->GetPosition());
+    v.AssignCommand(\"VCmdInit\");
+    v.PushActionWait(ACTION_APPEND, 0.5f);
+    v.PushActionExecuteCommand(ACTION_APPEND, \"VCmdInit\", &v, 0, false);
+    Caller->PushActionDeleteOwner(ACTION_APPEND); } }; CLASS_SpawnAll SpawnAll;
+  object VCmdInit : CommandScript {
+   void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    Vehicle v(Caller);
+    Vector home = Game::GetActors(v.GetPrototypeName()).GetActor(0)->GetPosition();
+    home.z = 10; v.SetPosition(home);
+    if (v.HasCommand(\"VCmdInit\")) v.RemoveCommand(\"VCmdInit\");
+    if (v.IsChildEnabled(\"adi\")) v.SetChildEnabled(\"adi\", false);
+    v.PushActionExecuteCommand(ACTION_NEWLIST, \"Missing\", &v, 0, false); } };";
+
+ #[test] fn a_mission_spawns_a_vehicle_and_a_command_sets_it_up(){
+  let mut scripts=Scripts::new(stage());
+  scripts.add(COMMANDS).unwrap();
+  scripts.mission=Some(scripts.add(MISSION).unwrap());
+  assert_eq!(scripts.commands(),2);
+  scripts.start();
+  assert_eq!(scripts.stage().log,["1 objects, 3 actors"]);
+  // The wait holds the command back.
+  scripts.step(0.6);
+  assert!(scripts.stage().changes.is_empty());
+  scripts.step(0.6);
+  assert_eq!(scripts.stage().changes,[Change::Created(8),Change::Moved(8),Change::Deleted(5)]);
+  assert!(scripts.stage().thing(5).is_none());
+  let vehicle=scripts.stage().thing(8).unwrap();
+  assert_eq!((vehicle.name.as_str(),vehicle.prototype_name(),vehicle.kind,vehicle.position),("DummyInit","1_RTW_1",8,[100.0,200.0,0.0]));
+  scripts.step(0.6);
+  let vehicle=scripts.stage().thing(8).unwrap();
+  assert_eq!((vehicle.position,vehicle.children.get("adi"),vehicle.commands.len()),([500.0,600.0,10.0],Some(&false),0));
+  assert_eq!(scripts.stage().changes[3..],[Change::Moved(8),Change::Child(8)]);
+  // What a command hands on without a wait runs in the same step.
+  assert_eq!(scripts.problems.iter().collect::<Vec<_>>(),["no command Missing"]);
+ }
+ #[test] fn texts_are_read_from_language_files(){
+  assert_eq!(stage().strings["Q"],"a & b");
+  assert_eq!(Thing::new(1,"","Prototypes\\Vehicles\\x.y.E4P",8,[0.0;3]).prototype_name(),"x.y");
+ }
+}

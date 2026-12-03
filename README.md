@@ -51,7 +51,13 @@ lists every place it could not make sense of. Of the 4754 scripts of the base ga
 
 Scripts of AUBPlus start with a short binary header, which is skipped. The game's 24 `.pscript` files and some mods' scripts are packed and cannot be read.
 
-The interpreter (`em4_script::interp`) keeps a script's variables, classes and namespaces, creates the objects it declares, among them its commands, and runs what stands outside of functions. Everything the game offers, such as `Game::GetTime` or the methods of a vehicle, comes from a `Host`, which the caller writes. Where the host does not know a name, the script goes on with nothing in its place and the name is kept. With `--run` the check tool loads every script into a host that knows nothing and lists these names, the most wanted first: all 4754 scripts load, they create 21220 objects and ask for 165 names of the game while doing so. The game itself does not run scripts yet.
+The interpreter (`em4_script::interp`) keeps a script's variables, classes and namespaces, creates the objects it declares, among them its commands, and runs what stands outside of functions. Everything the game offers, such as `Game::GetTime` or the methods of a vehicle, comes from a `Host`, which the caller writes. Where the host does not know a name, the script goes on with nothing in its place and the name is kept. With `--run` the check tool loads every script into a host that knows nothing and lists these names, the most wanted first: all 4754 scripts load, they create 21220 objects and ask for 165 names of the game while doing so.
+
+The application offers scripts a first part of the game (`apps/openem4/src/scripts.rs`): the objects of the map with their names, prototypes, positions, commands and parts, the virtual objects, the texts of the language files, new vehicles, and for every object a list of actions (wait, run a command, delete). The commands are those of the game and of the mod, the mission script is found by the name of the map.
+
+    cargo run --release -p openem4 --bin em4-script-run -- "<game>/Mods/<mod>/Maps/freeplay.e4m" 30
+
+loads a map with its scripts, lets them run for that many seconds without a window and prints what they logged, created, moved and deleted, and which names of the game they still miss. On the freeplay map of AUBPlus the mission sets up the map, spawns the 69 vehicles of the fleet one by one and its init command puts each at its station. The window does not show any of this yet.
 
 ## Format inspection (v0.2 research)
 

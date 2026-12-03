@@ -4,7 +4,7 @@
 - **v0.2:** Verified V3O model parsing, textures, E4P prototypes, model inspection.
 - **v0.3:** E4M maps, terrain, scenery and world rendering. `openem4 --map` shows terrain, floor texture and static objects; water, persons, particles and nested child parts are still missing.
 - **v0.4:** Selectable units, vehicle controls, pathfinding and traffic. Vehicles can be called, selected and sent to a point, and find their way around buildings and over bridges; incidents turn up, need certain services and are worked off by the vehicles sent to them. Vehicles give way to each other, go round those that stand and park apart. Wheels roll and steer, blue lights flash on the way to an incident. Traffic and persons are still missing.
-- **v0.5:** Legacy scripting interpreter and EM4 API emulation. The scripts of the game and of mods are read into a tree and an interpreter runs them; the game does not offer them anything yet.
+- **v0.5:** Legacy scripting interpreter and EM4 API emulation. The scripts of the game and of mods are read into a tree and an interpreter runs them. They get a first part of the game: the objects of the map, their commands and action lists, new vehicles. A mod's mission script can set up its map and spawn its fleet, without a window so far.
 - **v0.6:** Fire, medical, police and technical rescue simulation.
 - **v0.7:** Mod compatibility tests and game behaviour parity.
 - **v0.8:** Cooperative multiplayer and headless dedicated server.

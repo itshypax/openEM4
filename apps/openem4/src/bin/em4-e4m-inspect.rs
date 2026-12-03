@@ -11,6 +11,9 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   "version":format!("{:#x}",map.version),"grid":[map.width,map.height],
   "floor_texture":map.floor_texture,"declared_objects":map.declared_objects,
   "objects":map.objects.len(),"distinct_prototypes":uses.len(),
+  "kinds":map.objects.iter().fold(BTreeMap::<u32,usize>::new(),|mut kinds,o|{*kinds.entry(o.kind).or_default()+=1;kinds}),
+  "named":map.objects.iter().filter(|o|!o.name.eq_ignore_ascii_case("unnamed")&&!o.name.is_empty()).count(),
+  "virtual_objects":map.areas.len(),
   "most_used":top.iter().take(10).map(|(k,v)|(k.to_string(),**v)).collect::<Vec<_>>(),
   "warnings":map.warnings,
  }))?);

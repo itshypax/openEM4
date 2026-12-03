@@ -11,6 +11,12 @@ fn bad(s:&str)->io::Error{io::Error::new(ErrorKind::InvalidData,s.to_owned())}
 
 #[derive(Debug,Clone,Serialize)]
 pub struct Placement {
+ /// The name the map gives the object, by which scripts find it; `Unnamed` for most.
+ pub name:String,
+ /// Unique within the map; 0 where the head of the record could not be read.
+ pub id:u32,
+ /// What the object is: 2 an object, 4 a house, 8 a vehicle, 16 a person, 8192 a house that can be entered.
+ pub kind:u32,
  pub prototype:String,
  pub position:[f32;3],
  /// Row-major 3x3: world = rotation * local.
@@ -27,8 +33,12 @@ pub struct Map {
  /// Object count from the file header; absent in map versions older than 0x123.
  pub declared_objects:Option<u32>,
  pub objects:Vec<Placement>,
+ /// The virtual objects: named boxes without a model, which mark places such as a parking spot.
+ pub areas:Vec<Area>,
  pub warnings:Vec<String>,
 }
+#[derive(Debug,Clone,PartialEq,Serialize)]
+pub struct Area {pub name:String,pub id:u32,pub min:[f32;3],pub max:[f32;3]}
 pub fn height_to_z(h:u16)->f32{(h as f32-32512.0)/16.0}
 
 impl Map {
@@ -76,10 +86,11 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let mut warnings=Vec::new();
  let declared_objects=if version>=0x123{declared_count(&mut r).ok()}else{None};
  let objects=scan_placements(&bytes[r.at.min(bytes.len())..]);
+ let areas=scan_areas(&bytes[r.at.min(bytes.len())..]);
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -117,7 +128,56 @@ fn scan_placements(bytes:&[u8])->Vec<Placement>{
   let chars=(text_end-start)/2;
   if start<4||u32::from_le_bytes(bytes[start-4..start].try_into().unwrap()) as usize!=chars{continue;}
   let prototype=bytes[start..text_end].chunks_exact(2).map(|c|c[0] as char).collect();
-  out.push(Placement{prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap()});
+  let (name,id,kind)=head_before(bytes,start-4).unwrap_or_default();
+  out.push(Placement{name,id,kind,prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap()});
+ }
+ out
+}
+
+const RECORD:u32=0x103;
+const VIRTUAL:u32=64;
+fn u32_at(bytes:&[u8],at:usize)->Option<u32>{Some(u32::from_le_bytes(bytes.get(at..at+4)?.try_into().ok()?))}
+fn wide_text(bytes:&[u8])->Option<String>{
+ bytes.chunks_exact(2).map(|c|char::from_u32(u16::from_le_bytes([c[0],c[1]]) as u32).filter(|c|*c>=' ')).collect()
+}
+/// The string that ends right before `end`, with the offset of its length field.
+fn string_before(bytes:&[u8],end:usize)->Option<(usize,String)>{
+ if bytes.get(end.checked_sub(2)?..end)?!=[0,0]{return None;}
+ (0..256).find_map(|chars|{
+  let start=end.checked_sub(6+chars*2)?;
+  if u32_at(bytes,start)? as usize!=chars{return None;}
+  Some((start,wide_text(&bytes[start+4..end-2])?))
+ })
+}
+/// Name, id and kind of the object whose prototype path starts at `path`. A record starts with
+/// the mark 0x103, the kind, the id, the name and a bounding box; two numbers and the name of
+/// the layer stand between the box and the path.
+fn head_before(bytes:&[u8],path:usize)->Option<(String,u32,u32)>{
+ let (layer,_)=string_before(bytes,path)?;
+ let (name_at,name)=string_before(bytes,layer.checked_sub(32)?)?;
+ let head=name_at.checked_sub(12)?;
+ (u32_at(bytes,head)?==RECORD).then_some(())?;
+ Some((name,u32_at(bytes,head+8)?,u32_at(bytes,head+4)?))
+}
+/// The virtual objects, found by the head of their record as the placements are by their shape.
+fn scan_areas(bytes:&[u8])->Vec<Area>{
+ let mark=[RECORD.to_le_bytes(),VIRTUAL.to_le_bytes()].concat();
+ let mut out=Vec::new();
+ let mut at=0;
+ while let Some(found)=bytes[at..].windows(8).position(|w|w==mark){
+  let head=at+found;
+  at=head+8;
+  let area=(||{
+   let chars=u32_at(bytes,head+12)? as usize;
+   if chars>255{return None;}
+   let text_end=head+16+chars*2;
+   let name=wide_text(bytes.get(head+16..text_end)?)?;
+   let mut f=[0f32;6];
+   for (i,v) in f.iter_mut().enumerate(){*v=f32::from_le_bytes(bytes.get(text_end+2+i*4..text_end+6+i*4)?.try_into().ok()?);}
+   (bytes[text_end..text_end+2]==[0,0]&&f.iter().all(|v|v.is_finite()&&v.abs()<1e6)&&(0..3).all(|i|f[i]<=f[i+3]))
+    .then(||Area{name,id:u32_at(bytes,head+8).unwrap_or(0),min:[f[0],f[1],f[2]],max:[f[3],f[4],f[5]]})
+  })();
+  out.extend(area);
  }
  out
 }
@@ -144,7 +204,10 @@ mod tests {
   b.extend_from_slice(&(objects.len() as u32).to_le_bytes());b.extend_from_slice(&1u32.to_le_bytes());
   wide("mod:Prototypes/table_entry.e4p",&mut b);
   for (prototype,position) in objects {
-   wide("Unnamed",&mut b);wide("Street",&mut b);wide(prototype,&mut b);
+   for v in [RECORD,2,77]{b.extend_from_slice(&v.to_le_bytes());}
+   wide("Hydrant 1",&mut b);b.extend_from_slice(&[0;24]);
+   for v in [0x118u32,0]{b.extend_from_slice(&v.to_le_bytes());}
+   wide("Street",&mut b);wide(prototype,&mut b);
    b.extend_from_slice(&0u32.to_le_bytes());
    for v in position.iter().chain(&[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]){b.extend_from_slice(&v.to_le_bytes());}
    b.extend_from_slice(&[0xff;16]);
@@ -160,8 +223,20 @@ mod tests {
    assert_eq!(map.objects[0].prototype,"mod:Prototypes/Objects/Street/hydrant01.e4p");
    assert_eq!(map.objects[0].position,[10.0,-20.0,3.0]);
    assert_eq!(map.objects[0].rotation[1],-1.0);
+   assert_eq!((map.objects[0].name.as_str(),map.objects[0].id,map.objects[0].kind),("Hydrant 1",77,2));
    assert!(map.warnings.is_empty());
   }
+ }
+ #[test] fn reads_virtual_objects_by_the_head_of_their_record(){
+  let mut bytes=sample(0x123,&[]);
+  for v in [RECORD,VIRTUAL,9]{bytes.extend_from_slice(&v.to_le_bytes());}
+  wide("1_RTW_1",&mut bytes);
+  for v in [1.0f32,2.0,3.0,4.0,5.0,6.0]{bytes.extend_from_slice(&v.to_le_bytes());}
+  // A box whose corners are the wrong way round is a chance hit.
+  for v in [RECORD,VIRTUAL,10]{bytes.extend_from_slice(&v.to_le_bytes());}
+  wide("x",&mut bytes);
+  for v in [9.0f32,2.0,3.0,4.0,5.0,6.0]{bytes.extend_from_slice(&v.to_le_bytes());}
+  assert_eq!(parse(&bytes).unwrap().areas,[Area{name:"1_RTW_1".into(),id:9,min:[1.0,2.0,3.0],max:[4.0,5.0,6.0]}]);
  }
  #[test] fn heights_and_grid_orientation(){
   let map=parse(&sample(0x123,&[])).unwrap();

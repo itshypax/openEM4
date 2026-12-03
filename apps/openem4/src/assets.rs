@@ -6,7 +6,7 @@ fn is_mod_root(root:&Path)->bool{
  root.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods"))
 }
 /// The original game's `Data` directory that a mod falls back to.
-fn base_data(root:&Path)->Option<PathBuf>{
+pub fn base_data(root:&Path)->Option<PathBuf>{
  if !is_mod_root(root){return Some(root.to_path_buf());}
  let base=root.parent()?.parent()?.join("Data");
  base.is_dir().then_some(base)

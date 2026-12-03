@@ -282,7 +282,8 @@ impl Parser {
    }
    let name=self.word()?;
    let dims=self.dims()?;
-   let init=if self.eat("=") {
+   // `int i == 1` is a slip for `int i = 1` that a script ships with.
+   let init=if self.eat("=")||self.eat("==") {
     if self.eat("{"){Init::List(self.list("}")?)}else{Init::Value(self.assignment()?)}
    } else if self.eat("("){Init::Call(self.arguments()?)}else{Init::None};
    variables.push(Variable{ty,name,dims,init});
@@ -320,7 +321,7 @@ impl Parser {
  /// Whether a declaration of variables starts at the cursor: a type, then a name, then what can follow a name.
  fn declares(&self)->bool{
   let Some(length)=self.type_length(0) else{return false};
-  let named=self.word_at(length).is_some()&&[";","=",",","(","["].iter().any(|s|self.sign_at(length+1,s));
+  let named=self.word_at(length).is_some()&&[";","=","==",",","(","["].iter().any(|s|self.sign_at(length+1,s));
   // `a * b;` could be a product, but as a statement on its own that would do nothing.
   named&&!self.word_at(0).is_some_and(|w|matches!(w,"return"|"delete"|"new"|"else"|"case"|"goto"|"throw"))
  }
@@ -631,6 +632,8 @@ mod tests {
   assert!(matches!(&items[..],[Item::Variables(_),Item::Statement(Stmt::Expr(Expr::Assign(..))),Item::Statement(Stmt::Expr(Expr::Call(..))),Item::Variables(v)]
    if matches!(v[0].init,Init::Value(Expr::Cast(..)))));
   // A loop with a body is no function without a type.
+  assert!(matches!(&parse("void f() { for (int i == 1; i < 3; i++) { } }").unwrap().items[..],[Item::Function(f)]
+   if matches!(&f.body.as_ref().unwrap()[..],[Stmt::For(Some(start),..)] if matches!(&**start,Stmt::Variables(v) if v[0].init==Init::Value(Expr::Int(1))))));
   let items=parse("for (;;) { } if (a) { } Run() { }").unwrap().items;
   assert!(matches!(&items[..],[Item::Statement(Stmt::For(..)),Item::Statement(Stmt::If(..)),Item::Function(_)]));
   let items=parse("Helper h(1, 2); List l(VT_A, VT_B); void f(Actor *a); int g(); int k() { }").unwrap().items;

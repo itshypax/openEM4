@@ -1353,6 +1353,7 @@ dependencies = [
  "egui-winit",
  "em4-formats",
  "em4-render",
+ "em4-script",
  "em4-vfs",
  "env_logger",
  "image",

@@ -1,0 +1,31 @@
+//! Loads a map with its scripts, lets them run for a while without a window and says what they did.
+use std::{collections::BTreeMap,env,fs,path::Path,time::Instant};
+use openem4::{assets,scripts::{Change,Scripts}};
+
+fn main()->Result<(),Box<dyn std::error::Error>>{
+ let file=env::args_os().nth(1).ok_or("Usage: em4-script-run <map.e4m> [seconds]")?;
+ let seconds:f32=env::args().nth(2).and_then(|s|s.parse().ok()).unwrap_or(30.0);
+ let path=Path::new(&file);
+ let map=em4_formats::e4m::parse(&fs::read(path)?)?;
+ let started=Instant::now();
+ let mut scripts=Scripts::load(&assets::data_root(path)?,&map,&path.file_stem().unwrap_or_default().to_string_lossy());
+ println!("{} commands and {} texts loaded in {:.1} s",scripts.commands(),scripts.stage().strings.len(),started.elapsed().as_secs_f32());
+ scripts.start();
+ for _ in 0..(seconds*10.0) as usize{scripts.step(0.1);}
+ let stage=scripts.stage();
+ for line in &stage.log{println!("log: {line}");}
+ let mut changes=BTreeMap::new();
+ for change in &stage.changes {
+  let kind=match change{Change::Created(_)=>"created",Change::Moved(_)=>"moved",Change::Child(_)=>"parts switched",Change::Hidden(_)=>"hidden or shown",Change::Deleted(_)=>"deleted"};
+  *changes.entry(kind).or_insert(0)+=1;
+ }
+ println!("after {seconds} s: {changes:?}");
+ for change in &stage.changes {
+  let Change::Created(id)=change else{continue};
+  let Some(thing)=stage.thing(*id) else{continue};
+  println!("created: {} ({}) at {:.0?}, commands {:?}, parts {:?}",thing.name,thing.prototype_name(),thing.position,thing.commands,thing.children);
+ }
+ for problem in &scripts.problems{println!("problem: {problem}");}
+ println!("{} names the game does not offer yet: {}",scripts.unknown().len(),scripts.unknown().iter().cloned().collect::<Vec<_>>().join(" "));
+ Ok(())
+}
