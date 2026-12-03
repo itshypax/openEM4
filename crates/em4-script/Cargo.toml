@@ -1,0 +1,5 @@
+[package]
+name = "em4-script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

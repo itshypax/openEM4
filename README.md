@@ -41,6 +41,16 @@ Water, persons and particle effects are not drawn yet, and only the direct child
 
 `cargo run -p openem4 --bin em4-e4m-inspect -- <file.e4m>` prints the header and object counts as JSON; `--objects` adds every placement.
 
+## Scripts
+
+The crate `em4-script` reads the scripts of the game and of mods into a tree. They are written in the part of C++ that the game's interpreter takes: classes (which the game's own scripts call `object`), namespaces, enumerations and statements outside of functions, but no templates and no preprocessor. Nothing runs them yet.
+
+    cargo run --release -p em4-script --bin em4-script-check -- "<game>/Data/Scripts" "<game>/Mods"
+
+lists every place it could not make sense of. Of the 4754 scripts of the base game and 43 installed mods it reads all; 349 places are passed over, nearly all of them mistakes that mods copy from each other. The game reads a function only when it is called, so scripts ship with functions that never could run, and the parser does the same: such a function gets a body that fails when it is called, and the rest of the script is kept. A few slips that the game does accept are read as it reads them, among them `< =` for `<=`, a closing bracket too many after a condition, `Object` for `object` and `new` as the name of a variable.
+
+Scripts of AUBPlus start with a short binary header, which is skipped. The game's 24 `.pscript` files and some mods' scripts are packed and cannot be read.
+
 ## Format inspection (v0.2 research)
 
 ```

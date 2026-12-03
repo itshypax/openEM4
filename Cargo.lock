@@ -599,6 +599,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "em4-script"
+version = "0.1.0-dev"
+
+[[package]]
 name = "em4-vfs"
 version = "0.1.0-dev"
 dependencies = [
