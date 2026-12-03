@@ -21,6 +21,10 @@ pub struct Options {
  pub call:Vec<String>,
  /// Runs the scripts of the game and of the mod on the map.
  pub scripts:bool,
+ /// How loud the samples of scripts are, of 1.
+ pub volume:f32,
+ /// Opens the window without taking the keyboard from the window in use, for tests that run beside other work.
+ pub background:bool,
 }
 
 pub fn terrain_mesh(map:&Map)->(Vec<TerrainVertex>,Vec<u32>){
@@ -803,6 +807,34 @@ fn walk_paths(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid
  }
 }
 
+/// How loud a sample is that sounds this far from the camera, of 1: full up close, fading from 50 m on, silent beyond 400 m.
+fn loudness(distance:f32)->f32{
+ const NEAR:f32=2000.0;
+ const FAR:f32=16000.0;
+ NEAR/distance.max(NEAR)*(1.0-distance/FAR).max(0.0)
+}
+
+/// The voices of the samples scripts play; one that could not be read stays silent.
+struct Speaker {device:rodio::MixerDeviceSink,volume:f32,voices:HashMap<i64,Option<rodio::Player>>}
+impl Speaker {
+ /// Starts what scripts started, ends what they ended and sets each as loud as it is heard at `ear`.
+ // shortcut: a sample is only louder or quieter, not left or right; pan it once the camera turns with the player.
+ fn follow(&mut self,stage:&Stage,ear:[f32;3]){
+  let Speaker{device,volume,voices}=self;
+  for (id,sound,at) in stage.sounds() {
+   let voice=voices.entry(id).or_insert_with(||{
+    let file=fs::File::open(assets::resolve_game_ref(stage.root.as_deref()?,&sound.file)?).ok()?;
+    let voice=rodio::Player::connect_new(device.mixer());
+    if sound.looped{voice.append(rodio::Decoder::new_looped(std::io::BufReader::new(file)).ok()?);}else{voice.append(rodio::Decoder::try_from(file).ok()?);}
+    Some(voice)
+   });
+   let near=at.map_or(1.0,|at|loudness((0..3).map(|i|(at[i] as f32-ear[i]).powi(2)).sum::<f32>().sqrt()));
+   if let Some(voice)=voice{voice.set_volume(*volume*sound.volume as f32*near);}
+  }
+  voices.retain(|id,_|stage.sounds().any(|(sounding,..)|sounding==*id));
+ }
+}
+
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let started=Instant::now();
  let root=assets::data_root(map_path)?;
@@ -816,6 +848,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let name=map_path.file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default();
  // The mission sets the map up before anything is shown: what it hides is never drawn.
  let mut scripts=options.scripts.then(||Scripts::load(&root,&map,&name));
+ // Without a sound device the game runs silent.
+ let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.volume,voices:HashMap::new()}});
  let mut unseen=HashSet::new();
  if let Some(scripts)=&mut scripts {
   scripts.start();
@@ -827,7 +861,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
 
  let event_loop=EventLoop::new()?;
  let window=Arc::new(WindowBuilder::new().with_title(format!("openEM4 - {name}"))
-  .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).build(&event_loop)?);
+  .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background).build(&event_loop)?);
  let mut renderer=pollster::block_on(WorldRenderer::new(window.clone()))?;
  let (vertices,indices)=terrain_mesh(&map);
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
@@ -1009,6 +1043,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       scripts.stage().selected=chosen.into_iter().collect();
       scripts.update();
       scripts.step(dt);
+      if let Some(speaker)=&mut speaker{speaker.follow(scripts.stage(),camera.eye());}
       offer_age+=dt;
       if chosen!=offered{armed=None;}
       if chosen!=offered||offer_age>0.5 {
@@ -1309,6 +1344,9 @@ mod tests {
   thing.position=[900.0,900.0,0.0];
   vehicle.follow(&thing,true,|_,_|0.0);
   assert_eq!(vehicle.unit.place(),[300.0,-200.0]);
+ }
+ #[test] fn a_sample_fades_with_its_distance_from_the_camera(){
+  assert_eq!([0.0,4000.0,20000.0].map(loudness),[1.0,0.375,0.0]);
  }
  #[test] fn a_vehicle_with_no_way_round_waits_and_then_drives_through(){
   // A lane between two walls, too narrow to pass the vehicle that stands in it.

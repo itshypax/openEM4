@@ -98,6 +98,22 @@ impl Thing {
 #[derive(Debug,Clone,Copy,PartialEq)]
 pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64),Sent(u64)}
 
+/// A sample a script plays. The world gives it a voice; the stage knows until when it sounds.
+#[derive(Debug,Clone,PartialEq)]
+pub struct Sound {
+ /// The file as the script names it, `mod:Audio/...`.
+ pub file:String,
+ /// Where it sounds; a sample without a place is heard everywhere.
+ pub at:Option<[f64;3]>,
+ pub looped:bool,
+ /// How loud, of 1.
+ pub volume:f64,
+ /// The thing it moves with.
+ follows:Option<u64>,
+ /// The second of the game at which it has run out.
+ ends:f64,
+}
+
 /// The game as scripts see it.
 #[derive(Default)]
 pub struct Stage {
@@ -127,6 +143,9 @@ pub struct Stage {
  pub selected:Vec<u64>,
  /// Seconds the game has run.
  seconds:f64,
+ /// The samples that sound now, by the number scripts know each by.
+ sounds:BTreeMap<i64,Sound>,
+ last_sound:i64,
  /// Where the player clicked to give the last command, and the thing that stands for the ground there.
  command_pos:[f64;3],
  floor:Option<u64>,
@@ -215,6 +234,21 @@ impl Stage {
  fn riders(&self,vehicle:u64)->Vec<u64>{
   self.thing(vehicle).map_or(Vec::new(),|v|v.passengers.iter().copied().filter(|&p|self.thing(p).is_some()).collect())
  }
+ /// Starts a sample and hands out the number scripts know it by.
+ fn play(&mut self,file:String,at:Option<[f64;3]>,looped:bool)->i64{
+  // A file that is missing or cannot be read has run out at once, so nothing waits for it.
+  let length=if looped{f64::INFINITY}else{
+   self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,&file)).and_then(|path|fs::File::open(path).ok())
+    .and_then(|file|rodio::Decoder::try_from(file).ok()).and_then(|sample|rodio::Source::total_duration(&sample)).map_or(0.0,|length|length.as_secs_f64())
+  };
+  self.last_sound+=1;
+  if length>0.0{self.sounds.insert(self.last_sound,Sound{file,at,looped,volume:1.0,follows:None,ends:self.seconds+length});}
+  self.last_sound
+ }
+ /// The samples that sound now: the number of each, the sample, and where it is heard.
+ pub fn sounds(&self)->impl Iterator<Item=(i64,&Sound,Option<[f64;3]>)>{
+  self.sounds.iter().map(|(&id,sound)|(id,sound,sound.follows.and_then(|thing|self.thing(thing)).map(|thing|thing.position).or(sound.at)))
+ }
  /// The ground as the target of a command: one thing that lies wherever the player clicked last.
  fn ground(&mut self,at:[f64;3])->u64{
   let id=self.floor.unwrap_or(self.next_id);
@@ -245,6 +279,19 @@ impl Stage {
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
    "Game::ShowHelpTextWindow"=>{self.messages.push(text(0));Value::Void},
    "Game::IsMultiplayer"=>Value::Int(0),
+   "Audio::PlaySample"=>Value::Int(self.play(text(0),None,false)),
+   "Audio::PlaySample3D"=>Value::Int(self.play(text(0),args.get(1).and_then(Value::as_vector),args.get(2).is_some_and(Value::truth))),
+   "Audio::StopSample"=>{self.sounds.remove(&args.first().map_or(0,Value::int));Value::Void},
+   "Audio::IsPlaying"=>Value::Int(self.sounds.contains_key(&args.first().map_or(0,Value::int)) as i64),
+   "Audio::UpdatePos"=>{
+    if let (Some(sound),Some(at))=(self.sounds.get_mut(&args.first().map_or(0,Value::int)),args.get(1).and_then(Value::as_vector)){sound.at=Some(at);}
+    Value::Void
+   },
+   // Scripts give the volume in hundredths.
+   "Audio::SetVolume"=>{
+    if let Some(sound)=self.sounds.get_mut(&args.first().map_or(0,Value::int)){sound.volume=args.get(1).map_or(100.0,Value::float)/100.0;}
+    Value::Void
+   },
    "Game::GetGameObjects"=>self.list(args.first(),false),
    "Game::GetActors"=>self.list(args.first(),true),
    "Game::GetGameObjectsWithPrefix"=>Value::List(Rc::new(self.things().filter(|t|t.kind!=VIRTUAL&&t.kind!=FLOOR&&t.name.starts_with(&text(0))).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
@@ -324,6 +371,14 @@ impl Stage {
    // shortcut: nobody is carried yet, count them once a person can be put into a vehicle.
    return Some(Value::Int(if name=="GetFreeTransports"{transports}else{(passengers-self.riders(id).len() as i64).max(0)}));
   }
+  // A sample goes with the thing it is attached to, and stays where the thing was when it is let go.
+  if name=="AttachSound"||name=="UnattachSound" {
+   let place=self.thing(id)?.position;
+   if let Some(sound)=self.sounds.get_mut(&args.first().map_or(0,Value::int)) {
+    if name=="AttachSound"{sound.follows=Some(id);}else{sound.follows=None;sound.at=Some(place);}
+   }
+   return Some(Value::Void);
+  }
   if name=="GetVehicleType" {
    let prototype=self.thing(id)?.prototype.clone();
    return Some(Value::Int(self.prototype(&prototype).kind));
@@ -369,6 +424,14 @@ impl Stage {
    "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
    "Hide"|"Show"=>{thing.hidden=name=="Hide";change=Some(Change::Hidden(id));Value::Void},
    "IsHidden"=>truth(thing.hidden),
+   "IsMoving"=>truth(matches!(thing.actions.front(),Some(Action::Move{going:true,..}))),
+   "GetNumActions"=>Value::Int(thing.actions.len() as i64),
+   // The game finds a way and then moves along it, which is one action here.
+   "IsCurrentAction"=>truth(match thing.actions.front() {
+    Some(Action::Move{..})=>text(0)=="EActionMove"||text(0)=="EActionFindPath",
+    Some(Action::Wait(_))=>text(0)=="EActionWait",
+    _=>false,
+   }),
    "EnableBlueLights"=>{thing.blue=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
    "IsBlueLightEnabled"=>truth(thing.blue),
    // Scripts compare this with the number of a vehicle, which is never negative.
@@ -617,6 +680,8 @@ impl Scripts {
  /// Works through the actions scripts gave to things: waits pass, commands run, owners are deleted.
  pub fn step(&mut self,dt:f32){
   self.interp.host.seconds+=f64::from(dt);
+  let now=self.interp.host.seconds;
+  self.interp.host.sounds.retain(|_,sound|sound.ends>now);
   let busy:Vec<u64>=self.interp.host.things().filter(|t|!t.actions.is_empty()).map(|t|t.id).collect();
   for id in busy {
    let mut passed=dt;
@@ -834,6 +899,51 @@ mod tests {
   // A command a script switched off is passed over, and with none left the click means nothing.
   scripts.stage().thing_mut(9).unwrap().disabled.extend(["fetch","enter"].map(String::from));
   assert_eq!((scripts.default_command(9,Some(5),[0.0;3]),scripts.problems.len()),(None,0));
+ }
+ #[test] fn a_script_plays_samples_and_knows_while_they_sound(){
+  // One second of silence as a wave file, in a folder that stands for the game.
+  let root=std::env::temp_dir().join(format!("openem4-sound-{}",std::process::id()));
+  fs::create_dir_all(root.join("Audio")).unwrap();
+  let mut wave=Vec::new();
+  for part in [&b"RIFF"[..],&16036u32.to_le_bytes(),b"WAVEfmt ",&16u32.to_le_bytes(),&[1,0,1,0],&8000u32.to_le_bytes(),&16000u32.to_le_bytes(),&[2,0,16,0],b"data",&16000u32.to_le_bytes(),&[0;16000]]{wave.extend_from_slice(part);}
+  fs::write(root.join("Audio/gong.wav"),wave).unwrap();
+  let mut stage=stage();
+  stage.root=Some(root.clone());
+  stage.add(Thing::new(5,"rtw","",VEHICLE,[100.0,200.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("int gong; int siren; int none;
+   object Sound : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     if (childID == 1) { Audio::StopSample(siren); Caller->SetUserData(Audio::IsPlaying(gong) + 2 * Audio::IsPlaying(siren) + 4 * Audio::IsPlaying(none)); return; }
+     gong = Audio::PlaySample(\"mod:Audio/gong.wav\");
+     none = Audio::PlaySample3D(\"mod:Audio/none.wav\", Caller->GetPosition());
+     siren = Audio::PlaySample3D(\"mod:Audio/gong.wav\", Caller->GetPosition(), true);
+     Audio::SetVolume(siren, 50);
+     Caller->AttachSound(siren);
+     Caller->SetUserData(Audio::IsPlaying(gong) + 2 * Audio::IsPlaying(siren) + 4 * Audio::IsPlaying(none)); } };
+   object Doing : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Caller->SetUserData(Caller->GetNumActions() + 10 * Caller->IsMoving() + 20 * Caller->IsCurrentAction(\"EActionFindPath\") + 40 * Caller->IsCurrentAction(\"EActionWait\")); } };").unwrap();
+  let order=|scripts:&mut Scripts,child|{scripts.stage().push(5,INSERT,Action::Execute{command:"Sound".into(),target:0,child});scripts.step(0.5);scripts.stage().thing(5).unwrap().data};
+  // The gong and the siren sound, the file that is not there does not; the siren is where the vehicle is now.
+  assert_eq!(order(&mut scripts,0),3);
+  scripts.stage().place(5,[300.0,400.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  let heard:Vec<_>=scripts.stage().sounds().map(|(_,sound,at)|(sound.file.clone(),sound.looped,sound.volume,at)).collect();
+  assert_eq!(heard,vec![("mod:Audio/gong.wav".to_string(),false,1.0,None),("mod:Audio/gong.wav".to_string(),true,0.5,Some([300.0,400.0,0.0]))]);
+  // After its second the gong has run out, and the script stops the siren.
+  scripts.step(1.0);
+  assert_eq!((scripts.stage().sounds().count(),order(&mut scripts,1),scripts.stage().sounds().count(),scripts.problems.len()),(1,0,0,0));
+  fs::remove_dir_all(root).unwrap();
+  // A script that keeps a siren going asks whether its vehicle still drives: one that does has a move as its turn.
+  let doing=|scripts:&mut Scripts|{scripts.interp.call(&scripts.commands["doing"].object.clone(),"PushActions",vec![handle(5),Value::Void,Value::Int(0)]).unwrap();scripts.stage().thing(5).unwrap().data};
+  assert_eq!(doing(&mut scripts),0);
+  scripts.stage().send(5,[900.0,0.0,0.0]);
+  scripts.stage().push(5,APPEND,Action::Wait(1.0));
+  assert_eq!(doing(&mut scripts),22);
+  scripts.step(0.1);
+  assert_eq!(doing(&mut scripts),32);
+  scripts.stage().arrived(5);
+  assert_eq!(doing(&mut scripts),41);
  }
  #[test] fn a_vehicle_tells_its_free_seats_and_where_its_doors_are(){
   let mut stage=stage();

@@ -5,7 +5,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("openEM4 v0.1.0-dev\n  --help                 Show this message\n  --map <file.e4m>       Open a map from Data/Maps or Mods/<name>/Maps\n  --camera x,y,distance,yaw,pitch   Start view for --map (angles in degrees)\n  --call <name,name>     Start --map with these vehicles in service, e.g. --call rtw,nef\n  --no-scripts           Start --map without the scripts of the game and of the mod\n  --nav-image <file.png> Save the obstacle grid of the map as an image\n  --scan <directory>     Output installation and mod inventory as JSON\n  --headless             Do not create a GPU window (requires --scan)\n\nMap controls: WASD or arrows move, mouse wheel zooms, dragging with the right mouse button or Q/E turns.\nCall vehicles from the list, left click selects one of them, right click sends it to that spot.\nKeys 1 to 3 send it to the incident of that number, H sends it home, space shows it. A vehicle works on an incident while it stands inside the red ring.");
+        println!("openEM4 v0.1.0-dev\n  --help                 Show this message\n  --map <file.e4m>       Open a map from Data/Maps or Mods/<name>/Maps\n  --camera x,y,distance,yaw,pitch   Start view for --map (angles in degrees)\n  --call <name,name>     Start --map with these vehicles in service, e.g. --call rtw,nef\n  --no-scripts           Start --map without the scripts of the game and of the mod\n  --volume <0 to 1>      How loud --map plays the samples of scripts, 0 is silent\n  --background           Open --map without taking the focus from the window in use\n  --nav-image <file.png> Save the obstacle grid of the map as an image\n  --scan <directory>     Output installation and mod inventory as JSON\n  --headless             Do not create a GPU window (requires --scan)\n\nMap controls: WASD or arrows move, mouse wheel zooms, dragging with the right mouse button or Q/E turns.\nCall vehicles from the list, left click selects one of them, right click sends it to that spot.\nKeys 1 to 3 send it to the incident of that number, H sends it home, space shows it. A vehicle works on an incident while it stands inside the red ring.");
         return Ok(());
     }
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
@@ -20,7 +20,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let nav_image = value("--nav-image").map(PathBuf::from);
         let call = value("--call").map(|names| names.split(',').map(str::to_string).collect()).unwrap_or_default();
         let scripts = !args.iter().any(|a| a == "--no-scripts");
-        return openem4::world::run(&PathBuf::from(map), openem4::world::Options { camera, nav_image, call, scripts });
+        let volume = match value("--volume") {
+            Some(text) => text.parse::<f32>().ok().filter(|v| (0.0..=1.0).contains(v)).ok_or("--volume needs a number from 0 to 1")?,
+            None => 1.0,
+        };
+        return openem4::world::run(&PathBuf::from(map), openem4::world::Options { camera, nav_image, call, scripts, volume, background: args.iter().any(|a| a == "--background") });
     }
     if let Some(index) = args.iter().position(|a| a == "--scan") {
         let path = args.get(index + 1).ok_or("--scan requires a directory argument")?;
