@@ -14,7 +14,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   "kinds":map.objects.iter().fold(BTreeMap::<u32,usize>::new(),|mut kinds,o|{*kinds.entry(o.kind).or_default()+=1;kinds}),
   "named":map.objects.iter().filter(|o|!o.name.eq_ignore_ascii_case("unnamed")&&!o.name.is_empty()).count(),
   "virtual_objects":map.areas.len(),
-  "paths":map.paths.len(),"spawn_points":map.spawn_points.iter().map(|s|format!("{} every {} s on {:?}, {} prototypes{}",s.name,s.interval,s.path,s.prototypes.len(),if s.vehicles{", vehicles"}else{""})).collect::<Vec<_>>(),
+  "paths":map.paths.len(),"spawn_points":map.spawn_points.iter().map(|s|format!("{} at {:.0}, {:.0} every {} s on {:?}, {} prototypes{}",s.name,s.position[0],s.position[1],s.interval,s.path,s.prototypes.len(),if s.vehicles{", vehicles"}else{""})).collect::<Vec<_>>(),
   "liquids":map.liquids.iter().map(|l|format!("{} {} {} points, level {}, {}",l.name,l.material,l.points.len(),l.points.first().map_or(0.0,|p|p[2]),l.half_width.map_or("outline".to_string(),|w|format!("river, {w} to each side")))).collect::<Vec<_>>(),
   "most_used":top.iter().take(10).map(|(k,v)|(k.to_string(),**v)).collect::<Vec<_>>(),
   "warnings":map.warnings,

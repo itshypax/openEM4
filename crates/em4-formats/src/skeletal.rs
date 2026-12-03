@@ -101,13 +101,30 @@ fn chain(a:&[f32;16],b:&[f32;16])->[f32;16]{std::array::from_fn(|i|(0..4).map(|k
 fn placed(m:&[f32;16],p:[f32;3],w:f32)->[f32;3]{std::array::from_fn(|row|m[row*4]*p[0]+m[row*4+1]*p[1]+m[row*4+2]*p[2]+m[row*4+3]*w)}
 
 impl Animation {
- /// The vertices of a skeletal model as a frame places them. None if the animation is for other
- /// bones than the model has or has no such frame.
- pub fn pose(&self,frame:usize,skeleton:&Skeleton,vertices:&[Vertex])->Option<Vec<Vertex>>{
+ /// The frame shown after so many seconds, counted from the first; the part after the point says
+ /// how far the animation is on its way to the next frame. It starts over after its last frame.
+ pub fn frame_at(&self,seconds:f32)->f32{
+  let total:u32=self.durations.iter().sum();
+  if total==0{return 0.0;}
+  let mut left=(seconds*1000.0).rem_euclid(total as f32);
+  for (frame,&duration) in self.durations.iter().enumerate() {
+   if left<duration as f32{return frame as f32+left/duration as f32;}
+   left-=duration as f32;
+  }
+  0.0
+ }
+ /// The vertices of a skeletal model as a frame places them, or between two frames if `frame` has
+ /// a part after the point. None if the animation is for other bones than the model has or has
+ /// no such frame.
+ pub fn pose(&self,frame:f32,skeleton:&Skeleton,vertices:&[Vertex])->Option<Vec<Vertex>>{
   let mut world:Vec<[f32;16]>=Vec::with_capacity(skeleton.bones.len());
   for bone in &skeleton.bones {
-   let local=self.bones.iter().find(|(name,_)|name.eq_ignore_ascii_case(&bone.name))?.1.get(frame)?;
-   world.push(match bone.parent{Some(parent)=>chain(&world[parent],local),None=>*local});
+   let frames=&self.bones.iter().find(|(name,_)|name.eq_ignore_ascii_case(&bone.name))?.1;
+   let from=frames.get(frame as usize)?;
+   let to=frames.get(frame as usize+1).unwrap_or(from);
+   // shortcut: the matrices are mixed number by number, which shears a limb between frames far apart; mix the turns as turns once that shows.
+   let local:[f32;16]=std::array::from_fn(|i|from[i]+(to[i]-from[i])*frame.fract());
+   world.push(match bone.parent{Some(parent)=>chain(&world[parent],&local),None=>local});
   }
   let blends:HashMap<(usize,usize),&Blend>=skeleton.blends.iter().map(|b|((b.vertex,b.bone),b)).collect();
   let mut sums=vec![([0.0f32;3],[0.0f32;3],0.0f32);vertices.len()];
@@ -169,10 +186,13 @@ mod tests {
   assert_ne!(animation(&file,"").unwrap().unwrap().name,"wave");
   // The second vertex is half the root's and half the arm's, where it lies at -8: both put it at 2, 0, 50.
   let vertices:Vec<Vertex>=[1.0,2.0].map(|x|Vertex{position:[x,0.0,0.0],normal:[0.0,0.0,1.0],uv:[0.0;2]}).into();
-  let posed=wave.pose(0,&skeleton,&vertices).unwrap();
+  let posed=wave.pose(0.0,&skeleton,&vertices).unwrap();
   assert_eq!((posed[0].position,posed[1].position),([1.0,0.0,50.0],[2.0,0.0,50.0]));
   // With the arm turned its half lands at 0, -8, 50.
-  assert_eq!(wave.pose(1,&skeleton,&vertices).unwrap()[1].position,[1.0,-4.0,50.0]);
-  assert!(wave.pose(2,&skeleton,&vertices).is_none());
+  assert_eq!(wave.pose(1.0,&skeleton,&vertices).unwrap()[1].position,[1.0,-4.0,50.0]);
+  assert!(wave.pose(2.0,&skeleton,&vertices).is_none());
+  // The first frame lasts 100 ms, the second 200; then the animation starts over.
+  assert_eq!([0.05,0.2,0.3,0.35].map(|seconds|wave.frame_at(seconds)),[0.5,1.5,0.0,0.5]);
+  assert_eq!(wave.pose(0.5,&skeleton,&vertices).unwrap()[1].position,[1.5,-2.0,50.0]);
  }
 }

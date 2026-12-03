@@ -593,9 +593,9 @@ struct Lane {
 /// A car of the traffic. It drives its lane to the end and waits there, drawn nowhere, to be sent again.
 struct Car {vehicle:Vehicle,lane:usize}
 
-/// The lanes of a map: each spawn point for vehicles with the path it names.
-fn traffic_lanes(map:&Map)->Vec<Lane>{
- map.spawn_points.iter().filter(|s|s.vehicles&&!s.prototypes.is_empty()&&s.interval>0.0).filter_map(|s|{
+/// The lanes of a map: each spawn point for vehicles, or each for persons, with the path it names.
+fn spawn_lanes(map:&Map,vehicles:bool)->Vec<Lane>{
+ map.spawn_points.iter().filter(|s|s.vehicles==vehicles&&!s.path.is_empty()&&!s.prototypes.is_empty()&&s.interval>0.0).filter_map(|s|{
   let path=map.paths.iter().find(|p|p.name.eq_ignore_ascii_case(&s.path)&&p.speed>0.0)?;
   let mut points:Vec<[f32;2]>=path.points.iter().map(|p|[p[0],p[1]]).collect();
   if path.backwards{points.reverse();}
@@ -605,6 +605,7 @@ fn traffic_lanes(map:&Map)->Vec<Lane>{
   let near=(0..points.len()).min_by(|&a,&b|off(points[a]).total_cmp(&off(points[b])))?;
   let behind=points.get(near+1).is_some_and(|next|(next[0]-points[near][0])*(start[0]-points[near][0])+(next[1]-points[near][1])*(start[1]-points[near][1])>0.0);
   let route=points.split_off(near+behind as usize);
+  if route.is_empty(){return None;}
   Some(Lane{path:path.id,start,route,speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),pick:s.id})
  }).collect()
 }
@@ -668,6 +669,66 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   v.unit.hold=queued||crossed&&v.wait<PATIENCE;
   v.unit.step(dt,ground);
   if v.unit.moving(){v.show(renderer);}else{v.remove(renderer);}
+ }
+}
+
+/// Most persons of one prototype that walk at a time; each takes an instance of every pose of the walk.
+const WALKERS:usize=6;
+/// A person's model in every pose of its walk, and the seconds one cycle of them takes.
+struct Gait {poses:Vec<ModelId>,cycle:f32}
+/// A person on a path. At its end it waits, drawn nowhere, until its prototype is due again.
+struct Walker {unit:Unit,gait:usize,slot:u32,drawn:usize}
+
+fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str)->Result<Gait,String>{
+ let (mut mesh,poses,cycle)=assets::load_walk(&loader.root,prototype)?;
+ let mut models=Vec::with_capacity(poses.len());
+ for vertices in poses {
+  mesh.vertices=vertices;
+  let (vertices,indices,batches)=loader.buffers(renderer,&mesh)?;
+  models.push(renderer.add_model(&vertices,&indices,batches,&[NOWHERE;WALKERS]));
+ }
+ if models.is_empty()||cycle<=0.0{return Err("the walk has no poses".into());}
+ Ok(Gait{poses:models,cycle})
+}
+/// Lets persons appear at the spawn points for them and walk the paths these name.
+// shortcut: persons walk through each other and through vehicles, and cars do not stop for them; give them a place in `held_up` once that shows on the roads.
+fn walk_paths(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],gaits:&mut Vec<(String,Option<Gait>)>,walkers:&mut Vec<Walker>,dt:f32){
+ let ground=|x:f32,y:f32|surface_z(map,grid,x,y);
+ for lane in lanes.iter_mut() {
+  lane.due-=dt;
+  if lane.due>0.0{continue;}
+  lane.due=lane.interval;
+  lane.pick=lane.pick.wrapping_mul(1664525).wrapping_add(1013904223);
+  let prototype=&lane.prototypes[(lane.pick>>16) as usize%lane.prototypes.len()];
+  let kind=gaits.iter().position(|(name,_)|name==prototype).unwrap_or_else(||{
+   // A prototype that cannot walk is tried once.
+   let built=gait(renderer,loader,prototype).map_err(|error|eprintln!("person {prototype}: {error}")).ok();
+   gaits.push((prototype.clone(),built));
+   gaits.len()-1
+  });
+  if gaits[kind].1.is_none(){continue;}
+  let mut walker=walkers.iter().position(|w|w.gait==kind&&!w.unit.moving());
+  let slot=walkers.iter().filter(|w|w.gait==kind).count();
+  if walker.is_none()&&slot<WALKERS {
+   walkers.push(Walker{unit:Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([0.0;3],[0.0;3])),gait:kind,slot:slot as u32,drawn:0});
+   walker=Some(walkers.len()-1);
+  }
+  let Some(walker)=walker else{continue};
+  let (unit,first)=(&mut walkers[walker].unit,lane.route[0]);
+  unit.position=[lane.start[0],lane.start[1],ground(lane.start[0],lane.start[1])];
+  unit.heading=(first[1]-lane.start[1]).atan2(first[0]-lane.start[0]);
+  (unit.speed,unit.top_speed,unit.rolled)=(0.0,lane.speed,0.0);
+  unit.send(lane.route.clone());
+ }
+ for w in walkers.iter_mut() {
+  if !w.unit.moving(){continue;}
+  w.unit.step(dt,ground);
+  let Some(gait)=&gaits[w.gait].1 else{continue};
+  // The legs go as far as the person has come, so they slow down with it in a turn.
+  let pose=((w.unit.rolled/w.unit.top_speed/gait.cycle).fract()*gait.poses.len() as f32) as usize%gait.poses.len();
+  renderer.set_instance(gait.poses[w.drawn],w.slot,NOWHERE);
+  w.drawn=pose;
+  if w.unit.moving(){renderer.set_instance(gait.poses[pose],w.slot,model_matrix(w.unit.position,&w.unit.rotation()));}
  }
 }
 
@@ -737,8 +798,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut hud=Hud::new(options.call.is_empty()&&scripts.is_none());
  let mut game=Game::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|d|d.as_nanos() as u64));
  let mut vehicles:Vec<Vehicle>=Vec::new();
- let (mut lanes,mut cars)=(traffic_lanes(&map),Vec::<Car>::new());
- println!("{} lanes of traffic",lanes.len());
+ let (mut lanes,mut cars)=(spawn_lanes(&map,true),Vec::<Car>::new());
+ let (mut walks,mut gaits,mut walkers)=(spawn_lanes(&map,false),Vec::new(),Vec::<Walker>::new());
+ println!("{} lanes of traffic, {} of persons",lanes.len(),walks.len());
  let mut problem:Option<String>=None;
  let mut right_press:Option<(f64,f64)>=None;
 
@@ -879,6 +941,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      let units:Vec<Quad>=vehicles.iter().map(|v|v.unit.body(0.0)).collect();
      drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&mut reported,dt);
+     walk_paths(&mut renderer,&mut loader,&map,&grid,&mut walks,&mut gaits,&mut walkers,dt);
      let parked:Vec<([f32;2],u8)>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|(v.post(),v.services)).collect();
      game.step(dt,&sites,&parked);
      for v in vehicles.iter_mut() {
@@ -1016,9 +1079,9 @@ mod tests {
   let spawn=|position:[f32;3],vehicles:bool|e4m::SpawnPoint{name:String::new(),id:1,vehicles,interval:14.0,path:"lane".into(),position,prototypes:vec!["a".into()]};
   let mut map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),
    liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],warnings:Vec::new()};
-  let lanes=traffic_lanes(&map);
-  // The path is driven from its last point; a car that appears past a point does not turn back to it. Persons get no lane.
-  assert_eq!(lanes.len(),2);
+  let lanes=spawn_lanes(&map,true);
+  // The path is driven from its last point; a car that appears past a point does not turn back to it. Persons have lanes of their own.
+  assert_eq!((lanes.len(),spawn_lanes(&map,false).len()),(2,1));
   assert_eq!((lanes[0].start,lanes[0].route.clone(),lanes[0].speed,lanes[0].path),([1100.0,950.0],vec![[1000.0,900.0],[1000.0,0.0],[0.0,0.0]],240.0,7));
   assert_eq!(lanes[1].route,vec![[1000.0,0.0],[0.0,0.0]]);
   // Over water traffic floats at its level.

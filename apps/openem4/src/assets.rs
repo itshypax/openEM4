@@ -1,6 +1,6 @@
 //! Locating and loading game assets below `Data/` or `Mods/<name>/`. Never writes.
 use std::{fs,path::{Path,PathBuf}};
-use em4_formats::{e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Mesh}};
+use em4_formats::{e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Mesh,Vertex}};
 
 fn is_mod_root(root:&Path)->bool{
  root.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods"))
@@ -114,36 +114,56 @@ pub fn append_model(target:&mut Mesh,source:Mesh,attachment:Option<&Attachment>,
 
 /// The poses all grown persons share; a model's own file has little more than its bind pose.
 const SHARED_POSES:&str="mod:Models/Persons/adult_anim.vmo";
-/// Puts the vertices of a skeletal model where the first frame of an animation has them: of the one
-/// named, or else of the bind pose. The model's own poses go before the shared ones.
-fn stand(root:&Path,model_ref:&str,skeleton:&skeletal::Skeleton,mesh:&mut Mesh,animation:Option<&str>)->Result<(),String>{
+/// The first of the animations `names` that is for the bones of a model. The model's own file goes
+/// before the shared one.
+fn animation_for(root:&Path,model_ref:&str,skeleton:&skeletal::Skeleton,mesh:&Mesh,names:&[&str])->Option<skeletal::Animation>{
  // A mod that brings its own model may leave the poses to the game.
  let own=model_ref.rsplit_once('.').and_then(|(stem,_)|resolve_game_ref(root,&format!("{stem}.vmo")));
  let files:Vec<Vec<u8>>=own.into_iter().chain(resolve_game_ref(root,SHARED_POSES)).filter_map(|path|fs::read(path).ok()).collect();
- // Some models have no `BindPose`; the first animation of their file starts with one.
- for name in animation.into_iter().chain(["BindPose",""]) {
-  for file in &files {
-   let posed=skeletal::animation(file,name).ok().flatten().and_then(|animation|animation.pose(0,skeleton,&mesh.vertices));
-   if let Some(vertices)=posed{mesh.vertices=vertices;return Ok(());}
-  }
- }
- Err("no pose for the bones of the model".into())
+ names.iter().flat_map(|name|files.iter().map(move|file|(name,file))).find_map(|(name,file)|
+  skeletal::animation(file,name).ok().flatten().filter(|animation|animation.pose(0.0,skeleton,&mesh.vertices).is_some()))
 }
-/// A model with every surface texture replaced by its resolved absolute path, or empty if missing.
-/// A skeletal model stands as the first frame of `animation` has it.
-fn load_part(root:&Path,model_ref:&str,animation:Option<&str>)->Result<Mesh,String>{
+/// The model a reference names with its bones, if it has any. Its vertices and textures are as the file has them.
+fn read_model(root:&Path,model_ref:&str)->Result<(PathBuf,Mesh,Option<skeletal::Skeleton>),String>{
  let path=resolve_game_ref(root,model_ref).ok_or_else(||format!("model not found: {model_ref}"))?;
  let bytes=fs::read(&path).map_err(|e|format!("{}: {e}",path.display()))?;
- let mut mesh=v3o_mesh::parse(&bytes).map_err(|e|format!("{}: {e}",path.display()))?;
- if let Some(skeleton)=skeletal::skeleton(&bytes).map_err(|e|format!("{}: {e}",path.display()))? {
-  stand(root,model_ref,&skeleton,&mut mesh,animation).map_err(|e|format!("{}: {e}",path.display()))?;
- }
+ let mesh=v3o_mesh::parse(&bytes).map_err(|e|format!("{}: {e}",path.display()))?;
+ let skeleton=skeletal::skeleton(&bytes).map_err(|e|format!("{}: {e}",path.display()))?;
+ Ok((path,mesh,skeleton))
+}
+/// Replaces every surface texture of a model by its resolved absolute path, or empty if missing.
+fn find_textures(path:&Path,mesh:&mut Mesh){
  for surface in &mut mesh.surfaces {
-  let found=resolve_texture(&path,&surface.texture);
+  let found=resolve_texture(path,&surface.texture);
   if found.is_none()&&!surface.texture.trim().is_empty(){mesh.warnings.push(format!("texture not found: {}",surface.texture));}
   surface.texture=found.map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
  }
+}
+/// A model with its textures found. A skeletal model stands as the first frame of `animation` has it.
+fn load_part(root:&Path,model_ref:&str,animation:Option<&str>)->Result<Mesh,String>{
+ let (path,mut mesh,skeleton)=read_model(root,model_ref)?;
+ if let Some(skeleton)=skeleton {
+  // Some models have no `BindPose`; the first animation of their file starts with one.
+  let names:Vec<&str>=animation.into_iter().chain(["BindPose",""]).collect();
+  mesh.vertices=animation_for(root,model_ref,&skeleton,&mesh,&names).and_then(|found|found.pose(0.0,&skeleton,&mesh.vertices))
+   .ok_or_else(||format!("{}: no pose for the bones of the model",path.display()))?;
+ }
+ find_textures(&path,&mut mesh);
  Ok(mesh)
+}
+/// Poses a walk is drawn with, evenly spread over one cycle.
+const WALK_POSES:usize=20;
+/// The body of a person's prototype, its vertices in every pose of its walk, and the seconds one cycle takes.
+pub fn load_walk(root:&Path,prototype:&str)->Result<(Mesh,Vec<Vec<Vertex>>,f32),String>{
+ let model_ref=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|assembly.body_model)
+  .ok_or("prototype names no model")?;
+ let (path,mut mesh,skeleton)=read_model(root,&model_ref)?;
+ let skeleton=skeleton.ok_or("the model has no bones")?;
+ let walk=animation_for(root,&model_ref,&skeleton,&mesh,&["walk"]).ok_or("no walk for the bones of the model")?;
+ let cycle=walk.durations.iter().sum::<u32>() as f32/1000.0;
+ let poses=(0..WALK_POSES).filter_map(|i|walk.pose(walk.frame_at(cycle*i as f32/WALK_POSES as f32),&skeleton,&mesh.vertices)).collect();
+ find_textures(&path,&mut mesh);
+ Ok((mesh,poses,cycle))
 }
 /// Reads a text file of the game: UTF-16 with a byte order mark, or one byte per character.
 pub fn read_text(path:&Path)->std::io::Result<String>{
