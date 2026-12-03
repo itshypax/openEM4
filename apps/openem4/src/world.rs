@@ -802,6 +802,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut walks,mut gaits,mut walkers)=(spawn_lanes(&map,false),Vec::new(),Vec::<Walker>::new());
  println!("{} lanes of traffic, {} of persons",lanes.len(),walks.len());
  let mut problem:Option<String>=None;
+ // What scripts offer the selected vehicle, asked anew twice a second.
+ let (mut offers,mut offered,mut offer_age)=(Vec::<(String,bool)>::new(),None::<u64>,0.0f32);
  let mut right_press:Option<(f64,f64)>=None;
 
  let c=options.camera.unwrap_or([0.0,0.0,2500.0,-90.0,50.0]);
@@ -894,9 +896,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for v in &vehicles {
        if let Some(id)=v.thing{scripts.stage().place(id,v.unit.position.map(f64::from),v.unit.rotation().map(f64::from));}
       }
-      scripts.stage().selected=selected.and_then(|i|vehicles[i].thing).into_iter().collect();
+      let chosen=selected.and_then(|i|vehicles[i].thing);
+      scripts.stage().selected=chosen.into_iter().collect();
       scripts.update();
       scripts.step(dt);
+      offer_age+=dt;
+      if chosen!=offered||offer_age>0.5 {
+       (offered,offer_age)=(chosen,0.0);
+       offers=chosen.map_or(Vec::new(),|id|scripts.offers(id));
+      }
       for line in scripts.stage().log.drain(..){println!("script: {line}");}
       for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}
       for change in std::mem::take(&mut scripts.stage().changes) {
@@ -951,7 +959,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       v.flash(&mut renderer,&camera,started.elapsed().as_secs_f32());
      }
 
-     let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),
+     let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),commands:&offers,
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&game.incidents)}).collect()};
      let mut actions=Vec::new();
@@ -960,6 +968,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for action in actions {
       match action {
        hud::Action::Select(i)=>selected=Some(i),
+       hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some(command))=(&mut scripts,offered,offers.get(c)){scripts.order(id,&command.0);},
        hud::Action::ShowUnit(i)=>{let p=vehicles[i].unit.place();camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
        hud::Action::ShowIncident(i)=>{let p=game.incidents[i].position;camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
        hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&game.incidents,&mut vehicles,i,home);},

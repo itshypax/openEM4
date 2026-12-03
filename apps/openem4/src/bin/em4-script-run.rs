@@ -25,6 +25,11 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   let Some(thing)=stage.thing(*id) else{continue};
   println!("created: {} ({}) at {:.0?}, commands {:?}, parts {:?}",thing.name,thing.prototype_name(),thing.position,thing.commands,thing.children);
  }
+ let created:Vec<u64>=stage.changes.iter().filter_map(|change|match change{Change::Created(id)=>Some(*id),_=>None}).collect();
+ for id in created {
+  let offers=scripts.offers(id);
+  if let Some(thing)=scripts.stage().thing(id){println!("offered to {} ({}): {}",thing.name,thing.prototype_name(),offers.iter().map(|(name,direct)|format!("{name}{}",if *direct{"!"}else{""})).collect::<Vec<_>>().join(" "));}
+ }
  for problem in &scripts.problems{println!("problem: {problem}");}
  println!("{} names the game does not offer yet: {}",scripts.unknown().len(),scripts.unknown().iter().cloned().collect::<Vec<_>>().join(" "));
  Ok(())

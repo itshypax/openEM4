@@ -15,6 +15,9 @@ const VIRTUAL:i64=64;
 /// Where a new action goes in the list of a thing. Scripts only pass these names on, so the numbers are free.
 const ORDERS:[(&str,i64);3]=[("ACTION_NEWLIST",NEW_LIST),("ACTION_APPEND",1),("ACTION_INSERT",INSERT)];
 const NEW_LIST:i64=0;
+/// The bit in the restrictions of a command that makes a click run it at once, on the caller itself.
+/// Scripts join restrictions with `|`, so it lies above every number an unknown name stands for.
+const SELF_EXECUTE:i64=1<<40;
 const INSERT:i64=2;
 /// Actions of one thing that may run in one step, so that a command which calls itself without a wait cannot hang the game.
 const ACTIONS_PER_STEP:usize=64;
@@ -80,6 +83,9 @@ pub struct Stage {
  pub strings:HashMap<String,String>,
  /// Script objects with the name their constructor gave to `CommandScript`.
  named:Vec<(Value,String)>,
+ /// Commands whose constructor set an icon, and those it made run at once.
+ icons:Vec<Value>,
+ direct:Vec<Value>,
  pub changes:Vec<Change>,
  /// What scripts wrote with `System::Log`.
  pub log:Vec<String>,
@@ -246,11 +252,16 @@ impl Host for Stage {
     self.named.push((object.clone(),args.get(1).map(Value::to_text).unwrap_or_default()));
     Some(Value::Void)
    },
+   Some(object @ Value::Object(_)) if name=="SetIcon"=>{self.icons.push(object.clone());Some(Value::Void)},
+   Some(object @ Value::Object(_)) if name=="SetRestrictions"=>{
+    if args.first().map_or(0,Value::int)&SELF_EXECUTE!=0{self.direct.push(object.clone());}
+    Some(Value::Void)
+   },
    _=>None,
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
@@ -265,9 +276,18 @@ impl Host for Stage {
  }
 }
 
+/// A command as its script defines it.
+struct Command {
+ object:Value,
+ /// Whether it shows among the commands of a thing: those without an icon only mark what a thing has.
+ shown:bool,
+ /// Whether a click runs it at once; the others ask for a target first.
+ direct:bool,
+}
+
 pub struct Scripts {
  interp:Interp<Stage>,
- commands:HashMap<String,Value>,
+ commands:HashMap<String,Command>,
  mission:Option<Module>,
  /// The object of the mission, if its script has one; its methods are what the game calls.
  mission_object:Option<Value>,
@@ -291,7 +311,9 @@ impl Scripts {
    if instance.borrow().native_base()!=Some("CommandScript"){continue;}
    // The game's own scripts name a command by its class, mods by what its constructor says.
    let given=self.interp.host.named.iter().find(|(named,_)|matches!(named,Value::Object(n) if Rc::ptr_eq(n,instance))).map(|(_,name)|name.clone());
-   self.commands.insert(given.unwrap_or_else(||instance.borrow().class.name.clone()),object.clone());
+   let is=|list:&[Value]|list.iter().any(|listed|matches!(listed,Value::Object(o) if Rc::ptr_eq(o,instance)));
+   let command=Command{object:object.clone(),shown:is(&self.interp.host.icons),direct:is(&self.interp.host.direct)};
+   self.commands.insert(given.unwrap_or_else(||instance.borrow().class.name.clone()),command);
   }
   Ok(module)
  }
@@ -351,6 +373,23 @@ impl Scripts {
   if let Some(Err(error))=result{self.problems.insert(format!("{name}: {error}"));}
  }
 
+ /// The commands of a thing that the player can give it now, each with whether a click runs it at
+ /// once: those it has switched on, that a script shows and that this script holds possible.
+ pub fn offers(&mut self,id:u64)->Vec<(String,bool)>{
+  let Some(thing)=self.interp.host.thing(id) else{return Vec::new()};
+  let has:Vec<String>=thing.commands.difference(&thing.disabled).cloned().collect();
+  has.into_iter().filter_map(|name|{
+   let command=self.commands.get(&name).filter(|command|command.shown)?;
+   let (object,direct)=(command.object.clone(),command.direct);
+   let possible=!self.interp.has_method(&object,"CheckPossible")||self.interp.call(&object,"CheckPossible",vec![handle(id)]).is_ok_and(|possible|possible.truth());
+   possible.then_some((name,direct))
+  }).collect()
+ }
+ /// Has a thing carry out one of its commands on itself, before whatever else it is doing.
+ pub fn order(&mut self,id:u64,command:&str){
+  self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target:0,child:0});
+ }
+
  /// Lets the mission look at the game, which it does with every frame.
  pub fn update(&mut self){self.tell_mission("Update");}
 
@@ -379,7 +418,7 @@ impl Scripts {
      },
      Some(Action::Execute{..})=>{
       let Some(Action::Execute{command,target,child})=thing.actions.pop_front() else{unreachable!()};
-      let Some(object)=self.commands.get(&command).cloned() else{self.problems.insert(format!("no command {command}"));continue};
+      let Some(object)=self.commands.get(&command).map(|command|command.object.clone()) else{self.problems.insert(format!("no command {command}"));continue};
       let target=if target==0{Value::Void}else{handle(target)};
       if let Err(error)=self.interp.call(&object,"PushActions",vec![handle(id),target,Value::Int(child)]){self.problems.insert(format!("{command}: {error}"));}
      },
@@ -444,6 +483,8 @@ mod tests {
     v.PushActionExecuteCommand(ACTION_APPEND, \"VCmdInit\", &v, 0, false);
     Caller->PushActionDeleteOwner(ACTION_APPEND); } }; CLASS_SpawnAll SpawnAll;
   object VCmdInit : CommandScript {
+   VCmdInit() { SetIcon(\"init\"); SetRestrictions(RESTRICT_SELFEXECUTE | RESTRICT_IDLE); }
+   bool CheckPossible(GameObject *Caller) { return Caller->HasCommand(\"VCmdInit\"); }
    void PushActions(GameObject *Caller, Actor *Target, int childID) {
     Vehicle v(Caller);
     Vector home = Game::GetActors(v.GetPrototypeName()).GetActor(0)->GetPosition();
@@ -469,7 +510,14 @@ mod tests {
   assert!(scripts.stage().thing(5).is_none());
   let vehicle=scripts.stage().thing(8).unwrap();
   assert_eq!((vehicle.name.as_str(),vehicle.prototype_name(),vehicle.kind,vehicle.position),("DummyInit","1_RTW_1",8,[100.0,200.0,0.0]));
-  scripts.step(0.6);
+  // The vehicle is offered the command it has, and a click on it runs the command.
+  assert_eq!((scripts.offers(8),scripts.offers(5)),(vec![("VCmdInit".to_string(),true)],Vec::new()));
+  scripts.stage().thing_mut(8).unwrap().commands.insert("SpawnAll".into());
+  assert_eq!(scripts.offers(8).len(),1);
+  scripts.stage().thing_mut(8).unwrap().commands.remove("SpawnAll");
+  scripts.stage().thing_mut(8).unwrap().actions.clear();
+  scripts.order(8,"VCmdInit");
+  scripts.step(0.1);
   let vehicle=scripts.stage().thing(8).unwrap();
   assert_eq!((vehicle.position,vehicle.children.get("adi"),vehicle.commands.len()),([500.0,600.0,10.0],Some(&false),0));
   // The vehicle faces up the map: its +x axis points along y.

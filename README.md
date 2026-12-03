@@ -14,7 +14,7 @@ Estimated by the work that is left, as of 3 December 2026. The numbers move with
 | Maps, models, textures, water | `██████████████░░░░░░` 70 % | Terrain, objects, water, bridges. Particles, nested child parts, shadows and anti-aliasing are missing. |
 | Vehicles, pathfinding, traffic | `██████████░░░░░░░░░░` 50 % | Call, select, send; they give way and park. Cars, buses and ships follow the map's paths. No traffic lights, no turning circle. |
 | Persons | `████░░░░░░░░░░░░░░░░` 20 % | They stand in their pose and walk the map's paths. They cannot be selected, do not leave vehicles and do no work. |
-| Script API for mods | `████░░░░░░░░░░░░░░░░` 20 % | All 4754 scripts parse and run; a mod's mission sets up its map and fleet and gets its `Update` with every frame. AUBPlus still asks for 153 names of the game in vain, among them dialogs and sound, and no callback for triggers or commands reaches a mission. |
+| Script API for mods | `████░░░░░░░░░░░░░░░░` 20 % | All 4754 scripts parse and run; a mod's mission sets up its map and fleet and gets its `Update` with every frame. A selected vehicle shows the commands its scripts offer, and those without a target run on a click. AUBPlus still asks for 157 names of the game in vain, among them dialogs and sound, and no callback for triggers or commands reaches a mission. |
 | Incidents: fire, medical, police, technical rescue | `█░░░░░░░░░░░░░░░░░░░` 5 % | Incidents are rings with a progress bar that the right vehicles fill. |
 | Menus, sound, radio, saving | `█░░░░░░░░░░░░░░░░░░░` 5 % | A list of incidents and one of vehicles. |
 | Multiplayer, editor | `░░░░░░░░░░░░░░░░░░░░` 0 % | Not started. |
@@ -79,6 +79,8 @@ The application offers scripts a first part of the game (`apps/openem4/src/scrip
 loads a map with its scripts, lets them run for that many seconds without a window and prints what they logged, created, moved and deleted, and which names of the game they still miss. On the freeplay map of AUBPlus the mission sets up the map, spawns the 69 vehicles of the fleet one by one and its init command puts each at its station.
 
 The window runs the scripts of a map as well, unless it is started with `--no-scripts`. Objects the mission hides at the start are neither drawn nor in the way. A vehicle that scripts create joins the list of vehicles while it can be seen, stands where the script puts it and takes that place as its station, so the fleet of AUBPlus waits in its halls after about a minute and can be sent out like a called vehicle. A vehicle the mod finds no station for stays where it was created, so its helicopters stand on the road. The models of vehicles that scripts delete again stay in memory. The mission's `Update` runs with every frame and can ask which vehicle is selected; what it does to dialogs is not shown, and triggers, commands and the other callbacks do not reach it yet. The turn a script gives a vehicle is read as a turn about the upright axis only.
+
+A selected vehicle lists the commands scripts offer it, under its row in the list of vehicles: those its prototype or a script gave it, that are switched on, whose script sets an icon and whose `CheckPossible` agrees. Commands without an icon only mark what a vehicle carries and stay hidden. A command restricted to `RESTRICT_SELFEXECUTE` runs on a click, so `VCmdAutoSirenOff` of AUBPlus gives way to `VCmdAutoSirenOn`. The others need a target on the map and are greyed out. The buttons carry the names of the commands, since their icons and texts are not read yet.
 
 ## Format inspection (v0.2 research)
 
