@@ -134,6 +134,11 @@ pub fn task_type(bytes:&[u8])->Option<u32>{number(bytes,"TaskType")}
 pub fn seats(bytes:&[u8])->(u32,u32){(number(bytes,"NumPassengers").unwrap_or(0),number(bytes,"NumTransports").unwrap_or(0))}
 /// A name as it stands in the file in front of its value.
 fn key(name:&str)->Vec<u8>{(name.len() as u32).to_le_bytes().into_iter().chain(name.encode_utf16().flat_map(u16::to_le_bytes)).collect()}
+/// Whether a house that can be entered has a door that leads outside (`Entrance` 1).
+pub fn entrance(bytes:&[u8])->bool{
+ let key=key("Entrance");
+ bytes.windows(key.len()).enumerate().any(|(at,window)|window==key&&value_int(bytes,at+key.len())==Some(1))
+}
 /// What the objects of a prototype are and have, as the bits of its `Flags` field.
 pub fn flags(bytes:&[u8])->u32{number(bytes,"Flags").unwrap_or(0)}
 /// The name a prototype gives itself, which scripts ask for and which is not the name of its file.
@@ -204,6 +209,10 @@ mod tests{
   b.extend_from_slice(&4u32.to_le_bytes());
   b.extend_from_slice(&(val.len() as u32).to_le_bytes());
   for c in val.encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
+ }
+ #[test] fn a_house_has_an_entrance_if_one_of_its_doors_leads_outside(){
+  let door=|outside:u32|[key("Door"),vec![0;8],key("Entrance"),1u32.to_le_bytes().to_vec(),outside.to_le_bytes().to_vec()].concat();
+  assert_eq!((entrance(&[door(0),door(1)].concat()),entrance(&door(0)),entrance(b"nothing")),(true,false,false));
  }
  #[test] fn a_prototype_is_called_by_the_last_name_in_its_file(){
   let mut b=Vec::new();

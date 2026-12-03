@@ -23,6 +23,8 @@ pub struct Placement {
  pub rotation:[f32;9],
  /// The commands the map gives this object on top of those of its prototype.
  pub commands:Vec<String>,
+ /// The house that can be entered in which the object stands.
+ pub house:Option<u32>,
 }
 #[derive(Debug,Serialize)]
 pub struct Map {
@@ -176,14 +178,15 @@ fn scan_placements(bytes:&[u8])->Vec<Placement>{
   if start<4||u32::from_le_bytes(bytes[start-4..start].try_into().unwrap()) as usize!=chars{continue;}
   let prototype=bytes[start..text_end].chunks_exact(2).map(|c|c[0] as char).collect();
   let (name,id,kind)=head_before(bytes,start-4).unwrap_or_default();
-  out.push(Placement{name,id,kind,prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap(),commands:commands_after(bytes,end+52).unwrap_or_default()});
+  let (commands,house)=commands_after(bytes,end+52).unwrap_or_default();
+  out.push(Placement{name,id,kind,prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap(),commands,house});
  }
  out
 }
 /// The commands of an object, which stand behind its place: two numbers, the ids of the objects it is
-/// linked with, a zero, the name of its animation and then the commands. These texts have one byte
-/// for a character and end in a zero.
-fn commands_after(bytes:&[u8],at:usize)->Option<Vec<String>>{
+/// linked with, a zero, the name of its animation, the commands and the id of the house it stands
+/// in, -1 for none. These texts have one byte for a character and end in a zero.
+fn commands_after(bytes:&[u8],at:usize)->Option<(Vec<String>,Option<u32>)>{
  let narrow=|at:usize|{
   let chars=u32_at(bytes,at)? as usize;
   let text=bytes.get(at+4..at+4+chars)?;
@@ -195,7 +198,8 @@ fn commands_after(bytes:&[u8],at:usize)->Option<Vec<String>>{
  let count=u32_at(bytes,at)?;
  if count>256{return None;}
  at+=4;
- (0..count).map(|_|{let (name,next)=narrow(at)?;at=next;Some(name)}).collect()
+ let commands=(0..count).map(|_|{let (name,next)=narrow(at)?;at=next;Some(name)}).collect::<Option<_>>()?;
+ Some((commands,u32_at(bytes,at).filter(|&house|house!=u32::MAX)))
 }
 
 const RECORD:u32=0x103;
@@ -339,7 +343,7 @@ mod tests {
     if text=="FoxToogle"{b.extend_from_slice(&2u32.to_le_bytes());}
     b.extend_from_slice(&(text.len() as u32).to_le_bytes());b.extend_from_slice(text.as_bytes());b.push(0);
    }
-   b.extend_from_slice(&[0xff;16]);
+   b.extend_from_slice(&404u32.to_le_bytes());b.extend_from_slice(&[0xff;12]);
   }
   b
  }
@@ -353,7 +357,7 @@ mod tests {
    assert_eq!(map.objects[0].position,[10.0,-20.0,3.0]);
    assert_eq!(map.objects[0].rotation[1],-1.0);
    assert_eq!((map.objects[0].name.as_str(),map.objects[0].id,map.objects[0].kind),("Hydrant 1",77,2));
-   assert_eq!(map.objects[0].commands,["FoxToogle","FOXCM_Schicht"]);
+   assert_eq!((&map.objects[0].commands[..],map.objects[0].house),(&["FoxToogle".to_string(),"FOXCM_Schicht".to_string()][..],Some(404)));
    assert!(map.warnings.is_empty());
   }
  }

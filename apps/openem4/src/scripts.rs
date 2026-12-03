@@ -8,11 +8,13 @@ use crate::assets;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
-const KINDS:[(&str,i64);12]=[("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",OBJECT),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",PERSON),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192),
- ("TYPE_OBJECT",OBJECT),("TYPE_HOUSE",4),("TYPE_VEHICLE",VEHICLE),("TYPE_PERSON",PERSON)];
+const KINDS:[(&str,i64);13]=[("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",OBJECT),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",PERSON),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",OPEN_HOUSE),
+ ("TYPE_OBJECT",OBJECT),("TYPE_HOUSE",4),("TYPE_VEHICLE",VEHICLE),("TYPE_PERSON",PERSON),("TYPE_OPEN_HOUSE",OPEN_HOUSE)];
 pub const OBJECT:i64=2;
 pub const VEHICLE:i64=8;
 pub const PERSON:i64=16;
+/// A house that can be entered.
+const OPEN_HOUSE:i64=8192;
 /// Where those who leave a vehicle stand: this far from its middle to the side, and this far from each other.
 const BESIDE:f64=90.0;
 const APART:f64=40.0;
@@ -143,6 +145,8 @@ pub struct Thing {
  /// Who sits in it, and for a person the vehicle it sits in.
  passengers:Vec<u64>,
  inside:Option<u64>,
+ /// The house that can be entered in which it stands.
+ house:Option<u64>,
  /// The hurt persons that lie in a vehicle, the one a person carries, and for one carried who does.
  transports:Vec<u64>,
  carries:Option<u64>,
@@ -190,7 +194,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),part:None,apart:false}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),part:None,apart:false}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
@@ -269,6 +273,9 @@ pub struct Stage {
  groups:HashMap<i64,Vec<u64>>,
  /// Seconds the game has run.
  seconds:f64,
+ /// The time of day as hours, minutes and seconds.
+ // shortcut: the day starts at noon and the clock stands unless a script moves it, as AUBPlus does every second; read the hour of the start from the map or the mission once its place there is known.
+ clock:Option<[f64;3]>,
  /// The samples that sound now, by the number scripts know each by.
  sounds:BTreeMap<i64,Sound>,
  last_sound:i64,
@@ -304,7 +311,9 @@ struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(S
  /// emitter, its place on the model and how far it is turned about the upright axis, in degrees.
  effects:Vec<Vec<(bool,String,[f32;3],f32)>>,
  /// The bits of its `Flags` field.
- flags:i64}
+ flags:i64,
+ /// Whether one of its doors leads outside.
+ entrance:bool}
 /// Where a place on a thing is in the world.
 fn world(place:[f64;3],turn:&[f64;9],part:[f32;3])->[f64;3]{
  let part=part.map(f64::from);
@@ -354,7 +363,7 @@ impl Stage {
     ((fire.name,fire.position,hottest),fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
    }).unzip();
    self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into()});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),entrance:e4p_assembly::entrance(&bytes)});
   }
   &self.prototypes[path]
  }
@@ -500,6 +509,12 @@ impl Stage {
  }
  /// How high the ground of the map lies at a place.
  // shortcut: the terrain alone, so a thing on a bridge is put under it; ask the world once scripts place things on bridges.
+ /// Whether a house can be walked into from the ground. A flat on an upper floor is a house of its own with a door too.
+ // shortcut: the door counts if the house stands on the ground; take the height of the door itself once a house has its entrance on another floor.
+ fn ground_entrance(&mut self,house:u64)->bool{
+  let Some((prototype,at))=self.thing(house).map(|thing|(thing.prototype.clone(),thing.position)) else{return false};
+  self.prototype(&prototype).entrance&&self.floor_height(at[0],at[1]).is_none_or(|floor|at[2]-floor<100.0)
+ }
  fn floor_height(&self,x:f64,y:f64)->Option<f64>{
   let (width,height,heights)=self.ground.as_ref()?;
   Some(e4m::ground_z(*width,*height,heights,x as f32,y as f32).into())
@@ -563,7 +578,8 @@ impl Stage {
   if self.thing(carrier).map_or(true,|c|c.carries.is_some())||self.thing(patient).map_or(true,|p|p.carrier.is_some()||p.inside.is_some()){return;}
   self.swap(carrier);
   if let Some(c)=self.thing_mut(carrier){c.carries=Some(patient);}
-  if let Some(p)=self.thing_mut(patient){p.carrier=Some(carrier);}
+  // shortcut: one who is taken up is out of its house at once, and nobody walks into one; follow the doors once persons go through them.
+  if let Some(p)=self.thing_mut(patient){p.carrier=Some(carrier);p.house=None;}
   self.changes.push(Change::Hidden(patient));
  }
  /// Puts down the person one carries, where the carrier stands, and says who it was.
@@ -662,6 +678,8 @@ impl Stage {
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
    "Game::ShowHelpTextWindow"=>{self.messages.push(text(0));Value::Void},
    "Game::IsMultiplayer"=>Value::Int(0),
+   "Game::GetTime"=>{self.handed=Some(self.clock.unwrap_or([12.0,0.0,0.0]).to_vec());Value::Void},
+   "Game::SetTime"=>{self.clock=Some(std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)));Value::Void},
    // shortcut: the ground is the floor, as nothing stands on a bridge or a platform yet; tell them apart once things do.
    "Game::GetFloorHeight"|"Game::GetGroundHeight"=>Value::Float(self.floor_height(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float)).unwrap_or(0.0)),
    // Scripts keep the number of a thing and ask for the thing later; it may be gone by then.
@@ -784,6 +802,16 @@ impl Stage {
    ("AddTransport",Some(person))=>{self.transport(person,Some(id));return Some(Value::Void);},
    ("RemoveTransport",Some(person))=>{self.transport(person,None);return Some(Value::Void);},
    ("GetNumTransported",_)=>return Some(Value::Int(self.patients(id).len() as i64)),
+   ("GetSquadPersonsInside"|"GetNonSquadPersonsInside"|"NumSquadPersonsInside"|"NumNonSquadPersonsInside",_)=>{
+    // shortcut: whoever is no civilian is of the squad; tell gangsters apart once a call puts one in a house.
+    let squad=!name.contains("Non");
+    let inside:Vec<Value>=self.things().filter(|t|t.kind==PERSON&&t.house==Some(id)&&(t.role!=CIVILIAN)==squad).map(|t|handle(t.id)).collect();
+    return Some(if name.starts_with("Num"){Value::Int(inside.len() as i64)}else{Value::List(Rc::new(inside.into()))});
+   },
+   ("HasGroundEntrance"|"IsInHouseWithGroundEntrance",_)=>{
+    let house=if name=="HasGroundEntrance"{Some(id)}else{self.thing(id)?.house};
+    return Some(truth(house.is_some_and(|house|self.ground_entrance(house))));
+   },
    ("GetTransports",_)=>return Some(Value::List(Rc::new(self.patients(id).into_iter().map(handle).collect::<Vec<_>>().into()))),
    // A stretcher team in a vehicle still carries the patient that lies there: AUBPlus tells by it which crew the hospital relieves.
    ("IsCarryingAnything"|"IsCarryingPerson",_)=>{
@@ -1031,7 +1059,8 @@ impl Stage {
    // shortcut: only objects are drawn anew, give persons and vehicles their new look once a script changes theirs in view.
    "ChangePrototype"=>{thing.prototype=text(0);change=Some(Change::Child(id));Value::Void},
    "GetEnergy"|"GetMaxEnergy"=>Value::Float(100.0),
-   "GetEnteredHouseID"=>Value::Int(-1),
+   "GetEnteredHouseID"=>Value::Int(thing.house.map_or(-1,|house|house as i64)),
+   "SetEnteredHouseID"=>{thing.house=args.first().and_then(|house|u64::try_from(house.int()).ok());Value::Void},
    "GetFirehoseID"=>Value::Int(thing.hose.map_or(0,|to|to as i64)),
    "GetHydrant"=>handle(thing.hose.unwrap_or(0)),
    // shortcut: a vehicle takes any number of hoses; count its connectors once they are read from the prototype.
@@ -1123,10 +1152,10 @@ impl Host for Stage {
    // All of these are the same thing seen as what it is, as in `Vehicle v(Caller);`.
    "PathList"=>Some(Value::List(Rc::new(self.paths.iter().enumerate().filter(|(_,path)|args.first().is_some_and(|name|path.0.eq_ignore_ascii_case(&name.to_text())))
     .map(|(i,_)|Value::Native(Rc::from("Path"),i as u64)).collect::<Vec<_>>().into()))),
-   "GameObject"|"Actor"|"House"|"OpenHouse"|"FireObject"|"Path"=>Some(args.first().map_or(Value::Void,Value::plain)),
+   "GameObject"|"Actor"|"House"|"FireObject"|"Path"=>Some(args.first().map_or(Value::Void,Value::plain)),
    // A thing seen as what it is not is no thing: scripts wrap all of a name as vehicles and go on with those that are valid.
-   "Vehicle"|"Person"=>{
-    let kind=if ty=="Vehicle"{VEHICLE}else{PERSON};
+   "Vehicle"|"Person"|"OpenHouse"=>{
+    let kind=match ty{"Vehicle"=>VEHICLE,"Person"=>PERSON,_=>OPEN_HOUSE};
     let other=id_of(args.first()).and_then(|id|self.thing(id)).is_some_and(|thing|thing.kind!=kind);
     Some(if other{handle(0)}else{args.first().map_or(Value::Void,Value::plain)})
    },
@@ -1231,6 +1260,7 @@ impl Scripts {
    thing.rotation=object.rotation.map(f64::from);
    thing.commands.extend(object.commands.iter().cloned());
    if thing.kind==PERSON{thing.role=CIVILIAN;}
+   thing.house=object.house.map(u64::from);
    // shortcut: a vehicle of the map without commands parks; read it from the map once the field for it is known.
    thing.parking=thing.kind==VEHICLE&&thing.commands.is_empty();
    stage.add(thing);
@@ -1847,6 +1877,48 @@ mod tests {
   scripts.stage().add(tram);
   scripts.step(0.1);
   assert_eq!(scripts.stage().goal(43),Some([100.0,80.0,0.0]));
+ }
+ #[test] fn scripts_read_the_time_of_day_and_set_it(){
+  let mut scripts=Scripts::new(stage());
+  scripts.add("object Clock : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     int h, m, s;
+     Game::GetTime(h, m, s);
+     int noon = h;
+     Game::SetTime(22, 30, 5);
+     Game::GetTime(h, m, s);
+     Caller->SetUserData(noon + 100 * h + 10000 * m + 1000000 * s + 10000000 * (h / 5)); } };").unwrap();
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Clock".into(),target:5,child:0});
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(5).unwrap().data,45302212);
+ }
+ #[test] fn a_house_that_can_be_entered_knows_who_stands_in_it_and_whether_it_opens_to_the_ground(){
+  let mut stage=stage();
+  stage.prototypes.insert("flat.e4p".into(),Prototype{entrance:true,..Prototype::default()});
+  stage.ground=Some((2,2,vec![32512;4]));
+  for (id,name,prototype,z) in [(40,"ground","flat.e4p",10.0),(41,"upstairs","flat.e4p",300.0),(42,"shed","shed.e4p",0.0)]{stage.add(Thing::new(id,name,prototype,OPEN_HOUSE,[0.0,0.0,z]));}
+  for (id,role,house) in [(50,CIVILIAN,40),(51,CIVILIAN,40),(52,0,40),(53,CIVILIAN,41)] {
+   let mut person=Thing::new(id,"Unnamed","",PERSON,[0.0;3]);
+   (person.role,person.house)=(role,Some(house));
+   stage.add(person);
+  }
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Count : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     GameObjectList houses = Game::GetGameObjects(TYPE_OPEN_HOUSE);
+     OpenHouse ground(houses.GetObject(0)); OpenHouse upstairs(houses.GetObject(1)); OpenHouse shed(houses.GetObject(2)); OpenHouse none(Caller);
+     PersonList in = ground.GetNonSquadPersonsInside();
+     Person first(in.GetPerson(0)); Person last(Game::GetActor(53));
+     int found = houses.GetNumObjects() + 10 * in.GetNumPersons() + 100 * ground.GetSquadPersonsInside().GetNumPersons() + 1000 * ground.NumNonSquadPersonsInside()
+      + 10000 * ground.HasGroundEntrance() + 100000 * upstairs.HasGroundEntrance() + 1000000 * shed.HasGroundEntrance() + 10000000 * none.IsValid()
+      + 100000000 * first.IsInHouseWithGroundEntrance() + 1000000000 * last.IsInHouseWithGroundEntrance();
+     if (first.GetEnteredHouseID() == ground.GetID()) first.SetEnteredHouseID(-1);
+     Caller->SetUserData(found + 5 * ground.NumNonSquadPersonsInside() + 3 * (first.GetEnteredHouseID() == -1)); } };").unwrap();
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Count".into(),target:5,child:0});
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(5).unwrap().data,100012123+5+3);
+  scripts.stage().lift(52,51);
+  assert_eq!(scripts.stage().thing(51).unwrap().house,None);
  }
  #[test] fn a_place_that_burns_shows_its_large_fire_and_below_half_its_heat_the_small_one(){
   let mut stage=stage();
