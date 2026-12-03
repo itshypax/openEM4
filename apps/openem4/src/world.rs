@@ -257,7 +257,7 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  wait:f32,
  /// Whether it drives for an action list of scripts, which waits for it to stand.
  sent:bool,
- /// Whether a script switched the blue lights on.
+ /// Whether scripts have its blue lights on.
  blue:bool}
 impl Vehicle {
  /// Where the vehicle is for the game: at its incident if it has one.

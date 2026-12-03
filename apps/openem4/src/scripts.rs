@@ -70,7 +70,7 @@ pub struct Thing {
  pub data:i64,
  /// Whether the player may give it orders.
  pub commandable:bool,
- /// Whether a script switched its blue lights on.
+ /// Whether its blue lights are on.
  pub blue:bool,
  /// Who sits in it, and for a person the vehicle it sits in.
  passengers:Vec<u64>,
@@ -229,7 +229,10 @@ impl Stage {
    "Game::CreateVehicle"|"Game::CreateObject"|"Game::CreatePerson"=>{
     let kind=match name{"Game::CreateVehicle"=>VEHICLE,"Game::CreatePerson"=>PERSON,_=>2};
     let id=self.next_id;
-    self.add(Thing::new(id,&text(1),&text(0),kind,[0.0;3]));
+    let mut thing=Thing::new(id,&text(1),&text(0),kind,[0.0;3]);
+    // A new vehicle of the game has its blue lights on: AUBPlus ends its set-up of each with the command that toggles them.
+    thing.blue=kind==VEHICLE;
+    self.add(thing);
     self.changes.push(Change::Created(id));
     handle(id)
    },
