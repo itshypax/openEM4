@@ -29,6 +29,8 @@ const NEW_LIST:i64=0;
 /// The bit in the restrictions of a command that makes a click run it at once, on the caller itself.
 /// Scripts join restrictions with `|`, so it lies above every number an unknown name stands for.
 const SELF_EXECUTE:i64=1<<40;
+/// What a mission answers to have an action left out.
+const SKIP:i64=1;
 const INSERT:i64=2;
 /// Actions of one thing that may run in one step, so that a command which calls itself without a wait cannot hang the game.
 const ACTIONS_PER_STEP:usize=64;
@@ -51,7 +53,7 @@ const QUENCHING:f64=2.0;
 /// pad are all on the rescue vehicle alone; which of its three bits is which follows from who has them in AUBPlus.
 const HAS_EXTINGUISHER:i64=0x10000;
 /// What a tow truck or a crane may take away, a flag of the prototype as the others are.
-const TRANSPORTABLE:i64=0x10000000;
+const TRANSPORTABLE:i64=0x10;
 const CARRIED:[(&str,i64);8]=[("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
  ("OF_HAS_JUMPPAD",0x100000),("OF_HAS_ROADBLOCK",0x200000),("OF_HAS_FLASHGRENADE",0x400000),("OF_HAS_FIREAXE",0x800000)];
 /// How far the jet of a hose carries and how hard it hits when its holder picks the fire himself.
@@ -94,6 +96,11 @@ pub enum Action {
  Equip(i64),
  /// Couples the hose in its hands to this thing, or takes off the hose it has coupled.
  Hose(u64),
+ /// Keeps water on this thing for as long as nothing else is ordered.
+ Cool(u64),
+ /// Asks the mission before the action behind it starts, by the name the game has for that action and with
+ /// what scripts read as its parameters: its target and its energy.
+ Announce{name:&'static str,target:u64,energy:f64},
  Delete,
 }
 
@@ -264,6 +271,8 @@ pub struct Stage {
  floor:Option<u64>,
  /// What the last method answers through its arguments.
  handed:Option<Vec<f64>>,
+ /// The action the mission is asked about: whose it is, its target and its energy.
+ asked:Option<(u64,u64,f64)>,
 }
 
 /// Where a person stands beside a vehicle: there it gets out, and there it walks to before it gets in.
@@ -419,6 +428,7 @@ impl Stage {
  pub fn jets(&self)->Vec<([f64;3],[f64;3])>{
   self.things().filter_map(|thing|match thing.actions.front(){
    Some(&Action::Extinguish{target,..})=>Some((thing.position,self.ablaze(self.thing(target)?).next()?)),
+   Some(&Action::Cool(target))=>Some((thing.position,self.thing(target)?.position)),
    _=>None,
   }).collect()
  }
@@ -581,6 +591,16 @@ impl Stage {
   Value::List(Rc::new(self.things().filter(|t|(actors||t.kind!=VIRTUAL)&&t.kind!=FLOOR&&name.as_ref().is_none_or(|n|t.name==*n)&&kind.is_none_or(|k|t.kind==k))
    .map(|t|handle(t.id)).collect::<Vec<_>>().into()))
  }
+ /// Has a thing put water on another: until its fire is out, or with `cool` for as long as it is left to.
+ // shortcut: the mission hears of these two actions alone before they start; announce every action once a mod steers by the others.
+ fn fight(&mut self,id:u64,order:i64,target:u64,energy:f64,cool:bool){
+  let (name,action)=if cool{("EActionCool",Action::Cool(target))}else{("EActionExtinguish",Action::Extinguish{target,energy})};
+  let asks=Action::Announce{name,target,energy};
+  // An insert goes to the front, so what comes second there is put in first.
+  let (first,second)=if order==INSERT{(action,asks)}else{(asks,action)};
+  self.push(id,order,first);
+  self.push(id,if order==INSERT{INSERT}else{APPEND},second);
+ }
  fn push(&mut self,id:u64,order:i64,action:Action){
   let Some(thing)=self.thing_mut(id) else{return};
   // A move the world is carrying out ends with the list it stood in.
@@ -596,7 +616,8 @@ impl Stage {
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
    "Game::ShowHelpTextWindow"=>{self.messages.push(text(0));Value::Void},
    "Game::IsMultiplayer"=>Value::Int(0),
-   "Game::GetFloorHeight"=>Value::Float(self.floor_height(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float)).unwrap_or(0.0)),
+   // shortcut: the ground is the floor, as nothing stands on a bridge or a platform yet; tell them apart once things do.
+   "Game::GetFloorHeight"|"Game::GetGroundHeight"=>Value::Float(self.floor_height(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float)).unwrap_or(0.0)),
    // Scripts keep the number of a thing and ask for the thing later; it may be gone by then.
    "Game::GetActor"=>args.first().and_then(|id|u64::try_from(id.int()).ok()).filter(|&id|self.thing(id).is_some()).map_or(Value::Void,handle),
    "Game::AddToGroup"|"Game::RemoveFromGroup"|"Game::IsInGroup"=>{
@@ -883,6 +904,7 @@ impl Stage {
     Some(Action::Wait(_))=>text(0)=="EActionWait",
     Some(Action::Heal{..})=>text(0)=="EActionTreatPerson",
     Some(Action::Extinguish{..})=>text(0)=="EActionExtinguish",
+    Some(Action::Cool(_))=>text(0)=="EActionCool",
     _=>false,
    }),
    "EnableBlueLights"=>{thing.blue=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
@@ -918,8 +940,8 @@ impl Stage {
     Value::Void
    },
    "PushActionUnloadPerson"=>{self.push(id,order,Action::Unload);Value::Void},
-   "PushActionExtinguish"=>{
-    if let Some(target)=id_of(args.get(1)){self.push(id,order,Action::Extinguish{target,energy:args.get(2).map_or(0.0,Value::float)});}
+   "PushActionExtinguish"|"PushActionCool"=>{
+    if let Some(target)=id_of(args.get(1)){self.fight(id,order,target,args.get(2).map_or(0.0,Value::float),name=="PushActionCool");}
     Value::Void
    },
    // Scripts compare this with -1 for nobody.
@@ -1026,7 +1048,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("OF_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1058,6 +1080,16 @@ impl Host for Stage {
  }
  fn field(&self,on:&Value,name:&str)->Option<Value>{
   let Value::Native(kind,target)=on else{return None};
+  // What a mission's callback is told of an action: `Data->Owner` and `Data->Parameters[n].iValue`.
+  if let Some((owner,aim,energy))=self.asked.filter(|_|kind.starts_with("Action")) {
+   return match (&**kind,name) {
+    ("ActionCallback","Owner")=>Some(handle(owner)),
+    ("ActionCallback","Parameters")=>Some(Value::List(Rc::new((0..2).map(|n|Value::Native(Rc::from("ActionParameter"),n)).collect::<Vec<_>>().into()))),
+    ("ActionParameter","iValue")=>Some(Value::Int(if *target==0{aim as i64}else{energy as i64})),
+    ("ActionParameter","fValue")=>Some(Value::Float(if *target==0{aim as f64}else{energy})),
+    _=>None,
+   };
+  }
   if &**kind!="MoveResult"{return None;}
   // shortcut: only the ground is a place to move to; say more once houses and vehicles can be entered.
   let place=self.thing(*target).filter(|thing|thing.kind==FLOOR||thing.kind==STREET);
@@ -1176,13 +1208,18 @@ impl Scripts {
  /// Lets the mission set the map up, as the game does once the map is loaded.
  pub fn start(&mut self){self.tell_mission("OnLoad");}
  /// Calls what the mission has under this name: a method of its object, or a function of its script.
- fn tell_mission(&mut self,name:&str){
+ fn tell_mission(&mut self,name:&str){self.ask_mission(name,Vec::new());}
+ /// The same with what the game hands the mission, and gives its answer.
+ fn ask_mission(&mut self,name:&str,args:Vec<Value>)->Option<Value>{
   let result=match (self.mission_object.clone(),self.mission.clone()) {
-   (Some(object),_) if self.interp.has_method(&object,name)=>Some(self.interp.call(&object,name,Vec::new())),
-   (_,Some(module))=>self.interp.function(&module,name,Vec::new()),
+   (Some(object),_) if self.interp.has_method(&object,name)=>Some(self.interp.call(&object,name,args)),
+   (_,Some(module))=>self.interp.function(&module,name,args),
    _=>None,
   };
-  if let Some(Err(error))=result{self.problems.insert(format!("{name}: {error}"));}
+  match result? {
+   Ok(answer)=>Some(answer),
+   Err(error)=>{self.problems.insert(format!("{name}: {error}"));None},
+  }
  }
 
  /// The commands of a thing that the player can give it now, each with whether a click runs it at
@@ -1256,7 +1293,7 @@ impl Scripts {
    let far=|t:&Thing|(t.position[0]-at[0]).hypot(t.position[1]-at[1]);
    let Some((target,to))=stage.things().filter(|t|!t.hidden&&t.burning()&&far(t)<=JET.0).min_by(|a,b|far(a).total_cmp(&far(b))).map(|t|(t.id,t.position)) else{continue};
    stage.push(id,NEW_LIST,Action::Turn(to));
-   stage.push(id,APPEND,Action::Extinguish{target,energy:JET.1});
+   stage.fight(id,APPEND,target,JET.1,false);
   }
   let busy:Vec<u64>=self.interp.host.things().filter(|t|!t.actions.is_empty()).map(|t|t.id).collect();
   for id in busy {
@@ -1313,6 +1350,16 @@ impl Scripts {
       });
       if !out{break;}
       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+     },
+     // shortcut: cooling keeps nothing cold, as fire does not spread yet; it is what a mod's foam hangs on.
+     Some(Action::Cool(_))=>break,
+     Some(&mut Action::Announce{name,target,energy})=>{
+      thing.actions.pop_front();
+      let held=thing.actions.pop_front();
+      stage.asked=Some((id,target,energy));
+      let skip=self.ask_mission("OnPreAction",vec![Value::text(name),Value::Native(Rc::from("ActionCallback"),0)]).is_some_and(|answer|answer.int()==SKIP);
+      self.interp.host.asked=None;
+      if let (false,Some(action))=(skip,held){self.interp.host.push(id,INSERT,action);}
      },
      Some(&mut Action::Heal{patient,hold})=>{
       if thing.animation!=TREATING{thing.animation=TREATING.into();}
@@ -1772,7 +1819,7 @@ mod tests {
  }
  #[test] fn a_tow_truck_takes_what_is_parked_or_transportable_and_leaves_where_it_came_in(){
   let mut stage=stage();
-  stage.prototypes.insert("wreck.e4p".into(),Prototype{flags:0x90000000,..Prototype::default()});
+  stage.prototypes.insert("wreck.e4p".into(),Prototype{flags:0x890,..Prototype::default()});
   stage.add(Thing::new(71,"wreck","wreck.e4p",OBJECT,[0.0;3]));
   let mut scripts=Scripts::new(stage);
   scripts.add("object Tow : CommandScript {
@@ -1794,6 +1841,39 @@ mod tests {
   scripts.stage().arrived(truck);
   scripts.step(0.1);
   assert!(scripts.stage().thing(truck).is_none());
+ }
+ #[test] fn the_mission_is_asked_before_water_goes_on_a_thing_and_can_have_it_left_out(){
+  let mut stage=stage();
+  stage.add(Thing::new(9,"fm","",PERSON,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("namespace fp {
+    ActionCallbackResult OnPreAction(const char *Action, ActionCallback *Data) {
+     GameObject g(Data->Owner);
+     switch (Action) {
+      case \"EActionCool\":
+       g.SetUserData(g.GetUserData() + Data->Parameters[0].iValue);
+       break;
+      case \"EActionExtinguish\":
+       g.SetUserData(g.GetUserData() + 100 * (int) Data->Parameters[1].fValue);
+       return ACTION_SKIP;
+     }
+     return ACTION_CONTINUE; } }
+   object Foam : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     if (childID == 1) { Caller->SetUserData(Caller->IsCurrentAction(\"EActionCool\")); return; }
+     Caller->PushActionExtinguish(ACTION_NEWLIST, Target, 7.0f);
+     Caller->PushActionCool(ACTION_APPEND, Target); } };").unwrap());
+  scripts.stage().push(9,INSERT,Action::Execute{command:"Foam".into(),target:5,child:0});
+  scripts.step(0.1);
+  // The fire fight was left out, the cooling stays until something else is ordered.
+  let fm=scripts.stage().thing(9).unwrap();
+  assert_eq!((fm.data,fm.actions.front()),(705,Some(&Action::Cool(5))));
+  assert_eq!(scripts.stage().jets(),[([0.0;3],[1.0,2.0,3.0])]);
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Foam".into(),target:9,child:1});
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(5).unwrap().data,0);
+  scripts.stage().push(9,INSERT,Action::Execute{command:"Foam".into(),target:9,child:1});
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(9).unwrap().data,1);
  }
  #[test] fn a_script_turns_a_vector_the_way_a_thing_is_turned(){
   let mut stage=stage();
