@@ -961,8 +961,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
           .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,thing)|thing);
          match (armed.take(),&mut scripts,ordered) {
           (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,&command,hit(but),p.map(f64::from))).then(||format!("{command} nimmt dieses Ziel nicht.")),
-          // A person walks to where the click went, and gets into the vehicle it hit.
-          (None,Some(scripts),Some((id,None)))=>match hit(None){Some(vehicle)=>scripts.stage().enter(id,vehicle),None=>scripts.stage().send(id,p.map(f64::from))},
+          // Without a command the scripts of the thing say what the click means. Where none of them takes it, a person
+          // walks there or gets into the vehicle it hit, and a vehicle drives there.
+          (None,Some(scripts),Some((id,but)))=>if scripts.default_command(id,hit(but),p.map(f64::from)).is_none() {
+           match (but,hit(None)) {
+            (Some(i),_)=>order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]),
+            (None,Some(vehicle))=>scripts.stage().enter(id,vehicle),
+            (None,None)=>scripts.stage().send(id,p.map(f64::from)),
+           }
+          },
           _=>if let Some(i)=selected{order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]);},
          }
         }

@@ -107,9 +107,12 @@ pub struct Stage {
  pub strings:HashMap<String,String>,
  /// Script objects with the name their constructor gave to `CommandScript`.
  named:Vec<(Value,String)>,
- /// Commands whose constructor set an icon, and those it made run at once.
+ /// Commands whose constructor set an icon, those it made run at once, and the priorities it gave.
  icons:Vec<(Value,String)>,
  direct:Vec<Value>,
+ priorities:Vec<(Value,i64)>,
+ /// The kinds of things a command said it takes as its target.
+ targets:Vec<(Value,i64)>,
  pub changes:Vec<Change>,
  /// What scripts wrote with `System::Log`.
  pub log:Vec<String>,
@@ -118,8 +121,8 @@ pub struct Stage {
  next_id:u64,
  /// Where the prototypes of the map are found: the folder of the mod or of the game.
  pub root:Option<PathBuf>,
- /// What the prototype files read so far say: the type of a vehicle and the commands of its objects.
- prototypes:HashMap<String,(i64,Vec<String>)>,
+ /// What the prototype files read so far say: the type of a vehicle, the commands of its objects and the names of its parts.
+ prototypes:HashMap<String,(i64,Vec<String>,Vec<String>)>,
  /// The things the player has selected.
  pub selected:Vec<u64>,
  /// Seconds the game has run.
@@ -139,10 +142,11 @@ fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
 fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_,id)=>Some(id),_=>None}}
 
 impl Stage {
- fn prototype(&mut self,path:&str)->&(i64,Vec<String>){
+ fn prototype(&mut self,path:&str)->&(i64,Vec<String>,Vec<String>){
   if !self.prototypes.contains_key(path) {
    let bytes=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
-   self.prototypes.insert(path.to_string(),(e4p_assembly::task_type(&bytes).map_or(0,i64::from),e4p_assembly::commands(&bytes)));
+   let parts=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments.into_iter().map(|part|part.name).filter(|name|!name.is_empty()).collect());
+   self.prototypes.insert(path.to_string(),(e4p_assembly::task_type(&bytes).map_or(0,i64::from),e4p_assembly::commands(&bytes),parts));
   }
   &self.prototypes[path]
  }
@@ -279,6 +283,13 @@ impl Stage {
    ("GetPassengers",_)=>return Some(Value::List(Rc::new(self.riders(id).into_iter().map(handle).collect::<Vec<_>>().into()))),
    _=>{},
   }
+  // A part no script has switched is there if the prototype has it: scripts tell by it what a vehicle carries.
+  if name=="IsChildEnabled"||name=="HasChild" {
+   let thing=self.thing(id)?;
+   let (switched,prototype)=(thing.children.get(&text(0)).copied(),thing.prototype.clone());
+   let has=self.prototype(&prototype).2.iter().any(|part|part.eq_ignore_ascii_case(&text(0)));
+   return Some(truth(if name=="HasChild"{has||switched.is_some()}else{switched.unwrap_or(has)}));
+  }
   if name=="GetVehicleType" {
    let prototype=self.thing(id)?.prototype.clone();
    return Some(Value::Int(self.prototype(&prototype).0));
@@ -321,8 +332,6 @@ impl Stage {
     Value::Void
    },
    "RemoveCommand"=>{thing.commands.retain(|command|!command.eq_ignore_ascii_case(&text(0)));Value::Void},
-   // shortcut: a part no script has touched counts as shown, also one the prototype does not have; ask the prototype once scripts rely on the difference.
-   "IsChildEnabled"=>truth(thing.children.get(&text(0)).copied().unwrap_or(true)),
    "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
    "Hide"|"Show"=>{thing.hidden=name=="Hide";change=Some(Change::Hidden(id));Value::Void},
    "IsHidden"=>truth(thing.hidden),
@@ -330,6 +339,8 @@ impl Stage {
    "IsBlueLightEnabled"=>truth(thing.blue),
    // Scripts compare this with the number of a vehicle, which is never negative.
    "GetEnteredCarID"=>Value::Int(thing.inside.map_or(-1,|vehicle|vehicle as i64)),
+   // shortcut: one player owns everything, give things their player once there is multiplayer.
+   "GetPlayerMP"=>Value::Int(0),
    "PushActionEnterCar"|"PushActionLeaveCar"=>{
     if let Some(vehicle)=id_of(args.get(1)){self.push(id,order,Action::Board(vehicle,name=="PushActionEnterCar"));}
     Value::Void
@@ -367,6 +378,8 @@ impl Host for Stage {
     Some(Value::Void)
    },
    Some(object @ Value::Object(_)) if name=="SetIcon"=>{self.icons.push((object.clone(),args.first().map(Value::to_text).unwrap_or_default()));Some(Value::Void)},
+   Some(object @ Value::Object(_)) if name=="SetValidTargets"=>{self.targets.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
+   Some(object @ Value::Object(_)) if name=="SetPriority"=>{self.priorities.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
    Some(object @ Value::Object(_)) if name=="SetRestrictions"=>{
     if args.first().map_or(0,Value::int)&SELF_EXECUTE!=0{self.direct.push(object.clone());}
     Some(Value::Void)
@@ -375,7 +388,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
@@ -410,6 +423,10 @@ struct Command {
  picture:Option<PathBuf>,
  /// Whether a click runs it at once; the others ask for a target first.
  direct:bool,
+ /// Which of the commands that take a target a right click means: the highest.
+ priority:i64,
+ /// The kinds of things it takes as its target, if it said so.
+ targets:Option<i64>,
 }
 
 pub struct Scripts {
@@ -443,7 +460,10 @@ impl Scripts {
    let icon=self.interp.host.icons.iter().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|(_,icon)|icon.clone());
    // The game's own commands set no icon: theirs is the picture that is named like the command.
    let picture=self.interp.host.root.as_deref().and_then(|root|assets::resolve_game_ref(root,&format!("UI/Game/Icons/Commands/{}_normal.dds",icon.as_deref().unwrap_or(&name))));
-   let command=Command{object:object.clone(),shown:picture.is_some()||icon.is_some(),picture,direct:is(&self.interp.host.direct)};
+   // A constructor may set the priority more than once, the last time counts.
+   let priority=self.interp.host.priorities.iter().rev().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map_or(0,|&(_,priority)|priority);
+   let command=Command{object:object.clone(),shown:picture.is_some()||icon.is_some(),picture,direct:is(&self.interp.host.direct),priority,
+    targets:self.interp.host.targets.iter().rev().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|&(_,kinds)|kinds)};
    self.commands.insert(name.to_lowercase(),command);
   }
   Ok(module)
@@ -510,10 +530,8 @@ impl Scripts {
   let Some(thing)=self.interp.host.thing(id) else{return Vec::new()};
   let has:Vec<String>=thing.commands.iter().filter(|command|!thing.disabled.contains(&command.to_lowercase())).cloned().collect();
   has.into_iter().filter_map(|name|{
-   let command=self.commands.get(&name.to_lowercase()).filter(|command|command.shown)?;
-   let (object,direct)=(command.object.clone(),command.direct);
-   let possible=!self.interp.has_method(&object,"CheckPossible")||self.interp.call(&object,"CheckPossible",vec![handle(id)]).is_ok_and(|possible|possible.truth());
-   possible.then_some((name,direct))
+   let direct=self.commands.get(&name.to_lowercase()).filter(|command|command.shown)?.direct;
+   self.possible(id,&name).then_some((name,direct))
   }).collect()
  }
  /// The file with the picture of a command.
@@ -521,15 +539,33 @@ impl Scripts {
  /// Gives a thing a command that asks for a target: another thing, or the ground at `at`.
  /// `false` if the script of the command does not take that target.
  pub fn aim(&mut self,id:u64,command:&str,target:Option<u64>,at:[f64;3])->bool{
-  let Some(object)=self.commands.get(&command.to_lowercase()).map(|command|command.object.clone()) else{return false};
+  let Some((object,kinds))=self.commands.get(&command.to_lowercase()).map(|command|(command.object.clone(),command.targets)) else{return false};
   let ground=self.interp.host.ground(at);
   let target=target.unwrap_or(ground);
-  let takes=!self.interp.has_method(&object,"CheckTarget")||match self.interp.call(&object,"CheckTarget",vec![handle(id),handle(target),Value::Int(0)]) {
+  // A street is floor to a command that names only the floor.
+  let kind=self.interp.host.thing(target).map_or(0,|thing|if thing.kind==STREET{STREET|FLOOR}else{thing.kind});
+  let takes=kinds.map_or(true,|kinds|kinds&kind!=0)&&(!self.interp.has_method(&object,"CheckTarget")||match self.interp.call(&object,"CheckTarget",vec![handle(id),handle(target),Value::Int(0)]) {
    Ok(takes)=>takes.truth(),
    Err(error)=>{self.problems.insert(format!("{command}: {error}"));false},
-  };
+  });
   if takes{self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target,child:0});}
   takes
+ }
+ /// What a right click means to a thing, as in the game: of its commands that take a target, the one with the
+ /// highest priority that takes this one. Gives the thing that command and returns its name.
+ pub fn default_command(&mut self,id:u64,target:Option<u64>,at:[f64;3])->Option<String>{
+  let thing=self.interp.host.thing(id)?;
+  let mut candidates:Vec<(i64,String)>=thing.commands.iter().filter(|name|!thing.disabled.contains(&name.to_lowercase())).filter_map(|name|{
+   let command=self.commands.get(&name.to_lowercase()).filter(|command|!command.direct)?;
+   self.interp.has_method(&command.object,"CheckTarget").then(||(command.priority,name.clone()))
+  }).collect();
+  candidates.sort_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.cmp(&b.1)));
+  candidates.into_iter().map(|(_,name)|name).find(|name|self.possible(id,name)&&self.aim(id,name,target,at))
+ }
+ /// Whether the script of a command holds it possible for a thing now.
+ fn possible(&mut self,id:u64,command:&str)->bool{
+  let Some(object)=self.commands.get(&command.to_lowercase()).map(|command|command.object.clone()) else{return false};
+  !self.interp.has_method(&object,"CheckPossible")||self.interp.call(&object,"CheckPossible",vec![handle(id)]).is_ok_and(|possible|possible.truth())
  }
  /// Has a thing carry out one of its commands on itself, before whatever else it is doing.
  pub fn order(&mut self,id:u64,command:&str){
@@ -672,6 +708,9 @@ mod tests {
   assert_eq!(scripts.offers(8).len(),1);
   scripts.stage().thing_mut(8).unwrap().commands.remove("SpawnAll");
   scripts.stage().thing_mut(8).unwrap().actions.clear();
+  // The command switches off a part only if the vehicle has it.
+  let prototype=scripts.stage().thing(8).unwrap().prototype.clone();
+  scripts.stage().prototypes.insert(prototype,(0,Vec::new(),vec!["adi".into()]));
   scripts.order(8,"VCmdInit");
   scripts.step(0.1);
   let vehicle=scripts.stage().thing(8).unwrap();
@@ -734,6 +773,28 @@ mod tests {
   scripts.stage().changes.clear();
   scripts.stage().push(9,NEW_LIST,Action::Wait(1.0));
   assert_eq!((scripts.stage().changes.clone(),scripts.stage().goal(9)),(vec![Change::Sent(9)],None));
+ }
+ #[test] fn a_right_click_means_the_highest_command_that_takes_the_target(){
+  let mut stage=stage();
+  stage.add(Thing::new(9,"fm","",PERSON,[0.0;3]));
+  stage.add(Thing::new(5,"rtw","",VEHICLE,[0.0;3]));
+  stage.thing_mut(9).unwrap().commands.extend(["Walk","Enter","Fetch","Unloaded"].map(String::from));
+  let mut scripts=Scripts::new(stage);
+  let body="bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { return true; } void PushActions(GameObject *Caller, Actor *Target, int childID) {} };";
+  scripts.add(&format!("object Walk : CommandScript {{ Walk() {{ SetValidTargets(ACTOR_FLOOR | ACTOR_OBJECT); }} {body}
+   object Enter : CommandScript {{ Enter() {{ SetValidTargets(ACTOR_VEHICLE); SetPriority(200); }} {body}
+   object Fetch : CommandScript {{ Fetch() {{ SetPriority(1000); SetValidTargets(ACTOR_VEHICLE | ACTOR_PERSON); }}
+    bool CheckTarget(GameObject *Caller, Actor *Target, int childID) {{ GameObject v(Target); return v.IsChildEnabled(\"RETP\"); }}
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {{}} }};")).unwrap();
+  // The ground is no target of the two higher ones.
+  assert_eq!(scripts.default_command(9,None,[10.0,0.0,0.0]).as_deref(),Some("Walk"));
+  // A vehicle is, but it has no part the highest one asks for until a script shows one.
+  assert_eq!(scripts.default_command(9,Some(5),[0.0;3]).as_deref(),Some("Enter"));
+  scripts.stage().thing_mut(5).unwrap().children.insert("RETP".into(),true);
+  assert_eq!(scripts.default_command(9,Some(5),[0.0;3]).as_deref(),Some("Fetch"));
+  // A command a script switched off is passed over, and with none left the click means nothing.
+  scripts.stage().thing_mut(9).unwrap().disabled.extend(["fetch","enter"].map(String::from));
+  assert_eq!((scripts.default_command(9,Some(5),[0.0;3]),scripts.problems.len()),(None,0));
  }
  #[test] fn the_mission_sees_every_frame_what_is_selected(){
   let mut stage=stage();
