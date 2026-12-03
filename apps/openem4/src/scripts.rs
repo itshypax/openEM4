@@ -41,6 +41,8 @@ pub enum Action {
  Move{to:[f64;3],going:bool},
  /// Boards this vehicle, or with `false` gets out of it.
  Board(u64,bool),
+ /// Turns to face this place.
+ Turn([f64;3]),
  Delete,
 }
 
@@ -78,6 +80,8 @@ pub struct Thing {
  pub blue:bool,
  /// Whether the player may select it.
  pub selectable:bool,
+ /// Whether a script took it off the ground, so that it stays at the height the script gives it.
+ pub free:bool,
  /// Who sits in it, and for a person the vehicle it sits in.
  passengers:Vec<u64>,
  inside:Option<u64>,
@@ -86,13 +90,15 @@ pub struct Thing {
  /// The flags scripts set on it, each as the number its name stands for.
  flags:BTreeSet<i64>,
  /// What a person is to the game, such as `CIVILIAN`.
- // shortcut: the persons of the map are civilians, animals among them, and those scripts create are nothing until a script says so; read the role from the prototype once its place in the file is known.
+ // shortcut: the persons of the map are civilians, animals among them, and one that scripts create is what the others of its prototype are; read the role from the prototype once its place in the file is known.
  role:i64,
+ /// What a person holds, as the number scripts gave it: `EQUIP_NONE` is 0.
+ equipment:i64,
  actions:VecDeque<Action>,
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,actions:VecDeque::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,actions:VecDeque::new()}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
@@ -247,6 +253,13 @@ impl Stage {
   self.changes.push(Change::Moved(person));
   if enter{if let Some(vehicle)=self.thing_mut(vehicle){vehicle.passengers.push(person);}}
  }
+ /// Turns a thing so that it looks at a place.
+ fn face(&mut self,id:u64,to:[f64;3]){
+  let Some(thing)=self.thing_mut(id) else{return};
+  let (sin,cos)=(to[1]-thing.position[1]).atan2(to[0]-thing.position[0]).sin_cos();
+  thing.rotation=[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0];
+  self.changes.push(Change::Moved(id));
+ }
  /// Those who sit in a vehicle and are still in the game.
  fn riders(&self,vehicle:u64)->Vec<u64>{
   self.thing(vehicle).map_or(Vec::new(),|v|v.passengers.iter().copied().filter(|&p|self.thing(p).is_some()).collect())
@@ -307,6 +320,9 @@ impl Stage {
     Value::Int(within as i64)
    },
    "Mission::PlayHint"=>{self.messages.push(text(0));Value::Void},
+   "ScriptInterface::ShowMessageTickerTextForSinglePlayer"=>{self.messages.push(text(1));Value::Void},
+   // Mods pick their texts by the language of the game; the ones loaded are the German ones.
+   "System::GetEnvString"=>Value::text(if text(0)=="s_language"{"de"}else{""}),
    // shortcut: an event is told like a hint and its place is dropped; keep events once there is a list to jump from.
    "Game::ShowEvent"=>{self.messages.push(text(0));Value::Int(0)},
    "Game::SetEventFinished"=>Value::Void,
@@ -343,6 +359,7 @@ impl Stage {
     let kind=match name{"Game::CreateVehicle"=>VEHICLE,"Game::CreatePerson"=>PERSON,_=>OBJECT};
     let id=self.next_id;
     let mut thing=Thing::new(id,&text(1),&text(0),kind,[0.0;3]);
+    if kind==PERSON{thing.role=self.things().find(|other|other.kind==PERSON&&other.prototype==thing.prototype).map_or(0,|other|other.role);}
     // A new vehicle of the game has its blue lights on: AUBPlus ends its set-up of each with the command that toggles them.
     thing.blue=kind==VEHICLE;
     self.add(thing);
@@ -386,12 +403,13 @@ impl Stage {
    ("GetPassengers",_)=>return Some(Value::List(Rc::new(self.riders(id).into_iter().map(handle).collect::<Vec<_>>().into()))),
    _=>{},
   }
-  // A part no script has switched is there if the prototype has it: scripts tell by it what a vehicle carries.
+  // Scripts tell by its parts what a thing is and carries. AUBPlus switches a part on and then asks whether
+  // the thing has it, so a part the prototype lacks stays missing, and one switched off counts as missing too.
   if name=="IsChildEnabled"||name=="HasChild" {
    let thing=self.thing(id)?;
    let (switched,prototype)=(thing.children.get(&text(0)).copied(),thing.prototype.clone());
    let has=self.prototype(&prototype).parts.iter().any(|(part,_)|part.eq_ignore_ascii_case(&text(0)));
-   return Some(truth(if name=="HasChild"{has||switched.is_some()}else{switched.unwrap_or(has)}));
+   return Some(truth(has&&switched.unwrap_or(true)));
   }
   // Where a part of a thing is on the map; a part it does not have is where the thing is.
   if name=="GetChildPosition" {
@@ -453,6 +471,7 @@ impl Stage {
    },
    "IsCommandable"=>truth(thing.commandable),
    "SetCommandable"=>{thing.commandable=args.first().is_some_and(Value::truth);Value::Void},
+   "SetPlacementNone"=>{thing.free=true;Value::Void},
    "SetSelectable"=>{thing.selectable=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
    "GetUserData"=>Value::Int(thing.data),
    "SetUserData"=>{thing.data=args.first().map_or(0,Value::int);Value::Void},
@@ -470,7 +489,9 @@ impl Stage {
    "Select"=>{if !self.selected.contains(&id){self.selected.push(id);}Value::Void},
    "Deselect"=>{self.selected.retain(|&other|other!=id);Value::Void},
    "IsSelected"=>truth(self.selected.contains(&id)),
-   "GetRole"=>Value::Int(thing.role),
+   // AUBPlus asks every thing of a call for its role, vehicles too, and ends the call only when each answers as a
+   // civilian or an animal does. What the game answers for a vehicle is not known; this lets a call end once its work is done.
+   "GetRole"=>Value::Int(if thing.kind==PERSON{thing.role}else{CIVILIAN}),
    "SetRole"=>{thing.role=flag;Value::Void},
    // shortcut: nothing leaves the map yet.
    "IsInsideMap"=>truth(true),
@@ -486,8 +507,16 @@ impl Stage {
    "IsBlueLightEnabled"=>truth(thing.blue),
    // Scripts compare this with the number of a vehicle, which is never negative.
    "GetEnteredCarID"=>Value::Int(thing.inside.map_or(-1,|vehicle|vehicle as i64)),
-   // shortcut: nothing takes damage, enters a house or holds a hose or other equipment yet.
-   "GetEquipment"=>Value::Int(0),
+   // shortcut: what a person holds is not drawn, load the model in its hand once persons carry things.
+   "GetEquipment"=>Value::Int(thing.equipment),
+   "SetEquipment"=>{thing.equipment=flag;Value::Void},
+   "RemoveEquipment"=>{thing.equipment=0;Value::Void},
+   // shortcut: nothing takes damage, burns, is arrested or carried, or enters a house yet.
+   "IsBurning"|"IsCarryingAnything"|"IsLinkedWithPerson"=>truth(false),
+   // Scripts compare this with -1 for nobody.
+   "GetArrestedID"=>Value::Int(-1),
+   // shortcut: only objects are drawn anew, give persons and vehicles their new look once a script changes theirs in view.
+   "ChangePrototype"=>{thing.prototype=text(0);change=Some(Change::Child(id));Value::Void},
    "GetEnergy"|"GetMaxEnergy"=>Value::Float(100.0),
    "GetEnteredHouseID"=>Value::Int(-1),
    "GetFirehoseID"=>Value::Int(0),
@@ -504,6 +533,9 @@ impl Stage {
     Value::Void
    },
    "PushActionDeleteOwner"=>{self.push(id,order,Action::Delete);Value::Void},
+   "PushActionTurnTo"=>{if let Some(to)=goal{self.push(id,order,Action::Turn(to));}Value::Void},
+   // shortcut: no particles; the action still takes its time, which the commands after it count on.
+   "PushActionEmitParticles"=>{self.push(id,order,Action::Wait(args.get(2).map_or(0.0,Value::float) as f32));Value::Void},
    "PushActionMove"=>{
     if let Some(to)=goal.filter(|to|to.iter().all(|n|n.is_finite())){self.push(id,order,Action::Move{to,going:false});}
     Value::Void
@@ -760,6 +792,10 @@ impl Scripts {
       thing.actions.pop_front();
       stage.board(id,vehicle,enter);
      },
+     Some(&mut Action::Turn(to))=>{
+      thing.actions.pop_front();
+      stage.face(id,to);
+     },
      Some(Action::Delete)=>{
       thing.gone=true;
       stage.changes.push(Change::Deleted(id));
@@ -934,7 +970,9 @@ mod tests {
  #[test] fn a_right_click_means_the_highest_command_that_takes_the_target(){
   let mut stage=stage();
   stage.add(Thing::new(9,"fm","",PERSON,[0.0;3]));
-  stage.add(Thing::new(5,"rtw","",VEHICLE,[0.0;3]));
+  stage.add(Thing::new(5,"rtw","p",VEHICLE,[0.0;3]));
+  stage.prototypes.insert("p".into(),Prototype{parts:vec![("RETP".into(),[0.0;3])],..Default::default()});
+  stage.thing_mut(5).unwrap().children.insert("RETP".into(),false);
   stage.thing_mut(9).unwrap().commands.extend(["Walk","Enter","Fetch","Unloaded"].map(String::from));
   let mut scripts=Scripts::new(stage);
   let body="bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { return true; } void PushActions(GameObject *Caller, Actor *Target, int childID) {} };";
@@ -945,13 +983,48 @@ mod tests {
     void PushActions(GameObject *Caller, Actor *Target, int childID) {{}} }};")).unwrap();
   // The ground is no target of the two higher ones.
   assert_eq!(scripts.default_command(9,None,[10.0,0.0,0.0]).as_deref(),Some("Walk"));
-  // A vehicle is, but it has no part the highest one asks for until a script shows one.
+  // A vehicle is, but the part the highest one asks for is switched off until a script shows it.
   assert_eq!(scripts.default_command(9,Some(5),[0.0;3]).as_deref(),Some("Enter"));
   scripts.stage().thing_mut(5).unwrap().children.insert("RETP".into(),true);
   assert_eq!(scripts.default_command(9,Some(5),[0.0;3]).as_deref(),Some("Fetch"));
   // A command a script switched off is passed over, and with none left the click means nothing.
   scripts.stage().thing_mut(9).unwrap().disabled.extend(["fetch","enter"].map(String::from));
   assert_eq!((scripts.default_command(9,Some(5),[0.0;3]),scripts.problems.len()),(None,0));
+ }
+ #[test] fn a_person_works_on_an_object_with_what_it_holds(){
+  let mut stage=stage();
+  let mut walker=Thing::new(10,"Unnamed","civil",PERSON,[0.0;3]);
+  walker.role=CIVILIAN;
+  stage.add(walker);
+  stage.add(Thing::new(11,"fm","",PERSON,[0.0;3]));
+  stage.add(Thing::new(12,"oil","mod:OEL2.e4p",OBJECT,[0.0,50.0,0.0]));
+  stage.add(Thing::new(13,"bus","",VEHICLE,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Bind : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Person p(Caller); GameObject oil(Target);
+     if (childID == 1) { oil.ChangePrototype(\"mod:OEL2b.e4p\"); p.RemoveEquipment(); p.SetUserData(p.GetUserData() + 1000 * (p.GetEquipment() == EQUIP_NONE)); return; }
+     oil.SetChildEnabled(\"gsg\", true);
+     oil.SetPlacementNone();
+     Person witness = Game::CreatePerson(\"civil\", \"w\");
+     Vehicle bus(&Game::GetActor(13));
+     p.SetEquipment(EQUIP_JACKHAMMER);
+     p.SetUserData((p.GetArrestedID() == -1) + 10 * (oil.HasChild(\"gsg\") == false) + 100 * (p.GetEquipment() != EQUIP_NONE)
+      + 10000 * (witness.GetRole() == ROLE_CIVILIAN) + 100000 * (bus.GetRole() == ROLE_CIVILIAN));
+     p.PushActionTurnTo(ACTION_NEWLIST, &oil);
+     p.PushActionEmitParticles(ACTION_APPEND, \"cardust01\", 10.0f);
+     p.PushActionExecuteCommand(ACTION_APPEND, \"Bind\", &oil, 1, false); } };").unwrap();
+  scripts.stage().push(11,INSERT,Action::Execute{command:"Bind".into(),target:12,child:0});
+  scripts.step(0.1);
+  // Nobody is arrested, the oil has no part it lacks, and the witness is what the walker of its prototype is.
+  let stage=scripts.stage();
+  let worker=stage.thing(11).unwrap();
+  assert_eq!((worker.data,worker.rotation[3].round(),stage.thing(12).unwrap().prototype.as_str(),stage.thing(12).unwrap().free),(110111,1.0,"mod:OEL2.e4p",true));
+  // The particles take their ten seconds; then the oil is bound and the hands are empty.
+  scripts.step(10.0);
+  assert!(scripts.problems.is_empty());
+  let stage=scripts.stage();
+  assert_eq!((stage.thing(11).unwrap().data,stage.thing(12).unwrap().prototype.as_str()),(111111,"mod:OEL2b.e4p"));
  }
  #[test] fn a_script_selects_marks_and_finds_what_is_near(){
   let mut stage=stage();

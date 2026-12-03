@@ -296,8 +296,8 @@ impl Vehicle {
   let heading=(thing.rotation[3] as f32).atan2(thing.rotation[0] as f32);
   // AUBPlus divides zero by zero for the turn of a vehicle that has no station.
   if !(x.is_finite()&&y.is_finite()&&heading.is_finite()){return;}
-  // The lowest point of the model stands on the ground, whatever height the script gave.
-  self.unit.position=[x,y,ground(x,y)-self.unit.bounds.0[2]];
+  // The lowest point of the model stands on the ground, whatever height the script gave, unless the script took it off the ground.
+  self.unit.position=[x,y,if thing.free{thing.position[2] as f32}else{ground(x,y)-self.unit.bounds.0[2]}];
   self.unit.heading=heading;
   self.home=[x,y];
  }
@@ -764,11 +764,14 @@ struct Prop {thing:u64,kind:usize,slot:u32}
 /// `kinds` holds the model of each prototype seen so far, with `PROPS` instances, or nothing for one without a model.
 // shortcut: it stands in nobody's way; block the grid under it once scripts build barriers.
 fn put(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,props:&mut Vec<Prop>,id:u64,thing:Option<&Thing>){
- let known=props.iter().position(|p|p.thing==id);
- let Some(thing)=thing else{
-  if let Some(p)=known.map(|at|props.remove(at)){if let Some(model)=kinds[p.kind].1{renderer.set_instance(model,p.slot,NOWHERE);}}
-  return;
- };
+ let mut known=props.iter().position(|p|p.thing==id);
+ // One that is gone leaves its place, and so does one a script gave another prototype: its new model follows below.
+ if let Some(at)=known.filter(|&at|thing.map_or(true,|thing|kinds[props[at].kind].0!=thing.prototype)) {
+  let p=props.remove(at);
+  if let Some(model)=kinds[p.kind].1{renderer.set_instance(model,p.slot,NOWHERE);}
+  known=None;
+ }
+ let Some(thing)=thing else{return};
  let (position,rotation)=(thing.position.map(|v|v as f32),thing.rotation.map(|v|v as f32));
  if !position.iter().chain(&rotation).all(|v|v.is_finite()){return;}
  let at=known.or_else(||{
@@ -785,6 +788,13 @@ fn put(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Opt
   Some(props.len()-1)
  });
  if let Some((p,model))=at.map(|at|&props[at]).and_then(|p|Some((p,kinds[p.kind].1?))){renderer.set_instance(model,p.slot,model_matrix(position,&rotation));}
+}
+/// How far from its origin a click still means an object of scripts, in map units.
+// shortcut: 2.5 m round the origin, which fits what lies flat on the ground; use the bounds of the model once objects are tall or large.
+const REACH:f64=100.0;
+/// The object nearest to a place on the ground, if one lies within `REACH` of it.
+fn object_at(objects:impl Iterator<Item=(u64,[f64;3])>,at:[f64;3])->Option<u64>{
+ objects.map(|(id,place)|((place[0]-at[0]).hypot(place[1]-at[1]),id)).filter(|(far,_)|*far<=REACH).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,id)|id)
 }
 /// Walks the persons scripts sent somewhere, and tells scripts where they are and when they are there.
 // shortcut: they walk through each other and through vehicles, like the persons on the paths.
@@ -1034,14 +1044,22 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         let ordered=person.map(|id|(id,None)).or_else(||selected.and_then(|i|vehicles[i].thing.map(|id|(id,Some(i)))));
         let ground=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction).filter(|_|(cursor.0-start.0).hypot(cursor.1-start.1)<5.0);
         if let Some(p)=ground {
-         // The vehicle under the click, other than the one that is ordered about.
+         // The vehicle under the click, other than the one that is ordered about. The ground hides what is below it:
+         // AUBPlus keeps a marker vehicle under each thing that is to be worked on.
+         let reach=(0..3).map(|i|(p[i]-origin[i])*direction[i]).sum::<f32>()/direction.iter().map(|d|d*d).sum::<f32>();
          let hit=|but:Option<usize>|vehicles.iter().enumerate().filter(|&(j,_)|Some(j)!=but).filter_map(|(_,v)|Some((v.unit.hit(origin,direction)?,v.thing?)))
-          .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,thing)|thing);
+          .filter(|(far,_)|*far<=reach).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,thing)|thing);
+         // Commands of scripts also take a person under the click, or an object of scripts lying where it meets the ground.
+         let other=figures.iter().filter(|f|Some(f.thing)!=person).filter_map(|f|Some((f.unit.hit(origin,direction)?,f.thing))).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,id)|id)
+          .or_else(||scripts.as_mut().and_then(|scripts|{
+           let stage=scripts.stage();
+           object_at(props.iter().filter_map(|prop|Some((prop.thing,stage.thing(prop.thing)?.position))),p.map(f64::from))
+          }));
          match (armed.take(),&mut scripts,ordered) {
-          (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,&command,hit(but),p.map(f64::from))).then(||format!("{command} nimmt dieses Ziel nicht.")),
+          (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,&command,hit(but).or(other),p.map(f64::from))).then(||format!("{command} nimmt dieses Ziel nicht.")),
           // Without a command the scripts of the thing say what the click means. Where none of them takes it, a person
           // walks there or gets into the vehicle it hit, and a vehicle drives there.
-          (None,Some(scripts),Some((id,but)))=>if scripts.default_command(id,hit(but),p.map(f64::from)).is_none() {
+          (None,Some(scripts),Some((id,but)))=>if scripts.default_command(id,hit(but).or(other),p.map(f64::from)).is_none() {
            match (but,hit(None)) {
             (Some(i),_)=>order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]),
             (None,Some(vehicle))=>scripts.stage().enter(id,vehicle),
@@ -1444,6 +1462,11 @@ mod tests {
   let mut grid=Grid::new(map.half_extent());
   block_water(&mut grid,&map);
   assert!(!grid.is_free([-100.0,100.0])&&!grid.is_free([-150.0,-150.0])&&grid.is_free([100.0,100.0]));
+ }
+ #[test] fn a_click_means_the_nearest_object_within_reach(){
+  let objects=[(1,[0.0,0.0,0.0]),(2,[60.0,0.0,0.0]),(3,[500.0,0.0,0.0])];
+  assert_eq!(object_at(objects.into_iter(),[50.0,10.0,0.0]),Some(2));
+  assert_eq!(object_at(objects.into_iter(),[300.0,0.0,0.0]),None);
  }
  #[test] fn an_outline_is_cut_into_triangles_that_fill_it(){
   // An L, once in each direction round.
