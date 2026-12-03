@@ -322,6 +322,20 @@ impl Vehicle {
  }
 }
 
+/// How many times the straight line a person's way along the lanes may be before it walks straight.
+const DETOUR:f32=2.0;
+/// The way a person walks, given the way the lanes offer.
+fn on_foot(mut way:Vec<[f32;2]>,from:[f32;2],to:[f32;2])->Vec<[f32;2]>{
+ // The grid ends at the roadside, a patient may lie in a house.
+ if way.last()!=Some(&to){way.push(to);}
+ // The lanes lead a vehicle around the block where a person just walks across.
+ let (length,_)=way.iter().fold((0.0,from),|(length,at),&next|(length+(next[0]-at[0]).hypot(next[1]-at[1]),next));
+ if length>DETOUR*(to[0]-from[0]).hypot(to[1]-from[1]){way=vec![to];}
+ way
+}
+/// How many flames are drawn at once, and half the size of one.
+const FLAMES:usize=64;
+const FLAME:f32=30.0;
 /// Room kept between two of the player's vehicles when one is put down or told where to park.
 /// More than a vehicle rolling up to its spot looks ahead, or it would stop short of it for the one next to it.
 const PARKING_GAP:f32=80.0;
@@ -358,10 +372,12 @@ impl Loader {
   Ok(Loader{root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new()})
  }
  /// A corona texture by its file name.
- fn corona(&mut self,renderer:&mut WorldRenderer,name:&str)->Option<TextureId>{
-  let key=format!("corona:{name}");
+ fn corona(&mut self,renderer:&mut WorldRenderer,name:&str)->Option<TextureId>{self.glow(renderer,&format!("Textures/Coronas/{name}"))}
+ /// A picture that lights up what is behind it, by its place in the data of the game.
+ fn glow(&mut self,renderer:&mut WorldRenderer,file:&str)->Option<TextureId>{
+  let key=format!("glow:{file}");
   if let Some(&id)=self.textures.get(&key){return Some(id);}
-  let path=assets::resolve_game_ref(&self.root,&format!("Textures/Coronas/{name}"))?;
+  let path=assets::resolve_game_ref(&self.root,file)?;
   let (width,height,pixels)=assets::decode_image(&path).ok()?;
   let id=renderer.add_glow_texture(width,height,&pixels).ok()?;
   self.textures.insert(key,id);
@@ -951,6 +967,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
  let catalog=assets::units(&root);
  let mut loader=Loader::new(&mut renderer,root)?;
+ // shortcut: a fire shows as one flickering picture at each place that burns; play the emitters of the fire effects once there are particles.
+ let flame=loader.glow(&mut renderer,"Emitters/flame_003.dds").map(|texture|renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![[[0.0;4];4];FLAMES]));
+ let mut ablaze=false;
  for liquid in &map.liquids {
   let (vertices,indices)=water_mesh(liquid);
   if indices.is_empty(){continue;}
@@ -1166,13 +1185,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         match (vehicles.iter().position(|v|v.thing==Some(id)),figures.iter_mut().find(|f|f.thing==id),goal) {
          (Some(i),_,Some(to))=>{order(&grid,&game.incidents,&mut vehicles,i,to);vehicles[i].sent=true;},
          (Some(i),_,None)=>vehicles[i].unit.send(Vec::new()),
-         // shortcut: a person takes the way of the vehicles and from its end the straight line, through walls; give persons a grid of their own once that shows.
+         // shortcut: a person takes the way of the vehicles and from its end the straight line, through walls; give persons a grid of their own once walls are to stop them.
          (None,Some(f),goal)=>{
           f.unit.send(goal.map_or(Vec::new(),|to|{
-           let mut way=grid.path(f.unit.place(),to).unwrap_or_default();
-           // The grid ends at the roadside, a patient may lie in a house.
-           if way.last()!=Some(&to){way.push(to);}
-           way
+           let from=f.unit.place();
+           on_foot(grid.path(from,to).unwrap_or_default(),from,to)
           }));
           f.sent=true;
          },
@@ -1244,6 +1261,19 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for v in vehicles.iter_mut() {
       if v.job.is_some_and(|job|game.incidents.iter().all(|i|i.position!=job)){v.job=None;}
       v.flash(&mut renderer,&camera,started.elapsed().as_secs_f32());
+     }
+     if let (Some(model),Some(scripts))=(flame,&mut scripts) {
+      let burning=scripts.stage().flames();
+      if ablaze||!burning.is_empty() {
+       let ((right,up),eye,seconds)=(camera.screen_axes(),camera.eye(),started.elapsed().as_secs_f32());
+       for i in 0..FLAMES {
+        renderer.set_instance(model,i as u32,burning.get(i).map_or(NOWHERE,|at|{
+         let half=FLAME*(1.0+0.2*(seconds*11.0+i as f32).sin());
+         billboard([at[0] as f32,at[1] as f32,at[2] as f32+half],eye,right,up,half)
+        }));
+       }
+       ablaze=!burning.is_empty();
+      }
      }
 
      for (_,age) in &mut messages{*age+=dt;}
@@ -1322,6 +1352,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
 mod tests {
  use super::*;
  use em4_formats::v3o_mesh::{Surface,Triangle,Vertex};
+ #[test] fn a_person_cuts_across_where_the_lanes_go_around(){
+  let (from,to)=([0.0,0.0],[100.0,0.0]);
+  // Along the lane, then the last steps to a goal off the road.
+  assert_eq!(on_foot(vec![[50.0,10.0],[90.0,0.0]],from,to),vec![[50.0,10.0],[90.0,0.0],to]);
+  // Around the block: 100 up, 100 across, 100 down for 100 straight.
+  assert_eq!(on_foot(vec![[0.0,100.0],[100.0,100.0],to],from,to),vec![to]);
+  assert_eq!(on_foot(Vec::new(),from,to),vec![to]);
+ }
  #[test] fn terrain_covers_the_grid_with_upward_normals(){
   let map=Map{version:0x123,width:3,height:2,heights:vec![32512,32512,32512+1024,32512,32512,32512+1024],
    floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),warnings:Vec::new()};

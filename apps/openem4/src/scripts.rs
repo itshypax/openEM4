@@ -41,6 +41,14 @@ const HEALING:f64=25.0;
 // shortcut: one for every injury, pick it by the reason of the injury once it is known which the game takes.
 const LYING:&str="layingwounded01";
 const TREATING:&str="treatinjured1";
+/// What a fire loses of its temperature each second for each unit of energy it is fought with.
+// shortcut: a guess that has an extinguisher put out a burning bag in some ten seconds, measure it in the game.
+const QUENCHING:f64=2.0;
+/// The bit in the `Flags` field of a prototype that says its objects carry a fire extinguisher.
+/// Read off the data: patrol cars and fire engines have it, ambulances and civil cars have not.
+const HAS_EXTINGUISHER:i64=0x10000;
+/// A place where a thing burns is told by the id of the thing and its number among the thing's places, which are fewer than this.
+const FIRES:u64=256;
 
 #[derive(Debug,Clone,PartialEq)]
 pub enum Action {
@@ -62,6 +70,8 @@ pub enum Action {
  Unload,
  /// Goes out of sight, or with `false` comes back.
  Hide(bool),
+ /// Fights the fire of this thing with this much energy until it is out.
+ Extinguish{target:u64,energy:f64},
  Delete,
 }
 
@@ -110,6 +120,8 @@ pub struct Thing {
  carrier:Option<u64>,
  /// Whether triage has put a hurt person in a category.
  classified:bool,
+ /// The places where it can burn, in the order of its prototype: whether each burns and how hot it is.
+ fires:Vec<(bool,f64)>,
  /// Commands it has that are switched off, in small letters.
  disabled:BTreeSet<String>,
  /// The flags scripts set on it, each as the number its name stands for.
@@ -135,10 +147,12 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),fires:Vec::new()}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
+ /// Whether it is on fire.
+ pub fn burning(&self)->bool{self.fires.iter().any(|fire|fire.0)}
  /// Whether somebody carries it, so that it is not on the map by itself.
  pub fn carried(&self)->bool{self.carrier.is_some()}
  /// The animation scripts have a person stand in; empty for the pose of its prototype.
@@ -196,6 +210,8 @@ pub struct Stage {
  pub root:Option<PathBuf>,
  /// What the prototype files read so far say: the type of a vehicle, the commands of its objects and the names of its parts.
  prototypes:HashMap<String,Prototype>,
+ /// How hot each material gets, once the file that says it was read.
+ materials:Option<HashMap<String,f64>>,
  /// The things the player has selected; a script may select one too.
  pub selected:Vec<u64>,
  /// The things scripts put on a number key.
@@ -226,7 +242,27 @@ fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_
 /// team: the one with a patient on the stretcher is named like the empty one with `injured` at the end, as
 /// the game's own `paramedic` and `paramedicinjured`.
 #[derive(Default)]
-struct Prototype {kind:i64,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>}
+struct Prototype {kind:i64,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
+ /// The places where its objects can burn: name, place on the model and the temperature its material gets to.
+ fires:Vec<(String,[f32;3],f64)>,
+ /// The bits of its `Flags` field.
+ flags:i64}
+/// Where a place on a thing is in the world.
+fn world(place:[f64;3],turn:&[f64;9],part:[f32;3])->[f64;3]{
+ let part=part.map(f64::from);
+ std::array::from_fn(|i|place[i]+turn[3*i]*part[0]+turn[3*i+1]*part[1]+turn[3*i+2]*part[2])
+}
+/// How hot each material gets: the `maxtemp` of its line in `Specs/materials.xml`, by its name in small letters.
+fn material_temperatures(text:&str)->HashMap<String,f64>{
+ let value=|line:&str,key:&str|line.split_once(key).and_then(|(_,rest)|rest.split('"').next().map(str::to_string));
+ text.split("<material ").skip(1).filter_map(|line|Some((value(line,"name=\"")?.to_lowercase(),value(line,"maxtemp=\"")?.parse().ok()?))).collect()
+}
+/// Sets a place on fire.
+// shortcut: fire neither grows nor spreads, so one lit cold starts as hot as its material gets; heat it over time once fires spread.
+fn light(fire:&mut (bool,f64),hottest:f64){
+ fire.0=true;
+ if fire.1<=0.0{fire.1=hottest;}
+}
 
 impl Stage {
  fn prototype(&mut self,path:&str)->&Prototype{
@@ -237,10 +273,52 @@ impl Stage {
    let stem=path.strip_suffix(".e4p").unwrap_or(path);
    let other=Some(stem.strip_suffix("injured").map_or_else(||format!("{stem}injured.e4p"),|empty|format!("{empty}.e4p")))
     .filter(|other|self.root.as_ref().is_some_and(|root|assets::resolve_game_ref(root,other).is_some()));
+   if self.materials.is_none() {
+    let text=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,"Specs/materials.xml")).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
+    self.materials=Some(material_temperatures(&text));
+   }
+   let fires=e4p_assembly::fire_children(&bytes).into_iter().map(|fire|{
+    let hottest=self.materials.as_ref().and_then(|materials|materials.get(&fire.material.to_lowercase())).copied().unwrap_or(0.0);
+    (fire.name,fire.position,hottest)
+   }).collect();
    self.prototypes.insert(path.to_string(),Prototype{kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,
-    passengers:passengers.into(),transports:transports.into(),other});
+    passengers:passengers.into(),transports:transports.into(),other,fires,flags:e4p_assembly::flags(&bytes).into()});
   }
   &self.prototypes[path]
+ }
+ /// The places where a thing can burn as its prototype has them; the thing gets one fire for each.
+ fn fire_places(&mut self,id:u64)->Vec<(String,[f32;3],f64)>{
+  let Some(prototype)=self.thing(id).map(|thing|thing.prototype.clone()) else{return Vec::new()};
+  let places=self.prototype(&prototype).fires.clone();
+  if let Some(thing)=self.thing_mut(id){thing.fires.resize(places.len(),(false,0.0));}
+  places
+ }
+ /// What scripts ask of one place where a thing can burn.
+ fn fire(&mut self,id:u64,index:usize,name:&str,args:&[Value])->Option<Value>{
+  let (label,place,hottest)=self.fire_places(id).get(index)?.clone();
+  let thing=self.thing_mut(id)?;
+  let (position,rotation)=(thing.position,thing.rotation);
+  let fire=thing.fires.get_mut(index)?;
+  Some(match name {
+   "IsValid"=>Value::Int(1),
+   "Burn"=>{light(fire,hottest);Value::Void},
+   "Stop"=>{fire.0=false;Value::Void},
+   "IsBurning"=>Value::Int(fire.0 as i64),
+   "GetTemperature"=>Value::Float(fire.1),
+   // Heat alone lights nothing here, scripts call `Burn` for that.
+   "SetTemperature"=>{fire.1=args.first().map_or(0.0,Value::float).max(0.0);Value::Void},
+   "GetMaxMaterialTemperature"=>Value::Float(hottest),
+   "GetName"=>Value::text(&label),
+   "GetPosition"=>Value::vector(world(position,&rotation,place)),
+   _=>return None,
+  })
+ }
+ /// Every place that burns, in the world.
+ pub fn flames(&self)->Vec<[f64;3]>{
+  self.things().filter(|thing|!thing.hidden&&thing.burning()).flat_map(|thing|{
+   let places=self.prototypes.get(&thing.prototype).map_or(&[][..],|prototype|&prototype.fires[..]);
+   thing.fires.iter().zip(places).filter(|(fire,_)|fire.0).map(|(_,place)|world(thing.position,&thing.rotation,place.1))
+  }).collect()
  }
  /// Takes a thing in, with the commands its prototype gives it.
  pub fn add(&mut self,mut thing:Thing){
@@ -413,8 +491,8 @@ impl Stage {
    // shortcut: an event is told like a hint and its place is dropped; keep events once there is a list to jump from.
    "Game::ShowEvent"=>{self.messages.push(text(0));Value::Int(0)},
    "Game::SetEventFinished"=>Value::Void,
-   // shortcut: nothing burns, drowns or is hurt, and the sky is clear; count and measure once there is damage and weather.
-   "Mission::GetCounter"=>Value::Int(0),
+   // shortcut: nothing drowns and the sky is clear; count and measure once there is damage and weather.
+   "Mission::GetCounter"=>Value::Int(if text(0)=="Burning Objects"{self.things().filter(|thing|thing.burning()).count() as i64}else{0}),
    "Weather::GetRainIntensity"|"Weather::GetFlashIntensity"=>Value::Float(0.0),
    "Audio::PlaySample"=>Value::Int(self.play(text(0),None,false)),
    "Audio::PlaySample3D"=>Value::Int(self.play(text(0),args.get(1).and_then(Value::as_vector),args.get(2).is_some_and(Value::truth))),
@@ -499,10 +577,26 @@ impl Stage {
     let loaded=inside.is_some_and(|vehicle|!self.patients(vehicle).is_empty())&&self.prototype(&prototype).other.is_some();
     return Some(truth(carries||loaded));
    },
-   ("Distance",_)=>{
+   ("Distance"|"DistanceXY",_)=>{
     let from=self.thing(id)?.position;
     let to=other.and_then(|other|self.thing(other)).map_or(std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)),|other|other.position);
-    return Some(Value::Float((0..3).map(|i|(from[i]-to[i]).powi(2)).sum::<f64>().sqrt()));
+    return Some(Value::Float((0..if name=="Distance"{3}else{2}).map(|i|(from[i]-to[i]).powi(2)).sum::<f64>().sqrt()));
+   },
+   ("Burn"|"StopBurning"|"IsBurning"|"GetNumFireChilds"|"GetNumActiveFireChilds"|"GetFireChild",_)=>{
+    let places=self.fire_places(id);
+    let thing=self.thing_mut(id)?;
+    return Some(match name {
+     "Burn"=>{for (fire,place) in thing.fires.iter_mut().zip(&places){light(fire,place.2);}Value::Void},
+     "StopBurning"=>{for fire in &mut thing.fires{fire.0=false;}Value::Void},
+     "IsBurning"=>truth(thing.burning()),
+     // Scripts ask for a place by its name or by its number.
+     "GetFireChild"=>match args.first() {
+      Some(Value::Text(_))=>places.iter().position(|place|place.0.eq_ignore_ascii_case(&text(0))),
+      Some(number)=>usize::try_from(number.int()).ok().filter(|&index|index<places.len()),
+      None=>None,
+     }.map_or(Value::Void,|index|Value::Native(Rc::from("Fire"),id*FIRES+index as u64)),
+     _=>Value::Int(places.len() as i64),
+    });
    },
    ("GetRotation",_)=>{self.handed=Some(self.thing(id)?.rotation.to_vec());return Some(Value::Void);},
    _=>{},
@@ -519,8 +613,13 @@ impl Stage {
   if name=="GetChildPosition" {
    let thing=self.thing(id)?;
    let (place,turn,prototype)=(thing.position,thing.rotation,thing.prototype.clone());
-   let part=self.prototype(&prototype).parts.iter().find(|(part,_)|part.eq_ignore_ascii_case(&text(0))).map_or([0.0;3],|&(_,at)|at.map(f64::from));
-   return Some(Value::vector(std::array::from_fn(|i|place[i]+turn[3*i]*part[0]+turn[3*i+1]*part[1]+turn[3*i+2]*part[2])));
+   let part=self.prototype(&prototype).parts.iter().find(|(part,_)|part.eq_ignore_ascii_case(&text(0))).map_or([0.0;3],|&(_,at)|at);
+   return Some(Value::vector(world(place,&turn,part)));
+  }
+  // What a vehicle carries from the start is a flag of its prototype.
+  if name=="IsFlagSet"&&flag==HAS_EXTINGUISHER {
+   let prototype=self.thing(id)?.prototype.clone();
+   if self.prototype(&prototype).flags&flag!=0{return Some(truth(true));}
   }
   if name=="GetFreePassengers"||name=="GetFreeTransports" {
    let prototype=self.thing(id)?.prototype.clone();
@@ -628,11 +727,17 @@ impl Stage {
    "RemoveEquipment"=>{thing.equipment=0;Value::Void},
    // shortcut: only persons are drawn in it, play the animations of doors and gates once objects have theirs.
    "SetAnimation"=>{thing.animation=text(0);thing.acting=false;Value::Void},
-   "SetIdleAnimation"=>{thing.idle=text(0);Value::Void},
+   // Without a name it ends the animation a script set: the person stands as it does when idle.
+   "SetIdleAnimation"=>{
+    if args.is_empty(){thing.animation.clear();thing.acting=false;}else{thing.idle=text(0);}
+    Value::Void
+   },
    "IsCurrentAnimation"=>truth(thing.animation().eq_ignore_ascii_case(&text(0))),
    "PushActionSwitchAnim"=>{self.push(id,order,Action::Animate(text(1)));Value::Void},
-   // shortcut: nothing takes damage, burns, is arrested or enters a house yet.
-   "IsBurning"|"IsLinkedWithPerson"=>truth(false),
+   // shortcut: nothing takes damage, is arrested or enters a house yet.
+   "IsLinkedWithPerson"=>truth(false),
+   // shortcut: every point of a thing is its middle; give doors, engine and flames their own once persons stop at them.
+   "GetTargetPoint"=>Value::vector(thing.position),
    "GetCarried"=>handle(thing.carries.unwrap_or(0)),
    "IsCarried"=>truth(thing.carrier.is_some()),
    "SetClassified"=>{thing.classified=args.first().is_some_and(Value::truth);Value::Void},
@@ -642,6 +747,10 @@ impl Stage {
     Value::Void
    },
    "PushActionUnloadPerson"=>{self.push(id,order,Action::Unload);Value::Void},
+   "PushActionExtinguish"=>{
+    if let Some(target)=id_of(args.get(1)){self.push(id,order,Action::Extinguish{target,energy:args.get(2).map_or(0.0,Value::float)});}
+    Value::Void
+   },
    // Scripts compare this with -1 for nobody.
    "GetArrestedID"=>Value::Int(-1),
    // shortcut: it lies down where it is and what it was doing goes on; stop a walk once persons are hurt on their way.
@@ -698,6 +807,7 @@ impl Host for Stage {
   match on {
    None=>self.global(name,args),
    Some(Value::Native(kind,id)) if &**kind=="Thing"=>self.method(*id,name,args),
+   Some(Value::Native(kind,fire)) if &**kind=="Fire"=>self.fire(fire/FIRES,(fire%FIRES) as usize,name,args),
    Some(Value::List(list))=>match name {
     "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"=>Some(Value::Int(list.borrow().len() as i64)),
     "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
@@ -718,13 +828,13 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
    // All of these are the same thing seen as what it is, as in `Vehicle v(Caller);`.
-   "GameObject"|"Actor"|"House"|"OpenHouse"=>Some(args.first().map_or(Value::Void,Value::plain)),
+   "GameObject"|"Actor"|"House"|"OpenHouse"|"FireObject"=>Some(args.first().map_or(Value::Void,Value::plain)),
    // A thing seen as what it is not is no thing: scripts wrap all of a name as vehicles and go on with those that are valid.
    "Vehicle"|"Person"=>{
     let kind=if ty=="Vehicle"{VEHICLE}else{PERSON};
@@ -738,6 +848,8 @@ impl Host for Stage {
      Value::List(Rc::new(self.things().filter(|t|t.kind==kind&&t.name==name.to_text()).map(|t|handle(t.id)).collect::<Vec<_>>().into()))
     },
     [name @ Value::Text(_)]=>self.list(Some(name),ty=="ActorList"),
+    // A list made of a list is that list, as in `GameObjectList near(p.GetObjectsInRange(...))`.
+    [list @ Value::List(_)]=>list.clone(),
     [role] if ty=="PersonList"=>Value::List(Rc::new(self.things().filter(|t|t.kind==PERSON&&t.role==role.int()).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
     _=>Value::List(Rc::new(Vec::new().into())),
    }),
@@ -966,6 +1078,18 @@ impl Scripts {
      Some(Action::Unload)=>{
       thing.actions.pop_front();
       stage.unload(id);
+     },
+     // shortcut: water never runs out and reaches from anywhere; ask for supply and range once hoses and vehicles fight fires.
+     Some(&mut Action::Extinguish{target,energy})=>{
+      let out=stage.thing_mut(target).is_none_or(|target|{
+       for fire in target.fires.iter_mut().filter(|fire|fire.0) {
+        fire.1-=QUENCHING*energy*f64::from(passed);
+        if fire.1<=0.0{*fire=(false,0.0);}
+       }
+       !target.burning()
+      });
+      if !out{break;}
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
      },
      Some(&mut Action::Heal{patient,hold})=>{
       if thing.animation!=TREATING{thing.animation=TREATING.into();}
@@ -1296,6 +1420,52 @@ mod tests {
   assert_eq!((victim.life,victim.data),(100.0,111011));
   assert_eq!(scripts.problems,BTreeSet::new());
  }
+ #[test] fn materials_say_how_hot_they_get(){
+  let hot=material_temperatures("<Materials>\n <material name=\"Bush Hedge small\" combustion=\"750.00\" maxtemp=\"200.00\" />\n <material name=\"Car\" maxtemp=\"15000.00\" />\n</Materials>");
+  assert_eq!((hot["bush hedge small"],hot["car"],hot.len()),(200.0,15000.0,2));
+ }
+ #[test] fn a_fire_burns_until_it_is_put_out(){
+  let mut stage=stage();
+  stage.prototypes.insert("bag.e4p".into(),Prototype{fires:vec![("FireObject".into(),[10.0,0.0,5.0],200.0),("engine".into(),[0.0;3],600.0)],..Prototype::default()});
+  let mut bag=Thing::new(31,"bag","bag.e4p",OBJECT,[100.0,200.0,0.0]);
+  bag.rotation=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
+  stage.add(bag);
+  stage.add(Thing::new(32,"man","",PERSON,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Fire : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     GameObject bag(Target);
+     if (childID == 0) {
+      int cold = bag.IsBurning() + Mission::GetCounter(\"Burning Objects\");
+      FireObject engine = bag.GetFireChild(\"engine\");
+      engine.Burn();
+      bag.GetFireChild(0).SetTemperature(50);
+      Vector at = bag.GetFireChild(0).GetPosition();
+      Caller->SetUserData(cold + 10 * bag.IsBurning() + 100 * bag.GetNumFireChilds() + 1000 * bag.GetFireChild(0).IsBurning() + 10000 * Mission::GetCounter(\"Burning Objects\")
+       + 100000 * (int)(engine.GetTemperature() / 100) + 1000000 * (int)at.y);
+     }
+     if (childID == 1) { bag.Burn(); Caller->PushActionExtinguish(ACTION_NEWLIST, Target, 12.5f); }
+     if (childID == 2) { bag.Burn(); bag.GetFireChild(0).Stop(); Caller->SetUserData(bag.IsBurning() + 10 * (int)Caller->DistanceXY(&bag)); bag.StopBurning();
+      Caller->SetAnimation(\"useextinguis\"); Caller->SetIdleAnimation(); } } };").unwrap();
+  let order=|scripts:&mut Scripts,child|{scripts.stage().push(32,INSERT,Action::Execute{command:"Fire".into(),target:31,child});scripts.step(0.1);};
+  order(&mut scripts,0);
+  // Only the engine burns, as hot as its material gets, and the first place sits a quarter turn off the bag's middle.
+  assert_eq!(scripts.stage().thing(32).unwrap().data,210610210);
+  assert_eq!(scripts.stage().flames(),vec![[100.0,200.0,0.0]]);
+  order(&mut scripts,1);
+  // The first place was warm and keeps its 50 degrees, the engine has 600: at 25 a second it is out after 24 seconds.
+  assert_eq!(scripts.stage().flames().len(),2);
+  for _ in 0..30{scripts.step(0.1);}
+  assert_eq!(scripts.stage().flames(),vec![[100.0,200.0,0.0]]);
+  for _ in 0..200{scripts.step(0.1);}
+  assert!(scripts.stage().thing(31).unwrap().burning()&&!scripts.stage().thing(32).unwrap().actions.is_empty());
+  for _ in 0..20{scripts.step(0.1);}
+  assert!(scripts.stage().thing(32).unwrap().actions.is_empty()&&scripts.stage().flames().is_empty());
+  order(&mut scripts,2);
+  // One place stopped leaves the other burning; the man stands 223 from the bag.
+  assert_eq!((scripts.stage().thing(32).unwrap().data,scripts.stage().thing(31).unwrap().burning()),(2231,false));
+  assert_eq!(scripts.stage().thing(32).unwrap().animation(),"");
+ }
  #[test] fn a_hospital_takes_a_vehicle_with_all_in_it(){
   let mut stage=stage();
   stage.add(Thing::new(21,"rtw","",VEHICLE,[300.0,400.0,0.0]));
@@ -1385,7 +1555,7 @@ mod tests {
      Game::AddToGroup(Caller, 5);
      Caller->Select();
      Caller->SetFlag(OF_HIDDEN);
-     GameObjectList near = Caller->GetObjectsInRange(500, ACTOR_VEHICLE | ACTOR_PERSON);
+     GameObjectList near(Caller->GetObjectsInRange(500, ACTOR_VEHICLE | ACTOR_PERSON));
      PersonList civil(ROLE_CIVILIAN);
      Person first(civil.GetPerson(0));
      GameObject gone(&Game::GetActor(77));

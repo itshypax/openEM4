@@ -129,15 +129,19 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
 pub fn task_type(bytes:&[u8])->Option<u32>{number(bytes,"TaskType")}
 /// How many persons a vehicle seats (`NumPassengers`) and how many it carries besides them (`NumTransports`).
 pub fn seats(bytes:&[u8])->(u32,u32){(number(bytes,"NumPassengers").unwrap_or(0),number(bytes,"NumTransports").unwrap_or(0))}
+/// A name as it stands in the file in front of its value.
+fn key(name:&str)->Vec<u8>{(name.len() as u32).to_le_bytes().into_iter().chain(name.encode_utf16().flat_map(u16::to_le_bytes)).collect()}
+/// What the objects of a prototype are and have, as the bits of its `Flags` field.
+pub fn flags(bytes:&[u8])->u32{number(bytes,"Flags").unwrap_or(0)}
 fn number(bytes:&[u8],name:&str)->Option<u32>{
- let key:Vec<u8>=(name.len() as u32).to_le_bytes().into_iter().chain(name.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+ let key=key(name);
  // Children are files of their own, so such a field stands once, near the end.
  let at=bytes.windows(key.len()).rposition(|window|window==key)?;
  value_int(bytes,at+key.len())
 }
 /// The `name` in every group of this key; `defanim` and `command` are groups of that one entry.
-fn names(bytes:&[u8],key:&str)->Vec<String>{
- let key:Vec<u8>=(key.len() as u32).to_le_bytes().into_iter().chain(key.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+fn names(bytes:&[u8],name:&str)->Vec<String>{
+ let key=key(name);
  let (mut found,mut at)=(Vec::new(),0);
  while let Some(hit)=bytes[at..].windows(key.len()).position(|window|window==key) {
   at+=hit+key.len();
@@ -149,6 +153,24 @@ fn names(bytes:&[u8],key:&str)->Vec<String>{
 pub fn default_animation(bytes:&[u8])->Option<String>{names(bytes,"defanim").into_iter().next()}
 /// The commands the objects of a prototype have from the start.
 pub fn commands(bytes:&[u8])->Vec<String>{names(bytes,"command")}
+/// A place on a prototype where its objects can burn: its name for scripts, where it sits on the
+/// model, and the material that says how hot it gets.
+#[derive(Debug,Clone,PartialEq)]
+pub struct FireChild {pub name:String,pub position:[f32;3],pub material:String}
+/// The places where the objects of a prototype can burn.
+pub fn fire_children(bytes:&[u8])->Vec<FireChild>{
+ let find=|from:usize,name:&str|{let key=key(name);bytes.get(from..)?.windows(key.len()).position(|window|window==key).map(|hit|from+hit+key.len())};
+ let (mut found,mut at)=(Vec::new(),0);
+ while let Some(child)=find(at,"FireChild") {
+  // The effects of the small and the large fire come first, each with a place of its own.
+  let Some(own)=find(child,"LargeFire").and_then(|large|find(large,"Name")) else{break};
+  let axis=|name:&str|find(own,name).and_then(|end|value_float(bytes,end)).unwrap_or(0.0);
+  found.push(FireChild{name:value_string(bytes,own).unwrap_or_default(),position:[axis("PosX"),axis("PosY"),axis("PosZ")],
+   material:find(own,"Material").and_then(|end|value_string(bytes,end)).unwrap_or_default()});
+  at=own;
+ }
+ found
+}
 pub fn parse_file(path:&Path)->io::Result<Assembly>{
  if fs::metadata(path)?.len()>16*1024*1024{return Err(invalid("E4P exceeds 16 MiB"));}
  parse(&fs::read(path)?)
@@ -161,6 +183,21 @@ mod tests{
   b.extend_from_slice(&4u32.to_le_bytes());
   b.extend_from_slice(&(val.len() as u32).to_le_bytes());
   for c in val.encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
+ }
+ #[test] fn fire_children_come_with_name_place_and_material(){
+  let mut b=Vec::new();
+  for (name,x) in [("engine",1.5),("NoEffect",-2.0)] {
+   b.extend(key("FireChild"));
+   b.extend(key("SmallFire"));floatfield("PosX",9.0,&mut b);
+   b.extend(key("LargeFire"));floatfield("PosX",8.0,&mut b);
+   strfield("Name",name,&mut b);
+   floatfield("PosX",x,&mut b);floatfield("PosY",2.0,&mut b);floatfield("PosZ",3.0,&mut b);
+   strfield("Material","Car",&mut b);
+  }
+  assert_eq!(fire_children(&b),vec![
+   FireChild{name:"engine".into(),position:[1.5,2.0,3.0],material:"Car".into()},
+   FireChild{name:"NoEffect".into(),position:[-2.0,2.0,3.0],material:"Car".into()}]);
+  assert!(fire_children(b"no fire here").is_empty());
  }
  fn floatfield(key:&str,val:f32,b:&mut Vec<u8>){
   b.extend_from_slice(&(key.len() as u32).to_le_bytes());for c in key.encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
