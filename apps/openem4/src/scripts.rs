@@ -8,9 +8,13 @@ use crate::assets;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
-const KINDS:[(&str,i64);12]=[("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",2),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",16),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192),
- ("TYPE_OBJECT",2),("TYPE_HOUSE",4),("TYPE_VEHICLE",VEHICLE),("TYPE_PERSON",16)];
+const KINDS:[(&str,i64);12]=[("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",2),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",PERSON),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192),
+ ("TYPE_OBJECT",2),("TYPE_HOUSE",4),("TYPE_VEHICLE",VEHICLE),("TYPE_PERSON",PERSON)];
 pub const VEHICLE:i64=8;
+pub const PERSON:i64=16;
+/// Where those who leave a vehicle stand: this far from its middle to the side, and this far from each other.
+const BESIDE:f64=90.0;
+const APART:f64=40.0;
 // No object of a map is the ground or a street, so these two numbers are free.
 const FLOOR:i64=1;
 const STREET:i64=1<<20;
@@ -79,6 +83,8 @@ impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
   Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),actions:VecDeque::new()}
  }
+ /// Whether it sits in a vehicle.
+ pub fn seated(&self)->bool{self.inside.is_some()}
  /// The name of the prototype's file without folder and ending, which is how scripts tell prototypes apart.
  pub fn prototype_name(&self)->&str{
   let file=self.prototype.rsplit(['/','\\']).next().unwrap_or("");
@@ -161,11 +167,17 @@ impl Stage {
  }
  /// Puts a person into a vehicle, or with `false` out of it and beside it.
  fn board(&mut self,person:u64,vehicle:u64,enter:bool){
-  let Some(place)=self.thing(vehicle).map(|vehicle|vehicle.position) else{return};
+  let Some((place,turn,seat))=self.thing(vehicle).map(|v|(v.position,v.rotation,v.passengers.iter().position(|&p|p==person).unwrap_or(0))) else{return};
   let Some(rider)=self.thing_mut(person) else{return};
   if let Some(old)=rider.inside.take(){if let Some(old)=self.thing_mut(old){old.passengers.retain(|&p|p!=person);}}
   let Some(rider)=self.thing_mut(person) else{return};
-  if enter{rider.inside=Some(vehicle);}else{rider.position=place;}
+  if enter{rider.inside=Some(vehicle);}else{
+   // shortcut: the game lets each out at a door; here they line up along the vehicle's right side until doors are read from the model.
+   let (along,aside)=((1.0-seat as f64)*APART,-BESIDE);
+   rider.position=[place[0]+turn[0]*along+turn[1]*aside,place[1]+turn[3]*along+turn[4]*aside,place[2]];
+   rider.rotation=turn;
+  }
+  self.changes.push(Change::Moved(person));
   if enter{if let Some(vehicle)=self.thing_mut(vehicle){vehicle.passengers.push(person);}}
  }
  /// Those who sit in a vehicle and are still in the game.
@@ -215,7 +227,7 @@ impl Stage {
     Value::Void
    },
    "Game::CreateVehicle"|"Game::CreateObject"|"Game::CreatePerson"=>{
-    let kind=match name{"Game::CreateVehicle"=>VEHICLE,"Game::CreatePerson"=>16,_=>2};
+    let kind=match name{"Game::CreateVehicle"=>VEHICLE,"Game::CreatePerson"=>PERSON,_=>2};
     let id=self.next_id;
     self.add(Thing::new(id,&text(1),&text(0),kind,[0.0;3]));
     self.changes.push(Change::Created(id));
@@ -377,7 +389,7 @@ impl Host for Stage {
 /// A command as its script defines it.
 struct Command {
  object:Value,
- /// Whether it shows among the commands of a thing: those without an icon only mark what a thing has.
+ /// Whether it shows among the commands of a thing: those without a picture only mark what a thing has.
  shown:bool,
  /// Whether a click runs it at once; the others ask for a target first.
  direct:bool,
@@ -410,8 +422,11 @@ impl Scripts {
    // The game's own scripts name a command by its class, mods by what its constructor says.
    let given=self.interp.host.named.iter().find(|(named,_)|matches!(named,Value::Object(n) if Rc::ptr_eq(n,instance))).map(|(_,name)|name.clone());
    let is=|list:&[Value]|list.iter().any(|listed|matches!(listed,Value::Object(o) if Rc::ptr_eq(o,instance)));
-   let command=Command{object:object.clone(),shown:is(&self.interp.host.icons),direct:is(&self.interp.host.direct)};
-   self.commands.insert(given.unwrap_or_else(||instance.borrow().class.name.clone()).to_lowercase(),command);
+   let name=given.unwrap_or_else(||instance.borrow().class.name.clone());
+   // The game's own commands set no icon: theirs is the picture that is named like the command.
+   let pictured=self.interp.host.root.as_deref().is_some_and(|root|assets::resolve_game_ref(root,&format!("UI/Game/Icons/Commands/{name}_normal.dds")).is_some());
+   let command=Command{object:object.clone(),shown:pictured||is(&self.interp.host.icons),direct:is(&self.interp.host.direct)};
+   self.commands.insert(name.to_lowercase(),command);
   }
   Ok(module)
  }
@@ -676,13 +691,13 @@ mod tests {
   assert_eq!((scripts.stage().goal(9),scripts.problems.len()),(None,1));
   // A person boards and is counted until it leaves the game.
   let stage=scripts.stage();
-  stage.add(Thing::new(20,"fm","",16,[1.0;3]));
+  stage.add(Thing::new(20,"fm","",PERSON,[1.0;3]));
   stage.push(20,1,Action::Board(9,true));
   scripts.step(0.1);
   let stage=scripts.stage();
   assert_eq!((stage.riders(9),stage.thing(20).unwrap().inside),(vec![20],Some(9)));
   stage.board(20,9,false);
-  assert_eq!((stage.riders(9),stage.thing(20).unwrap().position),(Vec::new(),[0.0;3]));
+  assert_eq!((stage.riders(9),stage.thing(20).unwrap().position),(Vec::new(),[40.0,-90.0,0.0]));
   stage.board(20,9,true);
   stage.thing_mut(20).unwrap().gone=true;
   assert!(stage.riders(9).is_empty());
@@ -711,6 +726,20 @@ mod tests {
   scripts.update();
   assert_eq!(scripts.stage().log,["rtw 2 1 2","rtw 3 1 2"]);
   assert_eq!((scripts.stage().thing(9).unwrap().data,scripts.problems.len()),(3,0));
+ }
+ #[test] fn a_command_without_an_icon_shows_if_a_picture_has_its_name(){
+  let root=std::env::temp_dir().join(format!("openem4_scripts_icons_{}",std::process::id()));
+  fs::create_dir_all(root.join("UI/Game/Icons/Commands")).unwrap();
+  fs::write(root.join("UI/Game/Icons/Commands/halt_normal.dds"),b"").unwrap();
+  let mut stage=stage();
+  stage.root=Some(root.clone());
+  let mut car=Thing::new(9,"rtw","",VEHICLE,[0.0;3]);
+  car.commands.extend(["Halt".to_string(),"HasHose".to_string()]);
+  stage.add(car);
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Halt : CommandScript { Halt() { SetRestrictions(RESTRICT_SELFEXECUTE); } }; object HasHose : CommandScript { HasHose() {} };").unwrap();
+  assert_eq!(scripts.offers(9),[("Halt".to_string(),true)]);
+  let _=fs::remove_dir_all(root);
  }
  #[test] fn a_script_tells_the_player_something_and_switches_blue_lights(){
   let mut stage=stage();

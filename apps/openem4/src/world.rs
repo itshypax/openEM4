@@ -698,6 +698,34 @@ fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str)->Result<G
  if models.is_empty()||cycle<=0.0{return Err("the walk has no poses".into());}
  Ok(Gait{poses:models,cycle})
 }
+/// Most persons of one prototype that scripts have standing in the world at a time.
+const FIGURES:usize=24;
+/// A person scripts created: which model of `stands` shows it, and which instance of that.
+struct Figure {thing:u64,kind:usize,slot:u32}
+/// Draws a person of scripts where it stands, or takes it away: `thing` is `None` for one that is gone, hidden or in a vehicle.
+fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,stands:&mut Vec<(String,Option<ModelId>)>,figures:&mut Vec<Figure>,id:u64,thing:Option<&Thing>,ground:impl Fn(f32,f32)->f32){
+ let known=figures.iter().position(|f|f.thing==id);
+ let Some(thing)=thing else{
+  if let Some(f)=known.map(|at|figures.remove(at)){if let Some(model)=stands[f.kind].1{renderer.set_instance(model,f.slot,NOWHERE);}}
+  return;
+ };
+ let at=known.or_else(||{
+  let kind=stands.iter().position(|(name,_)|*name==thing.prototype).unwrap_or_else(||{
+   // A prototype that cannot be built is tried once, not for every person of it.
+   let built=loader.model(renderer,&thing.prototype).map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;FIGURES]));
+   stands.push((thing.prototype.clone(),built.map_err(|error|eprintln!("script person {}: {error}",thing.prototype)).ok()));
+   stands.len()-1
+  });
+  stands[kind].1?;
+  let slot=(0..FIGURES as u32).find(|slot|!figures.iter().any(|f|f.kind==kind&&f.slot==*slot))?;
+  figures.push(Figure{thing:id,kind,slot});
+  Some(figures.len()-1)
+ });
+ let (Some(at),(x,y))=(at,(thing.position[0] as f32,thing.position[1] as f32)) else{return};
+ let rotation=thing.rotation.map(|v|v as f32);
+ if !(x.is_finite()&&y.is_finite()&&rotation.iter().all(|v|v.is_finite())){return;}
+ if let Some(model)=stands[figures[at].kind].1{renderer.set_instance(model,figures[at].slot,model_matrix([x,y,ground(x,y)],&rotation));}
+}
 /// Lets persons appear at the spawn points for them and walk the paths these name.
 // shortcut: persons walk through each other and through vehicles, and cars do not stop for them; give them a place in `held_up` once that shows on the roads.
 fn walk_paths(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],gaits:&mut Vec<(String,Option<Gait>)>,walkers:&mut Vec<Walker>,dt:f32){
@@ -808,6 +836,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut vehicles:Vec<Vehicle>=Vec::new();
  let (mut lanes,mut cars)=(spawn_lanes(&map,true),Vec::<Car>::new());
  let (mut walks,mut gaits,mut walkers)=(spawn_lanes(&map,false),Vec::new(),Vec::<Walker>::new());
+ let (mut stands,mut figures)=(Vec::new(),Vec::<Figure>::new());
  println!("{} lanes of traffic, {} of persons",lanes.len(),walks.len());
  let mut problem:Option<String>=None;
  // What scripts told the player, each with its age in seconds.
@@ -950,6 +979,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        // An object of the map is drawn or not; a vehicle scripts created is in the world while it can be seen.
        if let Some(&(model,instance,transform))=placed.get(&id) {
         renderer.set_instance(model,instance,if thing.is_some_and(|thing|!thing.hidden){transform}else{NOWHERE});
+        continue;
+       }
+       if thing.is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id) {
+        stand(&mut renderer,&mut loader,&mut stands,&mut figures,id,thing.filter(|thing|!thing.hidden&&!thing.seated()),|x,y|surface_z(&map,&grid,x,y));
         continue;
        }
        let wanted=thing.filter(|thing|thing.kind==scripts::VEHICLE&&!thing.hidden);
