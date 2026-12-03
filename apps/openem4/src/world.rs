@@ -148,9 +148,29 @@ fn block_slopes(grid:&mut Grid,map:&Map){
  }).collect();
  for p in steep{grid.block(p);}
 }
+/// Blocks the water that boats float on: from each boat outwards over all ground that lies lower than it.
+/// A bridge deck over the water stays open.
+// shortcut: water with no boat on it stays open unless it is the lowest level of the map; read the liquid areas of the map once their layout is known.
+fn block_water(grid:&mut Grid,map:&Map,boats:&mut [[f32;3]]){
+ let (step,half)=(nav::CELL,map.half_extent());
+ // The highest water first: what it covers includes what lower water next to it covers.
+ boats.sort_by(|a,b|b[2].total_cmp(&a[2]));
+ let mut seen=HashSet::new();
+ for boat in boats.iter() {
+  let mut open=vec![((boat[0]/step).floor() as i32,(boat[1]/step).floor() as i32)];
+  while let Some(cell)=open.pop() {
+   let p=[(cell.0 as f32+0.5)*step,(cell.1 as f32+0.5)*step];
+   if p[0].abs()>half[0]||p[1].abs()>half[1]||map.ground_z(p[0],p[1])>=boat[2]||!seen.insert(cell){continue;}
+   if surface_z(map,grid,p[0],p[1])<boat[2]{grid.block(p);}
+   open.extend([(cell.0+1,cell.1),(cell.0-1,cell.1),(cell.0,cell.1+1),(cell.0,cell.1-1)]);
+  }
+ }
+}
 
 /// A unit and the model instance that shows it.
 struct Vehicle {unit:Unit,model:ModelId,name:String,
+ /// The services it belongs to, as the bits of `game`.
+ services:u8,
  /// Where the vehicle came into service; standing there it is free at its station.
  home:[f32;2],
  /// The incident it was sent to. It counts as being there once it has arrived, even where the only
@@ -231,7 +251,7 @@ struct LoadReport {grid:Grid,
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map)->Result<LoadReport,String>{
  let mut report=LoadReport{grid:Grid::new(map.half_extent()),sites:Vec::new(),objects:0,models:0,persons_skipped:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
- let mut order=Vec::new();
+ let (mut order,mut boats)=(Vec::new(),Vec::new());
  for (index,object) in map.objects.iter().enumerate() {
   let key=object.prototype.to_ascii_lowercase();
   // shortcut: persons need skeletal animation to look like anything, so they are left out.
@@ -259,11 +279,13 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map)->Result
     for p in points{report.grid.block(p);}
    }
    // The vehicles a map comes with are scenery: they stand in the way and incidents happen at them.
-   if key.contains("/vehicles/"){report.sites.extend(placed.iter().map(|&i|[map.objects[i].position[0],map.objects[i].position[1]]));}
+   if key.contains("/water craft/"){boats.extend(placed.iter().map(|&i|map.objects[i].position));}
+   else if key.contains("/vehicles/"){report.sites.extend(placed.iter().map(|&i|[map.objects[i].position[0],map.objects[i].position[1]]));}
   }
   report.models+=1;report.objects+=transforms.len();
  }
  block_slopes(&mut report.grid,map);
+ block_water(&mut report.grid,map,&mut boats);
  // Two cells are about the half width of a truck.
  report.grid.inflate(2);
  report.grid.keep_largest_region();
@@ -345,8 +367,8 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],dt:f32){
  }
 }
 /// Puts a new vehicle on the free spot closest to `near`, which becomes its station.
-fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],prototype:&str,near:[f32;2])->Result<Vehicle,String>{
- let (vertices,indices,batches)=loader.model(renderer,prototype)?;
+fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],spec:&assets::UnitSpec,near:[f32;2])->Result<Vehicle,String>{
+ let (vertices,indices,batches)=loader.model(renderer,&spec.prototype)?;
  let bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
   (std::array::from_fn(|i|low[i].min(v.pos[i])),std::array::from_fn(|i|high[i].max(v.pos[i]))));
  let mut unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,bounds);
@@ -355,7 +377,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-bounds.0[2]];
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
- Ok(Vehicle{unit,model,name:hud::catalog_name(prototype).0.to_string(),home,job:None,wait:0.0})
+ Ok(Vehicle{unit,model,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0})
 }
 
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
@@ -377,7 +399,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (vertices,indices)=terrain_mesh(&map);
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
- let catalog=assets::vehicle_prototypes(&root);
+ let catalog=assets::units(&root);
  let mut loader=Loader::new(&mut renderer,root)?;
  let report=load_objects(&mut renderer,&mut loader,&map)?;
  println!("Loaded {} objects as {} models, {} textures ({} missing), {} persons skipped, in {:.1} s",
@@ -415,8 +437,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let c=options.camera.unwrap_or([0.0,0.0,2500.0,-90.0,50.0]);
  let mut camera=OrbitCamera{target:[c[0],c[1],map.ground_z(c[0],c[1])],distance:c[2],yaw:c[3].to_radians(),pitch:c[4].to_radians()};
  for wanted in &options.call {
-  let named=|exact:bool|catalog.iter().find(|p|{
-   let name=hud::catalog_name(p).0.to_lowercase();
+  let named=|exact:bool|catalog.iter().find(|spec|{
+   let name=spec.name.to_lowercase();
    if exact{name==wanted.to_lowercase()}else{name.contains(&wanted.to_lowercase())}
   });
   match named(true).or_else(||named(false)) {
@@ -502,7 +524,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for v in vehicles.iter_mut() {
       if v.unit.step(dt,|x,y|surface_z(&map,&grid,x,y)){renderer.set_instance(v.model,0,model_matrix(v.unit.position,&v.unit.rotation()));}
      }
-     let parked:Vec<[f32;2]>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|v.post()).collect();
+     let parked:Vec<([f32;2],u8)>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|(v.post(),v.services)).collect();
      game.step(dt,&sites,&parked);
      for v in vehicles.iter_mut() {if v.job.is_some_and(|job|game.incidents.iter().all(|i|i.position!=job)){v.job=None;}}
 
@@ -521,7 +543,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&game.incidents,&mut vehicles,unit,game.incidents[i].position);},
        hud::Action::Spawn(i)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]]){
         Ok(vehicle)=>{vehicles.push(vehicle);selected=Some(vehicles.len()-1);problem=None;},
-        Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",hud::catalog_name(&catalog[i]).0)),
+        Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",catalog[i].name)),
        },
       }
      }
@@ -619,7 +641,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),name:String::new(),home:at,job:None,wait:0.0}
+  Vehicle{unit,model:ModelId::default(),name:String::new(),services:0,home:at,job:None,wait:0.0}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
@@ -635,7 +657,7 @@ mod tests {
   let grid=Grid::new([2048.0,2048.0]);
   // One stands right on the straight way of the other.
   let mut vehicles=vec![truck([-1000.0,0.0]),truck([0.0,0.0])];
-  let incidents=[game::Incident{kind:"Test",position:[1000.0,0.0],progress:0.0}];
+  let incidents=[game::Incident{kind:"Test",position:[1000.0,0.0],progress:0.0,needs:0,missing:0}];
   order(&grid,&incidents,&mut vehicles,0,[1000.0,0.0]);
   assert!(!drive(&grid,&mut vehicles,30.0));
   assert!(!vehicles[0].unit.moving()&&vehicles[0].unit.place()[0]>950.0);
@@ -679,6 +701,22 @@ mod tests {
   let mut route=vec![[0.0,0.0],[0.0,300.0]];
   stop_short(&grid,&mut route,from,150.0);
   assert_eq!(route,vec![[0.0,0.0],[0.0,300.0]]);
+ }
+ #[test] fn water_is_blocked_as_far_as_it_lies_below_the_boat(){
+  // A basin 16 units deep in the middle of a 17 x 17 map, with a deck across its middle row.
+  let low=|i:usize|(4..13).contains(&(i%17))&&(4..13).contains(&(i/17));
+  let map=Map{version:0x123,width:17,height:17,heights:(0..289).map(|i|if low(i){32512-256}else{32512}).collect(),
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),warnings:Vec::new()};
+  let mut grid=Grid::new(map.half_extent());
+  let mut x=-300.0;
+  while x<=300.0{grid.raise([x,0.0],0.0);x+=16.0;}
+  block_water(&mut grid,&map,&mut [[100.0,100.0,-4.0]]);
+  assert!(!grid.is_free([100.0,100.0])&&!grid.is_free([-150.0,-150.0])&&grid.is_free([400.0,400.0]));
+  assert!(grid.is_free([0.0,0.0])&&grid.is_free([150.0,0.0]));
+  // A boat that lies on dry ground floods nothing.
+  let mut dry=Grid::new(map.half_extent());
+  block_water(&mut dry,&map,&mut [[400.0,400.0,-4.0]]);
+  assert!(dry.is_free([100.0,100.0]));
  }
  #[test] fn triangles_are_grouped_by_surface(){
   let v=|x:f32|Vertex{position:[x,0.0,0.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};

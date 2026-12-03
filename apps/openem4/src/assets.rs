@@ -125,31 +125,55 @@ fn load_part(root:&Path,model_ref:&str)->Result<Mesh,String>{
  Ok(mesh)
 }
 /// A prototype as one mesh in its closed, resting pose: body plus directly attached children.
-/// References to every vehicle prototype of the mod at `root` and of the base game, each once, sorted.
-pub fn vehicle_prototypes(root:&Path)->Vec<String>{
- fn child(dir:&Path,name:&str)->Option<PathBuf>{
-  fs::read_dir(dir).ok()?.flatten().find(|e|e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e|e.path())
+/// Reads a text file of the game: UTF-16 with a byte order mark, or one byte per character.
+pub fn read_text(path:&Path)->std::io::Result<String>{
+ let bytes=fs::read(path)?;
+ Ok(match bytes.as_slice() {
+  [0xff,0xfe,rest@..]=>String::from_utf16_lossy(&rest.chunks_exact(2).map(|c|u16::from_le_bytes([c[0],c[1]])).collect::<Vec<_>>()),
+  [0xef,0xbb,0xbf,rest@..]=>String::from_utf8_lossy(rest).into_owned(),
+  // Latin-1 maps every byte to the code point of the same number.
+  other=>other.iter().map(|&b|b as char).collect(),
+ })
+}
+/// The value of attribute `name` in the first `<tag ...>` after byte `from`.
+// shortcut: plain text search, good for the flat unit files; take an XML reader once nested files are read.
+fn attribute<'a>(text:&'a str,from:usize,tag:&str,name:&str)->Option<&'a str>{
+ let start=from+text[from..].find(&format!("<{tag} "))?;
+ let element=&text[start..start+text[start..].find('>')?];
+ let value=&element[element.find(&format!("{name}=\""))?+name.len()+2..];
+ Some(&value[..value.find('"')?])
+}
+/// A vehicle the player can call, as a unit file of the game describes it.
+#[derive(Clone,Debug,PartialEq)]
+pub struct UnitSpec {pub name:String,
+ /// The folder the unit is filed under, such as `Fire Department`.
+ pub group:String,pub prototype:String}
+/// The vehicles under `Units/Vehicles/<group>/<unit>/unit.xml`, in the order of their folders.
+/// A mod that brings units of its own replaces the ones of the base game.
+pub fn units(root:&Path)->Vec<UnitSpec>{
+ fn folders(dir:&Path)->Vec<PathBuf>{
+  let mut found:Vec<PathBuf>=fs::read_dir(dir).into_iter().flatten().flatten().map(|e|e.path()).filter(|p|p.is_dir()).collect();
+  found.sort_by_key(|p|p.file_name().map(|n|n.to_string_lossy().to_lowercase()));
+  found
  }
- fn walk(dir:&Path,relative:&str,found:&mut std::collections::BTreeMap<String,String>){
-  for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-   let name=entry.file_name().to_string_lossy().into_owned();
-   let relative=format!("{relative}/{name}");
-   if entry.path().is_dir(){walk(&entry.path(),&relative,found);}
-   // The mod is walked first, so its spelling of a path wins over the base game's.
-   else if name.to_ascii_lowercase().ends_with(".e4p"){found.entry(relative.to_ascii_lowercase()).or_insert(relative);}
-  }
- }
- let mut found=std::collections::BTreeMap::new();
+ let child=|dir:&Path,name:&str|folders(dir).into_iter().find(|p|p.file_name().is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case(name)));
  for data in [Some(root.to_path_buf()),base_data(root).filter(|base|base!=root)].into_iter().flatten() {
-  if let Some(vehicles)=child(&data,"Prototypes").and_then(|p|child(&p,"Vehicles")){walk(&vehicles,"mod:Prototypes/Vehicles",&mut found);}
+  let Some(vehicles)=child(&data,"Units").and_then(|units|child(&units,"Vehicles")) else{continue};
+  let mut found=Vec::new();
+  for group in folders(&vehicles) {
+   for unit in folders(&group) {
+    let Some(text)=fs::read_dir(&unit).into_iter().flatten().flatten().map(|e|e.path())
+     .find(|p|p.file_name().is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("unit.xml"))).and_then(|p|read_text(&p).ok()) else{continue};
+    // Campaign and freeplay may name different prototypes; this is freeplay.
+    let freeplay=text.find("<freeplay").unwrap_or(0);
+    if let (Some(name),Some(prototype))=(attribute(&text,0,"unit","id"),attribute(&text,freeplay,"prototype","name")) {
+     found.push(UnitSpec{name:name.to_string(),group:group.file_name().unwrap_or_default().to_string_lossy().into_owned(),prototype:prototype.to_string()});
+    }
+   }
+  }
+  if !found.is_empty(){return found;}
  }
- // Doors, wheels and ladders are prototypes of their own; what another prototype is built from is not a vehicle to call.
- let plain=|reference:&str|reference.trim_start_matches("mod:").trim_start_matches('/').replace('\\',"/").to_ascii_lowercase();
- let parts:std::collections::HashSet<String>=found.values().filter_map(|reference|resolve_game_ref(root,reference))
-  .filter_map(|path|e4p_assembly::parse_file(&path).ok())
-  .flat_map(|assembly|assembly.attachments.into_iter().map(|part|plain(&part.prototype)).collect::<Vec<_>>()).collect();
- found.retain(|key,_|!parts.contains(&plain(key)));
- found.into_values().collect()
+ Vec::new()
 }
 pub fn load_static(root:&Path,prototype:&str)->Result<Mesh,String>{
  let path=resolve_game_ref(root,prototype).ok_or("prototype file not found")?;
@@ -187,15 +211,22 @@ mod tests {
   assert!(resolve_game_ref(&data,"mod:../secret").is_none());
   fs::remove_dir_all(base).unwrap();
  }
- #[test] fn vehicles_of_mod_and_base_are_listed_once(){
-  let base=tree("vehicles");
-  for (dir,file) in [("Data/Prototypes/Vehicles/Fire","lf.e4p"),("Data/Prototypes/Vehicles/Fire","dlk.e4p"),
-   ("Mods/Test/prototypes/vehicles/fire","LF.e4p"),("Mods/Test/prototypes/vehicles/New","rtw.e4p"),("Data/Prototypes/Vehicles/Fire","lf.v3o")] {
-   fs::create_dir_all(base.join(dir)).unwrap();
-   fs::write(base.join(dir).join(file),b"x").unwrap();
-  }
-  assert_eq!(vehicle_prototypes(&base.join("Mods/Test")),["mod:Prototypes/Vehicles/Fire/dlk.e4p","mod:Prototypes/Vehicles/fire/LF.e4p","mod:Prototypes/Vehicles/New/rtw.e4p"]);
-  assert_eq!(vehicle_prototypes(&base.join("Data")),["mod:Prototypes/Vehicles/Fire/dlk.e4p","mod:Prototypes/Vehicles/Fire/lf.e4p"]);
+ #[test] fn units_come_from_the_mod_if_it_has_any(){
+  let base=tree("units");
+  let unit=|at:&str,text:&[u8]|{fs::create_dir_all(base.join(at)).unwrap();fs::write(base.join(at).join("unit.xml"),text).unwrap();};
+  let wide:Vec<u8>=[0xff,0xfe].into_iter().chain("<unit id=\"RTW\">\r\n<campaign><prototype name=\"mod:a/old.e4p\" /></campaign>\r\n<freeplay><prototype name=\"mod:a/rtw.e4p\" /></freeplay></unit>"
+   .encode_utf16().flat_map(u16::to_le_bytes)).collect();
+  unit("Data/Units/Vehicles/Ambulance/020RTW",&wide);
+  unit("Data/Units/Vehicles/Ambulance/010NEF",b"<unit id=\"NEF\"><freeplay><prototype name=\"mod:a/nef.e4p\" /></freeplay></unit>");
+  unit("Data/Units/Vehicles/Police/010STW",b"<unit id=\"STW\"><prototype name=\"mod:p/stw.e4p\" /></unit>");
+  unit("Data/Units/Vehicles/Police/020Broken",b"<unit>");
+  let spec=|name:&str,group:&str,prototype:&str|UnitSpec{name:name.into(),group:group.into(),prototype:prototype.into()};
+  let stock=vec![spec("NEF","Ambulance","mod:a/nef.e4p"),spec("RTW","Ambulance","mod:a/rtw.e4p"),spec("STW","Police","mod:p/stw.e4p")];
+  assert_eq!(units(&base.join("Data")),stock);
+  // A mod without units plays with the stock ones, a mod with units with its own only.
+  assert_eq!(units(&base.join("Mods/Test")),stock);
+  unit("Mods/Test/Units/Vehicles/Fire Department/01_HLF_1",b"<unit id=\"01_HLF_1\"><freeplay><prototype name=\"mod:f/hlf.e4p\" /></freeplay></unit>");
+  assert_eq!(units(&base.join("Mods/Test")),vec![spec("01_HLF_1","Fire Department","mod:f/hlf.e4p")]);
   fs::remove_dir_all(base).unwrap();
  }
  #[test] fn textures_resolve_next_to_the_model_then_in_basedata(){

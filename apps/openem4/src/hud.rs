@@ -1,14 +1,14 @@
 //! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
 use egui::{Align2,Color32,RichText};
-use crate::game::Incident;
+use crate::{assets::UnitSpec,game::{Incident,SERVICES}};
 
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8}
 
 /// What the windows show in one frame.
 pub struct View<'a> {
  pub incidents:&'a [Incident],pub finished:u32,pub units:Vec<UnitRow<'a>>,pub selected:Option<usize>,
- /// Prototype references of the vehicles that can be called.
- pub catalog:&'a [String],
+ /// The vehicles that can be called.
+ pub catalog:&'a [UnitSpec],
  /// Why the last call for a vehicle failed.
  pub problem:Option<&'a str>,
 }
@@ -30,12 +30,6 @@ fn status_look(status:u8)->(Color32,&'static str){
   _=>(Color32::from_rgb(90,150,220),"Einsatzbereit über Funk"),
  }
 }
-/// File name and folder of a prototype reference, for the list.
-pub fn catalog_name(prototype:&str)->(&str,&str){
- let mut parts=prototype.rsplit(['/','\\']);
- let file=parts.next().unwrap_or(prototype);
- (file.rsplit_once('.').map_or(file,|(stem,_)|stem),parts.next().unwrap_or(""))
-}
 
 impl Hud {
  pub fn draw(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
@@ -44,6 +38,15 @@ impl Hud {
    if view.incidents.is_empty(){ui.label("Kein Einsatz offen.");}
    for (i,incident) in view.incidents.iter().enumerate() {
     ui.label(RichText::new(format!("{}  {}",i+1,incident.kind)).strong());
+    ui.horizontal(|ui|{
+     ui.weak("Braucht");
+     for (service,name) in SERVICES {
+      if incident.needs&service==0{continue;}
+      let there=incident.missing&service==0;
+      ui.label(RichText::new(name).color(if there{Color32::from_rgb(110,200,120)}else{Color32::from_rgb(235,120,100)}))
+       .on_hover_text(if there{"Ist am Einsatzort."}else{"Fehlt noch am Einsatzort."});
+     }
+    });
     ui.add(egui::ProgressBar::new(incident.progress).desired_width(240.0).show_percentage());
     ui.horizontal(|ui|{
      if ui.button("Zeigen").clicked(){actions.push(Action::ShowIncident(i));}
@@ -79,14 +82,14 @@ impl Hud {
    ui.label("Das Fahrzeug erscheint in der Bildmitte, dort ist dann seine Wache.");
    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Suchen").desired_width(f32::INFINITY));
    let wanted=self.search.to_lowercase();
-   let rows:Vec<usize>=(0..view.catalog.len()).filter(|&i|view.catalog[i].to_lowercase().contains(&wanted)).collect();
+   let rows:Vec<usize>=(0..view.catalog.len())
+    .filter(|&i|view.catalog[i].name.to_lowercase().contains(&wanted)||view.catalog[i].group.to_lowercase().contains(&wanted)).collect();
    let height=ui.text_style_height(&egui::TextStyle::Button)+6.0;
    egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false,true]).show_rows(ui,height,rows.len(),|ui,range|{
     for &i in &rows[range] {
-     let (file,folder)=catalog_name(&view.catalog[i]);
      ui.horizontal(|ui|{
-      if ui.button(file).clicked(){actions.push(Action::Spawn(i));}
-      ui.weak(folder);
+      if ui.button(&view.catalog[i].name).clicked(){actions.push(Action::Spawn(i));}
+      ui.weak(&view.catalog[i].group);
      });
     }
    });
@@ -99,13 +102,9 @@ impl Hud {
 #[cfg(test)]
 mod tests {
  use super::*;
- #[test] fn catalog_rows_show_file_and_folder(){
-  assert_eq!(catalog_name("mod:Prototypes/Vehicles/Fire Department/LF 20.e4p"),("LF 20","Fire Department"));
-  assert_eq!(catalog_name("rtw.e4p"),("rtw",""));
- }
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
-  let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4}];
-  let catalog=["mod:Prototypes/Vehicles/Fire/lf.e4p".to_string()];
+  let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
+  let catalog=[UnitSpec{name:"LF".into(),group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into()}];
   let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
