@@ -21,6 +21,8 @@ pub struct Placement {
  pub position:[f32;3],
  /// Row-major 3x3: world = rotation * local.
  pub rotation:[f32;9],
+ /// The commands the map gives this object on top of those of its prototype.
+ pub commands:Vec<String>,
 }
 #[derive(Debug,Serialize)]
 pub struct Map {
@@ -172,9 +174,26 @@ fn scan_placements(bytes:&[u8])->Vec<Placement>{
   if start<4||u32::from_le_bytes(bytes[start-4..start].try_into().unwrap()) as usize!=chars{continue;}
   let prototype=bytes[start..text_end].chunks_exact(2).map(|c|c[0] as char).collect();
   let (name,id,kind)=head_before(bytes,start-4).unwrap_or_default();
-  out.push(Placement{name,id,kind,prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap()});
+  out.push(Placement{name,id,kind,prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap(),commands:commands_after(bytes,end+52).unwrap_or_default()});
  }
  out
+}
+/// The commands of an object, which stand behind its place: two numbers, the ids of the objects it is
+/// linked with, a zero, the name of its animation and then the commands. These texts have one byte
+/// for a character and end in a zero.
+fn commands_after(bytes:&[u8],at:usize)->Option<Vec<String>>{
+ let narrow=|at:usize|{
+  let chars=u32_at(bytes,at)? as usize;
+  let text=bytes.get(at+4..at+4+chars)?;
+  (chars<256&&text.iter().all(|b|(0x20..0x7f).contains(b))&&bytes.get(at+4+chars)==Some(&0)).then(||(String::from_utf8_lossy(text).into_owned(),at+5+chars))
+ };
+ let links=u32_at(bytes,at+8)? as usize;
+ if links>256{return None;}
+ let (_,mut at)=narrow(at+16+links*4)?;
+ let count=u32_at(bytes,at)?;
+ if count>256{return None;}
+ at+=4;
+ (0..count).map(|_|{let (name,next)=narrow(at)?;at=next;Some(name)}).collect()
 }
 
 const RECORD:u32=0x103;
@@ -312,6 +331,12 @@ mod tests {
    wide("Street",&mut b);wide(prototype,&mut b);
    b.extend_from_slice(&0u32.to_le_bytes());
    for v in position.iter().chain(&[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]){b.extend_from_slice(&v.to_le_bytes());}
+   // Linked with one object, standing still, two commands.
+   for v in [3u32,0,1,78,0]{b.extend_from_slice(&v.to_le_bytes());}
+   for text in ["none","FoxToogle","FOXCM_Schicht"] {
+    if text=="FoxToogle"{b.extend_from_slice(&2u32.to_le_bytes());}
+    b.extend_from_slice(&(text.len() as u32).to_le_bytes());b.extend_from_slice(text.as_bytes());b.push(0);
+   }
    b.extend_from_slice(&[0xff;16]);
   }
   b
@@ -326,6 +351,7 @@ mod tests {
    assert_eq!(map.objects[0].position,[10.0,-20.0,3.0]);
    assert_eq!(map.objects[0].rotation[1],-1.0);
    assert_eq!((map.objects[0].name.as_str(),map.objects[0].id,map.objects[0].kind),("Hydrant 1",77,2));
+   assert_eq!(map.objects[0].commands,["FoxToogle","FOXCM_Schicht"]);
    assert!(map.warnings.is_empty());
   }
  }
@@ -395,7 +421,8 @@ mod tests {
  }
  #[test] fn count_mismatch_warns_and_garbage_fails(){
   let mut bytes=sample(0x123,&[("a.e4p",[0.0;3])]);
-  let cut=bytes.len()-40;bytes.truncate(cut);
+  // The file ends in the middle of the object's rotation.
+  let cut=bytes.len()-105;bytes.truncate(cut);
   let map=parse(&bytes).unwrap();
   assert_eq!((map.objects.len(),map.warnings.len()),(0,1));
   assert!(parse(b"EM3Mshort").is_err());

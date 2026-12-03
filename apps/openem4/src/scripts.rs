@@ -22,6 +22,8 @@ const VIRTUAL:i64=64;
 /// Where a new action goes in the list of a thing. Scripts only pass these names on, so the numbers are free.
 const ORDERS:[(&str,i64);3]=[("ACTION_NEWLIST",NEW_LIST),("ACTION_APPEND",APPEND),("ACTION_INSERT",INSERT)];
 const APPEND:i64=1;
+/// The role of a person who is no one's unit. Scripts only pass the names of roles on, so the number is free.
+const CIVILIAN:i64=1;
 const NEW_LIST:i64=0;
 /// The bit in the restrictions of a command that makes a click run it at once, on the caller itself.
 /// Scripts join restrictions with `|`, so it lies above every number an unknown name stands for.
@@ -73,16 +75,23 @@ pub struct Thing {
  pub commandable:bool,
  /// Whether its blue lights are on.
  pub blue:bool,
+ /// Whether the player may select it.
+ pub selectable:bool,
  /// Who sits in it, and for a person the vehicle it sits in.
  passengers:Vec<u64>,
  inside:Option<u64>,
  /// Commands it has that are switched off, in small letters.
  disabled:BTreeSet<String>,
+ /// The flags scripts set on it, each as the number its name stands for.
+ flags:BTreeSet<i64>,
+ /// What a person is to the game, such as `CIVILIAN`.
+ // shortcut: the persons of the map are civilians, animals among them, and those scripts create are nothing until a script says so; read the role from the prototype once its place in the file is known.
+ role:i64,
  actions:VecDeque<Action>,
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),actions:VecDeque::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,actions:VecDeque::new()}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
@@ -139,8 +148,10 @@ pub struct Stage {
  pub root:Option<PathBuf>,
  /// What the prototype files read so far say: the type of a vehicle, the commands of its objects and the names of its parts.
  prototypes:HashMap<String,Prototype>,
- /// The things the player has selected.
+ /// The things the player has selected; a script may select one too.
  pub selected:Vec<u64>,
+ /// The things scripts put on a number key.
+ groups:HashMap<i64,Vec<u64>>,
  /// Seconds the game has run.
  seconds:f64,
  /// The samples that sound now, by the number scripts know each by.
@@ -187,6 +198,11 @@ impl Stage {
  pub fn thing(&self,id:u64)->Option<&Thing>{self.by_id.get(&id).map(|&i|&self.things[i]).filter(|t|!t.gone)}
  fn thing_mut(&mut self,id:u64)->Option<&mut Thing>{self.by_id.get(&id).map(|&i|&mut self.things[i]).filter(|t|!t.gone)}
  pub fn things(&self)->impl Iterator<Item=&Thing>{self.things.iter().filter(|t|!t.gone)}
+ /// Whether a vehicle is one the player selects and commands. The cars of civilians have no type.
+ pub fn unit(&mut self,id:u64)->bool{
+  let Some((selectable,prototype))=self.thing(id).map(|thing|(thing.selectable,thing.prototype.clone())) else{return false};
+  selectable&&self.prototype(&prototype).kind!=0
+ }
  /// Tells scripts where a thing is now that the world has moved it.
  pub fn place(&mut self,id:u64,position:[f64;3],rotation:[f64;9]){
   if let Some(thing)=self.thing_mut(id){thing.position=position;thing.rotation=rotation;}
@@ -245,6 +261,8 @@ impl Stage {
   if length>0.0{self.sounds.insert(self.last_sound,Sound{file,at,looped,volume:1.0,follows:None,ends:self.seconds+length});}
   self.last_sound
  }
+ /// The thing scripts put on a number key for the player to select with it.
+ pub fn group(&self,key:i64)->Option<u64>{self.groups.get(&key)?.iter().copied().find(|&id|self.thing(id).is_some())}
  /// The samples that sound now: the number of each, the sample, and where it is heard.
  pub fn sounds(&self)->impl Iterator<Item=(i64,&Sound,Option<[f64;3]>)>{
   self.sounds.iter().map(|(&id,sound)|(id,sound,sound.follows.and_then(|thing|self.thing(thing)).map(|thing|thing.position).or(sound.at)))
@@ -279,6 +297,21 @@ impl Stage {
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
    "Game::ShowHelpTextWindow"=>{self.messages.push(text(0));Value::Void},
    "Game::IsMultiplayer"=>Value::Int(0),
+   // Scripts keep the number of a thing and ask for the thing later; it may be gone by then.
+   "Game::GetActor"=>args.first().and_then(|id|u64::try_from(id.int()).ok()).filter(|&id|self.thing(id).is_some()).map_or(Value::Void,handle),
+   "Game::AddToGroup"|"Game::RemoveFromGroup"|"Game::IsInGroup"=>{
+    let (thing,group)=(id_of(args.first()).unwrap_or(0),self.groups.entry(args.get(1).map_or(0,Value::int)).or_default());
+    let within=group.contains(&thing);
+    match name{"Game::AddToGroup" if !within=>group.push(thing),"Game::RemoveFromGroup"=>group.retain(|&other|other!=thing),_=>{}}
+    Value::Int(within as i64)
+   },
+   "Mission::PlayHint"=>{self.messages.push(text(0));Value::Void},
+   // shortcut: an event is told like a hint and its place is dropped; keep events once there is a list to jump from.
+   "Game::ShowEvent"=>{self.messages.push(text(0));Value::Int(0)},
+   "Game::SetEventFinished"=>Value::Void,
+   // shortcut: nothing burns, drowns or is hurt, and the sky is clear; count and measure once there is damage and weather.
+   "Mission::GetCounter"=>Value::Int(0),
+   "Weather::GetRainIntensity"|"Weather::GetFlashIntensity"=>Value::Float(0.0),
    "Audio::PlaySample"=>Value::Int(self.play(text(0),None,false)),
    "Audio::PlaySample3D"=>Value::Int(self.play(text(0),args.get(1).and_then(Value::as_vector),args.get(2).is_some_and(Value::truth))),
    "Audio::StopSample"=>{self.sounds.remove(&args.first().map_or(0,Value::int));Value::Void},
@@ -339,6 +372,7 @@ impl Stage {
  fn method(&mut self,id:u64,name:&str,args:&[Value])->Option<Value>{
   let text=|i:usize|args.get(i).map(Value::to_text).unwrap_or_default();
   let order=args.first().map_or(1,Value::int);
+  let flag=args.first().map_or(0,Value::int);
   let truth=|b:bool|Value::Int(b as i64);
   if name=="IsValid"{return Some(truth(self.thing(id).is_some()));}
   // `SetRotation` takes the nine numbers of a matrix, or a thing to stand like.
@@ -379,6 +413,10 @@ impl Stage {
    }
    return Some(Value::Void);
   }
+  if name=="GetObjectsInRange" {
+   let (at,range,kinds)=(self.thing(id)?.position,args.first().map_or(0.0,Value::float),args.get(1).map_or(0,Value::int));
+   return Some(Value::List(Rc::new(self.things().filter(|t|t.id!=id&&t.kind&kinds!=0&&(t.position[0]-at[0]).hypot(t.position[1]-at[1])<=range).map(|t|handle(t.id)).collect::<Vec<_>>().into())));
+  }
   if name=="GetVehicleType" {
    let prototype=self.thing(id)?.prototype.clone();
    return Some(Value::Int(self.prototype(&prototype).kind));
@@ -414,6 +452,7 @@ impl Stage {
    },
    "IsCommandable"=>truth(thing.commandable),
    "SetCommandable"=>{thing.commandable=args.first().is_some_and(Value::truth);Value::Void},
+   "SetSelectable"=>{thing.selectable=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
    "GetUserData"=>Value::Int(thing.data),
    "SetUserData"=>{thing.data=args.first().map_or(0,Value::int);Value::Void},
    "AssignCommand"=>{
@@ -424,6 +463,16 @@ impl Stage {
    "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
    "Hide"|"Show"=>{thing.hidden=name=="Hide";change=Some(Change::Hidden(id));Value::Void},
    "IsHidden"=>truth(thing.hidden),
+   "SetFlag"=>{thing.flags.insert(flag);Value::Void},
+   "ClearFlag"=>{thing.flags.remove(&flag);Value::Void},
+   "IsFlagSet"=>truth(thing.flags.contains(&flag)),
+   "Select"=>{if !self.selected.contains(&id){self.selected.push(id);}Value::Void},
+   "Deselect"=>{self.selected.retain(|&other|other!=id);Value::Void},
+   "IsSelected"=>truth(self.selected.contains(&id)),
+   "GetRole"=>Value::Int(thing.role),
+   "SetRole"=>{thing.role=flag;Value::Void},
+   // shortcut: nothing leaves the map yet.
+   "IsInsideMap"=>truth(true),
    "IsMoving"=>truth(matches!(thing.actions.front(),Some(Action::Move{going:true,..}))),
    "GetNumActions"=>Value::Int(thing.actions.len() as i64),
    // The game finds a way and then moves along it, which is one action here.
@@ -490,7 +539,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_NONE",0)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
@@ -498,6 +547,7 @@ impl Host for Stage {
    "GameObject"|"Actor"|"Vehicle"|"Person"|"House"|"OpenHouse"=>Some(args.first().map_or(Value::Void,Value::plain)),
    "GameObjectList"|"ActorList"|"VehicleList"|"PersonList"=>Some(match args {
     [name @ Value::Text(_)]=>self.list(Some(name),ty=="ActorList"),
+    [role] if ty=="PersonList"=>Value::List(Rc::new(self.things().filter(|t|t.kind==PERSON&&t.role==role.int()).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
     _=>Value::List(Rc::new(Vec::new().into())),
    }),
    _=>None,
@@ -577,6 +627,8 @@ impl Scripts {
   for object in &map.objects {
    let mut thing=Thing::new(object.id as u64,&object.name,&object.prototype,object.kind as i64,object.position.map(f64::from));
    thing.rotation=object.rotation.map(f64::from);
+   thing.commands.extend(object.commands.iter().cloned());
+   if thing.kind==PERSON{thing.role=CIVILIAN;}
    stage.add(thing);
   }
   for area in &map.areas {
@@ -899,6 +951,35 @@ mod tests {
   // A command a script switched off is passed over, and with none left the click means nothing.
   scripts.stage().thing_mut(9).unwrap().disabled.extend(["fetch","enter"].map(String::from));
   assert_eq!((scripts.default_command(9,Some(5),[0.0;3]),scripts.problems.len()),(None,0));
+ }
+ #[test] fn a_script_selects_marks_and_finds_what_is_near(){
+  let mut stage=stage();
+  stage.add(Thing::new(8,"desk","",VEHICLE,[0.0;3]));
+  stage.add(Thing::new(9,"rtw","",VEHICLE,[300.0,400.0,0.0]));
+  let mut walker=Thing::new(10,"Unnamed","",PERSON,[0.0,90.0,0.0]);
+  walker.role=CIVILIAN;
+  stage.add(walker);
+  stage.add(Thing::new(11,"crew","",PERSON,[9000.0,0.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Shift : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     if (childID == 1) { Caller->Deselect(); Game::RemoveFromGroup(Caller, 5); return; }
+     Game::AddToGroup(Caller, 5);
+     Caller->Select();
+     Caller->SetFlag(OF_HIDDEN);
+     GameObjectList near = Caller->GetObjectsInRange(500, ACTOR_VEHICLE | ACTOR_PERSON);
+     PersonList civil(ROLE_CIVILIAN);
+     Person first(civil.GetPerson(0));
+     GameObject gone(&Game::GetActor(77));
+     if (gone.IsValid()) return;
+     Mission::PlayHint(\"Notruf\");
+     Caller->SetUserData(near.GetNumObjects() + 10 * civil.GetNumPersons() + 100 * Caller->IsFlagSet(OF_HIDDEN) + 1000 * Caller->IsFlagSet(OF_LOCKED)
+      + 10000 * Game::IsInGroup(Caller, 5) + 100000 * (Game::GetActor(first.GetID()).GetRole() == ROLE_CIVILIAN)); } };").unwrap();
+  let mut order=|child|{scripts.stage().push(8,INSERT,Action::Execute{command:"Shift".into(),target:0,child});scripts.step(0.1);
+   let stage=scripts.stage();(stage.thing(8).unwrap().data,stage.selected.clone(),stage.group(5),stage.messages.clone(),scripts.problems.len())};
+  // The ambulance and the walker are within reach, the crew is not; the walker is the one civilian.
+  assert_eq!(order(0),(110112,vec![8],Some(8),vec!["Notruf".to_string()],0));
+  assert_eq!(order(1),(110112,vec![],None,vec!["Notruf".to_string()],0));
  }
  #[test] fn a_script_plays_samples_and_knows_while_they_sound(){
   // One second of silence as a wave file, in a folder that stands for the game.

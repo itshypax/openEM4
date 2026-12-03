@@ -244,10 +244,19 @@ fn billboard(at:[f32;3],eye:[f32;3],right:[f32;3],up:[f32;3],half:f32)->Mat4{
  [[right[0]*half,right[1]*half,right[2]*half,0.0],[up[0]*half,up[1]*half,up[2]*half,0.0],[0.0,0.0,1.0,0.0],[p[0],p[1],p[2],1.0]]
 }
 
+const DIGITS:[KeyCode;10]=[KeyCode::Digit0,KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3,KeyCode::Digit4,KeyCode::Digit5,KeyCode::Digit6,KeyCode::Digit7,KeyCode::Digit8,KeyCode::Digit9];
+
+/// What is selected once a thing of scripts is: the vehicle that shows it if the player commands that, else the thing itself.
+fn pick(vehicles:&[Vehicle],id:u64)->(Option<usize>,Option<u64>){
+ match vehicles.iter().position(|v|v.thing==Some(id)&&v.own){Some(i)=>(Some(i),None),None=>(None,Some(id))}
+}
+
 /// A unit and the model instances that show it.
 struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacons:Vec<Beacon>,
  /// The object scripts know the vehicle as, if they created it.
  thing:Option<u64>,
+ /// Whether the player selects and commands it; the car of an accident is only there.
+ own:bool,
  /// Whether the beacons were shown in the last frame.
  lit:bool,name:String,
  /// The services it belongs to, as the bits of `game`.
@@ -574,7 +583,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-bounds.0[2]];
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
- let vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false};
+ let vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false};
  vehicle.show(renderer);
  Ok(vehicle)
 }
@@ -951,7 +960,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
     WindowEvent::KeyboardInput{event,is_synthetic,..}=>if let PhysicalKey::Code(code)=event.physical_key {
      // Keys already down when the window gains focus belong to another program.
      if event.state==ElementState::Pressed{if !is_synthetic&&!used{held.insert(code);}}else{held.remove(&code);}
-     if let (Some(unit),true)=(selected,event.state==ElementState::Pressed&&!is_synthetic&&!used) {
+     let pressed=event.state==ElementState::Pressed&&!is_synthetic&&!used;
+     // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
+     let grouped=DIGITS.iter().position(|&key|key==code).filter(|_|pressed).and_then(|key|scripts.as_mut()?.stage().group(key as i64));
+     if let Some(id)=grouped{(selected,person)=pick(&vehicles,id);}
+     else if let (Some(unit),true)=(selected,pressed) {
       // The number keys alarm the selected vehicle to the incident of that number, H sends it home, space shows it.
       let incident=[KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3].iter().position(|&key|key==code);
       if let Some(incident)=incident.and_then(|n|game.incidents.get(n)){order(&grid,&game.incidents,&mut vehicles,unit,incident.position);}
@@ -974,7 +987,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
      match button {
       MouseButton::Left if pressed=>{
-       let vehicle=vehicles.iter().enumerate().filter_map(|(i,v)|v.unit.hit(origin,direction).map(|t|(t,i))).min_by(|a,b|a.0.total_cmp(&b.0));
+       let vehicle=vehicles.iter().enumerate().filter(|(_,v)|v.own).filter_map(|(i,v)|v.unit.hit(origin,direction).map(|t|(t,i))).min_by(|a,b|a.0.total_cmp(&b.0));
        let figure=figures.iter().filter_map(|f|f.unit.hit(origin,direction).map(|t|(t,f.thing))).min_by(|a,b|a.0.total_cmp(&b.0));
        // Whichever the click hits first is selected, so a person in front of a vehicle can be picked.
        (selected,person)=match (vehicle,figure) {
@@ -1038,11 +1051,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        scripts.stage().place(id,v.unit.position.map(f64::from),v.unit.rotation().map(f64::from));
        if v.sent&&!v.unit.moving()&&scripts.stage().arrived(id){v.sent=false;}
       }
-      person=person.filter(|id|figures.iter().any(|f|f.thing==*id));
+      // A person is selected while it stands in the world; other things of scripts, such as a hidden dispatch desk, while they exist.
+      person=person.filter(|id|figures.iter().any(|f|f.thing==*id)||scripts.stage().thing(*id).is_some_and(|thing|thing.kind!=scripts::PERSON));
       let chosen=person.or(selected.and_then(|i|vehicles[i].thing));
       scripts.stage().selected=chosen.into_iter().collect();
       scripts.update();
       scripts.step(dt);
+      // Scripts select and deselect too: AUBPlus selects the object that starts the shift.
+      let wanted=scripts.stage().selected.last().copied();
+      if wanted!=chosen{(selected,person)=wanted.map_or((None,None),|id|pick(&vehicles,id));}
       if let Some(speaker)=&mut speaker{speaker.follow(scripts.stage(),camera.eye());}
       offer_age+=dt;
       if chosen!=offered{armed=None;}
@@ -1097,6 +1114,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         (Some(i),Some(thing))=>{
          vehicles[i].follow(thing,matches!(change,Change::Moved(_)),|x,y|surface_z(&map,&grid,x,y));
          vehicles[i].show(&mut renderer);
+         vehicles[i].own=scripts.stage().unit(id);
         },
         (None,Some(thing))=>{
          // A prototype that cannot be built is tried once, not at every change.
@@ -1110,6 +1128,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            if same>0{vehicle.name=format!("{} ({})",thing.name,same+1);}
            vehicle.follow(thing,true,|x,y|surface_z(&map,&grid,x,y));
            vehicle.show(&mut renderer);
+           vehicle.own=scripts.stage().unit(id);
            vehicles.push(vehicle);
           },
           Err(error)=>{eprintln!("script vehicle {}: {error}",thing.prototype);reported.insert(thing.prototype.clone());},
@@ -1138,11 +1157,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for (_,age) in &mut messages{*age+=dt;}
      messages.retain(|(_,age)|*age<MESSAGE_SECONDS);
      let first=messages.len().saturating_sub(MESSAGES);
-     let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|thing.name.clone()));
-     let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_deref(),commands:&offers,armed:armed.as_deref(),
+     let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|(thing.name.clone(),thing.kind==scripts::PERSON)));
+     let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).collect(),
-      units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
+      units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,own:v.own,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&game.incidents)}).collect()};
      let mut actions=Vec::new();
      let output=interface.run(input.take_egui_input(&window),|ctx|actions=hud.draw(ctx,&view));
@@ -1260,7 +1279,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{

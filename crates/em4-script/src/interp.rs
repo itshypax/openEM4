@@ -604,6 +604,15 @@ impl<H:Host> Interp<H> {
  fn binary(sign:&str,left:Value,right:Value)->Run<Value>{
   let (left,right)=(left.plain(),right.plain());
   let truth=|b:bool|Value::Int(b as i64);
+  // The game's `Vector` is added and scaled number by number.
+  let number=|value:&Value|matches!(value,Value::Int(_)|Value::Float(_)).then(||value.float());
+  match (sign,left.as_vector(),right.as_vector(),number(&left),number(&right)) {
+   ("+",Some(a),Some(b),..)=>return Ok(Value::vector(std::array::from_fn(|i|a[i]+b[i]))),
+   ("-",Some(a),Some(b),..)=>return Ok(Value::vector(std::array::from_fn(|i|a[i]-b[i]))),
+   ("*",Some(v),_,_,Some(by))|("*",_,Some(v),Some(by),_)=>return Ok(Value::vector(v.map(|n|n*by))),
+   ("/",Some(v),_,_,Some(by)) if by!=0.0=>return Ok(Value::vector(v.map(|n|n/by))),
+   _=>{},
+  }
   // Things are compared by which they are, not by what they hold.
   let same=match (&left,&right) {
    (Value::Text(a),Value::Text(b))=>Some(*a.borrow()==*b.borrow()),
@@ -962,6 +971,10 @@ mod tests {
   assert_eq!(said("Vector a(1, 2, 3); Vector b = a; b.x += 10; Vector c; c = b; c.z = 0.5; Vector far[2]; far[1] = Vector(7, 8, 9); far[1].y = 1;
    void lift(Vector &v, Vector w, Vector *p) { v.z = 100; w.z = 100; p->x = 100; } lift(a, b, &c);
    System::Log(\"%.0f %.0f %.0f|%.0f %.0f|%.1f %.0f|%.0f %.0f %.0f\", a.x, a.z, b.x, b.z, c.x, c.z, far[0].y, far[1].x, far[1].y, far[1].z);"),["1 100 11|3 100|0.5 0|7 1 9"]);
+ }
+ #[test] fn vectors_add_and_scale(){
+  assert_eq!(said("Vector a(1, 2, 3); Vector b = a + Vector(0, 0, -500); Vector c = (b - a) * 0.5; Vector d = 2 * a; d = d / 4; a = a + c * 2;
+   System::Log(\"%.0f %.0f|%.0f %.0f|%.1f %.1f|%.0f\", b.x, b.z, c.y, c.z, d.x, d.z, a.z);"),["1 -497|0 -250|0.5 1.5|-497"]);
  }
  #[test] fn classes_derive_and_tell_the_game_about_their_base(){
   let interp=run("class Base { public: int id = 1; Base(int n) { id = n; } int Get() { return id; } };

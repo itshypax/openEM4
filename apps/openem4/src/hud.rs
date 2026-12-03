@@ -2,7 +2,8 @@
 use egui::{Align2,Color32,RichText};
 use crate::{assets::UnitSpec,game::{Incident,SERVICES}};
 
-pub struct UnitRow<'a> {pub name:&'a str,pub status:u8}
+/// A vehicle of the world; `own` if it is one the player commands, the others are not listed.
+pub struct UnitRow<'a> {pub name:&'a str,pub status:u8,pub own:bool}
 /// Rows of vehicles shown at once; a mod's fleet is longer than the screen.
 const FLEET_HEIGHT:f32=420.0;
 
@@ -13,8 +14,9 @@ pub struct View<'a> {
  pub catalog:&'a [UnitSpec],
  /// Why the last call for a vehicle failed.
  pub problem:Option<&'a str>,
- /// The name of the person that is selected in place of a vehicle.
- pub person:Option<&'a str>,
+ /// The name of what is selected in place of a vehicle, and whether it is a person: scripts also
+ /// select things the world does not show, such as a dispatch desk.
+ pub person:Option<(&'a str,bool)>,
  /// The commands scripts offer the selected vehicle or person, each with whether a click runs it at once.
  pub commands:&'a [(String,bool)],
  /// The pictures of these commands, where they have one.
@@ -88,9 +90,9 @@ impl Hud {
   egui::Window::new("Fahrzeuge").anchor(Align2::RIGHT_TOP,[-12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
    if ui.button("Fahrzeug rufen").clicked(){self.calling=!self.calling;}
    if let Some(problem)=view.problem{ui.colored_label(Color32::from_rgb(235,120,100),problem);}
-   if view.units.is_empty(){ui.label("Noch kein Fahrzeug im Dienst.");}
+   if !view.units.iter().any(|unit|unit.own){ui.label("Noch kein Fahrzeug im Dienst.");}
    if view.selected.is_none(){self.shown=None;}
-   egui::ScrollArea::vertical().max_height(FLEET_HEIGHT).show(ui,|ui|for (i,unit) in view.units.iter().enumerate() {
+   egui::ScrollArea::vertical().max_height(FLEET_HEIGHT).show(ui,|ui|for (i,unit) in view.units.iter().enumerate().filter(|(_,unit)|unit.own) {
     let (colour,meaning)=status_look(unit.status);
     ui.horizontal(|ui|{
      ui.label(RichText::new(format!(" {} ",unit.status)).strong().color(Color32::WHITE).background_color(colour)).on_hover_text(meaning);
@@ -108,10 +110,10 @@ impl Hud {
      commands(ui,view,&mut actions);
     }
    });
-   if let Some(name)=view.person {
+   if let Some((name,walks))=view.person {
     ui.separator();
-    ui.label(RichText::new(format!("Person {name}")).strong())
-     .on_hover_text("Rechtsklick auf die Karte schickt sie dorthin, Rechtsklick auf ein Fahrzeug lässt sie einsteigen.");
+    let label=ui.label(RichText::new(if walks{format!("Person {name}")}else{name.to_string()}).strong());
+    if walks{label.on_hover_text("Rechtsklick auf die Karte schickt sie dorthin, Rechtsklick auf ein Fahrzeug lässt sie einsteigen.");}
     commands(ui,view,&mut actions);
    }
   });
@@ -149,7 +151,7 @@ mod tests {
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
   let catalog=[UnitSpec{name:"LF".into(),group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into()}];
-  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,messages:vec!["Status 3"]};
+  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{
