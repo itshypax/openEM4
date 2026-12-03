@@ -11,7 +11,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  let mut scripts=Scripts::load(&assets::data_root(path)?,&map,&path.file_stem().unwrap_or_default().to_string_lossy());
  println!("{} commands and {} texts loaded in {:.1} s",scripts.commands(),scripts.stage().strings.len(),started.elapsed().as_secs_f32());
  scripts.start();
- for _ in 0..(seconds*10.0) as usize{scripts.step(0.1);}
+ for _ in 0..(seconds*10.0) as usize{scripts.update();scripts.step(0.1);}
  let stage=scripts.stage();
  for line in &stage.log{println!("log: {line}");}
  let mut changes=BTreeMap::new();

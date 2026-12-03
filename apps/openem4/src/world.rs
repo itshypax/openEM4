@@ -894,6 +894,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for v in &vehicles {
        if let Some(id)=v.thing{scripts.stage().place(id,v.unit.position.map(f64::from),v.unit.rotation().map(f64::from));}
       }
+      scripts.stage().selected=selected.and_then(|i|vehicles[i].thing).into_iter().collect();
+      scripts.update();
       scripts.step(dt);
       for line in scripts.stage().log.drain(..){println!("script: {line}");}
       for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}

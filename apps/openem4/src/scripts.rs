@@ -7,7 +7,9 @@ use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::assets;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
-const KINDS:[(&str,i64);6]=[("ACTOR_OBJECT",2),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",16),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192)];
+// Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
+const KINDS:[(&str,i64);10]=[("ACTOR_OBJECT",2),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",16),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192),
+ ("TYPE_OBJECT",2),("TYPE_HOUSE",4),("TYPE_VEHICLE",VEHICLE),("TYPE_PERSON",16)];
 pub const VEHICLE:i64=8;
 const VIRTUAL:i64=64;
 /// Where a new action goes in the list of a thing. Scripts only pass these names on, so the numbers are free.
@@ -46,11 +48,17 @@ pub struct Thing {
  pub hidden:bool,
  /// Deleted things keep their place, so that the others keep theirs.
  pub gone:bool,
+ /// A number scripts keep with the thing.
+ pub data:i64,
+ /// Whether the player may give it orders.
+ pub commandable:bool,
+ /// Commands it has that are switched off.
+ disabled:BTreeSet<String>,
  actions:VecDeque<Action>,
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,actions:VecDeque::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,disabled:BTreeSet::new(),actions:VecDeque::new()}
  }
  /// The name of the prototype's file without folder and ending, which is how scripts tell prototypes apart.
  pub fn prototype_name(&self)->&str{
@@ -80,6 +88,10 @@ pub struct Stage {
  pub root:Option<PathBuf>,
  /// The vehicle types read from prototype files so far.
  types:HashMap<String,i64>,
+ /// The things the player has selected.
+ pub selected:Vec<u64>,
+ /// Seconds the game has run.
+ seconds:f64,
 }
 
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
@@ -99,9 +111,11 @@ impl Stage {
   if let Some(thing)=self.thing_mut(id){thing.position=position;thing.rotation=rotation;}
  }
  /// The things a script asks for as a list: all, or those of a name; virtual objects only among actors.
- fn list(&self,name:Option<&Value>,actors:bool)->Value{
-  let name=name.map(Value::to_text);
-  Value::List(Rc::new(self.things().filter(|t|(actors||t.kind!=VIRTUAL)&&name.as_ref().is_none_or(|n|t.name==*n)).map(|t|handle(t.id)).collect::<Vec<_>>().into()))
+ fn list(&self,which:Option<&Value>,actors:bool)->Value{
+  // A number asks for a kind, a text for a name.
+  let (name,kind)=match which.map(Value::plain){Some(Value::Int(kind))=>(None,Some(kind)),other=>(other.as_ref().map(Value::to_text),None)};
+  Value::List(Rc::new(self.things().filter(|t|(actors||t.kind!=VIRTUAL)&&name.as_ref().is_none_or(|n|t.name==*n)&&kind.is_none_or(|k|t.kind==k))
+   .map(|t|handle(t.id)).collect::<Vec<_>>().into()))
  }
  fn push(&mut self,id:u64,order:i64,action:Action){
   let Some(thing)=self.thing_mut(id) else{return};
@@ -116,8 +130,11 @@ impl Stage {
    "Game::IsMultiplayer"=>Value::Int(0),
    "Game::GetGameObjects"=>self.list(args.first(),false),
    "Game::GetActors"=>self.list(args.first(),true),
+   "Game::GetSelectedGameObjects"=>Value::List(Rc::new(self.selected.iter().filter(|&&id|self.thing(id).is_some()).map(|&id|handle(id)).collect::<Vec<_>>().into())),
+   "Game::GetRealTime"=>Value::Float(self.seconds),
+   "Game::HasNamePrefix"=>Value::Int(text(0).starts_with(&text(1)) as i64),
    // A key without a text stands for itself, as the game shows it.
-   "Game::GetGameString"=>{
+   "Game::GetGameString"|"Lang::GetGameString"=>{
     if let Some(Value::Text(out))=args.get(1){*out.borrow_mut()=self.strings.get(&text(0)).cloned().unwrap_or_else(||text(0));}
     Value::Void
    },
@@ -178,6 +195,15 @@ impl Stage {
     Value::Void
    },
    "HasCommand"=>truth(thing.commands.contains(&text(0))),
+   "IsCommandEnabled"=>truth(!thing.disabled.contains(&text(0))),
+   "EnableCommand"=>{
+    if args.get(1).is_some_and(Value::truth){thing.disabled.remove(&text(0));}else{thing.disabled.insert(text(0));}
+    Value::Void
+   },
+   "IsCommandable"=>truth(thing.commandable),
+   "SetCommandable"=>{thing.commandable=args.first().is_some_and(Value::truth);Value::Void},
+   "GetUserData"=>Value::Int(thing.data),
+   "SetUserData"=>{thing.data=args.first().map_or(0,Value::int);Value::Void},
    "AssignCommand"=>{thing.commands.insert(text(0));Value::Void},
    "RemoveCommand"=>{thing.commands.remove(&text(0));Value::Void},
    // shortcut: a part no script has touched counts as shown, also one the prototype does not have; ask the prototype once scripts rely on the difference.
@@ -235,13 +261,15 @@ pub struct Scripts {
  interp:Interp<Stage>,
  commands:HashMap<String,Value>,
  mission:Option<Module>,
+ /// The object of the mission, if its script has one; its methods are what the game calls.
+ mission_object:Option<Value>,
  /// What failed while scripts ran, each kind once.
  pub problems:BTreeSet<String>,
 }
 
 impl Scripts {
  pub fn new(stage:Stage)->Scripts{
-  Scripts{interp:Interp::new(stage),commands:HashMap::new(),mission:None,problems:BTreeSet::new()}
+  Scripts{interp:Interp::new(stage),commands:HashMap::new(),mission:None,mission_object:None,problems:BTreeSet::new()}
  }
  /// Takes a script in and learns the commands it defines.
  pub fn add(&mut self,source:&str)->Result<Module,String>{
@@ -251,6 +279,7 @@ impl Scripts {
   self.problems.extend(std::mem::take(&mut self.interp.errors));
   for object in &self.interp.instances[before..] {
    let Value::Object(instance)=object else{continue};
+   if instance.borrow().native_base()==Some("MissionScript"){self.mission_object=Some(object.clone());}
    if instance.borrow().native_base()!=Some("CommandScript"){continue;}
    // The game's own scripts name a command by its class, mods by what its constructor says.
    let given=self.interp.host.named.iter().find(|(named,_)|matches!(named,Value::Object(n) if Rc::ptr_eq(n,instance))).map(|(_,name)|name.clone());
@@ -304,13 +333,23 @@ impl Scripts {
  pub fn unknown(&self)->&BTreeSet<String>{&self.interp.unknown}
 
  /// Lets the mission set the map up, as the game does once the map is loaded.
- pub fn start(&mut self){
-  let Some(mission)=self.mission.clone() else{return};
-  if let Some(Err(error))=self.interp.function(&mission,"OnLoad",Vec::new()){self.problems.insert(format!("OnLoad: {error}"));}
+ pub fn start(&mut self){self.tell_mission("OnLoad");}
+ /// Calls what the mission has under this name: a method of its object, or a function of its script.
+ fn tell_mission(&mut self,name:&str){
+  let result=match (self.mission_object.clone(),self.mission.clone()) {
+   (Some(object),_) if self.interp.has_method(&object,name)=>Some(self.interp.call(&object,name,Vec::new())),
+   (_,Some(module))=>self.interp.function(&module,name,Vec::new()),
+   _=>None,
+  };
+  if let Some(Err(error))=result{self.problems.insert(format!("{name}: {error}"));}
  }
+
+ /// Lets the mission look at the game, which it does with every frame.
+ pub fn update(&mut self){self.tell_mission("Update");}
 
  /// Works through the actions scripts gave to things: waits pass, commands run, owners are deleted.
  pub fn step(&mut self,dt:f32){
+  self.interp.host.seconds+=f64::from(dt);
   let busy:Vec<u64>=self.interp.host.things().filter(|t|!t.actions.is_empty()).map(|t|t.id).collect();
   for id in busy {
    let mut passed=dt;
@@ -431,6 +470,25 @@ mod tests {
   assert_eq!(scripts.stage().changes[3..],[Change::Moved(8),Change::Moved(8),Change::Child(8)]);
   // What a command hands on without a wait runs in the same step.
   assert_eq!(scripts.problems.iter().collect::<Vec<_>>(),["no command Missing"]);
+ }
+ #[test] fn the_mission_sees_every_frame_what_is_selected(){
+  let mut stage=stage();
+  stage.add(Thing::new(9,"rtw","",VEHICLE,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("int frame = 0; object Mission : MissionScript { void Update() { frame++;
+   GameObjectList gl = Game::GetSelectedGameObjects();
+   if (gl.GetNumObjects() == 1 && gl.GetObject(0)->IsCommandable() && gl.GetObject(0)->GetUserData() != frame) {
+    gl.GetObject(0)->SetUserData(frame); gl.GetObject(0)->EnableCommand(\"moveTo\", false);
+    System::Log(\"%s %d %d %d\", gl.GetObject(0)->GetName(), frame, Game::GetGameObjects(TYPE_VEHICLE).GetNumObjects(),
+     gl.GetObject(0)->IsCommandEnabled(\"moveTo\") + 2 * Game::HasNamePrefix(\"gate_1\", \"gate_\"));
+   } } };").unwrap());
+  scripts.update();
+  scripts.stage().selected=vec![9,404];
+  scripts.update();
+  scripts.step(0.5);
+  scripts.update();
+  assert_eq!(scripts.stage().log,["rtw 2 1 2","rtw 3 1 2"]);
+  assert_eq!((scripts.stage().thing(9).unwrap().data,scripts.problems.len()),(3,0));
  }
  #[test] fn a_vehicle_is_of_the_type_its_prototype_names(){
   let root=std::env::temp_dir().join(format!("openem4-types-{}",std::process::id()));
