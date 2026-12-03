@@ -50,6 +50,8 @@ const QUENCHING:f64=2.0;
 /// personnel carrier the road block and the van of the special unit the flash grenade besides. Shears, saw and jump
 /// pad are all on the rescue vehicle alone; which of its three bits is which follows from who has them in AUBPlus.
 const HAS_EXTINGUISHER:i64=0x10000;
+/// What a tow truck or a crane may take away, a flag of the prototype as the others are.
+const TRANSPORTABLE:i64=0x10000000;
 const CARRIED:[(&str,i64);8]=[("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
  ("OF_HAS_JUMPPAD",0x100000),("OF_HAS_ROADBLOCK",0x200000),("OF_HAS_FLASHGRENADE",0x400000),("OF_HAS_FIREAXE",0x800000)];
 /// How far the jet of a hose carries and how hard it hits when its holder picks the fire himself.
@@ -146,6 +148,10 @@ pub struct Thing {
  hose:Option<u64>,
  /// Whether it takes on fires by itself, which scripts switch with `EnableAutoTarget`.
  auto:bool,
+ /// Whether a vehicle stands parked, which scripts ask before they have it towed away.
+ parking:bool,
+ /// Where a script first put it.
+ home:Option<[f64;3]>,
  /// Commands it has that are switched off, in small letters.
  disabled:BTreeSet<String>,
  /// The flags scripts set on it, each as the number its name stands for.
@@ -173,7 +179,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,fires:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new()}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
@@ -750,7 +756,7 @@ impl Stage {
    if let Some(name)=self.prototype(&prototype).name.clone(){return Some(Value::text(&name));}
   }
   // What a vehicle carries from the start is a flag of its prototype.
-  if name=="IsFlagSet"&&CARRIED.iter().any(|carried|carried.1==flag) {
+  if name=="IsFlagSet"&&(flag==TRANSPORTABLE||CARRIED.iter().any(|carried|carried.1==flag)) {
    let prototype=self.thing(id)?.prototype.clone();
    if self.prototype(&prototype).flags&flag!=0{return Some(truth(true));}
   }
@@ -821,7 +827,7 @@ impl Stage {
    "GetType"|"GetObjectType"=>Value::Int(thing.kind),
    "GetPosition"=>Value::vector(thing.position),
    "SetPosition"=>{
-    if let Some(position)=args.first().and_then(Value::as_vector){thing.position=position;change=Some(Change::Moved(id));}
+    if let Some(position)=args.first().and_then(Value::as_vector){thing.position=position;thing.home.get_or_insert(position);change=Some(Change::Moved(id));}
     Value::Void
    },
    "SetRotation"=>{
@@ -853,6 +859,8 @@ impl Stage {
    "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
    "Hide"|"Show"=>{thing.hidden=name=="Hide";change=Some(Change::Hidden(id));Value::Void},
    "IsHidden"=>truth(thing.hidden),
+   "SetParking"=>{thing.parking=args.first().is_some_and(Value::truth);Value::Void},
+   "IsParking"=>truth(thing.parking),
    "SetFlag"=>{thing.flags.insert(flag);Value::Void},
    "ClearFlag"=>{thing.flags.remove(&flag);Value::Void},
    "IsFlagSet"=>truth(thing.flags.contains(&flag)),
@@ -961,6 +969,13 @@ impl Stage {
    "GetObjectPath"=>thing.path.map_or(Value::Void,|(path,_)|Value::Native(Rc::from("Path"),path as u64)),
    "RemoveObjectPath"=>{thing.path=None;Value::Void},
    "PushActionDeleteOwner"=>{self.push(id,order,Action::Delete);Value::Void},
+   // shortcut: the base is where a script first put the thing, for a tow truck the edge of the map it came in at; take the map's way out once the player sends vehicles back.
+   "PushActionReturnToBase"=>{
+    let to=thing.home.unwrap_or(thing.position);
+    self.push(id,order,Action::Move{to,going:false});
+    self.push(id,APPEND,Action::Delete);
+    Value::Void
+   },
    "PushActionShowHide"=>{self.push(id,order,Action::Hide(args.get(1).is_some_and(Value::truth)));Value::Void},
    "PushActionTurnTo"=>{if let Some(to)=goal{self.push(id,order,Action::Turn(to));}Value::Void},
    // shortcut: no particles; the action still takes its time, which the commands after it count on.
@@ -1011,7 +1026,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("OF_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1117,6 +1132,8 @@ impl Scripts {
    thing.rotation=object.rotation.map(f64::from);
    thing.commands.extend(object.commands.iter().cloned());
    if thing.kind==PERSON{thing.role=CIVILIAN;}
+   // shortcut: a vehicle of the map without commands parks; read it from the map once the field for it is known.
+   thing.parking=thing.kind==VEHICLE&&thing.commands.is_empty();
    stage.add(thing);
   }
   stage.ground=Some((map.width,map.height,map.heights.clone()));
@@ -1752,6 +1769,31 @@ mod tests {
   scripts.stage().push(71,INSERT,Action::Execute{command:"Carry".into(),target:71,child:0});
   scripts.step(0.1);
   assert_eq!(scripts.stage().thing(71).unwrap().data,11);
+ }
+ #[test] fn a_tow_truck_takes_what_is_parked_or_transportable_and_leaves_where_it_came_in(){
+  let mut stage=stage();
+  stage.prototypes.insert("wreck.e4p".into(),Prototype{flags:0x90000000,..Prototype::default()});
+  stage.add(Thing::new(71,"wreck","wreck.e4p",OBJECT,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Tow : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Vehicle v = Game::CreateVehicle(\"truck.e4p\", \"truck\");
+     v.SetPosition(Vector(100, 0, 0));
+     v.SetPosition(Vector(500, 0, 0));
+     Caller->SetUserData(Caller->IsFlagSet(OF_TRANSPORTABLE) + 10 * v.IsParking());
+     v.SetParking(true);
+     Caller->SetUserData(Caller->GetUserData() + 100 * v.IsParking() + 1000 * v.GetID());
+     v.PushActionReturnToBase(ACTION_NEWLIST); } };").unwrap();
+  scripts.stage().push(71,INSERT,Action::Execute{command:"Tow".into(),target:71,child:0});
+  scripts.step(0.1);
+  let data=scripts.stage().thing(71).unwrap().data;
+  let truck=(data/1000) as u64;
+  assert_eq!(data%1000,101);
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().goal(truck),Some([100.0,0.0,0.0]));
+  scripts.stage().arrived(truck);
+  scripts.step(0.1);
+  assert!(scripts.stage().thing(truck).is_none());
  }
  #[test] fn a_script_turns_a_vector_the_way_a_thing_is_turned(){
   let mut stage=stage();
