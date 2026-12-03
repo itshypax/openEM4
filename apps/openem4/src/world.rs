@@ -413,6 +413,11 @@ impl Loader {
   let mesh=assets::load_static(&self.root,prototype)?;
   self.buffers(renderer,&mesh)
  }
+ /// A prototype at the end of an animation of its model, or nothing if the model has none of that name.
+ fn posed(&mut self,renderer:&mut WorldRenderer,prototype:&str,animation:&str)->Option<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>)>{
+  let mesh=assets::load_posed(&self.root,prototype,animation).ok()??;
+  self.buffers(renderer,&mesh).ok()
+ }
  /// The mesh as the renderer takes it, with its textures loaded.
  fn buffers(&mut self,renderer:&mut WorldRenderer,mesh:&Mesh)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
   self.warnings.extend(mesh.warnings.iter().cloned());
@@ -822,28 +827,37 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
 const PROPS:usize=64;
 /// An object scripts created: which model shows it and which instance of that.
 struct Prop {thing:u64,kind:usize,slot:u32}
+/// Where among `kinds` the model of a prototype is, as it is or at the end of an animation of its model. It is built
+/// when first asked for, with `PROPS` instances, and is nothing for a prototype without a model or a model without that animation.
+fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,prototype:&str,animation:&str)->usize{
+ let key=if animation.is_empty(){prototype.to_string()}else{format!("{prototype}\n{animation}")};
+ if let Some(at)=kinds.iter().position(|(known,_)|*known==key){return at;}
+ let buffers=if animation.is_empty(){loader.model(renderer,prototype).ok()}else{loader.posed(renderer,prototype,animation)};
+ // Scripts create many objects that are only there to run commands; their prototype has no model.
+ let model=buffers.filter(|(vertices,..)|!vertices.is_empty()).map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;PROPS]));
+ kinds.push((key,model));
+ kinds.len()-1
+}
 /// Draws an object of scripts where they put it, or takes it away: `thing` is `None` for one that is gone or hidden.
-/// `kinds` holds the model of each prototype seen so far, with `PROPS` instances, or nothing for one without a model.
+/// `kinds` holds the models seen so far, see `kind`.
 // shortcut: it stands in nobody's way; block the grid under it once scripts build barriers.
 fn put(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,props:&mut Vec<Prop>,id:u64,thing:Option<&Thing>){
+ // It shows in the animation scripts gave it, a gate standing open, if its model has that one.
+ let wanted=thing.map(|thing|{
+  let posed=Some(thing.animation()).filter(|animation|!animation.is_empty()).map(|animation|kind(renderer,loader,kinds,&thing.prototype,animation));
+  posed.filter(|&at|kinds[at].1.is_some()).unwrap_or_else(||kind(renderer,loader,kinds,&thing.prototype,""))
+ });
  let mut known=props.iter().position(|p|p.thing==id);
- // One that is gone leaves its place, and so does one a script gave another prototype: its new model follows below.
- if let Some(at)=known.filter(|&at|thing.map_or(true,|thing|kinds[props[at].kind].0!=thing.prototype)) {
+ // One that is gone leaves its place, and so does one that shows as another model now: that follows below.
+ if let Some(at)=known.filter(|&at|wanted!=Some(props[at].kind)) {
   let p=props.remove(at);
   if let Some(model)=kinds[p.kind].1{renderer.set_instance(model,p.slot,NOWHERE);}
   known=None;
  }
- let Some(thing)=thing else{return};
+ let Some((thing,kind))=thing.zip(wanted) else{return};
  let (position,rotation)=(thing.position.map(|v|v as f32),thing.rotation.map(|v|v as f32));
  if !position.iter().chain(&rotation).all(|v|v.is_finite()){return;}
  let at=known.or_else(||{
-  let kind=kinds.iter().position(|(prototype,_)|*prototype==thing.prototype).unwrap_or_else(||{
-   // Scripts create many objects that are only there to run commands; their prototype has no model.
-   let model=loader.model(renderer,&thing.prototype).ok().filter(|(vertices,..)|!vertices.is_empty())
-    .map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;PROPS]));
-   kinds.push((thing.prototype.clone(),model));
-   kinds.len()-1
-  });
   kinds[kind].1?;
   let slot=(0..PROPS as u32).find(|slot|!props.iter().any(|p|p.kind==kind&&p.slot==*slot))?;
   props.push(Prop{thing:id,kind,slot});
@@ -1241,7 +1255,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let thing=scripts.stage().thing(id);
        // An object of the map is drawn or not; a vehicle scripts created is in the world while it can be seen.
        if let Some(&(model,instance,transform))=placed.get(&id) {
-        renderer.set_instance(model,instance,if thing.is_some_and(|thing|!thing.hidden){transform}else{NOWHERE});
+        // A gate of the map that scripts opened shows as the model of that animation, in the place of its own.
+        let shown=thing.filter(|thing|!thing.hidden);
+        let posed=shown.filter(|thing|!thing.animation().is_empty()&&{let at=kind(&mut renderer,&mut loader,&mut kinds,&thing.prototype,thing.animation());kinds[at].1.is_some()});
+        put(&mut renderer,&mut loader,&mut kinds,&mut props,id,posed);
+        let stands_in=props.iter().any(|p|p.thing==id);
+        renderer.set_instance(model,instance,if shown.is_some()&&!stands_in{transform}else{NOWHERE});
         continue;
        }
        if thing.is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id) {

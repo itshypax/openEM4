@@ -73,9 +73,47 @@ pub fn parse(bytes:&[u8])->io::Result<Mesh>{
  }
  Ok(Mesh{version,vertices,triangles,surfaces,warnings})
 }
+/// One frame of an animation a model brings itself, as doors and gates do: the vertices it moves, each with how far
+/// from where the model has it and with the normal it has there.
+#[derive(Debug)]
+pub struct Frame {pub name:String,pub moved:Vec<(usize,[f32;3],[f32;3])>}
+/// The frames of a model in the order of its file. They are named after their animation and numbered: `open0`, `open1`, `opened0`.
+pub fn frames(bytes:&[u8])->io::Result<Vec<Frame>>{
+ let unpacked=crate::v3o_packed::unpack(bytes)?;
+ let s:String=unpacked.iter().map(|&b|b as char).collect();
+ let mut frames:Vec<Frame>=Vec::new();
+ for line in s.lines() {
+  let parts:Vec<_>=line.split(',').map(str::trim).collect();
+  match parts[0] {
+   "M" if parts.len()>=2=>frames.push(Frame{name:parts[1].into(),moved:Vec::new()}),
+   "A" if parts.len()>=8=>{
+    let mut n=[0i32;7];for (i,v) in n.iter_mut().enumerate(){*v=number(parts[i+1])?;}
+    if n[0]<=0{return Err(bad("V3O indices must be 1-based positive"));}
+    let Some(frame)=frames.last_mut() else{return Err(bad("V3O vertex moved outside a frame"))};
+    frame.moved.push(((n[0]-1) as usize,[n[1],n[2],n[3]].map(|v|v as f32/100.0),[n[4],n[5],n[6]].map(|v|v as f32/256.0)));
+   },
+   _=>{},
+  }
+ }
+ Ok(frames)
+}
+/// The frame an animation ends in.
+pub fn last_frame<'a>(frames:&'a [Frame],animation:&str)->Option<&'a Frame>{
+ frames.iter().rev().find(|frame|frame.name.get(..animation.len()).is_some_and(|name|name.eq_ignore_ascii_case(animation))
+  &&frame.name.len()>animation.len()&&frame.name[animation.len()..].bytes().all(|b|b.is_ascii_digit()))
+}
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn a_door_ends_its_animation_in_the_last_frame_of_that_name(){
+  let s=b"[VNUM=1.43]\nD,0,0,0,0,256,0,0,0\nM, open0, 250\nM, open1, 250\nA, 1, 100, 0, 50, 0, 0, 256\nM, opened0, 250\nA, 1, 200, 0, 75, 256, 0, 0\nM, close0, 250\n";
+  let frames=frames(s).unwrap();
+  assert_eq!(frames.len(),4);
+  assert_eq!(last_frame(&frames,"OPEN").map(|f|(f.name.as_str(),f.moved.clone())),Some(("open1",vec![(0,[1.0,0.0,0.5],[0.0,0.0,1.0])])));
+  assert_eq!(last_frame(&frames,"opened").map(|f|f.moved[0].1),Some([2.0,0.0,0.75]));
+  assert!(last_frame(&frames,"ope").is_none()&&last_frame(&frames,"shut").is_none());
+  assert!(super::frames(b"A, 1, 0, 0, 0, 0, 0, 0\n").is_err());
+ }
  #[test] fn parses_triangle(){
   let s=b"[VNUM=1.43]\n[NUMSURFACES=1]\n[NUMVERTICES=3]\n[NUMPOLYGONS=1]\nSRF, body, 0,0,0,body.dds\nD,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,1024,0\nD,0,100,0,0,256,0,0,1024\nP,3,1,2,3,0,0,0,0,1\n";
   let m=parse(s).unwrap();assert_eq!(m.triangles[0].indices,[0,1,2]);assert_eq!(m.vertices[1].position[0],1.0);

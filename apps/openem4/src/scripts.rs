@@ -915,8 +915,8 @@ impl Stage {
    "GetEquipment"=>Value::Int(thing.equipment),
    "SetEquipment"=>{thing.equipment=flag;Value::Void},
    "RemoveEquipment"=>{thing.equipment=0;Value::Void},
-   // shortcut: only persons are drawn in it, play the animations of doors and gates once objects have theirs.
-   "SetAnimation"=>{thing.animation=text(0);thing.acting=false;Value::Void},
+   // Persons are looked at with every frame; anything else has to say that it shows differently now.
+   "SetAnimation"=>{thing.animation=text(0);thing.acting=false;if thing.kind!=PERSON{change=Some(Change::Child(id));}Value::Void},
    // Without a name it ends the animation a script set: the person stands as it does when idle.
    "SetIdleAnimation"=>{
     if args.is_empty(){thing.animation.clear();thing.acting=false;}else{thing.idle=text(0);}
@@ -1380,7 +1380,9 @@ impl Scripts {
      Some(Action::Animate(_))=>{
       let Some(Action::Animate(name))=thing.actions.pop_front() else{unreachable!()};
       thing.animation=name;
-      thing.acting=true;
+      // What a script has a door or a gate do, it stays in: only a person goes back to standing idle.
+      thing.acting=thing.kind==PERSON;
+      if thing.kind!=PERSON{stage.changes.push(Change::Child(id));}
      },
      Some(Action::Delete)=>{
       thing.gone=true;
@@ -1624,6 +1626,27 @@ mod tests {
   assert!(scripts.problems.is_empty());
   let stage=scripts.stage();
   assert_eq!((stage.thing(11).unwrap().data,stage.thing(12).unwrap().prototype.as_str()),(111111,"mod:OEL2b.e4p"));
+ }
+ #[test] fn a_gate_stays_in_the_animation_a_script_gave_it_and_the_world_hears_of_it(){
+  let mut scripts=Scripts::new(stage());
+  scripts.add("object Gate : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     if (childID == 1) { Caller->SetAnimation(\"closed\"); return; }
+     Caller->PushActionSwitchAnim(ACTION_NEWLIST, \"open\");
+     Caller->PushActionWait(ACTION_APPEND, 2.0f);
+     Caller->PushActionSwitchAnim(ACTION_APPEND, \"opened\"); } };").unwrap();
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Gate".into(),target:5,child:0});
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  assert_eq!((stage.thing(5).unwrap().animation(),stage.changes.clone()),("open",vec![Change::Child(5)]));
+  scripts.step(2.0);
+  scripts.step(1.0);
+  let stage=scripts.stage();
+  assert_eq!((stage.thing(5).unwrap().animation(),stage.changes.len()),("opened",2));
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Gate".into(),target:5,child:1});
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  assert_eq!((stage.thing(5).unwrap().animation(),stage.changes.len()),("closed",3));
  }
  #[test] fn a_person_stands_in_the_animation_a_script_asks_for(){
   let mut stage=stage();
