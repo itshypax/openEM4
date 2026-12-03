@@ -126,9 +126,12 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
 }
 /// What a prototype is to the game, as the number its `TaskType` field holds. For a vehicle it is
 /// the type scripts compare with names such as `VT_AMBULANCE_RTW`.
-pub fn task_type(bytes:&[u8])->Option<u32>{
- let key:Vec<u8>=8u32.to_le_bytes().into_iter().chain("TaskType".encode_utf16().flat_map(u16::to_le_bytes)).collect();
- // Children are files of their own, so the field stands once, near the end.
+pub fn task_type(bytes:&[u8])->Option<u32>{number(bytes,"TaskType")}
+/// How many persons a vehicle seats (`NumPassengers`) and how many it carries besides them (`NumTransports`).
+pub fn seats(bytes:&[u8])->(u32,u32){(number(bytes,"NumPassengers").unwrap_or(0),number(bytes,"NumTransports").unwrap_or(0))}
+fn number(bytes:&[u8],name:&str)->Option<u32>{
+ let key:Vec<u8>=(name.len() as u32).to_le_bytes().into_iter().chain(name.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+ // Children are files of their own, so such a field stands once, near the end.
  let at=bytes.windows(key.len()).rposition(|window|window==key)?;
  value_int(bytes,at+key.len())
 }
@@ -169,7 +172,7 @@ mod tests{
    b.extend_from_slice(&(key.len() as u32).to_le_bytes());for c in key.encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
    b.extend_from_slice(&1u32.to_le_bytes());b.extend_from_slice(&value.to_le_bytes());
   }
-  assert_eq!(task_type(&b),Some(24));
+  assert_eq!((task_type(&b),seats(&b)),(Some(24),(2,0)));
   assert_eq!(task_type(&b[..40]),None);
  }
  #[test]fn the_default_animation_is_the_name_in_its_group(){

@@ -122,7 +122,7 @@ pub struct Stage {
  /// Where the prototypes of the map are found: the folder of the mod or of the game.
  pub root:Option<PathBuf>,
  /// What the prototype files read so far say: the type of a vehicle, the commands of its objects and the names of its parts.
- prototypes:HashMap<String,(i64,Vec<String>,Vec<String>)>,
+ prototypes:HashMap<String,Prototype>,
  /// The things the player has selected.
  pub selected:Vec<u64>,
  /// Seconds the game has run.
@@ -133,26 +133,33 @@ pub struct Stage {
 }
 
 /// Where a person stands beside a vehicle: there it gets out, and there it walks to before it gets in.
-// shortcut: the game uses the doors; here persons line up along the vehicle's right side until doors are read from the model.
-fn beside(vehicle:&Thing,seat:usize)->[f64;3]{
- let (place,turn,along,aside)=(vehicle.position,vehicle.rotation,(1.0-seat as f64)*APART,-BESIDE);
+// shortcut: one spot on the vehicle's right side, for scripts that do not take a person to a door themselves; the game picks a door.
+fn beside(vehicle:&Thing)->[f64;3]{
+ let (place,turn,along,aside)=(vehicle.position,vehicle.rotation,APART,-BESIDE);
  [place[0]+turn[0]*along+turn[1]*aside,place[1]+turn[3]*along+turn[4]*aside,place[2]]
 }
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
 fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_,id)=>Some(id),_=>None}}
 
+/// What a prototype file says that scripts ask for: the type of a vehicle, the commands of its objects,
+/// its named parts with their place on it, and its seats.
+#[derive(Default)]
+struct Prototype {kind:i64,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64}
+
 impl Stage {
- fn prototype(&mut self,path:&str)->&(i64,Vec<String>,Vec<String>){
+ fn prototype(&mut self,path:&str)->&Prototype{
   if !self.prototypes.contains_key(path) {
    let bytes=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
-   let parts=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments.into_iter().map(|part|part.name).filter(|name|!name.is_empty()).collect());
-   self.prototypes.insert(path.to_string(),(e4p_assembly::task_type(&bytes).map_or(0,i64::from),e4p_assembly::commands(&bytes),parts));
+   let parts=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments.into_iter().filter(|part|!part.name.is_empty()).map(|part|(part.name,part.position)).collect());
+   let (passengers,transports)=e4p_assembly::seats(&bytes);
+   self.prototypes.insert(path.to_string(),Prototype{kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,
+    passengers:passengers.into(),transports:transports.into()});
   }
   &self.prototypes[path]
  }
  /// Takes a thing in, with the commands its prototype gives it.
  pub fn add(&mut self,mut thing:Thing){
-  let commands=self.prototype(&thing.prototype).1.clone();
+  let commands=self.prototype(&thing.prototype).commands.clone();
   thing.commands.extend(commands);
   self.next_id=self.next_id.max(thing.id+1);
   self.by_id.insert(thing.id,self.things.len());
@@ -181,13 +188,22 @@ impl Stage {
  /// The player has a person walk to a vehicle and get in.
  // shortcut: any person gets into any vehicle; ask `Commands::CheckEnterCarConditions` once the host has it.
  pub fn enter(&mut self,person:u64,vehicle:u64){
-  let Some(spot)=self.thing(vehicle).map(|v|beside(v,0)) else{return};
+  let Some(spot)=self.thing(vehicle).map(|v|beside(v)) else{return};
   self.send(person,spot);
   self.push(person,APPEND,Action::Board(vehicle,true));
  }
  /// Puts a person into a vehicle, or with `false` out of it and beside it.
+ /// The nearest spot to a point where a person has room: the point, or one on the rings around it out to `range`.
+ // shortcut: room means no other person within reach; ask the map for walls and vehicles once persons are blocked by them.
+ fn free_spot(&self,person:u64,at:[f64;3],range:f64)->Option<[f64;3]>{
+  let taken:Vec<[f64;3]>=self.things().filter(|t|t.kind==PERSON&&!t.hidden&&t.inside.is_none()&&t.id!=person).map(|t|t.position).collect();
+  (0..).map(|n|(((n+7)/8) as f64*APART,n as f64*std::f64::consts::FRAC_PI_4)).take_while(|&(ring,_)|ring<=range)
+   .map(|(ring,turn)|[at[0]+ring*turn.cos(),at[1]+ring*turn.sin(),at[2]])
+   .find(|spot|taken.iter().all(|other|(other[0]-spot[0]).hypot(other[1]-spot[1])>=APART*0.9))
+ }
  fn board(&mut self,person:u64,vehicle:u64,enter:bool){
-  let Some((spot,turn))=self.thing(vehicle).map(|v|(beside(v,v.passengers.iter().position(|&p|p==person).unwrap_or(0)),v.rotation)) else{return};
+  let Some((spot,turn))=self.thing(vehicle).map(|v|(beside(v),v.rotation)) else{return};
+  let spot=self.free_spot(person,spot,4.0*APART).unwrap_or(spot);
   let Some(rider)=self.thing_mut(person) else{return};
   if let Some(old)=rider.inside.take(){if let Some(old)=self.thing_mut(old){old.passengers.retain(|&p|p!=person);}}
   let Some(rider)=self.thing_mut(person) else{return};
@@ -252,6 +268,11 @@ impl Stage {
     self.changes.push(Change::Created(id));
     handle(id)
    },
+   "Game::FindFreePosition"=>{
+    let spot=id_of(args.first()).zip(args.get(1).and_then(Value::as_vector)).and_then(|(person,at)|self.free_spot(person,at,args.get(2).map_or(0.0,Value::float)));
+    if let (Some(Value::List(out)),Some(spot))=(args.get(1),spot){for (slot,number) in out.borrow_mut().iter_mut().zip(spot){*slot=Value::Float(number);}}
+    Value::Int(spot.is_some() as i64)
+   },
    // shortcut: only the turn about the vertical axis is taken, which is all scripts ask for when they park vehicles; pitch and roll are ignored.
    "Math::EulerToMatrix"=>{
     let (sin,cos)=args.first().map_or(0.0,Value::float).to_radians().sin_cos();
@@ -287,12 +308,25 @@ impl Stage {
   if name=="IsChildEnabled"||name=="HasChild" {
    let thing=self.thing(id)?;
    let (switched,prototype)=(thing.children.get(&text(0)).copied(),thing.prototype.clone());
-   let has=self.prototype(&prototype).2.iter().any(|part|part.eq_ignore_ascii_case(&text(0)));
+   let has=self.prototype(&prototype).parts.iter().any(|(part,_)|part.eq_ignore_ascii_case(&text(0)));
    return Some(truth(if name=="HasChild"{has||switched.is_some()}else{switched.unwrap_or(has)}));
+  }
+  // Where a part of a thing is on the map; a part it does not have is where the thing is.
+  if name=="GetChildPosition" {
+   let thing=self.thing(id)?;
+   let (place,turn,prototype)=(thing.position,thing.rotation,thing.prototype.clone());
+   let part=self.prototype(&prototype).parts.iter().find(|(part,_)|part.eq_ignore_ascii_case(&text(0))).map_or([0.0;3],|&(_,at)|at.map(f64::from));
+   return Some(Value::vector(std::array::from_fn(|i|place[i]+turn[3*i]*part[0]+turn[3*i+1]*part[1]+turn[3*i+2]*part[2])));
+  }
+  if name=="GetFreePassengers"||name=="GetFreeTransports" {
+   let prototype=self.thing(id)?.prototype.clone();
+   let (passengers,transports)={let seats=self.prototype(&prototype);(seats.passengers,seats.transports)};
+   // shortcut: nobody is carried yet, count them once a person can be put into a vehicle.
+   return Some(Value::Int(if name=="GetFreeTransports"{transports}else{(passengers-self.riders(id).len() as i64).max(0)}));
   }
   if name=="GetVehicleType" {
    let prototype=self.thing(id)?.prototype.clone();
-   return Some(Value::Int(self.prototype(&prototype).0));
+   return Some(Value::Int(self.prototype(&prototype).kind));
   }
   // A move goes to a point or to where another thing is.
   let goal=args.get(1).and_then(|to|to.as_vector().or_else(||id_of(Some(to)).and_then(|other|self.thing(other)).map(|other|other.position)));
@@ -305,7 +339,7 @@ impl Stage {
    "HasNamePrefix"=>truth(thing.name.starts_with(&text(0))),
    "GetPrototypeName"=>Value::text(thing.prototype_name()),
    "GetPrototypeFileName"=>Value::text(&thing.prototype),
-   "GetType"=>Value::Int(thing.kind),
+   "GetType"|"GetObjectType"=>Value::Int(thing.kind),
    "GetPosition"=>Value::vector(thing.position),
    "SetPosition"=>{
     if let Some(position)=args.first().and_then(Value::as_vector){thing.position=position;change=Some(Change::Moved(id));}
@@ -339,6 +373,11 @@ impl Stage {
    "IsBlueLightEnabled"=>truth(thing.blue),
    // Scripts compare this with the number of a vehicle, which is never negative.
    "GetEnteredCarID"=>Value::Int(thing.inside.map_or(-1,|vehicle|vehicle as i64)),
+   // shortcut: nothing takes damage, enters a house or holds a hose or other equipment yet.
+   "GetEquipment"=>Value::Int(0),
+   "GetEnergy"|"GetMaxEnergy"=>Value::Float(100.0),
+   "GetEnteredHouseID"=>Value::Int(-1),
+   "GetFirehoseID"=>Value::Int(0),
    // shortcut: one player owns everything, give things their player once there is multiplayer.
    "GetPlayerMP"=>Value::Int(0),
    "PushActionEnterCar"|"PushActionLeaveCar"=>{
@@ -388,7 +427,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_NONE",0)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
@@ -710,7 +749,7 @@ mod tests {
   scripts.stage().thing_mut(8).unwrap().actions.clear();
   // The command switches off a part only if the vehicle has it.
   let prototype=scripts.stage().thing(8).unwrap().prototype.clone();
-  scripts.stage().prototypes.insert(prototype,(0,Vec::new(),vec!["adi".into()]));
+  scripts.stage().prototypes.insert(prototype,Prototype{parts:vec![("adi".into(),[0.0;3])],..Default::default()});
   scripts.order(8,"VCmdInit");
   scripts.step(0.1);
   let vehicle=scripts.stage().thing(8).unwrap();
@@ -795,6 +834,49 @@ mod tests {
   // A command a script switched off is passed over, and with none left the click means nothing.
   scripts.stage().thing_mut(9).unwrap().disabled.extend(["fetch","enter"].map(String::from));
   assert_eq!((scripts.default_command(9,Some(5),[0.0;3]),scripts.problems.len()),(None,0));
+ }
+ #[test] fn a_vehicle_tells_its_free_seats_and_where_its_doors_are(){
+  let mut stage=stage();
+  stage.add(Thing::new(5,"rtw","p",VEHICLE,[100.0,200.0,0.0]));
+  for id in [9,10,11]{stage.add(Thing::new(id,"fm","",PERSON,[0.0;3]));stage.thing_mut(id).unwrap().commands.insert("Ride".into());}
+  stage.prototypes.insert("p".into(),Prototype{parts:vec![("POS_D1".into(),[10.0,-20.0,0.0])],passengers:2,..Default::default()});
+  // The vehicle faces up the map: its +x axis points along y.
+  stage.thing_mut(5).unwrap().rotation=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Ride : CommandScript {
+   void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    Vehicle v(Target);
+    if (v.GetFreePassengers() == 0 || v.GetEnergy() <= 0.1f * v.GetMaxEnergy() || Caller->GetObjectType() != TYPE_PERSON) return;
+    Vector door = v.GetPosition();
+    if (v.HasChild(\"POS_D1\")) door = v.GetChildPosition(\"pos_d1\");
+    Caller->PushActionMove(ACTION_NEWLIST, door);
+    Caller->PushActionEnterCar(ACTION_APPEND, Target); } };
+   object Spot : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Vector pos = Caller->GetPosition();
+     if (Game::FindFreePosition(Caller, pos, 150)) Caller->SetPosition(pos); } };").unwrap();
+  let mut goals=Vec::new();
+  for person in [9,10,11] {
+   assert!(scripts.aim(person,"Ride",Some(5),[0.0;3]));
+   scripts.step(0.1);
+   goals.push(scripts.stage().goal(person));
+   scripts.stage().arrived(person);
+   scripts.step(0.1);
+  }
+  // The door is turned with the vehicle, and the third person finds no seat.
+  let door=Some([120.0,210.0,0.0]);
+  assert_eq!((scripts.stage().riders(5),goals,scripts.problems.len()),(vec![9,10],vec![door,door,None],0));
+  // Those who get out do not stand in each other, and a script finds room beside both.
+  let stage=scripts.stage();
+  stage.board(9,5,false);
+  stage.board(10,5,false);
+  let first=stage.thing(9).unwrap().position;
+  stage.thing_mut(11).unwrap().position=first;
+  scripts.order(11,"Spot");
+  scripts.step(0.1);
+  let spots=[9,10,11].map(|id|scripts.stage().thing(id).unwrap().position);
+  assert_eq!(first,[190.0,240.0,0.0]);
+  assert!([(0,1),(0,2),(1,2)].iter().all(|&(a,b)|(spots[a][0]-spots[b][0]).hypot(spots[a][1]-spots[b][1])>=36.0),"{spots:?}");
  }
  #[test] fn the_mission_sees_every_frame_what_is_selected(){
   let mut stage=stage();
