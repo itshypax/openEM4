@@ -124,6 +124,14 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
  if attachments.is_empty(){warnings.push("No positioned child attachments decoded".into());}
  Ok(Assembly{body_model,attachments,warnings})
 }
+/// What a prototype is to the game, as the number its `TaskType` field holds. For a vehicle it is
+/// the type scripts compare with names such as `VT_AMBULANCE_RTW`.
+pub fn task_type(bytes:&[u8])->Option<u32>{
+ let key:Vec<u8>=8u32.to_le_bytes().into_iter().chain("TaskType".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+ // Children are files of their own, so the field stands once, near the end.
+ let at=bytes.windows(key.len()).rposition(|window|window==key)?;
+ value_int(bytes,at+key.len())
+}
 pub fn parse_file(path:&Path)->io::Result<Assembly>{
  if fs::metadata(path)?.len()>16*1024*1024{return Err(invalid("E4P exceeds 16 MiB"));}
  parse(&fs::read(path)?)
@@ -140,6 +148,15 @@ mod tests{
  fn floatfield(key:&str,val:f32,b:&mut Vec<u8>){
   b.extend_from_slice(&(key.len() as u32).to_le_bytes());for c in key.encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
   b.extend_from_slice(&2u32.to_le_bytes());b.extend_from_slice(&val.to_le_bytes());
+ }
+ #[test]fn the_type_of_a_vehicle_is_its_task_type(){
+  let mut b=Vec::new();strfield("ModelName","mod:Models/a.V3O",&mut b);
+  for (key,value) in [("Gender",1u32),("TaskType",24),("NumPassengers",2)] {
+   b.extend_from_slice(&(key.len() as u32).to_le_bytes());for c in key.encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
+   b.extend_from_slice(&1u32.to_le_bytes());b.extend_from_slice(&value.to_le_bytes());
+  }
+  assert_eq!(task_type(&b),Some(24));
+  assert_eq!(task_type(&b[..40]),None);
  }
  #[test]fn reads_door_axis_and_angle(){
   let mut b=Vec::new();strfield("ModelName","mod:Models/car.V3O",&mut b);

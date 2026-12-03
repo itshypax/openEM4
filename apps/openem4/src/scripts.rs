@@ -1,7 +1,7 @@
 //! Runs the scripts of the game and of a mod against the things on the map.
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
-use std::{collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::Path,rc::Rc};
+use std::{collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::e4m::Map;
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::assets;
@@ -19,6 +19,16 @@ const ACTIONS_PER_STEP:usize=64;
 
 #[derive(Debug,Clone,PartialEq)]
 pub enum Action {Wait(f32),Execute{command:String,target:u64,child:i64},Delete}
+
+/// The types of vehicles by the names scripts use. The numbers are those in the `TaskType` field of the
+/// base game's prototypes; each name is matched to the prototype whose file is called like its ending.
+const VEHICLE_TYPES:[(&str,i64);33]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT_THW_FGRB_BLF",2),("VT_THW_FGRI_EKW",3),
+ ("VT_FIREFIGHTERS_ASF",4),("VT_FIREFIGHTERS_DEKONP",5),("VT_FIREFIGHTERS_DLK",6),("VT_FIREFIGHTERS_RW",7),("VT_FIREFIGHTERS_TLF",8),
+ ("VT_FIREFIGHTERS_LF",9),("VT_FIREFIGHTERS_FLB",10),("VT_FIREFIGHTERS_LPF",11),("VT_FIREFIGHTERS_FMB",12),("VT_FIREFIGHTERS_TFMB",13),
+ ("VT_POLICE_SW",14),("VT_POLICE_MTW",15),("VT_POLICE_PHC",16),("VT_POLICE_STW",17),("VT_POLICE_WAW",18),
+ ("VT_AMBULANCE_ITW",20),("VT_AMBULANCE_NEF",21),("VT_AMBULANCE_RHC",22),("VT_AMBULANCE_RHF",23),("VT_AMBULANCE_RTW",24),
+ ("VT_TAXI",25),("VT_BUS",26),("VT_DRIVERCAR",27),("VT_TV_HELI",29),("VT_THW_FGRR_RL",101),("VT_THW_FGRT_BH",102),
+ ("VT_FIREFIGHTERS_GTF",200),("VT_POLICE_GTW",300),("VT_AMBULANCE_TRANSEVAC",400)];
 
 /// A game object as scripts see it.
 pub struct Thing {
@@ -66,6 +76,10 @@ pub struct Stage {
  /// What scripts wrote with `System::Log`.
  pub log:Vec<String>,
  next_id:u64,
+ /// Where the prototypes of the map are found: the folder of the mod or of the game.
+ pub root:Option<PathBuf>,
+ /// The vehicle types read from prototype files so far.
+ types:HashMap<String,i64>,
 }
 
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
@@ -137,6 +151,12 @@ impl Stage {
   if name=="IsValid"{return Some(truth(self.thing(id).is_some()));}
   // `SetRotation` takes the nine numbers of a matrix, or a thing to stand like.
   let like=id_of(args.first()).and_then(|other|self.thing(other)).map(|other|other.rotation);
+  if name=="GetVehicleType" {
+   let prototype=self.thing(id)?.prototype.clone();
+   let root=self.root.clone();
+   let read=||assets::resolve_game_ref(&root?,&prototype).and_then(|path|std::fs::read(path).ok()).and_then(|bytes|em4_formats::e4p_assembly::task_type(&bytes));
+   return Some(Value::Int(*self.types.entry(prototype.clone()).or_insert_with(||read().map_or(0,i64::from))));
+  }
   let thing=self.thing_mut(id)?;
   let mut change=None;
   let value=match name {
@@ -196,7 +216,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
@@ -251,6 +271,7 @@ impl Scripts {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
    stage.add(Thing::new(area.id as u64,&area.name,"",VIRTUAL,centre));
   }
+  stage.root=Some(root.to_path_buf());
   let mut scripts=Scripts::new(stage);
   let bases=[assets::base_data(root).filter(|base|base!=root),Some(root.to_path_buf())];
   for base in bases.iter().flatten() {
@@ -410,6 +431,24 @@ mod tests {
   assert_eq!(scripts.stage().changes[3..],[Change::Moved(8),Change::Moved(8),Change::Child(8)]);
   // What a command hands on without a wait runs in the same step.
   assert_eq!(scripts.problems.iter().collect::<Vec<_>>(),["no command Missing"]);
+ }
+ #[test] fn a_vehicle_is_of_the_type_its_prototype_names(){
+  let root=std::env::temp_dir().join(format!("openem4-types-{}",std::process::id()));
+  fs::create_dir_all(root.join("Prototypes")).unwrap();
+  let field:Vec<u8>=8u32.to_le_bytes().into_iter().chain("TaskType".encode_utf16().flat_map(u16::to_le_bytes))
+   .chain(1u32.to_le_bytes()).chain(24u32.to_le_bytes()).collect();
+  fs::write(root.join("Prototypes/rtw.e4p"),field).unwrap();
+  let mut stage=stage();
+  stage.root=Some(root.clone());
+  stage.add(Thing::new(9,"rtw","mod:Prototypes/rtw.e4p",VEHICLE,[0.0;3]));
+  stage.add(Thing::new(10,"car","mod:Prototypes/none.e4p",VEHICLE,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("bool OnLoad() { VehicleList rtw(\"rtw\"); VehicleList car(\"car\");
+   System::Log(\"%d %d %d\", rtw.GetVehicle(0)->GetVehicleType() == VT_AMBULANCE_RTW, car.GetVehicle(0)->GetVehicleType() == VT_NOSQUAD,
+    car.GetVehicle(0)->GetVehicleType() == VT_AMBULANCE_RTW); return true; }").unwrap());
+  scripts.start();
+  fs::remove_dir_all(&root).unwrap();
+  assert_eq!(scripts.stage().log,["1 1 0"]);
  }
  #[test] fn texts_are_read_from_language_files(){
   assert_eq!(stage().strings["Q"],"a & b");

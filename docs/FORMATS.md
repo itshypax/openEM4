@@ -31,6 +31,21 @@ The parser validates record counts and indices, converts coordinates to provisio
 ## Binary E4P sample (ASF recovery vehicle)
 Actual `asf.e4p` (29,228 bytes) contains length-prefixed UTF-16LE strings, rather than the V3O zlib container. The `em4-e4p-inspect` tool now extracts candidate model paths and wheel/door child E4P paths from binary strings. This is not full binary parsing: transforms, vehicle properties and hierarchy semantics still need research. No original E4P file is committed.
 
+The integer field `TaskType` near the end of a prototype says what kind of vehicle it is. Scripts get it from `GetVehicleType` and compare it with names such as `VT_AMBULANCE_RTW`. The numbers behind the names are not in any data file; they are matched here by the base game's prototypes, whose files are called like the endings of the names:
+
+| TaskType | Prototype | Name in scripts |
+|---|---|---|
+| 0 | civil cars | `VT_NOSQUAD` |
+| 1, 2, 3 | `fgr`, `fgrb`, `fgri` | `VT_THW_FGRR_BKF`, `VT_THW_FGRB_BLF`, `VT_THW_FGRI_EKW` |
+| 4 to 13 | `asf`, `dekonp`, `dlk`, `rw`, `tlf`, `lf`, `flb`, `lpf`, `fmb`, `tfmb` | `VT_FIREFIGHTERS_` and the file's name |
+| 14 to 18 | `sw`, `mtw`, `phc`, `stw`, `waw` | `VT_POLICE_` and the file's name |
+| 19 | `getawaycar` | `VT_POLICE_GETAWAY` or `VT_GANGSTER_GETAWAY`, not told apart yet |
+| 20 to 24 | `itw`, `nef`, `rhc`, `rhf`, `rtw` | `VT_AMBULANCE_` and the file's name |
+| 25, 26, 27, 29 | `civilcarcab01`, `civilcarbus01`, cars ending in `_driver`, `tvheli01` | `VT_TAXI`, `VT_BUS`, `VT_DRIVERCAR`, `VT_TV_HELI` |
+| 100 | `fgr_rb_super`, `fgr_rb_dozer` | unknown |
+| 101, 102 | `fgr_rb`, `fgr_t` | `VT_THW_FGRR_RL`, `VT_THW_FGRT_BH` |
+| 200, 300, 400 | `gtf`, `gtw`, `transevac` | `VT_FIREFIGHTERS_GTF`, `VT_POLICE_GTW`, `VT_AMBULANCE_TRANSEVAC` |
+
 ## Maps: E4M and EFT
 
 Both layouts were worked out from the map files themselves: the 28 maps of the original game, its `default.e4m` and the maps of two mods. All values are little-endian.
