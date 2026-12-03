@@ -52,11 +52,16 @@ impl OrbitCamera {
  pub fn ray(&self,ndc:[f32;2],aspect:f32)->([f32;3],[f32;3]){
   let eye=self.eye();
   let f=normalize(sub(self.target,eye));
-  let s=normalize(cross(f,[0.0,0.0,1.0]));
-  let u=cross(s,f);
+  let (s,u)=self.screen_axes();
   let t=(FOV_Y/2.0).tan();
   let (x,y)=(ndc[0]*t*aspect,ndc[1]*t);
   (eye,normalize([f[0]+s[0]*x+u[0]*y,f[1]+s[1]*x+u[1]*y,f[2]+s[2]*x+u[2]*y]))
+ }
+ /// Unit vectors in the world that point to the right and up on the screen.
+ pub fn screen_axes(&self)->([f32;3],[f32;3]){
+  let f=normalize(sub(self.target,self.eye()));
+  let s=normalize(cross(f,[0.0,0.0,1.0]));
+  (s,cross(s,f))
  }
  /// Unit vectors on the ground pointing away from the camera and to its right.
  pub fn ground_axes(&self)->([f32;2],[f32;2]){

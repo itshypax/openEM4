@@ -5,7 +5,11 @@ pub struct Light {
  pub points:Vec<[f32;3]>,pub position:[f32;3],pub has_offset:bool,
  pub corona_texture:String,pub flash_frequency:f32,pub flash_offset:f32,
  pub corona_size:f32,pub light_type:u32,pub color:u32,
+ /// Whether the light shows a corona, the glow drawn towards the camera.
+ pub corona:bool,
 }
+/// The `lighttype` of blue lights and other warning beacons.
+pub const BEACON:u32=2;
 fn u32_at(b:&[u8],i:usize)->Option<u32>{Some(u32::from_le_bytes(b.get(i..i+4)?.try_into().ok()?))}
 fn field(b:&[u8],at:usize)->Option<(String,usize)>{
  let n=u32_at(b,at)? as usize;if n==0||n>80{return None}
@@ -41,7 +45,7 @@ pub fn parse(bytes:&[u8])->Vec<Light>{
   let Some((name,end))=field(bytes,at)else{at+=1;continue};
   if name!="light" || u32_at(bytes,end)!=Some(2) {at+=1;continue}
   let mut light=Light{points:Vec::new(),position:[0.;3],has_offset:false,corona_texture:String::new(),
-   flash_frequency:0.,flash_offset:0.,corona_size:0.,light_type:0,color:0xffffffff};
+   flash_frequency:0.,flash_offset:0.,corona_size:0.,light_type:0,color:0xffffffff,corona:false};
   let mut pos=[None,None,None];
   let mut cursor=end+8;let limit=(cursor+4096).min(bytes.len());
   while cursor+12<limit {
@@ -62,7 +66,7 @@ pub fn parse(bytes:&[u8])->Vec<Light>{
      }}
     }
    }else if typ==1 {let v=u32_at(bytes,kend+4).unwrap_or(0);match key.as_str(){
-     "lighttype"=>light.light_type=v,"color"=>light.color=v,_=>{}
+     "lighttype"=>light.light_type=v,"color"=>light.color=v,"corona"=>light.corona=v==1,_=>{}
    }}else if typ==4 {
     if let Some((v,_))=field(bytes,kend+4){
      if key=="coronatex"{light.corona_texture=v;}
@@ -87,6 +91,18 @@ pub fn parse(bytes:&[u8])->Vec<Light>{
 }
 #[cfg(test)] mod tests{
  use super::*;
+ fn key(b:&mut Vec<u8>,s:&str){b.extend((s.len() as u32).to_le_bytes());for c in s.encode_utf16(){b.extend(c.to_le_bytes());}}
+ #[test] fn reads_where_a_light_sits_and_whether_it_has_a_corona(){
+  let mut b=Vec::new();
+  key(&mut b,"light");b.extend(2u32.to_le_bytes());b.extend(1u32.to_le_bytes());
+  key(&mut b,"corona");b.extend(1u32.to_le_bytes());b.extend(1u32.to_le_bytes());
+  key(&mut b,"offset");b.extend(4u32.to_le_bytes());key(&mut b,"25, 24, 124");
+  key(&mut b,"lighttype");b.extend(1u32.to_le_bytes());b.extend(BEACON.to_le_bytes());
+  b.extend([0u8;16]);
+  let lights=parse(&b);
+  assert_eq!(lights.len(),1);
+  assert!(lights[0].corona&&lights[0].light_type==BEACON&&lights[0].position==[25.0,24.0,124.0]);
+ }
  #[test] fn ignores_empty(){assert!(parse(b"not an E4P").is_empty());}
  #[test] fn flash_phase_is_per_light(){
   assert!(preview_flash_on(0.0,2.0,0.0));

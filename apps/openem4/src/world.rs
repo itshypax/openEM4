@@ -1,7 +1,7 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::Arc,time::Instant};
-use em4_formats::{e4m::{self,Map},eft,v3o_mesh::Mesh};
+use em4_formats::{e4m::{self,Map},e4p_lights,eft,v3o_mesh::Mesh};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,FloorTiles,ModelId,ModelVertex,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
@@ -170,8 +170,27 @@ fn block_water(grid:&mut Grid,map:&Map,boats:&mut [[f32;3]]){
 /// A wheel of a vehicle: its own model, placed in the vehicle as the prototype says.
 struct Wheel {model:ModelId,position:[f32;3],rotation:[f32;9],radius:f32,steering:bool}
 
+/// One of the lights a vehicle flashes on a job: an instance of a corona model.
+struct Beacon {model:ModelId,index:u32,position:[f32;3],size:f32,frequency:f32,offset:f32}
+
+/// A square of side 2 in the ground plane, textured once.
+fn quad()->[ModelVertex;4]{
+ [[-1.0,-1.0],[1.0,-1.0],[1.0,1.0],[-1.0,1.0]].map(|[x,y]:[f32;2]|ModelVertex{pos:[x,y,0.0],normal:[0.0,0.0,1.0],uv:[(x+1.0)/2.0,(y+1.0)/2.0]})
+}
+
+/// Places a `quad` at `at` so that it faces the camera, `half` wide to each side. It stands `half` nearer
+/// to the camera than `at`, or the body the light sits on would cut it in two.
+fn billboard(at:[f32;3],eye:[f32;3],right:[f32;3],up:[f32;3],half:f32)->Mat4{
+ let towards:[f32;3]=std::array::from_fn(|i|eye[i]-at[i]);
+ let distance=towards.iter().map(|v|v*v).sum::<f32>().sqrt().max(1.0);
+ let p:[f32;3]=std::array::from_fn(|i|at[i]+towards[i]/distance*half);
+ [[right[0]*half,right[1]*half,right[2]*half,0.0],[up[0]*half,up[1]*half,up[2]*half,0.0],[0.0,0.0,1.0,0.0],[p[0],p[1],p[2],1.0]]
+}
+
 /// A unit and the model instances that show it.
-struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,name:String,
+struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,beacons:Vec<Beacon>,
+ /// Whether the beacons were shown in the last frame.
+ lit:bool,name:String,
  /// The services it belongs to, as the bits of `game`.
  services:u8,
  /// Where the vehicle came into service; standing there it is free at its station.
@@ -191,6 +210,20 @@ impl Vehicle {
   for w in &self.wheels {
    let rotation=wheel_rotation(&w.rotation,if w.steering{self.unit.steer}else{0.0},self.unit.rolled/w.radius);
    renderer.set_instance(w.model,0,mul(body,model_matrix(w.position,&rotation)));
+  }
+ }
+ /// Flashes the beacons while the vehicle is on a job.
+ fn flash(&mut self,renderer:&mut WorldRenderer,camera:&OrbitCamera,seconds:f32){
+  let on=self.job.is_some();
+  if !on&&!self.lit{return;}
+  self.lit=on;
+  let body=model_matrix(self.unit.position,&self.unit.rotation());
+  let ((right,up),eye)=(camera.screen_axes(),camera.eye());
+  for b in &self.beacons {
+   let shown=on&&e4p_lights::preview_flash_on(seconds,b.frequency,b.offset);
+   let p=transform_point(body,b.position);
+   // A matrix of zeros draws nothing.
+   renderer.set_instance(b.model,b.index,if shown{billboard([p[0],p[1],p[2]],eye,right,up,b.size/2.0)}else{[[0.0;4];4]});
   }
  }
 }
@@ -229,6 +262,16 @@ impl Loader {
  fn new(renderer:&mut WorldRenderer,root:PathBuf)->Result<Self,String>{
   let fallback=renderer.add_texture(2,2,&[220,220,220,255,120,120,120,255,120,120,120,255,220,220,220,255])?;
   Ok(Loader{root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new()})
+ }
+ /// A corona texture by its file name.
+ fn corona(&mut self,renderer:&mut WorldRenderer,name:&str)->Option<TextureId>{
+  let key=format!("corona:{name}");
+  if let Some(&id)=self.textures.get(&key){return Some(id);}
+  let path=assets::resolve_game_ref(&self.root,&format!("Textures/Coronas/{name}"))?;
+  let (width,height,pixels)=assets::decode_image(&path).ok()?;
+  let id=renderer.add_glow_texture(width,height,&pixels).ok()?;
+  self.textures.insert(key,id);
+  Some(id)
  }
  fn model(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
   let mesh=assets::load_static(&self.root,prototype)?;
@@ -397,6 +440,17 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
   let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(place.position,&place.rotation)]);
   wheels.push(Wheel{model,position:place.position,rotation:place.rotation,radius,steering:place.steering});
  }
+ // The lights of one corona texture share a model, each as an instance of it.
+ let lights=assets::resolve_game_ref(&loader.root,&spec.prototype).and_then(|p|fs::read(p).ok()).map(|b|e4p_lights::parse(&b)).unwrap_or_default();
+ let mut coronas:HashMap<String,Vec<&e4p_lights::Light>>=HashMap::new();
+ for light in lights.iter().filter(|l|l.light_type==e4p_lights::BEACON&&l.corona){coronas.entry(light.corona_texture.to_lowercase()).or_default().push(light);}
+ let mut beacons=Vec::new();
+ for (name,lights) in coronas {
+  let Some(texture)=loader.corona(renderer,&name) else{continue};
+  let model=renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![[[0.0;4];4];lights.len()]);
+  beacons.extend(lights.iter().enumerate().map(|(i,l)|
+   Beacon{model,index:i as u32,position:l.position,size:l.corona_size,frequency:l.flash_frequency,offset:l.flash_offset}));
+ }
  // Many mod vehicles mark no wheel as steered; then the front axle steers.
  if !wheels.iter().any(|w|w.steering) {
   let front=wheels.iter().fold(f32::MIN,|x,w|x.max(w.position[0]));
@@ -408,7 +462,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-bounds.0[2]];
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
- let vehicle=Vehicle{unit,model,wheels,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0};
+ let vehicle=Vehicle{unit,model,wheels,beacons,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0};
  vehicle.show(renderer);
  Ok(vehicle)
 }
@@ -449,8 +503,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   image::save_buffer(path,&pixels,width as u32,(cells.len()/width) as u32,image::ColorType::L8)?;
  }
  println!("{} places for incidents, {} vehicles to call",sites.len(),catalog.len());
- let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,0.0],normal:[0.0,0.0,1.0],uv:[(x+1.0)/2.0,(y+1.0)/2.0]};
- let quad=[corner(-1.0,-1.0),corner(1.0,-1.0),corner(1.0,1.0),corner(-1.0,1.0)];
+ let quad=quad();
  let green=renderer.add_texture(64,64,&ring_pixels([90,255,120],0.8))?;
  let red=renderer.add_texture(64,64,&ring_pixels([255,70,50],0.9))?;
  let selection_ring=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None)]);
@@ -486,7 +539,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let half=map.half_extent();
  let mut held:HashSet<KeyCode>=HashSet::new();
  let (mut rotating,mut cursor)=(false,(0.0f64,0.0f64));
- let (mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),0u32);
+ let (started,mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),Instant::now(),0u32);
  event_loop.set_control_flow(ControlFlow::Poll);
  event_loop.run(move |event,target|match event {
   Event::WindowEvent{window_id,event} if window_id==window.id()=>{
@@ -559,7 +612,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      let parked:Vec<([f32;2],u8)>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|(v.post(),v.services)).collect();
      game.step(dt,&sites,&parked);
-     for v in vehicles.iter_mut() {if v.job.is_some_and(|job|game.incidents.iter().all(|i|i.position!=job)){v.job=None;}}
+     for v in vehicles.iter_mut() {
+      if v.job.is_some_and(|job|game.incidents.iter().all(|i|i.position!=job)){v.job=None;}
+      v.flash(&mut renderer,&camera,started.elapsed().as_secs_f32());
+     }
 
      let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
@@ -674,7 +730,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),name:String::new(),services:0,home:at,job:None,wait:0.0}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),beacons:Vec::new(),lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
@@ -750,6 +806,12 @@ mod tests {
   let mut dry=Grid::new(map.half_extent());
   block_water(&mut dry,&map,&mut [[400.0,400.0,-4.0]]);
   assert!(dry.is_free([100.0,100.0]));
+ }
+ #[test] fn a_corona_faces_the_camera_and_stands_before_its_light(){
+  // The camera looks along +y from 100 away, so the quad stands 10 nearer and spans x and z.
+  let m=billboard([0.0,0.0,50.0],[0.0,-100.0,50.0],[1.0,0.0,0.0],[0.0,0.0,1.0],10.0);
+  assert_eq!(transform_point(m,[1.0,1.0,0.0]),[10.0,-10.0,60.0,1.0]);
+  assert_eq!(transform_point(m,[-1.0,-1.0,0.0]),[-10.0,-10.0,40.0,1.0]);
  }
  #[test] fn triangles_are_grouped_by_surface(){
   let v=|x:f32|Vertex{position:[x,0.0,0.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};

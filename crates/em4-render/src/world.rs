@@ -23,7 +23,10 @@ pub struct FloorTiles<'a> {pub tiles_x:u32,pub tiles_y:u32,pub tile_size:u32,pub
 #[repr(C)]
 #[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
 struct CameraUniform {view_proj:Mat4,terrain:[f32;4]}
-struct Texture {bind:wgpu::BindGroup,blended:bool}
+/// How a texture's surfaces are drawn: opaque, blended over what is behind them, or added to it as light.
+#[derive(Clone,Copy,PartialEq)]
+enum Surface {Solid,Blended,Glow}
+struct Texture {bind:wgpu::BindGroup,surface:Surface}
 struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,instances:wgpu::Buffer,instance_count:u32}
 struct Terrain {vertices:wgpu::Buffer,indices:wgpu::Buffer,index_count:u32,bind:wgpu::BindGroup}
 
@@ -33,7 +36,7 @@ pub struct WorldRenderer {
  gpu:crate::Gpu,depth:wgpu::TextureView,
  camera_buffer:wgpu::Buffer,camera_bind:wgpu::BindGroup,terrain_params:[f32;4],
  texture_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
- solid:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
+ solid:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
  textures:Vec<Texture>,models:Vec<Model>,terrain:Option<Terrain>,
 }
 
@@ -91,26 +94,33 @@ impl WorldRenderer {
   let terrain_buffers=[wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<TerrainVertex>() as u64,
    step_mode:wgpu::VertexStepMode::Vertex,attributes:&TERRAIN}];
   let format=gpu.config.format;
-  let pipeline=|label:&str,group:&wgpu::BindGroupLayout,vs:&str,fs:&str,buffers:&[wgpu::VertexBufferLayout],blend:bool|{
+  let pipeline=|label:&str,group:&wgpu::BindGroupLayout,vs:&str,fs:&str,buffers:&[wgpu::VertexBufferLayout],surface:Surface|{
    let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some(label),
     bind_group_layouts:&[&camera_layout,group],push_constant_ranges:&[]});
    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some(label),layout:Some(&layout),
     vertex:wgpu::VertexState{module:&shader,entry_point:vs,buffers,compilation_options:Default::default()},
     fragment:Some(wgpu::FragmentState{module:&shader,entry_point:fs,compilation_options:Default::default(),
      targets:&[Some(wgpu::ColorTargetState{format,write_mask:wgpu::ColorWrites::ALL,
-      blend:Some(if blend{wgpu::BlendState::ALPHA_BLENDING}else{wgpu::BlendState::REPLACE})})]}),
+      blend:Some(match surface {
+       Surface::Solid=>wgpu::BlendState::REPLACE,
+       Surface::Blended=>wgpu::BlendState::ALPHA_BLENDING,
+       Surface::Glow=>wgpu::BlendState{alpha:wgpu::BlendComponent::REPLACE,color:wgpu::BlendComponent{
+        src_factor:wgpu::BlendFactor::One,dst_factor:wgpu::BlendFactor::One,operation:wgpu::BlendOperation::Add}},
+      })})]}),
     // Legacy models have no consistent winding, so nothing is culled.
     primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
-    depth_stencil:Some(wgpu::DepthStencilState{format:DEPTH,depth_write_enabled:true,depth_compare:wgpu::CompareFunction::Less,
+    // Light hides nothing, so it leaves the depth alone.
+    depth_stencil:Some(wgpu::DepthStencilState{format:DEPTH,depth_write_enabled:surface!=Surface::Glow,depth_compare:wgpu::CompareFunction::Less,
      stencil:Default::default(),bias:Default::default()}),
     multisample:Default::default(),multiview:None})
   };
-  let solid=pipeline("solid models",&texture_layout,"vs_model","fs_solid",&model_buffers,false);
-  let blended=pipeline("blended models",&texture_layout,"vs_model","fs_blended",&model_buffers,true);
-  let terrain_pipeline=pipeline("terrain",&floor_layout,"vs_terrain","fs_terrain",&terrain_buffers,false);
+  let solid=pipeline("solid models",&texture_layout,"vs_model","fs_solid",&model_buffers,Surface::Solid);
+  let blended=pipeline("blended models",&texture_layout,"vs_model","fs_blended",&model_buffers,Surface::Blended);
+  let glow=pipeline("glowing models",&texture_layout,"vs_model","fs_glow",&model_buffers,Surface::Glow);
+  let terrain_pipeline=pipeline("terrain",&floor_layout,"vs_terrain","fs_terrain",&terrain_buffers,Surface::Solid);
   let depth=depth_view(device,&gpu.config);
   Ok(Self{gpu,depth,camera_buffer,camera_bind,terrain_params:[1.0;4],texture_layout,floor_layout,sampler,
-   solid,blended,terrain_pipeline,textures:Vec::new(),models:Vec::new(),terrain:None})
+   solid,blended,glow,terrain_pipeline,textures:Vec::new(),models:Vec::new(),terrain:None})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -175,8 +185,14 @@ impl WorldRenderer {
   let bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("model texture"),layout:&self.texture_layout,entries:&[
    wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
    wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&self.sampler)}]});
-  self.textures.push(Texture{bind,blended});
+  self.textures.push(Texture{bind,surface:if blended{Surface::Blended}else{Surface::Solid}});
   Ok(TextureId(self.textures.len()-1))
+ }
+ /// Uploads a texture whose surfaces add their colour, weighted by alpha, to what is behind them. Coronas are drawn so.
+ pub fn add_glow_texture(&mut self,width:u32,height:u32,pixels:&[u8])->Result<TextureId,String>{
+  let id=self.add_texture(width,height,pixels)?;
+  self.textures[id.0].surface=Surface::Glow;
+  Ok(id)
  }
 
  /// One mesh drawn once per instance transform.
@@ -222,17 +238,17 @@ impl WorldRenderer {
     pass.set_index_buffer(t.indices.slice(..),wgpu::IndexFormat::Uint32);
     pass.draw_indexed(0..t.index_count,0,0..1);
    }
-   // Blended surfaces go last so they see everything solid behind them.
-   for (pipeline,want_blended) in [(&self.solid,false),(&self.blended,true)] {
+   // Blended surfaces and light go last so they see everything solid behind them.
+   for (pipeline,wanted) in [(&self.solid,Surface::Solid),(&self.blended,Surface::Blended),(&self.glow,Surface::Glow)] {
     pass.set_pipeline(pipeline);
     for m in &self.models {
-     if m.instance_count==0||!m.batches.iter().any(|b|self.textures[b.texture.0].blended==want_blended){continue;}
+     if m.instance_count==0||!m.batches.iter().any(|b|self.textures[b.texture.0].surface==wanted){continue;}
      pass.set_vertex_buffer(0,m.vertices.slice(..));
      pass.set_vertex_buffer(1,m.instances.slice(..));
      pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);
      for b in &m.batches {
       let texture=&self.textures[b.texture.0];
-      if texture.blended!=want_blended{continue;}
+      if texture.surface!=wanted{continue;}
       pass.set_bind_group(1,&texture.bind,&[]);
       pass.draw_indexed(b.indices.clone(),0,0..m.instance_count);
      }

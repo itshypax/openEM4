@@ -34,6 +34,11 @@ struct ModelOut { @builtin(position) position: vec4<f32>, @location(0) normal: v
  if (texel.a < 0.05) { discard; }
  return vec4<f32>(texel.rgb * shade(v.normal), texel.a);
 }
+// Coronas add their light to what is behind them.
+@fragment fn fs_glow(v: ModelOut) -> @location(0) vec4<f32> {
+ let texel = textureSample(color_texture, color_sampler, v.uv);
+ return vec4<f32>(texel.rgb * texel.a, 1.0);
+}
 
 struct TerrainOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) world: vec2<f32> };
 @vertex fn vs_terrain(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>) -> TerrainOut {
