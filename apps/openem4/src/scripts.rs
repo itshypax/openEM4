@@ -32,6 +32,15 @@ const SELF_EXECUTE:i64=1<<40;
 const INSERT:i64=2;
 /// Actions of one thing that may run in one step, so that a command which calls itself without a wait cannot hang the game.
 const ACTIONS_PER_STEP:usize=64;
+/// The life of a person that is whole; the scripts of AUBPlus give a hurt one between 1 and 999.
+const WHOLE:f64=1000.0;
+/// Life a treatment gives back each second.
+// shortcut: a guess that takes a badly hurt person half a minute, measure it in the game.
+const HEALING:f64=25.0;
+/// The animations of a person that lies hurt and of one that treats it.
+// shortcut: one for every injury, pick it by the reason of the injury once it is known which the game takes.
+const LYING:&str="layingwounded01";
+const TREATING:&str="treatinjured1";
 
 #[derive(Debug,Clone,PartialEq)]
 pub enum Action {
@@ -45,6 +54,8 @@ pub enum Action {
  Turn([f64;3]),
  /// Stands in this animation from now on.
  Animate(String),
+ /// Treats this hurt person until it is whole, or with `hold` keeps it from getting worse for as long as it stays.
+ Heal{patient:u64,hold:bool},
  Delete,
 }
 
@@ -101,11 +112,18 @@ pub struct Thing {
  idle:String,
  /// Whether an action put it in its animation, which then lasts as long as its actions do.
  acting:bool,
+ /// Why a person is hurt, as the number scripts gave, and whether it died of it.
+ hurt:Option<i64>,
+ dead:bool,
+ /// What is left of its life, what a hurt person loses of it each second, and its health, which scripts keep.
+ life:f64,
+ drain:f64,
+ health:f64,
  actions:VecDeque<Action>,
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,actions:VecDeque::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new()}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
@@ -441,6 +459,9 @@ impl Stage {
    }
    return Some(Value::Void);
   }
+  if name=="IsBeingHealed"||name=="IsHealing" {
+   return Some(truth(self.things().any(|t|matches!(t.actions.front(),Some(&Action::Heal{patient,..}) if patient==id))));
+  }
   if name=="GetObjectsInRange" {
    let (at,range,kinds)=(self.thing(id)?.position,args.first().map_or(0.0,Value::float),args.get(1).map_or(0,Value::int));
    return Some(Value::List(Rc::new(self.things().filter(|t|t.id!=id&&t.kind&kinds!=0&&(t.position[0]-at[0]).hypot(t.position[1]-at[1])<=range).map(|t|handle(t.id)).collect::<Vec<_>>().into())));
@@ -506,10 +527,12 @@ impl Stage {
    "IsInsideMap"=>truth(true),
    "IsMoving"=>truth(matches!(thing.actions.front(),Some(Action::Move{going:true,..}))),
    "GetNumActions"=>Value::Int(thing.actions.len() as i64),
+   "HasAnyAction"=>truth(!thing.actions.is_empty()),
    // The game finds a way and then moves along it, which is one action here.
    "IsCurrentAction"=>truth(match thing.actions.front() {
     Some(Action::Move{..})=>text(0)=="EActionMove"||text(0)=="EActionFindPath",
     Some(Action::Wait(_))=>text(0)=="EActionWait",
+    Some(Action::Heal{..})=>text(0)=="EActionTreatPerson",
     _=>false,
    }),
    "EnableBlueLights"=>{thing.blue=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
@@ -529,6 +552,22 @@ impl Stage {
    "IsBurning"|"IsCarryingAnything"|"IsLinkedWithPerson"=>truth(false),
    // Scripts compare this with -1 for nobody.
    "GetArrestedID"=>Value::Int(-1),
+   // shortcut: it lies down where it is and what it was doing goes on; stop a walk once persons are hurt on their way.
+   "Injure"=>{thing.hurt=Some(flag);thing.animation=LYING.into();thing.acting=false;Value::Void},
+   "Kill"=>{thing.hurt=Some(flag);thing.dead=true;thing.life=0.0;thing.animation=LYING.into();thing.acting=false;Value::Void},
+   // The dead are not hurt to scripts, which ask for both.
+   "IsInjured"=>truth(thing.hurt.is_some()&&!thing.dead),
+   "IsDead"=>truth(thing.dead),
+   "GetInjuryReason"=>Value::Int(thing.hurt.unwrap_or(0)),
+   "GetLife"=>Value::Float(thing.life),
+   "SetLife"=>{thing.life=args.first().map_or(0.0,Value::float).clamp(0.0,WHOLE);Value::Void},
+   "GetHealth"=>Value::Float(thing.health),
+   "SetHealth"=>{thing.health=args.first().map_or(0.0,Value::float);Value::Void},
+   "SetInjuredLifeDrain"=>{thing.drain=args.first().map_or(0.0,Value::float).max(0.0);Value::Void},
+   "PushActionHeal"=>{
+    if let Some(patient)=id_of(args.get(1)){self.push(id,order,Action::Heal{patient,hold:args.get(2).is_some_and(Value::truth)});}
+    Value::Void
+   },
    // shortcut: only objects are drawn anew, give persons and vehicles their new look once a script changes theirs in view.
    "ChangePrototype"=>{thing.prototype=text(0);change=Some(Change::Child(id));Value::Void},
    "GetEnergy"|"GetMaxEnergy"=>Value::Float(100.0),
@@ -781,6 +820,10 @@ impl Scripts {
   self.interp.host.seconds+=f64::from(dt);
   let now=self.interp.host.seconds;
   self.interp.host.sounds.retain(|_,sound|sound.ends>now);
+  // A hurt person gets worse while nobody treats it.
+  // shortcut: nobody dies of waiting, life stops at nothing; let them die once the dead can be dealt with.
+  let treated:Vec<u64>=self.interp.host.things().filter_map(|t|match t.actions.front(){Some(&Action::Heal{patient,..})=>Some(patient),_=>None}).collect();
+  for thing in self.interp.host.things.iter_mut().filter(|t|t.hurt.is_some()&&!t.gone&&!treated.contains(&t.id)){thing.life=(thing.life-thing.drain*f64::from(dt)).max(0.0);}
   let busy:Vec<u64>=self.interp.host.things().filter(|t|!t.actions.is_empty()).map(|t|t.id).collect();
   for id in busy {
    let mut passed=dt;
@@ -810,6 +853,22 @@ impl Scripts {
      Some(&mut Action::Turn(to))=>{
       thing.actions.pop_front();
       stage.face(id,to);
+     },
+     Some(&mut Action::Heal{patient,hold})=>{
+      if thing.animation!=TREATING{thing.animation=TREATING.into();}
+      thing.acting=true;
+      let done=match stage.thing_mut(patient).filter(|patient|patient.hurt.is_some()&&!patient.dead) {
+       None=>true,
+       Some(patient)=>{
+        if !hold{patient.life=(patient.life+HEALING*f64::from(passed)).min(WHOLE);}
+        let whole=!hold&&patient.life>=WHOLE;
+        // One that is whole again waits for its transport and gets no worse.
+        if whole{patient.drain=0.0;}
+        whole
+       },
+      };
+      if !done{break;}
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
      },
      Some(Action::Animate(_))=>{
       let Some(Action::Animate(name))=thing.actions.pop_front() else{unreachable!()};
@@ -1079,6 +1138,39 @@ mod tests {
   assert_eq!(scripts.stage().thing(11).unwrap().animation(),"usesaw");
   scripts.step(1.0);
   assert_eq!(scripts.stage().thing(11).unwrap().animation(),"idleequipped");
+  assert_eq!(scripts.problems,BTreeSet::new());
+ }
+ #[test] fn a_hurt_person_gets_worse_until_it_is_treated(){
+  let mut stage=stage();
+  stage.add(Thing::new(11,"medic","",PERSON,[0.0;3]));
+  stage.add(Thing::new(12,"victim","",PERSON,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Hurt : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Person p(Caller); Person t(Target);
+     if (childID == 0) { t.Injure(INJUREREASON_UNKNOWN, false); t.SetLife(500.0f); t.SetInjuredLifeDrain(10.0f); }
+     if (childID == 1) p.PushActionHeal(ACTION_NEWLIST, &t);
+     if (childID == 2) { t.SetLife(100.0f); t.SetInjuredLifeDrain(5.0f); p.PushActionHeal(ACTION_NEWLIST, &t, true); }
+     if (childID == 3) p.SetUserData(p.IsInjured() + 10 * p.IsBeingHealed() + 100 * p.IsDead() + 1000 * (p.GetLife() < 101.0f)
+      + 10000 * (p.GetInjuryReason() == INJUREREASON_UNKNOWN) + 100000 * t.IsCurrentAction(\"EActionTreatPerson\")); } };").unwrap();
+  let order=|scripts:&mut Scripts,caller,target,child|{scripts.stage().push(caller,INSERT,Action::Execute{command:"Hurt".into(),target,child});scripts.step(0.1);};
+  order(&mut scripts,11,12,0);
+  scripts.step(2.0);
+  let victim=scripts.stage().thing(12).unwrap();
+  assert_eq!((victim.life,victim.animation()),(480.0,LYING));
+  // With the medic at work the life comes back; whole again, the victim stays down but loses no more.
+  order(&mut scripts,11,12,1);
+  assert_eq!(scripts.stage().thing(11).unwrap().animation(),TREATING);
+  scripts.step(30.0);
+  let stage=scripts.stage();
+  let (medic,victim)=(stage.thing(11).unwrap(),stage.thing(12).unwrap());
+  assert_eq!((victim.life,victim.drain,victim.hurt.is_some(),victim.animation(),medic.animation()),(WHOLE,0.0,true,LYING,""));
+  // One who only holds the victim keeps it as it is, for as long as it stays.
+  order(&mut scripts,11,12,2);
+  scripts.step(10.0);
+  order(&mut scripts,12,11,3);
+  let victim=scripts.stage().thing(12).unwrap();
+  assert_eq!((victim.life,victim.data),(100.0,111011));
   assert_eq!(scripts.problems,BTreeSet::new());
  }
  #[test] fn a_script_selects_marks_and_finds_what_is_near(){

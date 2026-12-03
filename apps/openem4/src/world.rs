@@ -1161,9 +1161,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         match (vehicles.iter().position(|v|v.thing==Some(id)),figures.iter_mut().find(|f|f.thing==id),goal) {
          (Some(i),_,Some(to))=>{order(&grid,&game.incidents,&mut vehicles,i,to);vehicles[i].sent=true;},
          (Some(i),_,None)=>vehicles[i].unit.send(Vec::new()),
-         // shortcut: a person takes the way of the vehicles, and the straight line where they have none; give persons a grid of their own once they walk into houses.
+         // shortcut: a person takes the way of the vehicles and from its end the straight line, through walls; give persons a grid of their own once that shows.
          (None,Some(f),goal)=>{
-          f.unit.send(goal.map_or(Vec::new(),|to|grid.path(f.unit.place(),to).unwrap_or_else(||vec![to])));
+          f.unit.send(goal.map_or(Vec::new(),|to|{
+           let mut way=grid.path(f.unit.place(),to).unwrap_or_default();
+           // The grid ends at the roadside, a patient may lie in a house.
+           if way.last()!=Some(&to){way.push(to);}
+           way
+          }));
           f.sent=true;
          },
          // What the world does not show, such as a person in a vehicle, counts as there at once.
