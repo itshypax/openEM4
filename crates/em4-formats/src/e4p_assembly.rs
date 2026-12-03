@@ -163,20 +163,31 @@ fn names(bytes:&[u8],name:&str)->Vec<String>{
 pub fn default_animation(bytes:&[u8])->Option<String>{names(bytes,"defanim").into_iter().next()}
 /// The commands the objects of a prototype have from the start.
 pub fn commands(bytes:&[u8])->Vec<String>{names(bytes,"command")}
-/// A place on a prototype where its objects can burn: its name for scripts, where it sits on the
-/// model, and the material that says how hot it gets.
+/// What a fire shows: the name of an emitter, where it sits on the model and how far it is turned about
+/// the upright axis, in degrees. `large` ones belong to the fire at its height, the others to a small one.
 #[derive(Debug,Clone,PartialEq)]
-pub struct FireChild {pub name:String,pub position:[f32;3],pub material:String}
+pub struct FireEffect {pub large:bool,pub name:String,pub position:[f32;3],pub turn:f32}
+/// A place on a prototype where its objects can burn: its name for scripts, where it sits on the
+/// model, the material that says how hot it gets, and what burning there looks like.
+#[derive(Debug,Clone,PartialEq)]
+pub struct FireChild {pub name:String,pub position:[f32;3],pub material:String,pub effects:Vec<FireEffect>}
 /// The places where the objects of a prototype can burn.
 pub fn fire_children(bytes:&[u8])->Vec<FireChild>{
  let find=|from:usize,name:&str|{let key=key(name);bytes.get(from..)?.windows(key.len()).position(|window|window==key).map(|hit|from+hit+key.len())};
  let (mut found,mut at)=(Vec::new(),0);
  while let Some(child)=find(at,"FireChild") {
-  // The effects of the small and the large fire come first, each with a place of its own.
-  let Some(own)=find(child,"LargeFire").and_then(|large|find(large,"Name")) else{break};
-  let axis=|name:&str|find(own,name).and_then(|end|value_float(bytes,end)).unwrap_or(0.0);
-  found.push(FireChild{name:value_string(bytes,own).unwrap_or_default(),position:[axis("PosX"),axis("PosY"),axis("PosZ")],
-   material:find(own,"Material").and_then(|end|value_string(bytes,end)).unwrap_or_default()});
+  // The effects of the small and the large fire come first, each with a place of its own and no name.
+  let Some(own)=find(child,"Name") else{break};
+  let number=|from:usize,name:&str|find(from,name).and_then(|end|value_float(bytes,end)).unwrap_or(0.0);
+  let (mut effects,mut from)=(Vec::new(),child);
+  while let Some((entry,large))=[find(from,"SmallFire").map(|entry|(entry,false)),find(from,"LargeFire").map(|entry|(entry,true))].into_iter().flatten().filter(|entry|entry.0<own).min() {
+   // shortcut: a few effects are tilted too (`RotY`, `RotZ`); turn them fully once one is seen to point wrong.
+   effects.push(FireEffect{large,name:find(entry,"Effect").and_then(|end|value_string(bytes,end)).unwrap_or_default(),
+    position:[number(entry,"PosX"),number(entry,"PosY"),number(entry,"PosZ")],turn:number(entry,"RotX")});
+   from=entry;
+  }
+  found.push(FireChild{name:value_string(bytes,own).unwrap_or_default(),position:[number(own,"PosX"),number(own,"PosY"),number(own,"PosZ")],
+   material:find(own,"Material").and_then(|end|value_string(bytes,end)).unwrap_or_default(),effects});
   at=own;
  }
  found
@@ -200,19 +211,25 @@ mod tests{
   assert_eq!(name(&b).as_deref(),Some("Garage 02 a"));
   assert_eq!(name(b"nothing"),None);
  }
- #[test] fn fire_children_come_with_name_place_and_material(){
+ #[test] fn fire_children_come_with_name_place_material_and_effects(){
+  let effects=|x:f32|vec![FireEffect{large:false,name:"smoke".into(),position:[x,0.0,9.0],turn:90.0},FireEffect{large:true,name:"blaze".into(),position:[x,0.0,8.0],turn:90.0}];
   let mut b=Vec::new();
   for (name,x) in [("engine",1.5),("NoEffect",-2.0)] {
    b.extend(key("FireChild"));
-   b.extend(key("SmallFire"));floatfield("PosX",9.0,&mut b);
-   b.extend(key("LargeFire"));floatfield("PosX",8.0,&mut b);
+   for (kind,effect,z) in [("SmallFire","smoke",9.0),("LargeFire","blaze",8.0)] {
+    b.extend(key(kind));strfield("Effect",effect,&mut b);
+    floatfield("PosX",x,&mut b);floatfield("PosY",0.0,&mut b);floatfield("PosZ",z,&mut b);floatfield("RotX",90.0,&mut b);
+   }
    strfield("Name",name,&mut b);
    floatfield("PosX",x,&mut b);floatfield("PosY",2.0,&mut b);floatfield("PosZ",3.0,&mut b);
    strfield("Material","Car",&mut b);
   }
   assert_eq!(fire_children(&b),vec![
-   FireChild{name:"engine".into(),position:[1.5,2.0,3.0],material:"Car".into()},
-   FireChild{name:"NoEffect".into(),position:[-2.0,2.0,3.0],material:"Car".into()}]);
+   FireChild{name:"engine".into(),position:[1.5,2.0,3.0],material:"Car".into(),effects:effects(1.5)},
+   FireChild{name:"NoEffect".into(),position:[-2.0,2.0,3.0],material:"Car".into(),effects:effects(-2.0)}]);
+  let mut bare=key("FireChild");
+  strfield("Name","spark",&mut bare);
+  assert_eq!(fire_children(&bare),vec![FireChild{name:"spark".into(),position:[0.0;3],material:String::new(),effects:Vec::new()}]);
   assert!(fire_children(b"no fire here").is_empty());
  }
  fn floatfield(key:&str,val:f32,b:&mut Vec<u8>){

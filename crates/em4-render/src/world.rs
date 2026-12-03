@@ -15,6 +15,12 @@ pub struct TerrainVertex {pub pos:[f32;3],pub normal:[f32;3]}
 pub struct TextureId(usize);
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct ModelId(usize);
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct CloudId(usize);
+/// One particle of a cloud: where its square stands, and the colour and clearness its picture is tinted with.
+#[repr(C)]
+#[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
+pub struct Particle {pub transform:Mat4,pub tint:[f32;4]}
 /// A run of indices drawn with one texture.
 pub struct Batch {pub indices:Range<u32>,pub texture:TextureId}
 /// Floor texture as the map stores it: `tiles_x * tiles_y` square BC1 tiles, row by row.
@@ -28,6 +34,7 @@ struct CameraUniform {view_proj:Mat4,terrain:[f32;4]}
 enum Surface {Solid,Blended,Glow}
 struct Texture {bind:wgpu::BindGroup,surface:Surface}
 struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,instances:wgpu::Buffer,instance_count:u32}
+struct Cloud {texture:TextureId,additive:bool,particles:wgpu::Buffer,room:u32,count:u32}
 struct Terrain {vertices:wgpu::Buffer,indices:wgpu::Buffer,index_count:u32,bind:wgpu::BindGroup}
 
 const DEPTH:wgpu::TextureFormat=wgpu::TextureFormat::Depth32Float;
@@ -37,7 +44,8 @@ pub struct WorldRenderer {
  camera_buffer:wgpu::Buffer,camera_bind:wgpu::BindGroup,terrain_params:[f32;4],
  texture_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
  solid:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
- textures:Vec<Texture>,models:Vec<Model>,terrain:Option<Terrain>,
+ smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,
+ textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,terrain:Option<Terrain>,
 }
 
 fn depth_view(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration)->wgpu::TextureView{
@@ -88,39 +96,43 @@ impl WorldRenderer {
   const MODEL:[wgpu::VertexAttribute;3]=wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2];
   const INSTANCE:[wgpu::VertexAttribute;4]=wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4];
   const TERRAIN:[wgpu::VertexAttribute;2]=wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3];
+  const PARTICLE:[wgpu::VertexAttribute;5]=wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x4];
+  let particle_buffers=[wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<Particle>() as u64,step_mode:wgpu::VertexStepMode::Instance,attributes:&PARTICLE}];
   let model_buffers=[
    wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<ModelVertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&MODEL},
    wgpu::VertexBufferLayout{array_stride:64,step_mode:wgpu::VertexStepMode::Instance,attributes:&INSTANCE}];
   let terrain_buffers=[wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<TerrainVertex>() as u64,
    step_mode:wgpu::VertexStepMode::Vertex,attributes:&TERRAIN}];
   let format=gpu.config.format;
-  let pipeline=|label:&str,group:&wgpu::BindGroupLayout,vs:&str,fs:&str,buffers:&[wgpu::VertexBufferLayout],surface:Surface|{
+  // Light is added to what is behind it; `weighted` light is dimmed by its own alpha first. The alpha of the
+  // picture is not theirs to change: it says how the window covers what is behind it.
+  let keep=wgpu::BlendComponent{src_factor:wgpu::BlendFactor::Zero,dst_factor:wgpu::BlendFactor::One,operation:wgpu::BlendOperation::Add};
+  let light=|weighted:bool|wgpu::BlendState{alpha:keep,color:wgpu::BlendComponent{
+   src_factor:if weighted{wgpu::BlendFactor::SrcAlpha}else{wgpu::BlendFactor::One},dst_factor:wgpu::BlendFactor::One,operation:wgpu::BlendOperation::Add}};
+  let pipeline=|label:&str,group:&wgpu::BindGroupLayout,vs:&str,fs:&str,buffers:&[wgpu::VertexBufferLayout],blend:wgpu::BlendState,depth_write:bool|{
    let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some(label),
     bind_group_layouts:&[&camera_layout,group],push_constant_ranges:&[]});
    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some(label),layout:Some(&layout),
     vertex:wgpu::VertexState{module:&shader,entry_point:vs,buffers,compilation_options:Default::default()},
     fragment:Some(wgpu::FragmentState{module:&shader,entry_point:fs,compilation_options:Default::default(),
      targets:&[Some(wgpu::ColorTargetState{format,write_mask:wgpu::ColorWrites::ALL,
-      blend:Some(match surface {
-       Surface::Solid=>wgpu::BlendState::REPLACE,
-       Surface::Blended=>wgpu::BlendState::ALPHA_BLENDING,
-       Surface::Glow=>wgpu::BlendState{alpha:wgpu::BlendComponent::REPLACE,color:wgpu::BlendComponent{
-        src_factor:wgpu::BlendFactor::One,dst_factor:wgpu::BlendFactor::One,operation:wgpu::BlendOperation::Add}},
-      })})]}),
+      blend:Some(blend)})]}),
     // Legacy models have no consistent winding, so nothing is culled.
     primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
-    // Light hides nothing, so it leaves the depth alone.
-    depth_stencil:Some(wgpu::DepthStencilState{format:DEPTH,depth_write_enabled:surface!=Surface::Glow,depth_compare:wgpu::CompareFunction::Less,
+    depth_stencil:Some(wgpu::DepthStencilState{format:DEPTH,depth_write_enabled:depth_write,depth_compare:wgpu::CompareFunction::Less,
      stencil:Default::default(),bias:Default::default()}),
     multisample:Default::default(),multiview:None})
   };
-  let solid=pipeline("solid models",&texture_layout,"vs_model","fs_solid",&model_buffers,Surface::Solid);
-  let blended=pipeline("blended models",&texture_layout,"vs_model","fs_blended",&model_buffers,Surface::Blended);
-  let glow=pipeline("glowing models",&texture_layout,"vs_model","fs_glow",&model_buffers,Surface::Glow);
-  let terrain_pipeline=pipeline("terrain",&floor_layout,"vs_terrain","fs_terrain",&terrain_buffers,Surface::Solid);
+  let solid=pipeline("solid models",&texture_layout,"vs_model","fs_solid",&model_buffers,wgpu::BlendState::REPLACE,true);
+  let blended=pipeline("blended models",&texture_layout,"vs_model","fs_blended",&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
+  // Light hides nothing, and neither does a particle, so they leave the depth alone.
+  let glow=pipeline("glowing models",&texture_layout,"vs_model","fs_glow",&model_buffers,light(false),false);
+  let terrain_pipeline=pipeline("terrain",&floor_layout,"vs_terrain","fs_terrain",&terrain_buffers,wgpu::BlendState::REPLACE,true);
+  let smoke=pipeline("covering particles",&texture_layout,"vs_particle","fs_particle",&particle_buffers,wgpu::BlendState::ALPHA_BLENDING,false);
+  let fire=pipeline("glowing particles",&texture_layout,"vs_particle","fs_particle",&particle_buffers,light(true),false);
   let depth=depth_view(device,&gpu.config);
   Ok(Self{gpu,depth,camera_buffer,camera_bind,terrain_params:[1.0;4],texture_layout,floor_layout,sampler,
-   solid,blended,glow,terrain_pipeline,textures:Vec::new(),models:Vec::new(),terrain:None})
+   solid,blended,glow,terrain_pipeline,smoke,fire,textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -214,6 +226,21 @@ impl WorldRenderer {
   if index<m.instance_count{self.gpu.queue.write_buffer(&m.instances,index as u64*64,bytemuck::bytes_of(&transform));}
  }
 
+ /// Room for particles that share one picture. They add their light to what is behind them, or cover it.
+ pub fn add_cloud(&mut self,texture:TextureId,additive:bool,room:u32)->CloudId{
+  let particles=self.gpu.device.create_buffer(&wgpu::BufferDescriptor{label:Some("particles"),size:u64::from(room.max(1))*std::mem::size_of::<Particle>() as u64,
+   usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+  self.clouds.push(Cloud{texture,additive,particles,room,count:0});
+  CloudId(self.clouds.len()-1)
+ }
+ /// The particles a cloud shows from now on; those it has no room for are left out.
+ pub fn set_cloud(&mut self,cloud:CloudId,particles:&[Particle]){
+  let c=&mut self.clouds[cloud.0];
+  let shown=&particles[..particles.len().min(c.room as usize)];
+  c.count=shown.len() as u32;
+  if !shown.is_empty(){self.gpu.queue.write_buffer(&c.particles,0,bytemuck::cast_slice(shown));}
+ }
+
  pub fn device(&self)->&wgpu::Device{&self.gpu.device}
  pub fn format(&self)->wgpu::TextureFormat{self.gpu.config.format}
 
@@ -252,6 +279,15 @@ impl WorldRenderer {
       pass.set_bind_group(1,&texture.bind,&[]);
       pass.draw_indexed(b.indices.clone(),0,0..m.instance_count);
      }
+    }
+   }
+   // shortcut: particles are drawn in the order they come, so smoke behind smoke can cover it; sort them by distance once that shows.
+   for (pipeline,additive) in [(&self.smoke,false),(&self.fire,true)] {
+    pass.set_pipeline(pipeline);
+    for c in self.clouds.iter().filter(|c|c.additive==additive&&c.count>0) {
+     pass.set_bind_group(1,&self.textures[c.texture.0].bind,&[]);
+     pass.set_vertex_buffer(0,c.particles.slice(..));
+     pass.draw(0..6,0..c.count);
     }
    }
   }

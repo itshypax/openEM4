@@ -40,6 +40,25 @@ struct ModelOut { @builtin(position) position: vec4<f32>, @location(0) normal: v
  return vec4<f32>(texel.rgb * texel.a, 1.0);
 }
 
+struct ParticleIn {
+ @builtin(vertex_index) corner: u32,
+ @location(0) m0: vec4<f32>, @location(1) m1: vec4<f32>, @location(2) m2: vec4<f32>, @location(3) m3: vec4<f32>, @location(4) tint: vec4<f32>,
+};
+struct ParticleOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) tint: vec4<f32> };
+// A particle is a square without a mesh: two triangles whose corners come from the number of the vertex.
+@vertex fn vs_particle(v: ParticleIn) -> ParticleOut {
+ var corners = array<vec2<f32>, 6>(vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0));
+ let corner = corners[v.corner];
+ var out: ParticleOut;
+ out.position = camera.view_proj * mat4x4<f32>(v.m0, v.m1, v.m2, v.m3) * vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+ out.uv = vec2<f32>(corner.x, 1.0 - corner.y);
+ out.tint = v.tint;
+ return out;
+}
+@fragment fn fs_particle(v: ParticleOut) -> @location(0) vec4<f32> {
+ return textureSample(color_texture, color_sampler, v.uv) * v.tint;
+}
+
 struct TerrainOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) world: vec2<f32> };
 @vertex fn vs_terrain(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>) -> TerrainOut {
  var out: TerrainOut;

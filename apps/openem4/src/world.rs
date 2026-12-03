@@ -1,8 +1,8 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::Arc,time::Instant};
-use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,v3o_mesh::Mesh};
-use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,FloorTiles,ModelId,ModelVertex,TerrainVertex,TextureId,WorldRenderer}};
+use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},v3o_mesh::Mesh};
+use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
  event_loop::{ControlFlow,EventLoop},
@@ -244,6 +244,30 @@ fn billboard(at:[f32;3],eye:[f32;3],right:[f32;3],up:[f32;3],half:f32)->Mat4{
  [[right[0]*half,right[1]*half,right[2]*half,0.0],[up[0]*half,up[1]*half,up[2]*half,0.0],[0.0,0.0,1.0,0.0],[p[0],p[1],p[2],1.0]]
 }
 
+/// The particles of one layer of an effect that are in the air at `seconds`: where each is, half its width and its colour.
+/// Nothing is kept from frame to frame. Every particle is born again once its life is over, and `seed` with its
+/// number and the number of its life says where it starts and which way it strays.
+// shortcut: every life is equally long and no particle spins; give them the variation the files name once it is missed.
+fn spray<'a>(layer:&'a Layer,seconds:f32,seed:u64,at:[f32;3],turn:&'a [f32;9])->impl Iterator<Item=([f32;3],f32,[f32;4])>+'a{
+ (0..layer.count).map(move |i|{
+  let lives=seconds/layer.lifetime+i as f32/layer.count as f32;
+  let (phase,age)=(lives.fract(),lives.fract()*layer.lifetime);
+  let mut state=((seed^0x9E37_79B9_7F4A_7C15).wrapping_mul(2*i as u64+1).wrapping_add(lives as u64)).wrapping_mul(0x2545_F491_4F6C_DD1D)|1;
+  // Xorshift, from -1 to 1.
+  let mut draw=||{state^=state<<13;state^=state>>7;state^=state<<17;(state>>40) as f32/8_388_608.0-1.0};
+  let start:[f32;3]=std::array::from_fn(|k|layer.center[k]+layer.radius[k]*draw());
+  let heading:[f32;3]=std::array::from_fn(|k|layer.direction[k]+layer.spread[k]*draw());
+  // The mean of the speed at birth and now, which is the way flown where the speed changes evenly.
+  let way=age*(emitter::sample(&layer.speed,0.0)+emitter::sample(&layer.speed,phase))/2.0;
+  let turned=|v:[f32;3]|->[f32;3]{std::array::from_fn(|k|turn[3*k]*v[0]+turn[3*k+1]*v[1]+turn[3*k+2]*v[2])};
+  let (start,flown)=(turned(start),if layer.world{heading}else{turned(heading)});
+  let place=std::array::from_fn(|k|at[k]+start[k]+flown[k]*way+layer.gravity[k]*age*age/2.0);
+  // The files give colours as the screen shows them, the renderer mixes light.
+  let tint=std::array::from_fn(|k|{let value=emitter::sample(&layer.colour[k],phase);if k<3{value.powf(2.2)}else{value}});
+  (place,emitter::sample(&layer.size,phase)/2.0,tint)
+ })
+}
+
 /// Stretches a `quad` into a band from `a` to `b` that is `half` wide to each side and level across.
 fn band(a:[f32;3],b:[f32;3],half:f32)->Mat4{
  let along:[f32;3]=std::array::from_fn(|i|(b[i]-a[i])/2.0);
@@ -340,9 +364,8 @@ fn on_foot(mut way:Vec<[f32;2]>,from:[f32;2],to:[f32;2])->Vec<[f32;2]>{
  if length>DETOUR*(to[0]-from[0]).hypot(to[1]-from[1]){way=vec![to];}
  way
 }
-/// How many flames are drawn at once, and half the size of one.
-const FLAMES:usize=64;
-const FLAME:f32=30.0;
+/// How many fires can show the same effect at once before particles are left out.
+const FIRES:u32=16;
 /// How many hoses and how many jets of water are drawn at once.
 const BANDS:usize=32;
 /// Room kept between two of the player's vehicles when one is put down or told where to park.
@@ -373,12 +396,14 @@ fn ring_matrix(place:Option<([f32;3],f32)>)->Mat4{
 }
 
 /// Turns prototypes into models for the renderer and remembers the textures already uploaded.
-struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureId,loaded:usize,missing:usize,warnings:BTreeSet<String>}
+struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureId,loaded:usize,missing:usize,warnings:BTreeSet<String>,
+ /// The effects read so far by name: each layer with the cloud it is drawn in and its particles of this frame.
+ emitters:HashMap<String,Vec<(Layer,CloudId,Vec<Particle>)>>}
 
 impl Loader {
  fn new(renderer:&mut WorldRenderer,root:PathBuf)->Result<Self,String>{
   let fallback=renderer.add_texture(2,2,&[220,220,220,255,120,120,120,255,120,120,120,255,220,220,220,255])?;
-  Ok(Loader{root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new()})
+  Ok(Loader{root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
  }
  /// A corona texture by its file name.
  fn corona(&mut self,renderer:&mut WorldRenderer,name:&str)->Option<TextureId>{self.glow(renderer,&format!("Textures/Coronas/{name}"))}
@@ -391,6 +416,20 @@ impl Loader {
   let id=renderer.add_glow_texture(width,height,&pixels).ok()?;
   self.textures.insert(key,id);
   Some(id)
+ }
+ /// The layers of an effect by the name of its emitter. One the game has no file for has none.
+ fn emitter(&mut self,renderer:&mut WorldRenderer,name:&str)->&mut Vec<(Layer,CloudId,Vec<Particle>)>{
+  if !self.emitters.contains_key(name) {
+   let text=assets::resolve_game_ref(&self.root,&format!("Emitters/{name}.xml")).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
+   // A cloud draws its picture its own way, whatever the texture is uploaded as.
+   let layers=emitter::layers(&text).into_iter().filter_map(|layer|{
+    let texture=self.glow(renderer,&layer.texture)?;
+    let cloud=renderer.add_cloud(texture,layer.additive,layer.count as u32*FIRES);
+    Some((layer,cloud,Vec::new()))
+   }).collect();
+   self.emitters.insert(name.to_string(),layers);
+  }
+  self.emitters.get_mut(name).unwrap()
  }
  /// The picture of a liquid by the name of its look, made half clear so that the ground shows through.
  fn water(&mut self,renderer:&mut WorldRenderer,look:&str)->TextureId{
@@ -1017,11 +1056,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
  let catalog=assets::units(&root);
  let mut loader=Loader::new(&mut renderer,root)?;
- // shortcut: a fire shows as one flickering picture at each place that burns; play the emitters of the fire effects once there are particles.
- let flame=loader.glow(&mut renderer,"Emitters/flame_003.dds").map(|texture|renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![[[0.0;4];4];FLAMES]));
- let mut ablaze=false;
  // shortcut: a hose is a straight grey band on the ground and a jet a straight blue one in the air; lay the hose
- // around corners and spray particles once there are particles.
+ // around corners once it matters where it lies, and spray the jet once it is known which emitter the game takes for it.
  let mut water=Vec::new();
  for (colour,half,lift) in [([150u8,150,140],4.0,[4.0,4.0]),([150,200,255],5.0,[45.0,25.0])] {
   let texture=renderer.add_texture(2,2,&[colour[0],colour[1],colour[2],255].repeat(4))?;
@@ -1330,17 +1366,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       if v.job.is_some_and(|job|game.incidents.iter().all(|i|i.position!=job)){v.job=None;}
       v.flash(&mut renderer,&camera,started.elapsed().as_secs_f32());
      }
-     if let (Some(model),Some(scripts))=(flame,&mut scripts) {
-      let burning=scripts.stage().flames();
-      if ablaze||!burning.is_empty() {
-       let ((right,up),eye,seconds)=(camera.screen_axes(),camera.eye(),started.elapsed().as_secs_f32());
-       for i in 0..FLAMES {
-        renderer.set_instance(model,i as u32,burning.get(i).map_or(NOWHERE,|at|{
-         let half=FLAME*(1.0+0.2*(seconds*11.0+i as f32).sin());
-         billboard([at[0] as f32,at[1] as f32,at[2] as f32+half],eye,right,up,half)
-        }));
+     if let Some(scripts)=&mut scripts {
+      let ((right,up),eye,seconds)=(camera.screen_axes(),camera.eye(),started.elapsed().as_secs_f32());
+      for (seed,effect,at,turn) in scripts.stage().effects() {
+       let (at,turn)=(at.map(|v|v as f32),turn.map(|v|v as f32));
+       for (layer,_,particles) in loader.emitter(&mut renderer,effect) {
+        particles.extend(spray(layer,seconds,seed,at,&turn).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
        }
-       ablaze=!burning.is_empty();
+      }
+      for (_,cloud,particles) in loader.emitters.values_mut().flatten() {
+       renderer.set_cloud(*cloud,particles);
+       particles.clear();
       }
      }
 
@@ -1432,6 +1468,22 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
 mod tests {
  use super::*;
  use em4_formats::v3o_mesh::{Surface,Triangle,Vertex};
+ #[test] fn particles_fly_grow_and_fade_over_their_lives_and_turn_with_their_object(){
+  let mut layer=Layer{texture:String::new(),additive:true,count:2,lifetime:2.0,radius:[0.0;3],center:[0.0,0.0,1.0],direction:[1.0,0.0,0.0],spread:[0.0;3],
+   gravity:[0.0,0.0,4.0],world:false,speed:vec![10.0,30.0],size:vec![100.0,200.0],colour:[vec![1.0],vec![1.0],vec![0.0],vec![0.0,1.0,0.0]]};
+  let quarter=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
+  // After a second one is half through its life and the other is just born again.
+  assert_eq!(spray(&layer,1.0,7,[100.0,200.0,0.0],&quarter).collect::<Vec<_>>(),vec![
+   ([100.0,215.0,3.0],75.0,[1.0,1.0,0.0,1.0]),([100.0,200.0,1.0],50.0,[1.0,1.0,0.0,0.0])]);
+  layer.world=true;
+  assert_eq!(spray(&layer,1.0,7,[100.0,200.0,0.0],&quarter).next().unwrap().0,[115.0,200.0,3.0]);
+  // Where they start and stray differs from one to the next and from life to life, within what the layer allows.
+  (layer.radius,layer.spread,layer.count)=([50.0,0.0,0.0],[0.0,0.0,0.5],64);
+  let places:Vec<_>=spray(&layer,1.0,7,[0.0;3],&quarter).chain(spray(&layer,3.0,7,[0.0;3],&quarter)).map(|particle|particle.0).collect();
+  assert!(places.iter().all(|place|place[1].abs()<=50.0));
+  assert!(places.iter().map(|place|place[1].round() as i32).collect::<HashSet<_>>().len()>40);
+  assert_ne!(places[..64],places[64..]);
+ }
  #[test] fn a_person_cuts_across_where_the_lanes_go_around(){
   let (from,to)=([0.0,0.0],[100.0,0.0]);
   // Along the lane, then the last steps to a goal off the road.

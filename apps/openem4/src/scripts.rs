@@ -300,6 +300,9 @@ struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(S
  own:Vec<(String,String,[f32;3],[f32;9])>,
  /// The places where its objects can burn: name, place on the model and the temperature its material gets to.
  fires:Vec<(String,[f32;3],f64)>,
+ /// What each of those places shows while it burns: whether it belongs to the fire at its height, the
+ /// emitter, its place on the model and how far it is turned about the upright axis, in degrees.
+ effects:Vec<Vec<(bool,String,[f32;3],f32)>>,
  /// The bits of its `Flags` field.
  flags:i64}
 /// Where a place on a thing is in the world.
@@ -346,12 +349,12 @@ impl Stage {
     let text=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,"Specs/materials.xml")).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
     self.materials=Some(material_temperatures(&text));
    }
-   let fires=e4p_assembly::fire_children(&bytes).into_iter().map(|fire|{
+   let (fires,effects)=e4p_assembly::fire_children(&bytes).into_iter().map(|fire|{
     let hottest=self.materials.as_ref().and_then(|materials|materials.get(&fire.material.to_lowercase())).copied().unwrap_or(0.0);
-    (fire.name,fire.position,hottest)
-   }).collect();
+    ((fire.name,fire.position,hottest),fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
+   }).unzip();
    self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,flags:e4p_assembly::flags(&bytes).into()});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into()});
   }
   &self.prototypes[path]
  }
@@ -426,6 +429,28 @@ impl Stage {
  /// Every place that burns, in the world.
  pub fn flames(&self)->Vec<[f64;3]>{
   self.things().filter(|thing|!thing.hidden&&thing.burning()).flat_map(|thing|self.ablaze(thing)).collect()
+ }
+ /// What the places that burn show: a number of its own for each effect, its emitter, and where it sits in the
+ /// world and how it is turned there.
+ // shortcut: a place shows its large fire while it is more than half as hot as it gets and its small one below,
+ // which nobody has watched the game do; set the mark by what it shows once fires grow.
+ pub fn effects(&self)->Vec<(u64,&str,[f64;3],[f64;9])>{
+  let mut found=Vec::new();
+  for thing in self.things().filter(|thing|!thing.hidden&&thing.burning()) {
+   let Some(prototype)=self.prototypes.get(&thing.prototype) else{continue};
+   for (place,((fire,spot),effects)) in thing.fires.iter().zip(&prototype.fires).zip(&prototype.effects).enumerate().filter(|(_,((fire,_),_))|fire.0) {
+    let large=fire.1>spot.2/2.0;
+    // A place that has nothing for the fire it is at shows what it has for the other.
+    let large=large==effects.iter().any(|effect|effect.0==large);
+    for (index,effect) in effects.iter().enumerate().filter(|(_,effect)|effect.0==large) {
+     let (sin,cos)=f64::from(effect.3).to_radians().sin_cos();
+     let by=&thing.rotation;
+     let turn=std::array::from_fn(|i|match i%3{0=>by[i]*cos+by[i+1]*sin,1=>by[i]*cos-by[i-1]*sin,_=>by[i]});
+     found.push((thing.id<<16|(place as u64)<<8|index as u64,effect.1.as_str(),world(thing.position,by,effect.2),turn));
+    }
+   }
+  }
+  found
  }
  /// The hoses that lie out, each from what it is coupled to to who holds it.
  pub fn hoses(&self)->Vec<([f64;3],[f64;3])>{
@@ -1822,6 +1847,22 @@ mod tests {
   scripts.stage().add(tram);
   scripts.step(0.1);
   assert_eq!(scripts.stage().goal(43),Some([100.0,80.0,0.0]));
+ }
+ #[test] fn a_place_that_burns_shows_its_large_fire_and_below_half_its_heat_the_small_one(){
+  let mut stage=stage();
+  stage.prototypes.insert("shed.e4p".into(),Prototype{fires:vec![("FireObject".into(),[0.0;3],400.0),("Other".into(),[0.0;3],400.0)],
+   effects:vec![vec![(false,"smoke".into(),[10.0,0.0,5.0],0.0),(true,"blaze".into(),[10.0,0.0,5.0],90.0)],vec![(false,"embers".into(),[0.0;3],0.0)]],..Prototype::default()});
+  stage.add(Thing::new(61,"shed","shed.e4p",OBJECT,[100.0,200.0,0.0]));
+  let quarter=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
+  let shed=stage.thing_mut(61).unwrap();
+  (shed.rotation,shed.fires)=(quarter,vec![(true,400.0),(false,0.0)]);
+  let shown=stage.effects();
+  assert_eq!(shown.iter().map(|effect|(effect.0,effect.1,effect.2)).collect::<Vec<_>>(),vec![(61<<16|1,"blaze",[100.0,210.0,5.0])]);
+  assert!(shown[0].3.iter().zip([-1.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,1.0]).all(|(is,wanted)|(is-wanted).abs()<1e-9));
+  stage.thing_mut(61).unwrap().fires=vec![(true,150.0),(true,400.0)];
+  assert_eq!(stage.effects(),vec![(61<<16,"smoke",[100.0,210.0,5.0],quarter),(61<<16|1<<8,"embers",[100.0,200.0,0.0],quarter)]);
+  stage.thing_mut(61).unwrap().fires=vec![(false,0.0);2];
+  assert!(stage.effects().is_empty());
  }
  #[test] fn a_hose_is_taken_coupled_and_used(){
   let mut stage=stage();
