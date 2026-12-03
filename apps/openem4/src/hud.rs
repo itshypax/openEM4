@@ -17,6 +17,8 @@ pub struct View<'a> {
  pub commands:&'a [(String,bool)],
  /// The command that waits for its target.
  pub armed:Option<&'a str>,
+ /// What scripts tell the player, the newest last.
+ pub messages:Vec<&'a str>,
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
@@ -106,6 +108,12 @@ impl Hud {
    });
   });
   self.calling=open;
+  if !view.messages.is_empty() {
+   // Not interactable, so a click on the map behind it still reaches the map.
+   egui::Area::new(egui::Id::new("messages")).anchor(Align2::CENTER_BOTTOM,[0.0,-16.0]).interactable(false).show(ctx,|ui|{
+    egui::Frame::popup(ui.style()).show(ui,|ui|for message in &view.messages{ui.add(egui::Label::new(*message).extend());});
+   });
+  }
   actions
  }
 }
@@ -116,7 +124,7 @@ mod tests {
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
   let catalog=[UnitSpec{name:"LF".into(),group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into()}];
-  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None,commands:&[],armed:None};
+  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,problem:None,commands:&[],armed:None,messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{

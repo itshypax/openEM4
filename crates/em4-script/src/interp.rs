@@ -641,7 +641,12 @@ impl<H:Host> Interp<H> {
     "*"=>self.eval(inner,frame)?.plain(),
     // The address of a number is its variable; a thing stands for itself.
     "&"=>match self.eval(inner,frame)? {
-     Value::Int(_)|Value::Float(_)|Value::Void=>match self.place(inner,frame){Ok(Place::Cell(cell))=>Value::Ref(cell),_=>self.eval(inner,frame)?},
+     Value::Int(_)|Value::Float(_)|Value::Void=>match self.place(inner,frame) {
+      Ok(Place::Cell(cell))=>Value::Ref(cell),
+      // shortcut: the address of a character is a copy of the text from there on, so writing through it does not reach the buffer; share the text once a script does that.
+      Ok(Place::Char(text,at))=>Value::text(&text.borrow().chars().skip(at).collect::<String>()),
+      _=>self.eval(inner,frame)?,
+     },
      other=>other,
     },
     sign=>{
@@ -772,6 +777,10 @@ impl<H:Host> Interp<H> {
    "strlen"=>Value::Int(text(0).chars().count() as i64),
    // 0 where the texts are equal, as in C.
    "strcmp"|"StrCompare"=>Value::Int(match text(0).cmp(&text(1)){std::cmp::Ordering::Less=>-1,std::cmp::Ordering::Equal=>0,std::cmp::Ordering::Greater=>1}),
+   "strncmp"=>{
+    let start=|i:usize|text(i).chars().take(args.get(2).map_or(0,Value::int).max(0) as usize).collect::<String>();
+    Value::Int(match start(0).cmp(&start(1)){std::cmp::Ordering::Less=>-1,std::cmp::Ordering::Equal=>0,std::cmp::Ordering::Greater=>1})
+   },
    "atoi"=>Value::Int(text(0).trim().parse::<f64>().map_or(0,|v|v as i64)),
    "atof"=>Value::Float(text(0).trim().parse().unwrap_or(0.0)),
    "abs" if matches!(args.first(),Some(Value::Int(_)))=>Value::Int(args[0].int().abs()),
@@ -928,6 +937,13 @@ mod tests {
    int fact(int n) { return n < 2 ? 1 : n * fact(n - 1); }
    char text[32]; Lang::Name(text, 32); int n = 4; float f = 1.5; twice(n, &f);
    if (StrCompare(text, \"DE_x\") == 0) System::Log(\"%s %d %.1f %d %d %d\", text, n, f, fact(5), Lang::count, strlen(text));"),["DE_x 8 3.0 120 1 4"]);
+ }
+ #[test] fn a_text_is_cut_up_as_a_buffer_of_characters(){
+  assert_eq!(said("char name[32]; snprintf(name, 32, \"Florian 1-KDOW-1\"); char rest[32]; snprintf(rest, 32, \"%s\", &name[8]);
+   int dash = -1; int i = 0;
+   while (i < 31 && strncmp(&rest[i], \"\", 1) != 0) { if (strncmp(&rest[i], \"-\", 1) == 0 && dash < 0) dash = i; i++; }
+   char mid[32]; snprintf(mid, 32, \"%s\", &rest[dash + 1]); rest[dash] = 0;
+   System::Log(\"%s %s %d %d %d\", rest, mid, dash, i, strncmp(name, \"Florian X\", 8));"),["1 KDOW-1 1 8 0"]);
  }
  #[test] fn a_vector_is_copied_where_c_copies_it(){
   assert_eq!(said("Vector a(1, 2, 3); Vector b = a; b.x += 10; Vector c; c = b; c.z = 0.5; Vector far[2]; far[1] = Vector(7, 8, 9); far[1].y = 1;

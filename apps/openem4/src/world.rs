@@ -219,6 +219,9 @@ struct Part {name:String,model:ModelId,position:[f32;3],rotation:[f32;9],shown:b
 
 /// A matrix of zeros draws nothing.
 const NOWHERE:Mat4=[[0.0;4];4];
+/// How long what a script told the player stays on screen, and how many lines at most.
+const MESSAGE_SECONDS:f32=8.0;
+const MESSAGES:usize=4;
 
 /// One of the lights a vehicle flashes on a job: an instance of a corona model.
 struct Beacon {model:ModelId,index:u32,position:[f32;3],size:f32,frequency:f32,offset:f32}
@@ -253,7 +256,9 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  /// Seconds it has been held up by another vehicle ahead.
  wait:f32,
  /// Whether it drives for an action list of scripts, which waits for it to stand.
- sent:bool}
+ sent:bool,
+ /// Whether a script switched the blue lights on.
+ blue:bool}
 impl Vehicle {
  /// Where the vehicle is for the game: at its incident if it has one.
  fn post(&self)->[f32;2]{self.job.unwrap_or(self.unit.place())}
@@ -272,6 +277,7 @@ impl Vehicle {
  /// Takes over what a script set: the parts it switched, and with `placed` where the vehicle stands and faces.
  fn follow(&mut self,thing:&Thing,placed:bool,ground:impl Fn(f32,f32)->f32){
   for p in &mut self.parts{p.shown=thing.children.get(&p.name).copied().unwrap_or(true);}
+  self.blue=thing.blue;
   if !placed{return;}
   let (x,y)=(thing.position[0] as f32,thing.position[1] as f32);
   let heading=(thing.rotation[3] as f32).atan2(thing.rotation[0] as f32);
@@ -288,9 +294,9 @@ impl Vehicle {
   for model in models{renderer.set_instance(model,0,NOWHERE);}
   for b in &self.beacons{renderer.set_instance(b.model,b.index,NOWHERE);}
  }
- /// Flashes the beacons while the vehicle is on a job.
+ /// Flashes the beacons while the vehicle is on a job or a script switched them on.
  fn flash(&mut self,renderer:&mut WorldRenderer,camera:&OrbitCamera,seconds:f32){
-  let on=self.job.is_some();
+  let on=self.job.is_some()||self.blue;
   if !on&&!self.lit{return;}
   self.lit=on;
   let body=model_matrix(self.unit.position,&self.unit.rotation());
@@ -564,7 +570,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-bounds.0[2]];
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
- let vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false};
+ let vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false};
  vehicle.show(renderer);
  Ok(vehicle)
 }
@@ -804,6 +810,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut walks,mut gaits,mut walkers)=(spawn_lanes(&map,false),Vec::new(),Vec::<Walker>::new());
  println!("{} lanes of traffic, {} of persons",lanes.len(),walks.len());
  let mut problem:Option<String>=None;
+ // What scripts told the player, each with its age in seconds.
+ let mut messages:Vec<(String,f32)>=Vec::new();
  // What scripts offer the selected vehicle, asked anew twice a second.
  let (mut offers,mut offered,mut offer_age)=(Vec::<(String,bool)>::new(),None::<u64>,0.0f32);
  // The command the player clicked that waits for a target on the map.
@@ -925,6 +933,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        offers=chosen.map_or(Vec::new(),|id|scripts.offers(id));
       }
       for line in scripts.stage().log.drain(..){println!("script: {line}");}
+      messages.extend(scripts.stage().messages.drain(..).map(|text|(text,0.0)));
       for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}
       for change in std::mem::take(&mut scripts.stage().changes) {
        let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id))=change;
@@ -987,7 +996,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       v.flash(&mut renderer,&camera,started.elapsed().as_secs_f32());
      }
 
+     for (_,age) in &mut messages{*age+=dt;}
+     messages.retain(|(_,age)|*age<MESSAGE_SECONDS);
+     let first=messages.len().saturating_sub(MESSAGES);
      let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),commands:&offers,armed:armed.as_deref(),
+      messages:messages[first..].iter().map(|(text,_)|text.as_str()).collect(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&game.incidents)}).collect()};
      let mut actions=Vec::new();
@@ -1104,7 +1117,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{

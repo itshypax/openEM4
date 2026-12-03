@@ -66,6 +66,8 @@ pub struct Thing {
  pub data:i64,
  /// Whether the player may give it orders.
  pub commandable:bool,
+ /// Whether a script switched its blue lights on.
+ pub blue:bool,
  /// Who sits in it, and for a person the vehicle it sits in.
  passengers:Vec<u64>,
  inside:Option<u64>,
@@ -75,7 +77,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),actions:VecDeque::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,passengers:Vec::new(),inside:None,disabled:BTreeSet::new(),actions:VecDeque::new()}
  }
  /// The name of the prototype's file without folder and ending, which is how scripts tell prototypes apart.
  pub fn prototype_name(&self)->&str{
@@ -104,6 +106,8 @@ pub struct Stage {
  pub changes:Vec<Change>,
  /// What scripts wrote with `System::Log`.
  pub log:Vec<String>,
+ /// What scripts told the player with `Game::ShowHelpTextWindow`.
+ pub messages:Vec<String>,
  next_id:u64,
  /// Where the prototypes of the map are found: the folder of the mod or of the game.
  pub root:Option<PathBuf>,
@@ -196,6 +200,7 @@ impl Stage {
   let text=|i:usize|args.get(i).map(Value::to_text).unwrap_or_default();
   Some(match name {
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
+   "Game::ShowHelpTextWindow"=>{self.messages.push(text(0));Value::Void},
    "Game::IsMultiplayer"=>Value::Int(0),
    "Game::GetGameObjects"=>self.list(args.first(),false),
    "Game::GetActors"=>self.list(args.first(),true),
@@ -294,6 +299,8 @@ impl Stage {
    "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
    "Hide"|"Show"=>{thing.hidden=name=="Hide";change=Some(Change::Hidden(id));Value::Void},
    "IsHidden"=>truth(thing.hidden),
+   "EnableBlueLights"=>{thing.blue=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
+   "IsBlueLightEnabled"=>truth(thing.blue),
    // Scripts compare this with the number of a vehicle, which is never negative.
    "GetEnteredCarID"=>Value::Int(thing.inside.map_or(-1,|vehicle|vehicle as i64)),
    "PushActionEnterCar"|"PushActionLeaveCar"=>{
@@ -704,6 +711,19 @@ mod tests {
   scripts.update();
   assert_eq!(scripts.stage().log,["rtw 2 1 2","rtw 3 1 2"]);
   assert_eq!((scripts.stage().thing(9).unwrap().data,scripts.problems.len()),(3,0));
+ }
+ #[test] fn a_script_tells_the_player_something_and_switches_blue_lights(){
+  let mut stage=stage();
+  stage.add(Thing::new(9,"rtw","",VEHICLE,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object Mission : MissionScript { void Update() {
+   Vehicle v = Game::GetGameObjects(TYPE_VEHICLE).GetObject(0);
+   if (!v.IsBlueLightEnabled()) { v.EnableBlueLights(true); Game::ShowHelpTextWindow(\"Status 3\"); }
+  } };").unwrap());
+  scripts.update();
+  scripts.update();
+  let stage=scripts.stage();
+  assert_eq!((stage.messages.clone(),stage.thing(9).unwrap().blue,stage.changes.clone()),(vec!["Status 3".to_string()],true,vec![Change::Child(9)]));
  }
  #[test] fn a_vehicle_is_of_the_type_its_prototype_names(){
   let root=std::env::temp_dir().join(format!("openem4-types-{}",std::process::id()));

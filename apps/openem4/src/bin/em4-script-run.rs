@@ -20,6 +20,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  }
  let stage=scripts.stage();
  for line in &stage.log{println!("log: {line}");}
+ for line in &stage.messages{println!("told the player: {line}");}
  let mut changes=BTreeMap::new();
  for change in &stage.changes {
   let kind=match change{Change::Created(_)=>"created",Change::Moved(_)=>"moved",Change::Child(_)=>"parts switched",Change::Hidden(_)=>"hidden or shown",Change::Deleted(_)=>"deleted",Change::Sent(_)=>"sent"};
