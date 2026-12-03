@@ -794,7 +794,13 @@ impl<H:Host> Interp<H> {
     if let Some(result)=self.library(&name,&args){return result;}
     let this=frame.this.clone().map(Value::Object);
     let found=match &this{Some(this)=>self.host.call(Some(this),&name,&args),None=>None};
-    let found=found.or_else(||self.host.call(None,&name,&args)).or_else(||self.host.construct(&name,&args));
+    let found=found.or_else(||self.host.call(None,&name,&args));
+    if found.is_some() {
+     for (to,number) in given.iter().zip(self.host.handed_back().unwrap_or_default()) {
+      if let Ok(place)=self.place(to,frame){Self::write(&place,Value::Float(number));}
+     }
+    }
+    let found=found.or_else(||self.host.construct(&name,&args));
     Ok(found.unwrap_or_else(||{self.unknown.insert(name);Value::Void}))
    },
    _=>Err("this cannot be called".into()),

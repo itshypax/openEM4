@@ -244,6 +244,13 @@ fn billboard(at:[f32;3],eye:[f32;3],right:[f32;3],up:[f32;3],half:f32)->Mat4{
  [[right[0]*half,right[1]*half,right[2]*half,0.0],[up[0]*half,up[1]*half,up[2]*half,0.0],[0.0,0.0,1.0,0.0],[p[0],p[1],p[2],1.0]]
 }
 
+/// Stretches a `quad` into a band from `a` to `b` that is `half` wide to each side and level across.
+fn band(a:[f32;3],b:[f32;3],half:f32)->Mat4{
+ let along:[f32;3]=std::array::from_fn(|i|(b[i]-a[i])/2.0);
+ let across=half/along[0].hypot(along[1]).max(1e-3);
+ [[along[0],along[1],along[2],0.0],[-along[1]*across,along[0]*across,0.0,0.0],[0.0,0.0,1.0,0.0],[(a[0]+b[0])/2.0,(a[1]+b[1])/2.0,(a[2]+b[2])/2.0,1.0]]
+}
+
 const DIGITS:[KeyCode;10]=[KeyCode::Digit0,KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3,KeyCode::Digit4,KeyCode::Digit5,KeyCode::Digit6,KeyCode::Digit7,KeyCode::Digit8,KeyCode::Digit9];
 
 /// What is selected once a thing of scripts is: the vehicle that shows it if the player commands that, else the thing itself.
@@ -336,6 +343,8 @@ fn on_foot(mut way:Vec<[f32;2]>,from:[f32;2],to:[f32;2])->Vec<[f32;2]>{
 /// How many flames are drawn at once, and half the size of one.
 const FLAMES:usize=64;
 const FLAME:f32=30.0;
+/// How many hoses and how many jets of water are drawn at once.
+const BANDS:usize=32;
 /// Room kept between two of the player's vehicles when one is put down or told where to park.
 /// More than a vehicle rolling up to its spot looks ahead, or it would stop short of it for the one next to it.
 const PARKING_GAP:f32=80.0;
@@ -970,6 +979,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // shortcut: a fire shows as one flickering picture at each place that burns; play the emitters of the fire effects once there are particles.
  let flame=loader.glow(&mut renderer,"Emitters/flame_003.dds").map(|texture|renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![[[0.0;4];4];FLAMES]));
  let mut ablaze=false;
+ // shortcut: a hose is a straight grey band on the ground and a jet a straight blue one in the air; lay the hose
+ // around corners and spray particles once there are particles.
+ let mut water=Vec::new();
+ for (colour,half,lift) in [([150u8,150,140],4.0,[4.0,4.0]),([150,200,255],5.0,[45.0,25.0])] {
+  let texture=renderer.add_texture(2,2,&[colour[0],colour[1],colour[2],255].repeat(4))?;
+  water.push((renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&[NOWHERE;BANDS]),half,lift));
+ }
+ let mut wet=false;
  for liquid in &map.liquids {
   let (vertices,indices)=water_mesh(liquid);
   if indices.is_empty(){continue;}
@@ -1276,6 +1293,18 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       }
      }
 
+     if let Some(scripts)=&mut scripts {
+      let bands=[scripts.stage().hoses(),scripts.stage().jets()];
+      if wet||bands.iter().any(|bands|!bands.is_empty()) {
+       for ((model,half,lift),bands) in water.iter().zip(&bands) {
+        for i in 0..BANDS {
+         renderer.set_instance(*model,i as u32,bands.get(i).map_or(NOWHERE,|(a,b)|band([a[0] as f32,a[1] as f32,a[2] as f32+lift[0]],[b[0] as f32,b[1] as f32,b[2] as f32+lift[1]],*half)));
+        }
+       }
+       wet=bands.iter().any(|bands|!bands.is_empty());
+      }
+     }
+
      for (_,age) in &mut messages{*age+=dt;}
      messages.retain(|(_,age)|*age<MESSAGE_SECONDS);
      let first=messages.len().saturating_sub(MESSAGES);
@@ -1562,6 +1591,11 @@ mod tests {
   let river=Liquid{name:String::new(),id:0,points:vec![[0.0,0.0,7.0],[0.0,10.0,7.0],[0.0,30.0,7.0]],half_width:Some(2.0),material:String::new()};
   let (vertices,indices)=water_mesh(&river);
   assert_eq!((vertices.len(),indices.len(),vertices[0].pos,vertices[5].pos),(6,12,[-2.0,0.0,7.0],[2.0,30.0,7.0]));
+ }
+ #[test] fn a_band_runs_from_one_point_to_the_other(){
+  let m=band([0.0,0.0,5.0],[0.0,100.0,25.0],4.0);
+  assert_eq!(transform_point(m,[-1.0,-1.0,0.0]),[4.0,0.0,5.0,1.0]);
+  assert_eq!(transform_point(m,[1.0,1.0,0.0]),[-4.0,100.0,25.0,1.0]);
  }
  #[test] fn a_corona_faces_the_camera_and_stands_before_its_light(){
   // The camera looks along +y from 100 away, so the quad stands 10 nearer and spans x and z.

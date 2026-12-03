@@ -47,6 +47,17 @@ const QUENCHING:f64=2.0;
 /// The bit in the `Flags` field of a prototype that says its objects carry a fire extinguisher.
 /// Read off the data: patrol cars and fire engines have it, ambulances and civil cars have not.
 const HAS_EXTINGUISHER:i64=0x10000;
+/// How far the jet of a hose carries and how hard it hits when its holder picks the fire himself.
+// shortcut: the reach is a guess and the energy is what AUBPlus gives its own order for a hose, measure both in the game.
+const JET:(f64,f64)=(600.0,20.0);
+/// The place on a vehicle a hose is coupled at, as `PushActionMove` is told it. The number is this engine's own.
+const CONNECTOR:i64=0x7001;
+/// How far outside a connector the person stands who couples a hose to it.
+const COUPLING:f32=35.0;
+/// A fire hose in a person's hands. The number is this engine's own: scripts only ever name it.
+const HOSE:i64=0x10;
+// shortcut: one size for all vehicles and one for the rest, read the bounds of the model once parking has to fit.
+fn radius(kind:i64)->f64{if kind==VEHICLE{150.0}else{25.0}}
 /// A place where a thing burns is told by the id of the thing and its number among the thing's places, which are fewer than this.
 const FIRES:u64=256;
 
@@ -72,6 +83,10 @@ pub enum Action {
  Hide(bool),
  /// Fights the fire of this thing with this much energy until it is out.
  Extinguish{target:u64,energy:f64},
+ /// Takes this into its hands.
+ Equip(i64),
+ /// Couples the hose in its hands to this thing, or takes off the hose it has coupled.
+ Hose(u64),
  Delete,
 }
 
@@ -122,6 +137,10 @@ pub struct Thing {
  classified:bool,
  /// The places where it can burn, in the order of its prototype: whether each burns and how hot it is.
  fires:Vec<(bool,f64)>,
+ /// The vehicle or hydrant its hose is coupled to.
+ hose:Option<u64>,
+ /// Whether it takes on fires by itself, which scripts switch with `EnableAutoTarget`.
+ auto:bool,
  /// Commands it has that are switched off, in small letters.
  disabled:BTreeSet<String>,
  /// The flags scripts set on it, each as the number its name stands for.
@@ -149,10 +168,12 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,fires:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,fires:Vec::new()}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
+ /// What its hose is coupled to.
+ pub fn hose(&self)->Option<u64>{self.hose}
  /// Whether it is on fire.
  pub fn burning(&self)->bool{self.fires.iter().any(|fire|fire.0)}
  /// Whether somebody carries it, so that it is not on the map by itself.
@@ -309,7 +330,6 @@ impl Stage {
   if let Some(thing)=self.thing_mut(id){thing.fires.resize(places.len(),(false,0.0));}
   places
  }
- /// What scripts ask of one place where a thing can burn.
  /// Has a thing go along a line of the map from where it is to the line's end.
  fn follow(&mut self,id:u64,path:usize,forward:bool,order:i64)->Option<()>{
   let points=&self.paths.get(path)?.1;
@@ -333,6 +353,20 @@ impl Stage {
    _=>return None,
   })
  }
+ /// The hose connector of a thing that is nearest to a place, where its prototype has it: the parts called `connector...`.
+ // shortcut: a connector in use is as good as a free one, so two hoses may share one; keep count once water runs from hydrants.
+ fn connector(&self,thing:&Thing,near:[f64;3])->Option<[f32;3]>{
+  let far=|at:&[f32;3]|{let at=world(thing.position,&thing.rotation,*at);(at[0]-near[0]).hypot(at[1]-near[1])};
+  self.prototypes.get(&thing.prototype)?.parts.iter().filter(|(name,_)|name.to_ascii_lowercase().starts_with("connector")).map(|&(_,at)|at).min_by(|a,b|far(a).total_cmp(&far(b)))
+ }
+ /// How far from the middle of a thing somebody stands who has to do with it.
+ // shortcut: a vehicle is one size and the rest is as wide as its fires lie apart; read the bounds of the model once persons keep out of vehicles.
+ fn reach(&mut self,id:u64)->Option<f64>{
+  let kind=self.thing(id)?.kind;
+  let fires=self.fire_places(id).iter().map(|fire|f64::from(fire.1[0].hypot(fire.1[1]))).fold(0.0,f64::max);
+  Some(radius(kind).max(fires)+30.0)
+ }
+ /// What scripts ask of one place where a thing can burn.
  fn fire(&mut self,id:u64,index:usize,name:&str,args:&[Value])->Option<Value>{
   let (label,place,hottest)=self.fire_places(id).get(index)?.clone();
   let thing=self.thing_mut(id)?;
@@ -352,11 +386,27 @@ impl Stage {
    _=>return None,
   })
  }
+ /// The places of a thing that burn, in the world.
+ fn ablaze<'a>(&'a self,thing:&'a Thing)->impl Iterator<Item=[f64;3]>+'a{
+  let places=self.prototypes.get(&thing.prototype).map_or(&[][..],|prototype|&prototype.fires[..]);
+  thing.fires.iter().zip(places).filter(|(fire,_)|fire.0).map(|(_,place)|world(thing.position,&thing.rotation,place.1))
+ }
  /// Every place that burns, in the world.
  pub fn flames(&self)->Vec<[f64;3]>{
-  self.things().filter(|thing|!thing.hidden&&thing.burning()).flat_map(|thing|{
-   let places=self.prototypes.get(&thing.prototype).map_or(&[][..],|prototype|&prototype.fires[..]);
-   thing.fires.iter().zip(places).filter(|(fire,_)|fire.0).map(|(_,place)|world(thing.position,&thing.rotation,place.1))
+  self.things().filter(|thing|!thing.hidden&&thing.burning()).flat_map(|thing|self.ablaze(thing)).collect()
+ }
+ /// The hoses that lie out, each from what it is coupled to to who holds it.
+ pub fn hoses(&self)->Vec<([f64;3],[f64;3])>{
+  self.things().filter_map(|thing|{
+   let from=self.thing(thing.hose?)?;
+   Some((self.connector(from,thing.position).map_or(from.position,|at|world(from.position,&from.rotation,at)),thing.position))
+  }).collect()
+ }
+ /// The jets in the air, each from who fights a fire to the first place of it that burns.
+ pub fn jets(&self)->Vec<([f64;3],[f64;3])>{
+  self.things().filter_map(|thing|match thing.actions.front(){
+   Some(&Action::Extinguish{target,..})=>Some((thing.position,self.ablaze(self.thing(target)?).next()?)),
+   _=>None,
   }).collect()
  }
  /// Takes a thing in, with the commands its prototype gives it.
@@ -575,6 +625,13 @@ impl Stage {
     if let (Some(Value::List(out)),Some(spot))=(args.get(1),spot){for (slot,number) in out.borrow_mut().iter_mut().zip(spot){*slot=Value::Float(number);}}
     Value::Int(spot.is_some() as i64)
    },
+   "Math::RotateVector"=>{
+    if let (Some(Value::List(turn)),[x,y,z])=(args.get(3),&args.iter().take(3).map(Value::float).collect::<Vec<f64>>()[..]) {
+     let turn:Vec<f64>=turn.borrow().iter().map(Value::float).collect();
+     if turn.len()==9{self.handed=Some((0..3).map(|i|turn[3*i]*x+turn[3*i+1]*y+turn[3*i+2]*z).collect());}
+    }
+    Value::Void
+   },
    // shortcut: only the turn about the vertical axis is taken, which is all scripts ask for when they park vehicles; pitch and roll are ignored.
    "Math::EulerToMatrix"=>{
     let (sin,cos)=args.first().map_or(0.0,Value::float).to_radians().sin_cos();
@@ -704,6 +761,17 @@ impl Stage {
   }
   // A move goes to a point or to where another thing is.
   let goal=args.get(1).and_then(|to|to.as_vector().or_else(||id_of(Some(to)).and_then(|other|self.thing(other)).map(|other|other.position)));
+  // A move to a thing that names a place on it, such as where to stand to fight its fire, ends beside the thing.
+  let other_arg=id_of(args.get(1));
+  let beside=if name=="PushActionMove"&&args.len()>2{other_arg.and_then(|other|self.reach(other))}else{None};
+  // A hose is coupled at a connector of the vehicle and from just outside it, where the prototype says where they are.
+  let coupling=if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(CONNECTOR) {
+   other_arg.and_then(|other|self.thing(other)).zip(self.thing(id)).and_then(|(other,thing)|{
+    let at=self.connector(other,thing.position)?;
+    Some(world(other.position,&other.rotation,[at[0],at[1]+COUPLING.copysign(at[1]),0.0]))
+   })
+  }else{None};
+  if name=="GetNumUsedConnectors"{return Some(Value::Int(self.things().filter(|t|t.hose==Some(id)).count() as i64));}
   let thing=self.thing_mut(id)?;
   let mut change=None;
   let value=match name {
@@ -732,9 +800,9 @@ impl Stage {
     if args.get(1).is_some_and(Value::truth){thing.disabled.remove(&text(0).to_lowercase());}else{thing.disabled.insert(text(0).to_lowercase());}
     Value::Void
    },
-   // shortcut: one size for all vehicles and one for the rest, read the bounds of the model once parking has to fit.
-   "GetBoundingRadiusXY"=>Value::Float(if thing.kind==VEHICLE{150.0}else{25.0}),
+   "GetBoundingRadiusXY"=>Value::Float(radius(thing.kind)),
    "IsCommandable"=>truth(thing.commandable),
+   "EnableAutoTarget"=>{thing.auto=args.first().is_some_and(Value::truth);Value::Void},
    "SetCommandable"=>{thing.commandable=args.first().is_some_and(Value::truth);Value::Void},
    "SetPlacementNone"=>{thing.free=true;Value::Void},
    "SetSelectable"=>{thing.selectable=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
@@ -763,11 +831,13 @@ impl Stage {
    "IsMoving"=>truth(matches!(thing.actions.front(),Some(Action::Move{going:true,..}))),
    "GetNumActions"=>Value::Int(thing.actions.len() as i64),
    "HasAnyAction"=>truth(!thing.actions.is_empty()),
+   "IsIdle"=>truth(thing.actions.is_empty()),
    // The game finds a way and then moves along it, which is one action here.
    "IsCurrentAction"=>truth(match thing.actions.front() {
     Some(Action::Move{..})=>text(0)=="EActionMove"||text(0)=="EActionFindPath",
     Some(Action::Wait(_))=>text(0)=="EActionWait",
     Some(Action::Heal{..})=>text(0)=="EActionTreatPerson",
+    Some(Action::Extinguish{..})=>text(0)=="EActionExtinguish",
     _=>false,
    }),
    "EnableBlueLights"=>{thing.blue=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
@@ -789,6 +859,9 @@ impl Stage {
    "PushActionSwitchAnim"=>{self.push(id,order,Action::Animate(text(1)));Value::Void},
    // shortcut: nothing takes damage, is arrested or enters a house yet.
    "IsLinkedWithPerson"=>truth(false),
+   "IsEquipped"=>truth(thing.equipment!=0),
+   // shortcut: nothing stands inside a house yet, answer with the house once persons can enter one.
+   "GetParentHouseID"=>Value::Int(-1),
    // shortcut: every point of a thing is its middle; give doors, engine and flames their own once persons stop at them.
    "GetTargetPoint"=>Value::vector(thing.position),
    "GetCarried"=>handle(thing.carries.unwrap_or(0)),
@@ -826,13 +899,22 @@ impl Stage {
    "ChangePrototype"=>{thing.prototype=text(0);change=Some(Change::Child(id));Value::Void},
    "GetEnergy"|"GetMaxEnergy"=>Value::Float(100.0),
    "GetEnteredHouseID"=>Value::Int(-1),
-   "GetFirehoseID"=>Value::Int(0),
+   "GetFirehoseID"=>Value::Int(thing.hose.map_or(0,|to|to as i64)),
+   "GetHydrant"=>handle(thing.hose.unwrap_or(0)),
+   // shortcut: a vehicle takes any number of hoses; count its connectors once they are read from the prototype.
+   "IsConnectorFree"=>truth(true),
+   // shortcut: the thing is in the hands at once; play the taking from the vehicle once equipment is drawn.
+   "PushActionGetEquipment"=>{self.push(id,order,Action::Equip(args.get(2).map_or(0,Value::int)));Value::Void},
+   // What using does depends on what is held; so far a hose is all that is used.
+   "PushActionUseEquipment"=>{if let Some(on)=other_arg{self.push(id,order,Action::Hose(on));}Value::Void},
    // shortcut: one player owns everything, give things their player once there is multiplayer.
    "GetPlayerMP"=>Value::Int(0),
    "PushActionEnterCar"|"PushActionLeaveCar"=>{
     if let Some(vehicle)=id_of(args.get(1)){self.push(id,order,Action::Board(vehicle,name=="PushActionEnterCar"));}
     Value::Void
    },
+   // Scripts use it to keep a thing where it is and as it is: the cat in the tree, the man at the pump.
+   "PushActionNOP"=>{self.push(id,order,Action::Wait(f32::INFINITY));Value::Void},
    "PushActionWait"=>{self.push(id,order,Action::Wait(args.get(1).map_or(0.0,Value::float) as f32));Value::Void},
    "PushActionExecuteCommand"=>{
     let target=id_of(args.get(2)).unwrap_or(0);
@@ -847,7 +929,15 @@ impl Stage {
    // shortcut: no particles; the action still takes its time, which the commands after it count on.
    "PushActionEmitParticles"=>{self.push(id,order,Action::Wait(args.get(2).map_or(0.0,Value::float) as f32));Value::Void},
    "PushActionMove"=>{
-    if let Some(to)=goal.filter(|to|to.iter().all(|n|n.is_finite())){self.push(id,order,Action::Move{to,going:false});}
+    if let Some(mut to)=goal.filter(|to|to.iter().all(|n|n.is_finite())) {
+     if let Some(coupling)=coupling{to=coupling;}
+     else if let Some(reach)=beside {
+      let (x,y)=(thing.position[0]-to[0],thing.position[1]-to[1]);
+      let far=x.hypot(y);
+      to=if far>reach{[to[0]+x/far*reach,to[1]+y/far*reach,to[2]]}else{thing.position};
+     }
+     self.push(id,order,Action::Move{to,going:false});
+    }
     Value::Void
    },
    _=>return None,
@@ -884,7 +974,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1104,6 +1194,15 @@ impl Scripts {
   // shortcut: `SetPausePath` is not known, so nothing halts on its path; add it with the stops of the trams.
   let idle:Vec<(u64,(usize,bool))>=self.interp.host.things().filter(|t|t.actions.is_empty()).filter_map(|t|Some((t.id,t.path?))).collect();
   for (id,(path,forward)) in idle{self.interp.host.follow(id,path,forward,NEW_LIST);}
+  // A coupled hose whose holder aims by himself takes on the nearest thing that burns within its reach.
+  let stage=&mut self.interp.host;
+  let aiming:Vec<(u64,[f64;3])>=stage.things().filter(|t|t.auto&&t.hose.is_some()&&t.actions.is_empty()).map(|t|(t.id,t.position)).collect();
+  for (id,at) in aiming {
+   let far=|t:&Thing|(t.position[0]-at[0]).hypot(t.position[1]-at[1]);
+   let Some((target,to))=stage.things().filter(|t|!t.hidden&&t.burning()&&far(t)<=JET.0).min_by(|a,b|far(a).total_cmp(&far(b))).map(|t|(t.id,t.position)) else{continue};
+   stage.push(id,NEW_LIST,Action::Turn(to));
+   stage.push(id,APPEND,Action::Extinguish{target,energy:JET.1});
+  }
   let busy:Vec<u64>=self.interp.host.things().filter(|t|!t.actions.is_empty()).map(|t|t.id).collect();
   for id in busy {
    let mut passed=dt;
@@ -1143,6 +1242,12 @@ impl Scripts {
       stage.unload(id);
      },
      // shortcut: water never runs out and reaches from anywhere; ask for supply and range once hoses and vehicles fight fires.
+     Some(&mut Action::Equip(what))=>{thing.actions.pop_front();thing.equipment=what;},
+     Some(&mut Action::Hose(to))=>{
+      thing.actions.pop_front();
+      // A coupled hose comes off and is put away, one in the hands goes on.
+      if thing.hose.take().is_some(){thing.equipment=0;}else if thing.equipment==HOSE{thing.hose=Some(to);}
+     },
      Some(&mut Action::Extinguish{target,energy})=>{
       let out=stage.thing_mut(target).is_none_or(|target|{
        for fire in target.fires.iter_mut().filter(|fire|fire.0) {
@@ -1524,6 +1629,91 @@ mod tests {
   scripts.stage().add(tram);
   scripts.step(0.1);
   assert_eq!(scripts.stage().goal(43),Some([100.0,80.0,0.0]));
+ }
+ #[test] fn a_hose_is_taken_coupled_and_used(){
+  let mut stage=stage();
+  stage.prototypes.insert("bin.e4p".into(),Prototype{fires:vec![("FireObject".into(),[0.0,90.0,0.0],400.0)],..Prototype::default()});
+  stage.prototypes.insert("engine.e4p".into(),Prototype{parts:vec![("connector0".into(),[-160.0,45.0,40.0]),("connector1".into(),[160.0,-45.0,40.0])],..Prototype::default()});
+  stage.add(Thing::new(51,"engine","engine.e4p",VEHICLE,[0.0,0.0,0.0]));
+  stage.add(Thing::new(52,"bin","bin.e4p",OBJECT,[1000.0,0.0,0.0]));
+  stage.add(Thing::new(53,"man","",PERSON,[500.0,0.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Hose : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Person p(Caller); GameObject bin(Target);
+     if (childID == 0) {
+      Vehicle v(Game::GetActor(51));
+      p.PushActionGetEquipment(ACTION_NEWLIST, &v, EQUIP_FIREHOSE);
+      p.PushActionMove(ACTION_APPEND, &v, TARGET_FREE_CONNECTOR);
+      p.PushActionUseEquipment(ACTION_APPEND, &v, 6, 1.0f);
+      p.PushActionExecuteCommand(ACTION_APPEND, \"Hose\", Target, 1, false); }
+     if (childID == 1) {
+      Vehicle v(p.GetHydrant());
+      p.SetUserData((p.GetEquipment() == EQUIP_FIREHOSE) + 10 * (p.GetFirehoseID() != 0) + 100 * v.GetNumUsedConnectors() + 1000 * v.IsConnectorFree() + v.GetID() * 10000);
+      bin.Burn();
+      p.PushActionMove(ACTION_APPEND, Target, TARGET_EXTINGUISH_PERSON);
+      p.PushActionExtinguish(ACTION_APPEND, Target, 20.0f);
+      p.PushActionExecuteCommand(ACTION_APPEND, \"Hose\", Target, 2, false); }
+     if (childID == 2) { p.SetUserData(p.GetUserData() + 1000000 * bin.IsBurning()); p.PushActionUseEquipment(ACTION_APPEND, Target, 0, 10.0f); } } };").unwrap();
+  scripts.stage().push(53,INSERT,Action::Execute{command:"Hose".into(),target:52,child:0});
+  scripts.step(0.1);
+  // He stops just outside the connector that is nearer to him, and the hose runs from that connector.
+  assert_eq!(scripts.stage().goal(53),Some([160.0,-80.0,0.0]));
+  scripts.stage().arrived(53);
+  scripts.step(0.1);
+  assert_eq!((scripts.stage().thing(53).unwrap().data,scripts.stage().thing(53).unwrap().hose()),(511111,Some(51)));
+  assert_eq!(scripts.stage().hoses(),vec![([160.0,-45.0,40.0],[500.0,0.0,0.0])]);
+  // The bin burns 90 off its middle, so he stands 120 from it.
+  assert_eq!(scripts.stage().goal(53),Some([880.0,0.0,0.0]));
+  scripts.stage().arrived(53);
+  scripts.step(0.1);
+  assert!(scripts.stage().thing(53).unwrap().actions.front().is_some_and(|action|matches!(action,Action::Extinguish{..})));
+  // 400 degrees at 40 a second.
+  for _ in 0..110{scripts.step(0.1);}
+  let man=scripts.stage().thing(53).unwrap();
+  assert_eq!((man.data,man.hose(),man.equipment,man.actions.len()),(511111,None,0,0));
+ }
+ #[test] fn a_script_turns_a_vector_the_way_a_thing_is_turned(){
+  let mut stage=stage();
+  let mut car=Thing::new(61,"car","",VEHICLE,[0.0;3]);
+  car.rotation=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
+  stage.add(car);
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Turn : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     float r[9]; float x = 10; float y = 2; float z = 3;
+     Caller->GetRotation(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
+     Math::RotateVector(x, y, z, r);
+     Caller->SetUserData(x * 10000 + y * 100 + z); } };").unwrap();
+  scripts.stage().push(61,INSERT,Action::Execute{command:"Turn".into(),target:61,child:0});
+  scripts.step(0.1);
+  // A quarter turn to the left: what pointed along x points along y.
+  assert_eq!(scripts.stage().thing(61).unwrap().data,-2*10000+10*100+3);
+ }
+ #[test] fn a_hose_that_aims_by_itself_fights_what_burns_near_it(){
+  let mut stage=stage();
+  stage.prototypes.insert("bin.e4p".into(),Prototype{fires:vec![("FireObject".into(),[0.0;3],400.0)],..Prototype::default()});
+  stage.add(Thing::new(51,"engine","",VEHICLE,[0.0,0.0,0.0]));
+  for (id,x) in [(52,1000.0),(54,1300.0),(55,3000.0)]{stage.add(Thing::new(id,"bin","bin.e4p",OBJECT,[x,0.0,0.0]));}
+  let mut man=Thing::new(53,"man","",PERSON,[900.0,0.0,0.0]);
+  (man.equipment,man.hose)=(HOSE,Some(51));
+  stage.add(man);
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Aim : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     for (int id = 52; id < 56; id++) { if (id != 53) { GameObject bin(Game::GetActor(id)); bin.Burn(); } }
+     Caller->EnableAutoTarget(childID == 0); } };").unwrap();
+  let burning=|scripts:&mut Scripts|[52,54,55].map(|id|scripts.stage().thing(id).unwrap().burning());
+  scripts.stage().push(53,INSERT,Action::Execute{command:"Aim".into(),target:53,child:1});
+  for _ in 0..10{scripts.step(0.1);}
+  assert_eq!(burning(&mut scripts),[true;3]);
+  scripts.stage().push(53,INSERT,Action::Execute{command:"Aim".into(),target:53,child:0});
+  for _ in 0..2{scripts.step(0.1);}
+  assert_eq!((scripts.stage().hoses(),scripts.stage().jets()),(vec![([0.0;3],[900.0,0.0,0.0])],vec![([900.0,0.0,0.0],[1000.0,0.0,0.0])]));
+  // Two bins of 400 degrees at 40 a second, the third is out of reach.
+  for _ in 0..220{scripts.step(0.1);}
+  assert_eq!(burning(&mut scripts),[false,false,true]);
+  assert!(scripts.stage().thing(53).unwrap().actions.is_empty());
  }
  #[test] fn a_fire_burns_until_it_is_put_out(){
   let mut stage=stage();
