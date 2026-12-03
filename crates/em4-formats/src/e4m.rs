@@ -92,15 +92,17 @@ impl Map {
   [ix as f32*CELL-half[0],half[1]-iy as f32*CELL,height_to_z(self.heights[iy*self.width+ix])]
  }
  /// Bilinear ground height, clamped to the map edge.
- pub fn ground_z(&self,x:f32,y:f32)->f32{
-  let half=self.half_extent();
-  let gx=((x+half[0])/CELL).clamp(0.0,(self.width-1) as f32);
-  let gy=((half[1]-y)/CELL).clamp(0.0,(self.height-1) as f32);
-  let (ix,iy)=((gx as usize).min(self.width-2),(gy as usize).min(self.height-2));
-  let (fx,fy)=(gx-ix as f32,gy-iy as f32);
-  let h=|x:usize,y:usize|height_to_z(self.heights[y*self.width+x]);
-  h(ix,iy)*(1.0-fx)*(1.0-fy)+h(ix+1,iy)*fx*(1.0-fy)+h(ix,iy+1)*(1.0-fx)*fy+h(ix+1,iy+1)*fx*fy
- }
+ pub fn ground_z(&self,x:f32,y:f32)->f32{ground_z(self.width,self.height,&self.heights,x,y)}
+}
+/// The ground height of a map given as its size in points and the height at each, for who keeps no more of the map.
+pub fn ground_z(width:usize,height:usize,heights:&[u16],x:f32,y:f32)->f32{
+ let half=[(width-1) as f32*CELL/2.0,(height-1) as f32*CELL/2.0];
+ let gx=((x+half[0])/CELL).clamp(0.0,(width-1) as f32);
+ let gy=((half[1]-y)/CELL).clamp(0.0,(height-1) as f32);
+ let (ix,iy)=((gx as usize).min(width-2),(gy as usize).min(height-2));
+ let (fx,fy)=(gx-ix as f32,gy-iy as f32);
+ let h=|x:usize,y:usize|height_to_z(heights[y*width+x]);
+ h(ix,iy)*(1.0-fx)*(1.0-fy)+h(ix+1,iy)*fx*(1.0-fy)+h(ix,iy+1)*(1.0-fx)*fy+h(ix+1,iy+1)*fx*fy
 }
 
 struct Reader<'a>{bytes:&'a [u8],at:usize}

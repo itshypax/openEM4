@@ -133,6 +133,13 @@ pub fn seats(bytes:&[u8])->(u32,u32){(number(bytes,"NumPassengers").unwrap_or(0)
 fn key(name:&str)->Vec<u8>{(name.len() as u32).to_le_bytes().into_iter().chain(name.encode_utf16().flat_map(u16::to_le_bytes)).collect()}
 /// What the objects of a prototype are and have, as the bits of its `Flags` field.
 pub fn flags(bytes:&[u8])->u32{number(bytes,"Flags").unwrap_or(0)}
+/// The name a prototype gives itself, which scripts ask for and which is not the name of its file.
+pub fn name(bytes:&[u8])->Option<String>{
+ let key=key("Name");
+ // Children and fires have names too and stand earlier in the file.
+ let at=bytes.windows(key.len()).rposition(|window|window==key)?;
+ value_string(bytes,at+key.len())
+}
 fn number(bytes:&[u8],name:&str)->Option<u32>{
  let key=key(name);
  // Children are files of their own, so such a field stands once, near the end.
@@ -183,6 +190,12 @@ mod tests{
   b.extend_from_slice(&4u32.to_le_bytes());
   b.extend_from_slice(&(val.len() as u32).to_le_bytes());
   for c in val.encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
+ }
+ #[test] fn a_prototype_is_called_by_the_last_name_in_its_file(){
+  let mut b=Vec::new();
+  strfield("Name","r1",&mut b);strfield("ModelName","x.v3o",&mut b);strfield("Name","Garage 02 a",&mut b);floatfield("isparticle",0.0,&mut b);
+  assert_eq!(name(&b).as_deref(),Some("Garage 02 a"));
+  assert_eq!(name(b"nothing"),None);
  }
  #[test] fn fire_children_come_with_name_place_and_material(){
   let mut b=Vec::new();

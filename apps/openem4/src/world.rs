@@ -622,6 +622,8 @@ const START_GAP:f32=300.0;
 
 /// The traffic one spawn point sends down its path.
 struct Lane {
+ /// The name of the spawn point, which scripts know its cars by.
+ name:String,
  /// The path, which two spawn points can share.
  path:u32,
  /// Where a car appears.
@@ -637,7 +639,9 @@ struct Lane {
  pick:u32,
 }
 /// A car of the traffic. It drives its lane to the end and waits there, drawn nowhere, to be sent again.
-struct Car {vehicle:Vehicle,lane:usize}
+struct Car {vehicle:Vehicle,lane:usize,prototype:String,
+ /// What the scripts know it as while it is on the road.
+ thing:Option<u64>}
 
 /// The lanes of a map: each spawn point for vehicles, or each for persons, with the path it names.
 fn spawn_lanes(map:&Map,vehicles:bool)->Vec<Lane>{
@@ -652,7 +656,7 @@ fn spawn_lanes(map:&Map,vehicles:bool)->Vec<Lane>{
   let behind=points.get(near+1).is_some_and(|next|(next[0]-points[near][0])*(start[0]-points[near][0])+(next[1]-points[near][1])*(start[1]-points[near][1])>0.0);
   let route=points.split_off(near+behind as usize);
   if route.is_empty(){return None;}
-  Some(Lane{path:path.id,start,route,speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),pick:s.id})
+  Some(Lane{name:s.name.clone(),path:path.id,start,route,speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),pick:s.id})
  }).collect()
 }
 /// The height traffic moves at: the ground, or the water where it lies over the ground, for the ships.
@@ -695,7 +699,7 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
    if failed.contains(prototype){continue;}
    let spec=assets::UnitSpec{name:String::new(),group:String::new(),prototype:prototype.clone()};
    match spawn(renderer,loader,map,grid,&[],&spec,lane.start,true) {
-    Ok(vehicle)=>{cars.push(Car{vehicle,lane:index});car=Some(cars.len()-1);},
+    Ok(vehicle)=>{cars.push(Car{vehicle,lane:index,prototype:prototype.clone(),thing:None});car=Some(cars.len()-1);},
     Err(error)=>{eprintln!("traffic {prototype}: {error}");failed.insert(prototype.clone());},
    }
   }
@@ -716,6 +720,23 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   v.unit.step(dt,ground);
   if v.unit.moving(){v.show(renderer);}else{v.remove(renderer);}
  }
+}
+
+/// Tells the scripts which cars of the traffic are on the road and where. Gives the cars a script took away or hid, which leave the road.
+// shortcut: the world alone drives a car, a script that moves or stops one is not followed; let scripts steer traffic once a mod's traffic lights are to hold it.
+fn report_traffic(stage:&mut Stage,lanes:&[Lane],cars:&mut [Car])->Vec<usize>{
+ let mut taken=Vec::new();
+ for (index,car) in cars.iter_mut().enumerate() {
+  let unit=&car.vehicle.unit;
+  match (unit.moving(),car.thing) {
+   (true,None)=>car.thing=Some(stage.drive_in(&lanes[car.lane].name,&car.prototype,unit.position.map(f64::from))),
+   (true,Some(id)) if stage.thing(id).is_none_or(|thing|thing.hidden)=>{car.thing=None;taken.push(index);},
+   (true,Some(id))=>stage.place(id,unit.position.map(f64::from),unit.rotation().map(f64::from)),
+   (false,Some(id))=>{car.thing=None;stage.drive_out(id);},
+   (false,None)=>{},
+  }
+ }
+ taken
 }
 
 /// Most persons of one prototype that walk at a time; each takes an instance of every pose of the walk.
@@ -1215,6 +1236,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         }
         continue;
        }
+       // The traffic is the world's own to draw.
+       if cars.iter().any(|car|car.thing==Some(id)){continue;}
        let thing=scripts.stage().thing(id);
        // An object of the map is drawn or not; a vehicle scripts created is in the world while it can be seen.
        if let Some(&(model,instance,transform))=placed.get(&id) {
@@ -1272,6 +1295,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      let units:Vec<Quad>=vehicles.iter().map(|v|v.unit.body(0.0)).collect();
      drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&mut reported,dt);
+     if let Some(scripts)=&mut scripts {
+      for car in report_traffic(scripts.stage(),&lanes,&mut cars){cars[car].vehicle.unit.send(Vec::new());cars[car].vehicle.remove(&mut renderer);}
+     }
      walk_paths(&mut renderer,&mut loader,&map,&grid,&mut walks,&mut gaits,&mut walkers,dt);
      let parked:Vec<([f32;2],u8)>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|(v.post(),v.services)).collect();
      game.step(dt,&sites,&parked);
@@ -1465,14 +1491,34 @@ mod tests {
   let grid=Grid::new(map.half_extent());
   assert_eq!((float_z(&map,&grid,0.0,0.0),float_z(&map,&grid,60.0,0.0)),(30.0,0.0));
  }
+ #[test] fn scripts_hear_of_a_car_while_it_drives_and_can_take_it_away(){
+  let lanes=[Lane{name:"CivilCar2".into(),path:1,start:[0.0;2],route:Vec::new(),speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0}];
+  let mut cars:Vec<Car>=[[0.0,0.0],[900.0,0.0]].into_iter().map(|at|{
+   let mut vehicle=truck(at);
+   vehicle.unit.send(vec![[at[0]+5000.0,at[1]]]);
+   Car{vehicle,lane:0,prototype:"golf.e4p".into(),thing:None}
+  }).collect();
+  let mut stage=Stage::default();
+  assert!(report_traffic(&mut stage,&lanes,&mut cars).is_empty());
+  let (first,second)=(cars[0].thing.unwrap(),cars[1].thing.unwrap());
+  assert_eq!(stage.thing(second).map(|thing|(thing.name.as_str(),thing.kind,thing.position)),Some(("CivilCar2",scripts::VEHICLE,[900.0,0.0,0.0])));
+  // The first drives on and reaches its end, a script takes the second away.
+  cars[0].vehicle.unit.position[0]=300.0;
+  assert!(report_traffic(&mut stage,&lanes,&mut cars).is_empty());
+  assert_eq!(stage.thing(first).unwrap().position[0],300.0);
+  cars[0].vehicle.unit.send(Vec::new());
+  stage.drive_out(second);
+  assert_eq!(report_traffic(&mut stage,&lanes,&mut cars),[1]);
+  assert_eq!((stage.thing(first).is_none(),cars[0].thing,cars[1].thing),(true,None,None));
+ }
  #[test] fn cars_queue_and_give_way_where_paths_cross(){
-  let lane=|path:u32|Lane{path,start:[0.0;2],route:Vec::new(),speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0};
+  let lane=|path:u32|Lane{name:String::new(),path,start:[0.0;2],route:Vec::new(),speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0};
   let lanes=[lane(1),lane(2)];
   let car=|at:[f32;2],heading:f32,lane:usize|{
    let mut vehicle=truck(at);
    vehicle.unit.heading=heading;
    vehicle.unit.send(vec![[at[0]+heading.cos()*5000.0,at[1]+heading.sin()*5000.0]]);
-   Car{vehicle,lane}
+   Car{vehicle,lane,prototype:String::new(),thing:None}
   };
   // Two on one path, the second close behind the first; a third that has reached its end is off the road.
   let mut cars=vec![car([400.0,0.0],0.0,0),car([70.0,0.0],0.0,0),car([250.0,0.0],0.0,0)];

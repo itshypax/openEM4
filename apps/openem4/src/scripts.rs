@@ -2,7 +2,7 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use std::{collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::Map,e4p_assembly};
+use em4_formats::{e4m::{self,Map},e4p_assembly};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::assets;
 
@@ -240,6 +240,8 @@ pub struct Stage {
  prototypes:HashMap<String,Prototype>,
  /// How hot each material gets, once the file that says it was read.
  materials:Option<HashMap<String,f64>>,
+ /// The ground of the map: its size in points and the height at each.
+ pub ground:Option<(usize,usize,Vec<u16>)>,
  /// The lines of the map that persons and vehicles follow, with their names.
  pub paths:Vec<(String,Vec<[f64;3]>)>,
  /// The things the player has selected; a script may select one too.
@@ -272,7 +274,7 @@ fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_
 /// team: the one with a patient on the stretcher is named like the empty one with `injured` at the end, as
 /// the game's own `paramedic` and `paramedicinjured`.
 #[derive(Default)]
-struct Prototype {kind:i64,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
+struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
  /// The places where its objects can burn: name, place on the model and the temperature its material gets to.
  fires:Vec<(String,[f32;3],f64)>,
  /// The bits of its `Flags` field.
@@ -323,7 +325,7 @@ impl Stage {
     let hottest=self.materials.as_ref().and_then(|materials|materials.get(&fire.material.to_lowercase())).copied().unwrap_or(0.0);
     (fire.name,fire.position,hottest)
    }).collect();
-   self.prototypes.insert(path.to_string(),Prototype{kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,
+   self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,
     passengers:passengers.into(),transports:transports.into(),other,fires,flags:e4p_assembly::flags(&bytes).into()});
   }
   &self.prototypes[path]
@@ -433,6 +435,24 @@ impl Stage {
  /// Tells scripts where a thing is now that the world has moved it.
  pub fn place(&mut self,id:u64,position:[f64;3],rotation:[f64;9]){
   if let Some(thing)=self.thing_mut(id){thing.position=position;thing.rotation=rotation;}
+ }
+ /// How high the ground of the map lies at a place.
+ // shortcut: the terrain alone, so a thing on a bridge is put under it; ask the world once scripts place things on bridges.
+ fn floor_height(&self,x:f64,y:f64)->Option<f64>{
+  let (width,height,heights)=self.ground.as_ref()?;
+  Some(e4m::ground_z(*width,*height,heights,x as f32,y as f32).into())
+ }
+ /// Takes in a vehicle the world drives by itself, a car of the traffic. Scripts find it under the name of the place it appeared at.
+ pub fn drive_in(&mut self,name:&str,prototype:&str,position:[f64;3])->u64{
+  let id=self.next_id;
+  self.add(Thing::new(id,name,prototype,VEHICLE,position));
+  id
+ }
+ /// Forgets such a vehicle once it has left the map. Traffic comes and goes for hours, so nothing of it stays.
+ pub fn drive_out(&mut self,id:u64){
+  let Some(at)=self.by_id.remove(&id) else{return};
+  self.things.swap_remove(at);
+  if let Some(moved)=self.things.get(at){self.by_id.insert(moved.id,at);}
  }
  /// Where the world shall take a thing whose turn it is to move.
  pub fn goal(&self,id:u64)->Option<[f64;3]>{
@@ -570,6 +590,7 @@ impl Stage {
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
    "Game::ShowHelpTextWindow"=>{self.messages.push(text(0));Value::Void},
    "Game::IsMultiplayer"=>Value::Int(0),
+   "Game::GetFloorHeight"=>Value::Float(self.floor_height(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float)).unwrap_or(0.0)),
    // Scripts keep the number of a thing and ask for the thing later; it may be gone by then.
    "Game::GetActor"=>args.first().and_then(|id|u64::try_from(id.int()).ok()).filter(|&id|self.thing(id).is_some()).map_or(Value::Void,handle),
    "Game::AddToGroup"|"Game::RemoveFromGroup"|"Game::IsInGroup"=>{
@@ -716,6 +737,17 @@ impl Stage {
    let (place,turn,prototype)=(thing.position,thing.rotation,thing.prototype.clone());
    let part=self.prototype(&prototype).parts.iter().find(|(part,_)|part.eq_ignore_ascii_case(&text(0))).map_or([0.0;3],|&(_,at)|at);
    return Some(Value::vector(world(place,&turn,part)));
+  }
+  // Scripts know prototypes by the name in the file ("Garage 02 a"); the file's own name stands in where there is none.
+  // A thing a script has put somewhere stands on the ground there.
+  if name=="UpdatePlacement" {
+   let (at,free)=self.thing(id).map(|thing|(thing.position,thing.free))?;
+   if let (false,Some(z))=(free,self.floor_height(at[0],at[1])){self.thing_mut(id)?.position[2]=z;}
+   return Some(Value::Void);
+  }
+  if name=="GetPrototypeName" {
+   let prototype=self.thing(id)?.prototype.clone();
+   if let Some(name)=self.prototype(&prototype).name.clone(){return Some(Value::text(&name));}
   }
   // What a vehicle carries from the start is a flag of its prototype.
   if name=="IsFlagSet"&&CARRIED.iter().any(|carried|carried.1==flag) {
@@ -1087,6 +1119,7 @@ impl Scripts {
    if thing.kind==PERSON{thing.role=CIVILIAN;}
    stage.add(thing);
   }
+  stage.ground=Some((map.width,map.height,map.heights.clone()));
   stage.paths=map.paths.iter().map(|path|(path.name.clone(),path.points.iter().map(|point|point.map(f64::from)).collect())).collect();
   for area in &map.areas {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
@@ -1677,6 +1710,36 @@ mod tests {
   for _ in 0..110{scripts.step(0.1);}
   let man=scripts.stage().thing(53).unwrap();
   assert_eq!((man.data,man.hose(),man.equipment,man.actions.len()),(511111,None,0,0));
+ }
+ #[test] fn a_script_asks_how_high_the_ground_lies_and_puts_a_thing_on_it(){
+  let mut stage=stage();
+  // Three by three points, the ground 10 high everywhere.
+  stage.ground=Some((3,3,vec![32512+160;9]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Drop : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+   Caller->SetPosition(Vector(5, 5, 1000));
+   Caller->UpdatePlacement();
+   Caller->SetUserData(Game::GetFloorHeight(5, 5) * 10 + Caller->GetPosition().z); } };").unwrap();
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Drop".into(),target:5,child:0});
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(5).unwrap().data,110);
+ }
+ #[test] fn a_car_of_the_traffic_is_a_vehicle_scripts_find_until_it_leaves(){
+  let mut stage=stage();
+  let (first,second)=(stage.drive_in("CivilCar3","golf.e4p",[10.0,20.0,0.0]),stage.drive_in("CivilCar7","golf.e4p",[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Count : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+   GameObjectList cars = Game::GetGameObjectsWithPrefix(\"CivilCar\");
+   Vehicle v(cars.GetObject(0));
+   Caller->SetUserData(cars.GetNumObjects() * 100 + (v.IsValid() && v.GetVehicleType() == VT_NOSQUAD ? 1 : 0)); } };").unwrap();
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Count".into(),target:5,child:0});
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(5).unwrap().data,201);
+  // The one that left is gone for good, the other is still found by its number.
+  scripts.stage().drive_out(first);
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Count".into(),target:5,child:0});
+  scripts.step(0.1);
+  assert_eq!((scripts.stage().thing(5).unwrap().data,scripts.stage().thing(first).is_none(),scripts.stage().thing(second).map(|t|t.name.clone())),(101,true,Some("CivilCar7".into())));
  }
  #[test] fn a_vehicle_carries_what_the_flags_of_its_prototype_say(){
   let mut stage=stage();
