@@ -60,6 +60,8 @@ pub enum Action {
  Lift(u64),
  /// Puts down the person it carries.
  Unload,
+ /// Goes out of sight, or with `false` comes back.
+ Hide(bool),
  Delete,
 }
 
@@ -206,6 +208,8 @@ pub struct Stage {
  /// Where the player clicked to give the last command, and the thing that stands for the ground there.
  command_pos:[f64;3],
  floor:Option<u64>,
+ /// What the last method answers through its arguments.
+ handed:Option<Vec<f64>>,
 }
 
 /// Where a person stands beside a vehicle: there it gets out, and there it walks to before it gets in.
@@ -488,6 +492,19 @@ impl Stage {
    ("RemoveTransport",Some(person))=>{self.transport(person,None);return Some(Value::Void);},
    ("GetNumTransported",_)=>return Some(Value::Int(self.patients(id).len() as i64)),
    ("GetTransports",_)=>return Some(Value::List(Rc::new(self.patients(id).into_iter().map(handle).collect::<Vec<_>>().into()))),
+   // A stretcher team in a vehicle still carries the patient that lies there: AUBPlus tells by it which crew the hospital relieves.
+   ("IsCarryingAnything"|"IsCarryingPerson",_)=>{
+    let thing=self.thing(id)?;
+    let (carries,inside,prototype)=(thing.carries.is_some(),thing.inside,thing.prototype.clone());
+    let loaded=inside.is_some_and(|vehicle|!self.patients(vehicle).is_empty())&&self.prototype(&prototype).other.is_some();
+    return Some(truth(carries||loaded));
+   },
+   ("Distance",_)=>{
+    let from=self.thing(id)?.position;
+    let to=other.and_then(|other|self.thing(other)).map_or(std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)),|other|other.position);
+    return Some(Value::Float((0..3).map(|i|(from[i]-to[i]).powi(2)).sum::<f64>().sqrt()));
+   },
+   ("GetRotation",_)=>{self.handed=Some(self.thing(id)?.rotation.to_vec());return Some(Value::Void);},
    _=>{},
   }
   // Scripts tell by its parts what a thing is and carries. AUBPlus switches a part on and then asks whether
@@ -551,7 +568,7 @@ impl Stage {
     Value::Void
    },
    "SetRotation"=>{
-    // shortcut: `GetRotation` cannot fill the nine numbers of a script, so a matrix of zeros is one the script never got; hand numbers to the host by reference once more than this hangs on it.
+    // A matrix of zeros is one the script never got, from `GetRotation` on a thing that is gone.
     let given=like.or_else(||(args.len()==9).then(||std::array::from_fn(|i|args[i].float())).filter(|turn:&[f64;9]|turn.iter().any(|&n|n!=0.0)));
     if let Some(rotation)=given{thing.rotation=rotation;change=Some(Change::Moved(id));}
     Value::Void
@@ -563,6 +580,8 @@ impl Stage {
     if args.get(1).is_some_and(Value::truth){thing.disabled.remove(&text(0).to_lowercase());}else{thing.disabled.insert(text(0).to_lowercase());}
     Value::Void
    },
+   // shortcut: one size for all vehicles and one for the rest, read the bounds of the model once parking has to fit.
+   "GetBoundingRadiusXY"=>Value::Float(if thing.kind==VEHICLE{150.0}else{25.0}),
    "IsCommandable"=>truth(thing.commandable),
    "SetCommandable"=>{thing.commandable=args.first().is_some_and(Value::truth);Value::Void},
    "SetPlacementNone"=>{thing.free=true;Value::Void},
@@ -614,7 +633,6 @@ impl Stage {
    "PushActionSwitchAnim"=>{self.push(id,order,Action::Animate(text(1)));Value::Void},
    // shortcut: nothing takes damage, burns, is arrested or enters a house yet.
    "IsBurning"|"IsLinkedWithPerson"=>truth(false),
-   "IsCarryingAnything"|"IsCarryingPerson"=>truth(thing.carries.is_some()),
    "GetCarried"=>handle(thing.carries.unwrap_or(0)),
    "IsCarried"=>truth(thing.carrier.is_some()),
    "SetClassified"=>{thing.classified=args.first().is_some_and(Value::truth);Value::Void},
@@ -660,6 +678,7 @@ impl Stage {
     Value::Void
    },
    "PushActionDeleteOwner"=>{self.push(id,order,Action::Delete);Value::Void},
+   "PushActionShowHide"=>{self.push(id,order,Action::Hide(args.get(1).is_some_and(Value::truth)));Value::Void},
    "PushActionTurnTo"=>{if let Some(to)=goal{self.push(id,order,Action::Turn(to));}Value::Void},
    // shortcut: no particles; the action still takes its time, which the commands after it count on.
    "PushActionEmitParticles"=>{self.push(id,order,Action::Wait(args.get(2).map_or(0.0,Value::float) as f32));Value::Void},
@@ -701,11 +720,23 @@ impl Host for Stage {
  fn constant(&self,name:&str)->Option<Value>{
   KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&[("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
+ fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
    // All of these are the same thing seen as what it is, as in `Vehicle v(Caller);`.
-   "GameObject"|"Actor"|"Vehicle"|"Person"|"House"|"OpenHouse"=>Some(args.first().map_or(Value::Void,Value::plain)),
+   "GameObject"|"Actor"|"House"|"OpenHouse"=>Some(args.first().map_or(Value::Void,Value::plain)),
+   // A thing seen as what it is not is no thing: scripts wrap all of a name as vehicles and go on with those that are valid.
+   "Vehicle"|"Person"=>{
+    let kind=if ty=="Vehicle"{VEHICLE}else{PERSON};
+    let other=id_of(args.first()).and_then(|id|self.thing(id)).is_some_and(|thing|thing.kind!=kind);
+    Some(if other{handle(0)}else{args.first().map_or(Value::Void,Value::plain)})
+   },
    "GameObjectList"|"ActorList"|"VehicleList"|"PersonList"=>Some(match args {
+    // A crew carries the name of its vehicle, so a list by name holds only what the list is of.
+    [name @ Value::Text(_)] if ty=="VehicleList"||ty=="PersonList"=>{
+     let kind=if ty=="VehicleList"{VEHICLE}else{PERSON};
+     Value::List(Rc::new(self.things().filter(|t|t.kind==kind&&t.name==name.to_text()).map(|t|handle(t.id)).collect::<Vec<_>>().into()))
+    },
     [name @ Value::Text(_)]=>self.list(Some(name),ty=="ActorList"),
     [role] if ty=="PersonList"=>Value::List(Rc::new(self.things().filter(|t|t.kind==PERSON&&t.role==role.int()).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
     _=>Value::List(Rc::new(Vec::new().into())),
@@ -959,8 +990,18 @@ impl Scripts {
      },
      Some(Action::Delete)=>{
       thing.gone=true;
-      stage.changes.push(Change::Deleted(id));
+      // Who sits or lies in a vehicle goes with it.
+      let inside:Vec<u64>=thing.passengers.iter().chain(&thing.transports).copied().collect();
+      for id in inside.into_iter().chain([id]){
+       if let Some(thing)=stage.thing_mut(id){thing.gone=true;}
+       stage.changes.push(Change::Deleted(id));
+      }
       break;
+     },
+     Some(&mut Action::Hide(hide))=>{
+      thing.actions.pop_front();
+      thing.hidden=hide;
+      stage.changes.push(Change::Hidden(id));
      },
      Some(Action::Execute{..})=>{
       let Some(Action::Execute{command,target,child})=thing.actions.pop_front() else{unreachable!()};
@@ -1255,6 +1296,37 @@ mod tests {
   assert_eq!((victim.life,victim.data),(100.0,111011));
   assert_eq!(scripts.problems,BTreeSet::new());
  }
+ #[test] fn a_hospital_takes_a_vehicle_with_all_in_it(){
+  let mut stage=stage();
+  stage.add(Thing::new(21,"rtw","",VEHICLE,[300.0,400.0,0.0]));
+  stage.add(Thing::new(22,"rtw","",PERSON,[0.0;3]));
+  stage.add(Thing::new(23,"victim","",PERSON,[0.0;3]));
+  stage.add(Thing::new(24,"rtw","",PERSON,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Hospital : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Vehicle v(Caller); Person p(Target); Vehicle no(Target);
+     if (childID == 0) {
+      v.AddPassenger(&p); v.AddTransport(&Game::GetActor(23));
+      float r[9]; float first;
+      v.SetRotation(0.f, -1.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f);
+      v.GetRotation(first, r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
+      PersonList crew(\"rtw\"); VehicleList cars(\"rtw\"); Vector way(0, 30, 40);
+      v.SetUserData(no.IsValid() + 10 * crew.GetNumPersons() + 100 * cars.GetNumVehicles() + 1000 * (int)v.Distance(0, 0, 0) + 1000000 * (int)(r[3] - r[1] + first)
+       + 10000000 * (int)(way.GetNormal().z * 10));
+      v.PushActionShowHide(ACTION_NEWLIST, true);
+     }
+     if (childID == 1) v.PushActionDeleteOwner(ACTION_NEWLIST); } };").unwrap();
+  let order=|scripts:&mut Scripts,child|{scripts.stage().push(21,INSERT,Action::Execute{command:"Hospital".into(),target:22,child});scripts.step(0.1);};
+  order(&mut scripts,0);
+  // A person is no vehicle, the crew of two and the vehicle share a name, and the turn comes back through the arguments.
+  let rtw=scripts.stage().thing(21).unwrap();
+  assert_eq!((rtw.data,rtw.hidden),(82500120,true));
+  // Who sits or lies in it goes with the vehicle; one who only shares its name stays.
+  order(&mut scripts,1);
+  let stage=scripts.stage();
+  assert_eq!([21,22,23,24].map(|id|stage.thing(id).is_some()),[false,false,false,true]);
+ }
  #[test] fn a_stretcher_team_carries_a_hurt_person_into_a_vehicle(){
   let mut stage=stage();
   stage.prototypes.insert("team.e4p".into(),Prototype{other:Some("teaminjured.e4p".into()),..Prototype::default()});
@@ -1280,12 +1352,12 @@ mod tests {
   let stage=scripts.stage();
   let (team,victim)=(stage.thing(11).unwrap(),stage.thing(12).unwrap());
   assert_eq!((team.data,team.prototype.as_str(),victim.carried()),(11111,"teaminjured.e4p",true));
-  // In the vehicle the patient lies on a place of its own and the team is the empty one again.
+  // In the vehicle the patient lies on a place of its own and the team is the empty one again, though it still counts as carrying.
   order(&mut scripts,11,13,2);
   order(&mut scripts,11,13,3);
   let stage=scripts.stage();
   let (team,victim)=(stage.thing(11).unwrap(),stage.thing(12).unwrap());
-  assert_eq!((team.data,team.prototype.as_str(),team.seated(),victim.carried(),victim.seated()),(11010,"team.e4p",true,false,true));
+  assert_eq!((team.data,team.prototype.as_str(),team.seated(),victim.carried(),victim.seated()),(11011,"team.e4p",true,false,true));
   // Taken out and put down, it lies where the team stands.
   scripts.stage().board(11,13,false);
   let place=scripts.stage().thing(11).unwrap().position;

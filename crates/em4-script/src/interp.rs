@@ -90,6 +90,8 @@ pub trait Host {
  fn constant(&self,name:&str)->Option<Value>;
  /// A value of one of the game's types, as in `Vehicle v(Caller);`.
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>;
+ /// The numbers the last method answered through its arguments, as `GetRotation(a, b, ...)` does.
+ fn handed_back(&mut self)->Option<Vec<f64>>{None}
  /// A field of a thing of the game, such as the `Target` of a `MoveResult`.
  fn field(&self,_on:&Value,_name:&str)->Option<Value>{None}
 }
@@ -729,8 +731,8 @@ impl<H:Host> Interp<H> {
   }).collect()
  }
 
- fn call_expr(&mut self,callee:&Expr,args:&[Expr],frame:&mut Frame)->Run<Value>{
-  let args=self.arguments(args,frame)?;
+ fn call_expr(&mut self,callee:&Expr,given:&[Expr],frame:&mut Frame)->Run<Value>{
+  let args=self.arguments(given,frame)?;
   let plain=|args:&[Value]|args.iter().map(Value::plain).collect::<Vec<Value>>();
   match callee {
    Expr::Member(object,name)=>{
@@ -739,7 +741,18 @@ impl<H:Host> Interp<H> {
      let class=instance.borrow().class.clone();
      if let Some(function)=Self::method(&class,name,args.len()){return self.call_script(&function,&class.scope,Some(instance.clone()),args);}
     }
-    if let Some(value)=self.host.call(Some(&on),name,&plain(&args)){return Ok(value);}
+    // The game's `Vector` hands out the vector of length one that points its way.
+    if let (Value::List(list),"GetNormal")=(&on,name.as_str()) {
+     let v:Vec<f64>=list.borrow().iter().map(Value::float).collect();
+     let length=v.iter().map(|n|n*n).sum::<f64>().sqrt();
+     if let [x,y,z]=v[..]{return Ok(Value::vector(if length>0.0{[x/length,y/length,z/length]}else{[0.0;3]}));}
+    }
+    if let Some(value)=self.host.call(Some(&on),name,&plain(&args)) {
+     for (to,number) in given.iter().zip(self.host.handed_back().unwrap_or_default()) {
+      if let Ok(place)=self.place(to,frame){Self::write(&place,Value::Float(number));}
+     }
+     return Ok(value);
+    }
     let kind=match &on{Value::Object(i)=>i.borrow().class.name.clone(),Value::Native(kind,_)=>kind.to_string(),Value::Void=>"nothing".into(),_=>"value".into()};
     self.unknown.insert(format!("{kind}.{name}"));
     Ok(Value::Void)
