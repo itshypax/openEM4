@@ -756,6 +756,36 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
  if let Some(model)=looks[f.kind].still{renderer.set_instance(model,f.slot,model_matrix(position,&rotation));}
  false
 }
+/// Most objects of one prototype that scripts have in the world at a time.
+const PROPS:usize=64;
+/// An object scripts created: which model shows it and which instance of that.
+struct Prop {thing:u64,kind:usize,slot:u32}
+/// Draws an object of scripts where they put it, or takes it away: `thing` is `None` for one that is gone or hidden.
+/// `kinds` holds the model of each prototype seen so far, with `PROPS` instances, or nothing for one without a model.
+// shortcut: it stands in nobody's way; block the grid under it once scripts build barriers.
+fn put(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,props:&mut Vec<Prop>,id:u64,thing:Option<&Thing>){
+ let known=props.iter().position(|p|p.thing==id);
+ let Some(thing)=thing else{
+  if let Some(p)=known.map(|at|props.remove(at)){if let Some(model)=kinds[p.kind].1{renderer.set_instance(model,p.slot,NOWHERE);}}
+  return;
+ };
+ let (position,rotation)=(thing.position.map(|v|v as f32),thing.rotation.map(|v|v as f32));
+ if !position.iter().chain(&rotation).all(|v|v.is_finite()){return;}
+ let at=known.or_else(||{
+  let kind=kinds.iter().position(|(prototype,_)|*prototype==thing.prototype).unwrap_or_else(||{
+   // Scripts create many objects that are only there to run commands; their prototype has no model.
+   let model=loader.model(renderer,&thing.prototype).ok().filter(|(vertices,..)|!vertices.is_empty())
+    .map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;PROPS]));
+   kinds.push((thing.prototype.clone(),model));
+   kinds.len()-1
+  });
+  kinds[kind].1?;
+  let slot=(0..PROPS as u32).find(|slot|!props.iter().any(|p|p.kind==kind&&p.slot==*slot))?;
+  props.push(Prop{thing:id,kind,slot});
+  Some(props.len()-1)
+ });
+ if let Some((p,model))=at.map(|at|&props[at]).and_then(|p|Some((p,kinds[p.kind].1?))){renderer.set_instance(model,p.slot,model_matrix(position,&rotation));}
+}
 /// Walks the persons scripts sent somewhere, and tells scripts where they are and when they are there.
 // shortcut: they walk through each other and through vehicles, like the persons on the paths.
 fn walk_figures(renderer:&mut WorldRenderer,looks:&[Look],figures:&mut [Figure],stage:&mut Stage,ground:impl Fn(f32,f32)->f32,dt:f32){
@@ -915,6 +945,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut lanes,mut cars)=(spawn_lanes(&map,true),Vec::<Car>::new());
  let (mut walks,mut gaits,mut walkers)=(spawn_lanes(&map,false),Vec::new(),Vec::<Walker>::new());
  let (mut looks,mut figures)=(Vec::<Look>::new(),Vec::<Figure>::new());
+ let (mut kinds,mut props)=(Vec::new(),Vec::<Prop>::new());
  // The person of scripts the player has selected, in place of a vehicle.
  let mut person:Option<u64>=None;
  println!("{} lanes of traffic, {} of persons",lanes.len(),walks.len());
@@ -1102,6 +1133,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if thing.is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id) {
         let walked=stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,thing.filter(|thing|!thing.hidden&&!thing.seated()),|x,y|surface_z(&map,&grid,x,y));
         if walked{scripts.stage().arrived(id);}
+        continue;
+       }
+       if thing.is_some_and(|thing|thing.kind==scripts::OBJECT)||props.iter().any(|p|p.thing==id) {
+        put(&mut renderer,&mut loader,&mut kinds,&mut props,id,thing.filter(|thing|!thing.hidden));
         continue;
        }
        let wanted=thing.filter(|thing|thing.kind==scripts::VEHICLE&&!thing.hidden);

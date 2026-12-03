@@ -8,8 +8,9 @@ use crate::assets;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
-const KINDS:[(&str,i64);12]=[("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",2),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",PERSON),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192),
- ("TYPE_OBJECT",2),("TYPE_HOUSE",4),("TYPE_VEHICLE",VEHICLE),("TYPE_PERSON",PERSON)];
+const KINDS:[(&str,i64);12]=[("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",OBJECT),("ACTOR_HOUSE",4),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",PERSON),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",8192),
+ ("TYPE_OBJECT",OBJECT),("TYPE_HOUSE",4),("TYPE_VEHICLE",VEHICLE),("TYPE_PERSON",PERSON)];
+pub const OBJECT:i64=2;
 pub const VEHICLE:i64=8;
 pub const PERSON:i64=16;
 /// Where those who leave a vehicle stand: this far from its middle to the side, and this far from each other.
@@ -339,7 +340,7 @@ impl Stage {
     Value::Void
    },
    "Game::CreateVehicle"|"Game::CreateObject"|"Game::CreatePerson"=>{
-    let kind=match name{"Game::CreateVehicle"=>VEHICLE,"Game::CreatePerson"=>PERSON,_=>2};
+    let kind=match name{"Game::CreateVehicle"=>VEHICLE,"Game::CreatePerson"=>PERSON,_=>OBJECT};
     let id=self.next_id;
     let mut thing=Thing::new(id,&text(1),&text(0),kind,[0.0;3]);
     // A new vehicle of the game has its blue lights on: AUBPlus ends its set-up of each with the command that toggles them.
