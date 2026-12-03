@@ -2,14 +2,14 @@
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::Arc,time::Instant};
 use em4_formats::{e4m::{self,Map},eft,v3o_mesh::Mesh};
-use em4_render::{camera::{model_matrix,transform_point,Mat4,OrbitCamera},world::{Batch,FloorTiles,ModelId,ModelVertex,TerrainVertex,TextureId,WorldRenderer}};
+use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,FloorTiles,ModelId,ModelVertex,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
  event_loop::{ControlFlow,EventLoop},
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},units::{overlap,Quad,Unit}};
+use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},units::{overlap,wheel_rotation,Quad,Unit}};
 
 #[derive(Default)]
 pub struct Options {
@@ -167,8 +167,11 @@ fn block_water(grid:&mut Grid,map:&Map,boats:&mut [[f32;3]]){
  }
 }
 
-/// A unit and the model instance that shows it.
-struct Vehicle {unit:Unit,model:ModelId,name:String,
+/// A wheel of a vehicle: its own model, placed in the vehicle as the prototype says.
+struct Wheel {model:ModelId,position:[f32;3],rotation:[f32;9],radius:f32,steering:bool}
+
+/// A unit and the model instances that show it.
+struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,name:String,
  /// The services it belongs to, as the bits of `game`.
  services:u8,
  /// Where the vehicle came into service; standing there it is free at its station.
@@ -181,6 +184,15 @@ struct Vehicle {unit:Unit,model:ModelId,name:String,
 impl Vehicle {
  /// Where the vehicle is for the game: at its incident if it has one.
  fn post(&self)->[f32;2]{self.job.unwrap_or(self.unit.place())}
+ /// Moves the body and the wheels to where the unit is.
+ fn show(&self,renderer:&mut WorldRenderer){
+  let body=model_matrix(self.unit.position,&self.unit.rotation());
+  renderer.set_instance(self.model,0,body);
+  for w in &self.wheels {
+   let rotation=wheel_rotation(&w.rotation,if w.steering{self.unit.steer}else{0.0},self.unit.rolled/w.radius);
+   renderer.set_instance(w.model,0,mul(body,model_matrix(w.position,&rotation)));
+  }
+ }
 }
 
 /// Room kept between two of the player's vehicles when one is put down or told where to park.
@@ -220,8 +232,12 @@ impl Loader {
  }
  fn model(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
   let mesh=assets::load_static(&self.root,prototype)?;
+  self.buffers(renderer,&mesh)
+ }
+ /// The mesh as the renderer takes it, with its textures loaded.
+ fn buffers(&mut self,renderer:&mut WorldRenderer,mesh:&Mesh)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
   self.warnings.extend(mesh.warnings.iter().cloned());
-  let (vertices,indices,runs)=model_buffers(&mesh);
+  let (vertices,indices,runs)=model_buffers(mesh);
   if indices.is_empty(){return Err("model has no triangles".into());}
   let mut batches=Vec::with_capacity(runs.len());
   for (range,surface) in runs {
@@ -368,16 +384,33 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],dt:f32){
 }
 /// Puts a new vehicle on the free spot closest to `near`, which becomes its station.
 fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],spec:&assets::UnitSpec,near:[f32;2])->Result<Vehicle,String>{
- let (vertices,indices,batches)=loader.model(renderer,&spec.prototype)?;
- let bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
+ let (body,parts)=assets::load_parts(&loader.root,&spec.prototype)?;
+ let (vertices,indices,batches)=loader.buffers(renderer,&body)?;
+ let mut bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
   (std::array::from_fn(|i|low[i].min(v.pos[i])),std::array::from_fn(|i|high[i].max(v.pos[i]))));
+ let mut wheels=Vec::new();
+ for (place,mesh) in parts {
+  let Ok((vertices,indices,batches))=loader.buffers(renderer,&mesh) else{continue};
+  let radius=vertices.iter().fold(1.0f32,|r,v|r.max(v.pos[2].abs()));
+  // The vehicle stands on its wheels, which reach below the body.
+  bounds.0[2]=bounds.0[2].min(place.position[2]-radius);
+  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(place.position,&place.rotation)]);
+  wheels.push(Wheel{model,position:place.position,rotation:place.rotation,radius,steering:place.steering});
+ }
+ // Many mod vehicles mark no wheel as steered; then the front axle steers.
+ if !wheels.iter().any(|w|w.steering) {
+  let front=wheels.iter().fold(f32::MIN,|x,w|x.max(w.position[0]));
+  for w in &mut wheels{w.steering=w.position[0]>front-w.radius;}
+ }
  let mut unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,bounds);
  let home=parking(grid,others,None,near,unit.radius()).ok_or("no free ground nearby")?;
  // The lowest point of the model stands on the ground, wherever its origin is.
  unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-bounds.0[2]];
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
- Ok(Vehicle{unit,model,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0})
+ let vehicle=Vehicle{unit,model,wheels,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0};
+ vehicle.show(renderer);
+ Ok(vehicle)
 }
 
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
@@ -522,7 +555,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      camera.target=[x,y,map.ground_z(x,y)];
      give_way(&grid,&mut vehicles,dt);
      for v in vehicles.iter_mut() {
-      if v.unit.step(dt,|x,y|surface_z(&map,&grid,x,y)){renderer.set_instance(v.model,0,model_matrix(v.unit.position,&v.unit.rotation()));}
+      if v.unit.step(dt,|x,y|surface_z(&map,&grid,x,y)){v.show(&mut renderer);}
      }
      let parked:Vec<([f32;2],u8)>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|(v.post(),v.services)).collect();
      game.step(dt,&sites,&parked);
@@ -641,7 +674,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),name:String::new(),services:0,home:at,job:None,wait:0.0}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),name:String::new(),services:0,home:at,job:None,wait:0.0}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{

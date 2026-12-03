@@ -9,6 +9,9 @@ const TURN_RATE:f32=1.5;
 const ARRIVAL_RADIUS:f32=40.0;
 /// Corners of a route count as reached from this far away, which rounds them off.
 const PASSING_RADIUS:f32=90.0;
+/// How far the steered wheels turn, about 35 degrees, and how fast.
+const MAX_STEER:f32=0.6;
+const STEER_RATE:f32=2.0;
 /// Room a vehicle keeps to whatever stands ahead of it.
 const LANE_GAP:f32=40.0;
 
@@ -33,6 +36,10 @@ pub struct Unit {
  pub speed:f32,
  /// Set while something is in the way ahead: the unit brakes to a stop but keeps its route.
  pub hold:bool,
+ /// Angle of the steered wheels against the body, to the left if positive.
+ pub steer:f32,
+ /// Distance driven, which is what the wheels have rolled.
+ pub rolled:f32,
  /// Remaining corner points of the way, the next one last.
  route:Vec<[f32;2]>,
  /// Model-space bounding box, for picking.
@@ -43,13 +50,21 @@ pub struct Unit {
  lift:f32,
 }
 
+/// The orientation of a wheel in its vehicle: as attached, rolled about the axle, then steered.
+/// Rolling happens in the vehicle's frame, so wheels attached turned round still roll forwards.
+pub fn wheel_rotation(attached:&[f32;9],steer:f32,roll:f32)->[f32;9]{
+ let times=|a:[f32;9],b:&[f32;9]|->[f32;9]{std::array::from_fn(|i|(0..3).map(|k|a[i/3*3+k]*b[k*3+i%3]).sum())};
+ let ((ss,cs),(sr,cr))=(steer.sin_cos(),roll.sin_cos());
+ times(times([cs,-ss,0.0,ss,cs,0.0,0.0,0.0,1.0],&[cr,0.0,sr,0.0,1.0,0.0,-sr,0.0,cr]),attached)
+}
+
 fn wrap(angle:f32)->f32{(angle+PI).rem_euclid(TAU)-PI}
 
 impl Unit {
  /// `rotation` is row-major as in the map file, `ground_z` the terrain height below `position`.
  pub fn new(position:[f32;3],rotation:[f32;9],ground_z:f32,bounds:([f32;3],[f32;3]))->Self{
   let heading=rotation[3].atan2(rotation[0]);
-  Unit{position,heading,speed:0.0,hold:false,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
+  Unit{position,heading,speed:0.0,hold:false,steer:0.0,rolled:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
  }
  /// The placed orientation turned about the vertical axis to the current heading.
  pub fn rotation(&self)->[f32;9]{
@@ -97,7 +112,7 @@ impl Unit {
  pub fn place(&self)->[f32;2]{[self.position[0],self.position[1]]}
  pub fn destination(&self)->Option<[f32;2]>{self.route.first().copied()}
  /// Drives along the route; returns whether the unit moved.
- // shortcut: wheels neither steer nor turn, and the unit turns on the spot when it stands.
+ // shortcut: the unit turns on the spot when it stands and the wheels only show the steering, tie the turn to the speed once vehicles can reverse.
  pub fn step(&mut self,dt:f32,ground:impl Fn(f32,f32)->f32)->bool{
   let ahead=|p:[f32;2],at:&[f32;3]|(p[0]-at[0],p[1]-at[1]);
   while let Some(&next)=self.route.last() {
@@ -110,6 +125,7 @@ impl Unit {
   let distance=dx.hypot(dy);
   let error=wrap(dy.atan2(dx)-self.heading);
   self.heading=wrap(self.heading+error.clamp(-TURN_RATE*dt,TURN_RATE*dt));
+  self.steer+=(error.clamp(-MAX_STEER,MAX_STEER)-self.steer).clamp(-STEER_RATE*dt,STEER_RATE*dt);
   // Speed allowed at the next point: a crawl at the goal, less the sharper a corner is.
   let at_point=match self.route.len() {
    1=>0.2,
@@ -118,6 +134,7 @@ impl Unit {
   // Crawling through sharp turns keeps the turning circle smaller than the radius a point is reached at.
   let wanted=if self.hold{0.0}else{1.0}*MAX_SPEED*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
   self.speed+=(wanted-self.speed).clamp(-BRAKING*dt,ACCELERATION*dt);
+  self.rolled+=self.speed*dt;
   self.position[0]+=self.heading.cos()*self.speed*dt;
   self.position[1]+=self.heading.sin()*self.speed*dt;
   self.position[2]=ground(self.position[0],self.position[1])+self.lift;
@@ -149,6 +166,24 @@ mod tests {
  use super::*;
  const IDENTITY:[f32;9]=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
  const BOX:([f32;3],[f32;3])=([-150.0,-60.0,0.0],[150.0,60.0,120.0]);
+ #[test] fn wheels_roll_forwards_and_steer_left_whichever_way_they_are_attached(){
+  let apply=|r:[f32;9],p:[f32;3]|->[f32;3]{std::array::from_fn(|i|r[i*3]*p[0]+r[i*3+1]*p[1]+r[i*3+2]*p[2])};
+  let close=|a:[f32;3],b:[f32;3]|a.iter().zip(b).all(|(x,y)|(x-y).abs()<1e-5);
+  // A wheel attached turned half round about the vertical, as on the other side of a vehicle.
+  let turned=[-1.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,1.0];
+  for attached in [IDENTITY,turned] {
+   // A quarter turn of rolling brings what was on top to the front.
+   assert!(close(apply(wheel_rotation(&attached,0.0,PI/2.0),[0.0,0.0,1.0]),[1.0,0.0,0.0]));
+  }
+  // Steering left points the front of the wheel to the left.
+  assert!(close(apply(wheel_rotation(&IDENTITY,PI/2.0,0.0),[1.0,0.0,0.0]),[0.0,1.0,0.0]));
+ }
+ #[test] fn a_unit_counts_the_way_it_rolls_and_steers_towards_its_route(){
+  let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
+  unit.send(vec![[0.0,2000.0]]);
+  for _ in 0..30{unit.step(1.0/60.0,|_,_|0.0);}
+  assert!(unit.steer>0.5&&unit.steer<=MAX_STEER&&unit.rolled>0.0);
+ }
  fn drive(unit:&mut Unit,seconds:f32)->f32{
   let mut top=0.0f32;
   for _ in 0..(seconds*60.0) as usize {unit.step(1.0/60.0,|x,_|x*0.1);top=top.max(unit.speed);}

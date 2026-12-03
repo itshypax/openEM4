@@ -4,7 +4,9 @@ use serde::Serialize;
 use std::{fs,io::{self,ErrorKind},path::Path};
 #[derive(Debug,Clone,Serialize)]
 pub struct Attachment {
- pub prototype:String,pub position:[f32;3],pub rotation:[f32;9],pub category:String,pub door_axis:Option<[f32;3]>,pub open_angle:Option<f32>
+ pub prototype:String,pub position:[f32;3],pub rotation:[f32;9],pub category:String,pub door_axis:Option<[f32;3]>,pub open_angle:Option<f32>,
+ /// Whether a wheel turns with the steering.
+ pub steering:bool
 }
 #[derive(Debug,Serialize)]
 pub struct Assembly {
@@ -33,12 +35,16 @@ fn value_float(bytes:&[u8],end:usize)->Option<f32>{
  let f=f32::from_bits(u32le(bytes,end+4)?);
  if f.is_finite(){Some(f)}else{None}
 }
+fn value_int(bytes:&[u8],end:usize)->Option<u32>{
+ if u32le(bytes,end)?!=1{return None;}
+ u32le(bytes,end+4)
+}
 fn scan(bytes:&[u8])->Vec<(usize,String,usize)>{
  let mut result=Vec::new();let mut at=0;
  while at+8<=bytes.len(){
   if let Some((name,end))=word(bytes,at){
    // only recognize known keys, so other bytes are not interpreted as values
-   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"VehicleWheel"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"){
+   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"){
     result.push((at,name,end));at=end;continue;
    }
   }
@@ -75,7 +81,11 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
    }
   }
   if pos.iter().any(|p|p.is_none()) {continue;}
-  let category=if filename.to_ascii_lowercase().contains("wheel"){"wheel"}
+  // The record a file is named in says what it is; the name of a wheel's file need not.
+  let wheel=tokens[..i].iter().rposition(|(_,k,_)|matches!(k.as_str(),"VehicleWheel"|"Child"|"Filename"|"Door"|"ModelName"))
+   .filter(|&j|tokens[j].1=="VehicleWheel");
+  let steering=wheel.is_some_and(|j|tokens[j+1..i].iter().any(|(_,k,e)|k=="Steering"&&value_int(bytes,*e)==Some(1)));
+  let category=if wheel.is_some()||filename.to_ascii_lowercase().contains("wheel"){"wheel"}
    else if filename.to_ascii_lowercase().contains("door"){"door"}else{"child"};
   let mut door_axis=None;let mut open_angle=None;
   if category=="door" {
@@ -103,7 +113,7 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
   attachments.push(Attachment{prototype:filename,
    position:[pos[0].unwrap(),pos[1].unwrap(),pos[2].unwrap()],
    rotation:rotation.unwrap_or([1.,0.,0.,0.,1.,0.,0.,0.,1.]),
-   category:category.to_string(),door_axis,open_angle});
+   category:category.to_string(),door_axis,open_angle,steering});
  }
  let mut warnings=Vec::new();
  if body_model.is_none(){warnings.push("Could not locate ModelName V3O reference".into());}
@@ -138,6 +148,19 @@ mod tests{
   let result=parse(&b).unwrap();
   assert_eq!(result.attachments[0].door_axis,Some([0.,1.,0.]));
   assert_eq!(result.attachments[0].open_angle,Some(-125.));
+ }
+ #[test]fn a_wheel_is_known_by_its_record_and_says_whether_it_steers(){
+  let mut b=Vec::new();strfield("ModelName","mod:Models/a.V3O",&mut b);
+  for steers in [1u32,0] {
+   b.extend_from_slice(&12u32.to_le_bytes());for c in "VehicleWheel".encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
+   b.extend_from_slice(&0u32.to_le_bytes());
+   b.extend_from_slice(&8u32.to_le_bytes());for c in "Steering".encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
+   b.extend_from_slice(&1u32.to_le_bytes());b.extend_from_slice(&steers.to_le_bytes());
+   strfield("Filename","mod:Prototypes/a_rad.e4p",&mut b);
+   floatfield("PosX",1.,&mut b);floatfield("PosY",2.,&mut b);floatfield("PosZ",3.,&mut b);
+  }
+  let a=parse(&b).unwrap();
+  assert_eq!(a.attachments.iter().map(|w|(w.category.as_str(),w.steering)).collect::<Vec<_>>(),[("wheel",true),("wheel",false)]);
  }
  #[test]fn reads_attachment(){
   let mut b=Vec::new();strfield("ModelName","mod:Models/a.V3O",&mut b);

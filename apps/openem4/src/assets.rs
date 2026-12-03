@@ -124,7 +124,6 @@ fn load_part(root:&Path,model_ref:&str)->Result<Mesh,String>{
  }
  Ok(mesh)
 }
-/// A prototype as one mesh in its closed, resting pose: body plus directly attached children.
 /// Reads a text file of the game: UTF-16 with a byte order mark, or one byte per character.
 pub fn read_text(path:&Path)->std::io::Result<String>{
  let bytes=fs::read(path)?;
@@ -175,16 +174,27 @@ pub fn units(root:&Path)->Vec<UnitSpec>{
  }
  Vec::new()
 }
-pub fn load_static(root:&Path,prototype:&str)->Result<Mesh,String>{
+/// A prototype's body with its directly attached children in their closed, resting pose,
+/// and its wheels apart, each with where it sits, so that they can turn.
+pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)>),String>{
  let path=resolve_game_ref(root,prototype).ok_or("prototype file not found")?;
  let assembly=e4p_assembly::parse_file(&path).map_err(|e|e.to_string())?;
  let mut mesh=load_part(root,&assembly.body_model.ok_or("prototype names no model")?)?;
- for child in &assembly.attachments {
+ let mut wheels=Vec::new();
+ for child in assembly.attachments {
   // A missing or unreadable child must not cost the whole object.
   let part=resolve_game_ref(root,&child.prototype).and_then(|p|e4p_assembly::parse_file(&p).ok())
    .and_then(|d|d.body_model).and_then(|m|load_part(root,&m).ok());
-  if let Some(mut part)=part{mesh.warnings.append(&mut part.warnings);append_model(&mut mesh,part,Some(child),false);}
+  let Some(mut part)=part else{continue};
+  mesh.warnings.append(&mut part.warnings);
+  if child.category=="wheel"{wheels.push((child,part));}else{append_model(&mut mesh,part,Some(&child),false);}
  }
+ Ok((mesh,wheels))
+}
+/// A prototype as one mesh that does not move.
+pub fn load_static(root:&Path,prototype:&str)->Result<Mesh,String>{
+ let (mut mesh,wheels)=load_parts(root,prototype)?;
+ for (place,wheel) in wheels{append_model(&mut mesh,wheel,Some(&place),false);}
  Ok(mesh)
 }
 
