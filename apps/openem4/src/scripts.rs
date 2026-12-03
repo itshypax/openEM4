@@ -144,10 +144,12 @@ pub struct Thing {
  drain:f64,
  health:f64,
  actions:VecDeque<Action>,
+ /// The line of the map a script set it on, as its number in `Stage::paths`, and whether it follows it from first to last.
+ path:Option<(usize,bool)>,
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),fires:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,fires:Vec::new()}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
@@ -212,6 +214,8 @@ pub struct Stage {
  prototypes:HashMap<String,Prototype>,
  /// How hot each material gets, once the file that says it was read.
  materials:Option<HashMap<String,f64>>,
+ /// The lines of the map that persons and vehicles follow, with their names.
+ pub paths:Vec<(String,Vec<[f64;3]>)>,
  /// The things the player has selected; a script may select one too.
  pub selected:Vec<u64>,
  /// The things scripts put on a number key.
@@ -253,6 +257,18 @@ fn world(place:[f64;3],turn:&[f64;9],part:[f32;3])->[f64;3]{
  std::array::from_fn(|i|place[i]+turn[3*i]*part[0]+turn[3*i+1]*part[1]+turn[3*i+2]*part[2])
 }
 /// How hot each material gets: the `maxtemp` of its line in `Specs/materials.xml`, by its name in small letters.
+/// The place on a line that is nearest to `at`, and the number of the stretch it lies on.
+fn nearest(points:&[[f64;3]],at:[f64;3])->Option<(usize,[f64;3])>{
+ let stretch=|i:usize|{
+  let (a,b)=(points[i],points[(i+1).min(points.len()-1)]);
+  let along=[b[0]-a[0],b[1]-a[1]];
+  let length=along[0]*along[0]+along[1]*along[1];
+  let part=if length>0.0{(((at[0]-a[0])*along[0]+(at[1]-a[1])*along[1])/length).clamp(0.0,1.0)}else{0.0};
+  let spot:[f64;3]=std::array::from_fn(|k|a[k]+(b[k]-a[k])*part);
+  ((spot[0]-at[0]).hypot(spot[1]-at[1]),spot)
+ };
+ (0..points.len().saturating_sub(1).max(points.len().min(1))).map(|i|(i,stretch(i))).min_by(|a,b|a.1.0.total_cmp(&b.1.0)).map(|(i,(_,spot))|(i,spot))
+}
 fn material_temperatures(text:&str)->HashMap<String,f64>{
  let value=|line:&str,key:&str|line.split_once(key).and_then(|(_,rest)|rest.split('"').next().map(str::to_string));
  text.split("<material ").skip(1).filter_map(|line|Some((value(line,"name=\"")?.to_lowercase(),value(line,"maxtemp=\"")?.parse().ok()?))).collect()
@@ -294,6 +310,29 @@ impl Stage {
   places
  }
  /// What scripts ask of one place where a thing can burn.
+ /// Has a thing go along a line of the map from where it is to the line's end.
+ fn follow(&mut self,id:u64,path:usize,forward:bool,order:i64)->Option<()>{
+  let points=&self.paths.get(path)?.1;
+  let (stretch,_)=nearest(points,self.thing(id)?.position)?;
+  let mut way:Vec<Action>=if forward{points[stretch+1..].to_vec()}else{points[..=stretch].iter().rev().copied().collect()}
+   .into_iter().map(|to|Action::Move{to,going:false}).collect();
+  // The trams of AUBPlus are set on their line and never taken off the map by a script: what reaches the end of its path is gone.
+  way.push(Action::Delete);
+  for (i,action) in way.into_iter().enumerate(){self.push(id,if i==0{order}else{APPEND},action);}
+  Some(())
+ }
+ /// What scripts ask of a line of the map.
+ fn path(&self,index:usize,name:&str,args:&[Value])->Option<Value>{
+  let (label,points)=self.paths.get(index)?;
+  Some(match name {
+   "IsValid"=>Value::Int(1),
+   "GetName"=>Value::text(label),
+   "GetNumPoints"=>Value::Int(points.len() as i64),
+   "GetPoint"=>usize::try_from(args.first()?.int()).ok().and_then(|i|points.get(i)).map_or(Value::Void,|&point|Value::vector(point)),
+   "GetNearestPoint"=>nearest(points,args.first()?.as_vector()?).map_or(Value::Void,|(_,spot)|Value::vector(spot)),
+   _=>return None,
+  })
+ }
  fn fire(&mut self,id:u64,index:usize,name:&str,args:&[Value])->Option<Value>{
   let (label,place,hottest)=self.fire_places(id).get(index)?.clone();
   let thing=self.thing_mut(id)?;
@@ -641,6 +680,20 @@ impl Stage {
   if name=="IsBeingHealed"||name=="IsHealing" {
    return Some(truth(self.things().any(|t|matches!(t.actions.front(),Some(&Action::Heal{patient,..}) if patient==id))));
   }
+  if name=="SetObjectPath" {
+   let path=self.paths.iter().position(|path|path.0.eq_ignore_ascii_case(&text(0)));
+   self.thing_mut(id)?.path=path.map(|path|(path,args.get(2).is_none_or(Value::truth)));
+   return Some(Value::Void);
+  }
+  if name=="HasObjectPath" {
+   // `NULL` asks for any path.
+   let (path,wanted)=(self.thing(id)?.path,text(0));
+   return Some(truth(path.is_some_and(|(path,_)|wanted.is_empty()||self.paths[path].0.eq_ignore_ascii_case(&wanted))));
+  }
+  if name=="PushActionUsePath" {
+   self.follow(id,id_of(args.get(1))? as usize,args.get(2).is_none_or(Value::truth),order);
+   return Some(Value::Void);
+  }
   if name=="GetObjectsInRange" {
    let (at,range,kinds)=(self.thing(id)?.position,args.first().map_or(0.0,Value::float),args.get(1).map_or(0,Value::int));
    return Some(Value::List(Rc::new(self.things().filter(|t|t.id!=id&&t.kind&kinds!=0&&(t.position[0]-at[0]).hypot(t.position[1]-at[1])<=range).map(|t|handle(t.id)).collect::<Vec<_>>().into())));
@@ -786,6 +839,8 @@ impl Stage {
     self.push(id,order,Action::Execute{command:text(1),target,child:args.get(3).map_or(0,Value::int)});
     Value::Void
    },
+   "GetObjectPath"=>thing.path.map_or(Value::Void,|(path,_)|Value::Native(Rc::from("Path"),path as u64)),
+   "RemoveObjectPath"=>{thing.path=None;Value::Void},
    "PushActionDeleteOwner"=>{self.push(id,order,Action::Delete);Value::Void},
    "PushActionShowHide"=>{self.push(id,order,Action::Hide(args.get(1).is_some_and(Value::truth)));Value::Void},
    "PushActionTurnTo"=>{if let Some(to)=goal{self.push(id,order,Action::Turn(to));}Value::Void},
@@ -808,9 +863,10 @@ impl Host for Stage {
    None=>self.global(name,args),
    Some(Value::Native(kind,id)) if &**kind=="Thing"=>self.method(*id,name,args),
    Some(Value::Native(kind,fire)) if &**kind=="Fire"=>self.fire(fire/FIRES,(fire%FIRES) as usize,name,args),
+   Some(Value::Native(kind,path)) if &**kind=="Path"=>self.path(*path as usize,name,args),
    Some(Value::List(list))=>match name {
-    "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"=>Some(Value::Int(list.borrow().len() as i64)),
-    "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
+    "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"|"GetNumPaths"=>Some(Value::Int(list.borrow().len() as i64)),
+    "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"|"GetPath"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
     _=>None,
    },
    Some(object @ Value::Object(_)) if name=="CommandScript"=>{
@@ -834,7 +890,9 @@ impl Host for Stage {
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
    // All of these are the same thing seen as what it is, as in `Vehicle v(Caller);`.
-   "GameObject"|"Actor"|"House"|"OpenHouse"|"FireObject"=>Some(args.first().map_or(Value::Void,Value::plain)),
+   "PathList"=>Some(Value::List(Rc::new(self.paths.iter().enumerate().filter(|(_,path)|args.first().is_some_and(|name|path.0.eq_ignore_ascii_case(&name.to_text())))
+    .map(|(i,_)|Value::Native(Rc::from("Path"),i as u64)).collect::<Vec<_>>().into()))),
+   "GameObject"|"Actor"|"House"|"OpenHouse"|"FireObject"|"Path"=>Some(args.first().map_or(Value::Void,Value::plain)),
    // A thing seen as what it is not is no thing: scripts wrap all of a name as vehicles and go on with those that are valid.
    "Vehicle"|"Person"=>{
     let kind=if ty=="Vehicle"{VEHICLE}else{PERSON};
@@ -934,6 +992,7 @@ impl Scripts {
    if thing.kind==PERSON{thing.role=CIVILIAN;}
    stage.add(thing);
   }
+  stage.paths=map.paths.iter().map(|path|(path.name.clone(),path.points.iter().map(|point|point.map(f64::from)).collect())).collect();
   for area in &map.areas {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
    stage.add(Thing::new(area.id as u64,&area.name,"",VIRTUAL,centre));
@@ -1041,6 +1100,10 @@ impl Scripts {
   // shortcut: nobody dies of waiting, life stops at nothing; let them die once the dead can be dealt with.
   let treated:Vec<u64>=self.interp.host.things().filter_map(|t|match t.actions.front(){Some(&Action::Heal{patient,..})=>Some(patient),_=>None}).collect();
   for thing in self.interp.host.things.iter_mut().filter(|t|t.hurt.is_some()&&!t.gone&&!treated.contains(&t.id)){thing.life=(thing.life-thing.drain*f64::from(dt)).max(0.0);}
+  // What is set on a path and has nothing else to do follows it.
+  // shortcut: `SetPausePath` is not known, so nothing halts on its path; add it with the stops of the trams.
+  let idle:Vec<(u64,(usize,bool))>=self.interp.host.things().filter(|t|t.actions.is_empty()).filter_map(|t|Some((t.id,t.path?))).collect();
+  for (id,(path,forward)) in idle{self.interp.host.follow(id,path,forward,NEW_LIST);}
   let busy:Vec<u64>=self.interp.host.things().filter(|t|!t.actions.is_empty()).map(|t|t.id).collect();
   for id in busy {
    let mut passed=dt;
@@ -1423,6 +1486,44 @@ mod tests {
  #[test] fn materials_say_how_hot_they_get(){
   let hot=material_temperatures("<Materials>\n <material name=\"Bush Hedge small\" combustion=\"750.00\" maxtemp=\"200.00\" />\n <material name=\"Car\" maxtemp=\"15000.00\" />\n</Materials>");
   assert_eq!((hot["bush hedge small"],hot["car"],hot.len()),(200.0,15000.0,2));
+ }
+ #[test] fn a_thing_follows_a_path_to_its_end_and_is_gone(){
+  let mut stage=stage();
+  stage.paths=vec![("Lane".into(),vec![[0.0;3]]),("Home".into(),vec![[0.0,0.0,0.0],[100.0,0.0,0.0],[100.0,80.0,0.0]]),("home".into(),Vec::new())];
+  stage.add(Thing::new(41,"man","",PERSON,[40.0,30.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Walk : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     PathList none(\"nowhere\"); PathList home(\"home\");
+     Vector close = home.GetPath(0)->GetNearestPoint(Caller->GetPosition());
+     int before = Caller->HasObjectPath(NULL);
+     Caller->SetObjectPath(\"HOME\", 1.7f, true);
+     Path way = Caller->GetObjectPath();
+     Path first(home.GetPath(0));
+     int has = Caller->HasObjectPath(NULL) + 10 * Caller->HasObjectPath(\"lane\");
+     Caller->RemoveObjectPath();
+     Caller->SetUserData(none.GetNumPaths() + 10 * home.GetNumPaths() + 100 * before + 1000 * has + 100000 * Caller->HasObjectPath(NULL)
+      + 1000000 * (int)close.x + 100000000 * (int)first.GetPoint(2).y);
+     Caller->PushActionUsePath(ACTION_NEWLIST, &way, childID == 0, 1.7f); } };").unwrap();
+  scripts.stage().push(41,INSERT,Action::Execute{command:"Walk".into(),target:0,child:0});
+  scripts.step(0.1);
+  // Two paths are called home, the man stands 30 beside the first stretch of the first, 40 along it.
+  assert_eq!(scripts.stage().thing(41).unwrap().data,8040001020);
+  let mut walked=Vec::new();
+  for _ in 0..5{scripts.step(0.1);walked.extend(scripts.stage().goal(41));scripts.stage().arrived(41);}
+  assert_eq!((walked,scripts.stage().thing(41).is_none()),(vec![[100.0,0.0,0.0],[100.0,80.0,0.0]],true));
+  // Against its direction the path leads back to its first point.
+  let mut man=Thing::new(42,"man","",PERSON,[40.0,30.0,0.0]);
+  man.actions.push_back(Action::Execute{command:"Walk".into(),target:0,child:1});
+  scripts.stage().add(man);
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().goal(42),Some([0.0;3]));
+  // Set on a path with nothing else to do, a thing follows it by itself.
+  let mut tram=Thing::new(43,"tram","",VEHICLE,[100.0,10.0,0.0]);
+  tram.path=Some((1,true));
+  scripts.stage().add(tram);
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().goal(43),Some([100.0,80.0,0.0]));
  }
  #[test] fn a_fire_burns_until_it_is_put_out(){
   let mut stage=stage();
