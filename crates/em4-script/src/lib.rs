@@ -1,6 +1,7 @@
 //! Reads the scripts of EMERGENCY 4: the game's own under `Data/Scripts` and those of mods.
 //! They are written in the part of C++ that the game's interpreter takes.
 pub mod ast;
+pub mod interp;
 pub mod lex;
 pub mod parse;
 

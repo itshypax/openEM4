@@ -41,7 +41,13 @@ pub struct Function {
 }
 
 #[derive(Debug,Clone,PartialEq)]
-pub struct Class {pub name:String,pub base:Option<Name>,pub items:Vec<Item>}
+pub struct Class {
+ pub name:String,
+ pub base:Option<Name>,
+ pub items:Vec<Item>,
+ /// Written as `object`: the game creates one object of the class by itself.
+ pub object:bool,
+}
 
 #[derive(Debug,Clone,PartialEq)]
 pub enum Item {

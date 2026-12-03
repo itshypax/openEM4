@@ -112,13 +112,14 @@ impl Parser {
   if self.eat_word("typedef"){return self.fail("typedef is not supported");}
   if matches!(self.word_at(0),Some("class"|"struct"|"object"|"Object"))&&!self.sign_at(2,"(")&&self.word_at(1).is_some() {
    // `object` is the game's word for a class the game itself creates; mods also write it with a capital.
+   let object=matches!(self.word_at(0),Some("object"|"Object"));
    self.at+=1;
    let name=self.word()?;
    if self.is("{")||self.is(":") {
     let base=if self.eat(":"){while matches!(self.word_at(0),Some("public"|"private"|"protected")){self.at+=1;}Some(self.name()?)}else{None};
     self.expect("{")?;
     let inner=self.items(Some(&name));
-    items.push(Item::Class(Class{name:name.clone(),base,items:inner}));
+    items.push(Item::Class(Class{name:name.clone(),base,items:inner,object}));
    }
    // What follows the class are variables of it, or nothing: `class A {...} a, b;`
    if self.eat(";"){return Ok(());}
@@ -134,7 +135,7 @@ impl Parser {
   let destructor=self.is("~")&&self.word_at(1).is_some();
   let untyped=self.word_at(0).is_some()&&self.sign_at(1,"(")&&(class.is_some()||{
    let after=self.closing(self.at+1)+1-self.at;
-   self.sign_at(after,"{")
+   self.sign_at(after,"{")&&!matches!(self.word_at(0),Some("if"|"for"|"while"|"switch"))
   });
   if destructor||untyped {
    self.eat("~");
@@ -149,7 +150,11 @@ impl Parser {
   // `Scope::name` defines a member outside its class; the scope is kept in the name.
   let mut name=self.word()?;
   while self.eat("::"){name=format!("{name}::{}",self.word()?);}
-  if self.is("(") {
+  // Outside of a class, brackets that no body follows may hold what a constructor is given, as in
+  // `Helper h(1, 2);`. They are parameters if they are empty or start with a type and a name.
+  let after=self.closing(self.at)+1-self.at;
+  let params=self.sign_at(1,")")||self.word_at(1).is_some_and(|w|BUILT_IN.contains(&w))||self.type_length(1).is_some_and(|l|self.word_at(1+l).is_some());
+  if self.is("(")&&(class.is_some()||params||!self.sign_at(after,";")) {
    let function=self.function(Some(ty),name,line)?;
    items.push(Item::Function(function));
    return Ok(());
@@ -625,5 +630,10 @@ mod tests {
   let items=parse("char *names[2]; names[0] = \"a\"; Start(1); float *t = reinterpret_cast<float*>(p);").unwrap().items;
   assert!(matches!(&items[..],[Item::Variables(_),Item::Statement(Stmt::Expr(Expr::Assign(..))),Item::Statement(Stmt::Expr(Expr::Call(..))),Item::Variables(v)]
    if matches!(v[0].init,Init::Value(Expr::Cast(..)))));
+  // A loop with a body is no function without a type.
+  let items=parse("for (;;) { } if (a) { } Run() { }").unwrap().items;
+  assert!(matches!(&items[..],[Item::Statement(Stmt::For(..)),Item::Statement(Stmt::If(..)),Item::Function(_)]));
+  let items=parse("Helper h(1, 2); List l(VT_A, VT_B); void f(Actor *a); int g(); int k() { }").unwrap().items;
+  assert!(matches!(&items[..],[Item::Variables(h),Item::Variables(_),Item::Function(_),Item::Function(_),Item::Function(_)] if matches!(&h[0].init,Init::Call(a) if a.len()==2)));
  }
 }

@@ -43,13 +43,15 @@ Water, persons and particle effects are not drawn yet, and only the direct child
 
 ## Scripts
 
-The crate `em4-script` reads the scripts of the game and of mods into a tree. They are written in the part of C++ that the game's interpreter takes: classes (which the game's own scripts call `object`), namespaces, enumerations and statements outside of functions, but no templates and no preprocessor. Nothing runs them yet.
+The crate `em4-script` reads the scripts of the game and of mods into a tree and runs them. They are written in the part of C++ that the game's interpreter takes: classes (which the game's own scripts call `object`), namespaces, enumerations and statements outside of functions, but no templates and no preprocessor.
 
     cargo run --release -p em4-script --bin em4-script-check -- "<game>/Data/Scripts" "<game>/Mods"
 
 lists every place it could not make sense of. Of the 4754 scripts of the base game and 43 installed mods it reads all; 349 places are passed over, nearly all of them mistakes that mods copy from each other. The game reads a function only when it is called, so scripts ship with functions that never could run, and the parser does the same: such a function gets a body that fails when it is called, and the rest of the script is kept. A few slips that the game does accept are read as it reads them, among them `< =` for `<=`, a closing bracket too many after a condition, `Object` for `object` and `new` as the name of a variable.
 
 Scripts of AUBPlus start with a short binary header, which is skipped. The game's 24 `.pscript` files and some mods' scripts are packed and cannot be read.
+
+The interpreter (`em4_script::interp`) keeps a script's variables, classes and namespaces, creates the objects it declares, among them its commands, and runs what stands outside of functions. Everything the game offers, such as `Game::GetTime` or the methods of a vehicle, comes from a `Host`, which the caller writes. Where the host does not know a name, the script goes on with nothing in its place and the name is kept. With `--run` the check tool loads every script into a host that knows nothing and lists these names, the most wanted first: all 4754 scripts load, they create 21220 objects and ask for 165 names of the game while doing so. The game itself does not run scripts yet.
 
 ## Format inspection (v0.2 research)
 
