@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},units::Unit};
+use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},units::{overlap,Quad,Unit}};
 
 #[derive(Default)]
 pub struct Options {
@@ -152,10 +152,30 @@ fn block_slopes(grid:&mut Grid,map:&Map){
 /// A unit and the model instance that shows it.
 struct Vehicle {unit:Unit,model:ModelId,name:String,
  /// Where the vehicle came into service; standing there it is free at its station.
- home:[f32;2]}
+ home:[f32;2],
+ /// The incident it was sent to. It counts as being there once it has arrived, even where the only
+ /// room left to park was outside the ring.
+ job:Option<[f32;2]>,
+ /// Seconds it has been held up by another vehicle ahead.
+ wait:f32}
+impl Vehicle {
+ /// Where the vehicle is for the game: at its incident if it has one.
+ fn post(&self)->[f32;2]{self.job.unwrap_or(self.unit.place())}
+}
 
 /// Room kept between two of the player's vehicles when one is put down or told where to park.
-const PARKING_GAP:f32=260.0;
+/// More than a vehicle rolling up to its spot looks ahead, or it would stop short of it for the one next to it.
+const PARKING_GAP:f32=80.0;
+/// A vehicle held up for this long looks for a way round the ones that stand.
+const DETOUR_AFTER:f32=1.0;
+/// Held up for this long it drives through what is in its way, so that nothing is stuck for good.
+const PATIENCE:f32=4.0;
+/// How much longer than the direct way a way round standing vehicles may be.
+const MAX_DETOUR:f32=1500.0;
+/// Room a route keeps to a standing vehicle, beyond the half width of the one driving.
+const PASSING_GAP:f32=40.0;
+/// Up to this speed a vehicle counts as standing when others plan their way.
+const STANDING_SPEED:f32=50.0;
 
 /// A circle for the ground, drawn from `inner` to 0.98 of the way between the centre and the edge of its quad.
 fn ring_pixels(colour:[u8;3],inner:f32)->Vec<u8>{
@@ -253,30 +273,89 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map)->Result
  Ok(report)
 }
 
-/// The free spot closest to `goal` that keeps its distance from where the other vehicles stand or are heading.
-fn parking(grid:&Grid,vehicles:&[Vehicle],except:Option<usize>,goal:[f32;2])->Option<[f32;2]>{
- grid.free_near(goal,|p|vehicles.iter().enumerate().filter(|(i,_)|Some(*i)!=except).all(|(_,v)|{
-  let taken=v.unit.destination().unwrap_or(v.unit.place());
-  (p[0]-taken[0]).hypot(p[1]-taken[1])>PARKING_GAP
- }))
+/// The free spot closest to `goal` where a vehicle of this radius, whichever way it ends up facing, touches
+/// none of the others, neither where they stand nor where they are heading.
+fn parking(grid:&Grid,vehicles:&[Vehicle],except:Option<usize>,goal:[f32;2],radius:f32)->Option<[f32;2]>{
+ grid.free_near(goal,|p|vehicles.iter().enumerate().filter(|(i,_)|Some(*i)!=except).all(|(_,v)|v.unit.clearance(p)>radius+PARKING_GAP))
 }
-/// Sends a vehicle to the parking spot closest to `goal`, if there is a way there.
-fn order(grid:&Grid,vehicles:&mut [Vehicle],index:usize,goal:[f32;2]){
- let route=parking(grid,vehicles,Some(index),goal).and_then(|spot|grid.path(vehicles[index].unit.place(),spot));
- if let Some(route)=route{vehicles[index].unit.send(route);}
+/// Points that cover a rectangle, no further apart than half a grid cell.
+fn fill(quad:&Quad)->Vec<[f32;2]>{
+ let edge=|to:[f32;2]|[to[0]-quad[0][0],to[1]-quad[0][1]];
+ let (u,v)=(edge(quad[1]),edge(quad[3]));
+ let steps=|e:[f32;2]|(e[0].hypot(e[1])/(nav::CELL/2.0)).ceil().max(1.0) as usize;
+ let (nu,nv)=(steps(u),steps(v));
+ (0..=nu).flat_map(|i|(0..=nv).map(move |j|(i as f32/nu as f32,j as f32/nv as f32)))
+  .map(|(s,t)|[quad[0][0]+u[0]*s+v[0]*t,quad[0][1]+u[1]*s+v[1]*t]).collect()
+}
+fn length(from:[f32;2],path:&[[f32;2]])->f32{
+ path.iter().scan(from,|at,p|{let d=(p[0]-at[0]).hypot(p[1]-at[1]);*at=*p;Some(d)}).sum()
+}
+/// The way to `goal` round the vehicles that stand. Where that is a long way round or there is none, the
+/// direct way: on it the vehicle waits behind them and in the end drives through.
+fn route(grid:&Grid,vehicles:&[Vehicle],index:usize,goal:[f32;2])->Option<Vec<[f32;2]>>{
+ let unit=&vehicles[index].unit;
+ let direct=grid.path(unit.place(),goal)?;
+ let standing:Vec<&Unit>=vehicles.iter().enumerate().filter(|(i,v)|*i!=index&&v.unit.speed<=STANDING_SPEED).map(|(_,v)|&v.unit).collect();
+ if standing.is_empty(){return Some(direct);}
+ let mut around=grid.clone();
+ for other in standing {for p in fill(&other.body(unit.side()+PASSING_GAP)){around.block(p);}}
+ let detour=around.path(unit.place(),goal)
+  .filter(|detour|detour.last()==direct.last()&&length(unit.place(),detour)<=length(unit.place(),&direct)+MAX_DETOUR);
+ Some(detour.unwrap_or(direct))
+}
+/// Pulls the end of a route back along its last leg until the nose of the vehicle is clear of what the grid blocks.
+fn stop_short(grid:&Grid,route:&mut [[f32;2]],from:[f32;2],nose:f32){
+ let Some(&end)=route.last() else{return};
+ let before=if route.len()>1{route[route.len()-2]}else{from};
+ let (dx,dy)=(end[0]-before[0],end[1]-before[1]);
+ let leg=dx.hypot(dy);
+ if leg<1.0{return;}
+ let ahead=|d:f32|[end[0]+dx/leg*d,end[1]+dy/leg*d];
+ let step=nav::CELL/2.0;
+ let reach=(1..).map(|i|i as f32*step).take_while(|&d|d<nose+step).find(|&d|!grid.is_free(ahead(d)));
+ if let Some(reach)=reach{*route.last_mut().unwrap()=ahead(-(nose+step-reach).min(leg-1.0));}
+}
+/// Sends a vehicle to the parking spot closest to `goal`, if there is a way there. A goal inside the ring of
+/// an incident sends it to that incident.
+fn order(grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:usize,goal:[f32;2]){
+ let unit=&vehicles[index].unit;
+ let (from,nose,radius)=(unit.place(),unit.bounds.1[0],unit.radius());
+ let route=parking(grid,vehicles,Some(index),goal,radius).and_then(|spot|route(grid,vehicles,index,spot));
+ let Some(mut route)=route else{return};
+ stop_short(grid,&mut route,from,nose);
+ vehicles[index].unit.send(route);
+ vehicles[index].job=incidents.iter().map(|i|i.position).find(|p|(p[0]-goal[0]).hypot(p[1]-goal[1])<=game::WORK_RADIUS);
+}
+/// Holds every vehicle that has another one in the lane ahead of it.
+fn give_way(grid:&Grid,vehicles:&mut [Vehicle],dt:f32){
+ let bodies:Vec<Quad>=vehicles.iter().map(|v|v.unit.body(0.0)).collect();
+ for i in 0..vehicles.len() {
+  let lane=vehicles[i].unit.lane();
+  let ahead:Vec<usize>=if vehicles[i].unit.moving(){(0..bodies.len()).filter(|&j|j!=i&&overlap(&lane,&bodies[j])).collect()}else{Vec::new()};
+  let blocked=!ahead.is_empty();
+  let waited=vehicles[i].wait;
+  vehicles[i].wait=if blocked{waited+dt}else{0.0};
+  vehicles[i].unit.hold=blocked&&vehicles[i].wait<PATIENCE;
+  // Of two vehicles on their way that hold each other up only the later one goes round, or both would swerve to the same side.
+  let turn_out=ahead.iter().any(|&j|j<i||!vehicles[j].unit.moving());
+  if turn_out&&waited<DETOUR_AFTER&&vehicles[i].wait>=DETOUR_AFTER {
+   let way=vehicles[i].unit.destination().and_then(|goal|route(grid,vehicles,i,goal));
+   if let Some(way)=way{vehicles[i].unit.send(way);}
+  }
+ }
 }
 /// Puts a new vehicle on the free spot closest to `near`, which becomes its station.
 fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],prototype:&str,near:[f32;2])->Result<Vehicle,String>{
  let (vertices,indices,batches)=loader.model(renderer,prototype)?;
- let home=parking(grid,others,None,near).ok_or("no free ground nearby")?;
  let bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
   (std::array::from_fn(|i|low[i].min(v.pos[i])),std::array::from_fn(|i|high[i].max(v.pos[i]))));
- let ground=surface_z(map,grid,home[0],home[1]);
+ let mut unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,bounds);
+ let home=parking(grid,others,None,near,unit.radius()).ok_or("no free ground nearby")?;
  // The lowest point of the model stands on the ground, wherever its origin is.
- let unit=Unit::new([home[0],home[1],ground-bounds.0[2]],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],ground,bounds);
+ unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-bounds.0[2]];
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
- Ok(Vehicle{unit,model,name:hud::catalog_name(prototype).0.to_string(),home})
+ Ok(Vehicle{unit,model,name:hud::catalog_name(prototype).0.to_string(),home,job:None,wait:0.0})
 }
 
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
@@ -330,7 +409,6 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut hud=Hud::new(options.call.is_empty());
  let mut game=Game::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|d|d.as_nanos() as u64));
  let mut vehicles:Vec<Vehicle>=Vec::new();
- let mut selected:Option<usize>=None;
  let mut problem:Option<String>=None;
  let mut right_press:Option<(f64,f64)>=None;
 
@@ -349,7 +427,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
    None=>eprintln!("--call {wanted}: no vehicle of that name"),
   }
  }
- selected=vehicles.len().checked_sub(1);
+ let mut selected=vehicles.len().checked_sub(1);
  let half=map.half_extent();
  let mut held:HashSet<KeyCode>=HashSet::new();
  let (mut rotating,mut cursor)=(false,(0.0f64,0.0f64));
@@ -368,8 +446,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if let (Some(unit),true)=(selected,event.state==ElementState::Pressed&&!is_synthetic&&!used) {
       // The number keys alarm the selected vehicle to the incident of that number, H sends it home, space shows it.
       let incident=[KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3].iter().position(|&key|key==code);
-      if let Some(incident)=incident.and_then(|n|game.incidents.get(n)){order(&grid,&mut vehicles,unit,incident.position);}
-      else if code==KeyCode::KeyH{let home=vehicles[unit].home;order(&grid,&mut vehicles,unit,home);}
+      if let Some(incident)=incident.and_then(|n|game.incidents.get(n)){order(&grid,&game.incidents,&mut vehicles,unit,incident.position);}
+      else if code==KeyCode::KeyH{let home=vehicles[unit].home;order(&grid,&game.incidents,&mut vehicles,unit,home);}
       else if code==KeyCode::Space{let p=vehicles[unit].unit.place();camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];}
      }
     },
@@ -393,7 +471,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if pressed{right_press=Some(cursor);}
        else if let (Some(start),Some(i))=(right_press.take(),selected) {
         if (cursor.0-start.0).hypot(cursor.1-start.1)<5.0 {
-         if let Some(p)=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction){order(&grid,&mut vehicles,i,[p[0],p[1]]);}
+         if let Some(p)=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction){order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]);}
         }
        }
        rotating=pressed;
@@ -420,15 +498,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let x=(camera.target[0]+(forward[0]*ahead+right[0]*side)*speed).clamp(-half[0],half[0]);
      let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(-half[1],half[1]);
      camera.target=[x,y,map.ground_z(x,y)];
+     give_way(&grid,&mut vehicles,dt);
      for v in vehicles.iter_mut() {
       if v.unit.step(dt,|x,y|surface_z(&map,&grid,x,y)){renderer.set_instance(v.model,0,model_matrix(v.unit.position,&v.unit.rotation()));}
      }
-     let parked:Vec<[f32;2]>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|v.unit.place()).collect();
+     let parked:Vec<[f32;2]>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|v.post()).collect();
      game.step(dt,&sites,&parked);
+     for v in vehicles.iter_mut() {if v.job.is_some_and(|job|game.incidents.iter().all(|i|i.position!=job)){v.job=None;}}
 
      let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
-       status:game::status(v.unit.place(),v.unit.destination(),v.home,&game.incidents)}).collect()};
+       status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&game.incidents)}).collect()};
      let mut actions=Vec::new();
      let output=interface.run(input.take_egui_input(&window),|ctx|actions=hud.draw(ctx,&view));
      input.handle_platform_output(&window,output.platform_output);
@@ -437,8 +517,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::Select(i)=>selected=Some(i),
        hud::Action::ShowUnit(i)=>{let p=vehicles[i].unit.place();camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
        hud::Action::ShowIncident(i)=>{let p=game.incidents[i].position;camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
-       hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&mut vehicles,i,home);},
-       hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&mut vehicles,unit,game.incidents[i].position);},
+       hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&game.incidents,&mut vehicles,i,home);},
+       hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&game.incidents,&mut vehicles,unit,game.incidents[i].position);},
        hud::Action::Spawn(i)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]]){
         Ok(vehicle)=>{vehicles.push(vehicle);selected=Some(vehicles.len()-1);problem=None;},
         Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",hud::catalog_name(&catalog[i]).0)),
@@ -536,6 +616,69 @@ mod tests {
   // The drop at the edge of the deck is too steep to drive over, its middle is not.
   block_slopes(&mut grid,&map);
   assert!(grid.is_free([0.0,100.0])&&!grid.is_free([0.0,150.0]));
+ }
+ fn truck(at:[f32;2])->Vehicle{
+  let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
+  Vehicle{unit,model:ModelId::default(),name:String::new(),home:at,job:None,wait:0.0}
+ }
+ /// Lets two vehicles drive for some seconds and tells whether they ever touched.
+ fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
+  let mut touched=false;
+  for _ in 0..(seconds*60.0) as usize {
+   give_way(grid,vehicles,1.0/60.0);
+   for v in vehicles.iter_mut(){v.unit.step(1.0/60.0,|_,_|0.0);}
+   touched|=overlap(&vehicles[0].unit.body(0.0),&vehicles[1].unit.body(0.0));
+  }
+  touched
+ }
+ #[test] fn vehicles_go_round_each_other_and_park_apart(){
+  let grid=Grid::new([2048.0,2048.0]);
+  // One stands right on the straight way of the other.
+  let mut vehicles=vec![truck([-1000.0,0.0]),truck([0.0,0.0])];
+  let incidents=[game::Incident{kind:"Test",position:[1000.0,0.0],progress:0.0}];
+  order(&grid,&incidents,&mut vehicles,0,[1000.0,0.0]);
+  assert!(!drive(&grid,&mut vehicles,30.0));
+  assert!(!vehicles[0].unit.moving()&&vehicles[0].unit.place()[0]>950.0);
+  // Sent to the same incident the second one stops next to the first. It is at the incident although it
+  // stands outside the ring; sent on to open ground it no longer is.
+  order(&grid,&incidents,&mut vehicles,1,[1000.0,0.0]);
+  assert!(!drive(&grid,&mut vehicles,30.0));
+  let (a,b)=(vehicles[0].unit.place(),vehicles[1].unit.place());
+  assert!(!vehicles[1].unit.moving()&&(game::WORK_RADIUS..500.0).contains(&(a[0]-b[0]).hypot(a[1]-b[1])));
+  assert_eq!(vehicles[1].post(),[1000.0,0.0]);
+  order(&grid,&incidents,&mut vehicles,1,[0.0,-1000.0]);
+  assert_eq!(vehicles[1].post(),b);
+  // Head on, both get past each other.
+  let mut vehicles=vec![truck([-1500.0,0.0]),truck([1500.0,0.0])];
+  vehicles[1].unit.heading=std::f32::consts::PI;
+  order(&grid,&[],&mut vehicles,0,[1500.0,400.0]);
+  order(&grid,&[],&mut vehicles,1,[-1500.0,400.0]);
+  assert!(!drive(&grid,&mut vehicles,40.0));
+  assert!(vehicles.iter().all(|v|!v.unit.moving()));
+ }
+ #[test] fn a_vehicle_with_no_way_round_waits_and_then_drives_through(){
+  // A lane between two walls, too narrow to pass the vehicle that stands in it.
+  let mut grid=Grid::new([2048.0,2048.0]);
+  for i in 0..256 {for y in [-160.0,160.0]{grid.block([i as f32*16.0-2048.0,y]);}}
+  let mut vehicles=vec![truck([-1000.0,0.0]),truck([0.0,0.0])];
+  order(&grid,&[],&mut vehicles,0,[1000.0,0.0]);
+  assert!(!drive(&grid,&mut vehicles,5.0));
+  assert!(vehicles[0].unit.speed==0.0&&vehicles[0].unit.moving());
+  assert!(drive(&grid,&mut vehicles,30.0));
+  assert!(!vehicles[0].unit.moving()&&vehicles[0].unit.place()[0]>950.0);
+ }
+ #[test] fn a_vehicle_stops_before_its_nose_is_in_a_wall(){
+  let mut grid=Grid::new([2048.0,2048.0]);
+  for i in 0..64 {grid.block([500.0,i as f32*16.0-512.0]);}
+  let from=[-1000.0,0.0];
+  // The wall fills the cell from x = 480; the nose of a 150 long front end has to stay out of it.
+  let mut route=vec![[450.0,0.0]];
+  stop_short(&grid,&mut route,from,150.0);
+  assert!(route[0][1]==0.0&&route[0][0]+150.0<=480.0&&route[0][0]+150.0>440.0);
+  // With nothing ahead the goal stays where it is.
+  let mut route=vec![[0.0,0.0],[0.0,300.0]];
+  stop_short(&grid,&mut route,from,150.0);
+  assert_eq!(route,vec![[0.0,0.0],[0.0,300.0]]);
  }
  #[test] fn triangles_are_grouped_by_surface(){
   let v=|x:f32|Vertex{position:[x,0.0,0.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};

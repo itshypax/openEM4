@@ -13,7 +13,7 @@ pub struct ModelVertex {pub pos:[f32;3],pub normal:[f32;3],pub uv:[f32;2]}
 pub struct TerrainVertex {pub pos:[f32;3],pub normal:[f32;3]}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct TextureId(usize);
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct ModelId(usize);
 /// A run of indices drawn with one texture.
 pub struct Batch {pub indices:Range<u32>,pub texture:TextureId}

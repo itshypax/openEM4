@@ -6,6 +6,7 @@ pub const CELL:f32=32.0;
 /// How far `nearest_free` looks for a free cell, in cells.
 const SEARCH_RADIUS:usize=60;
 
+#[derive(Clone)]
 pub struct Grid {width:usize,height:usize,half:[f32;2],blocked:Vec<bool>,
  /// Height of a surface built over the terrain, `f32::MIN` where there is none.
  decks:Vec<f32>}
@@ -78,12 +79,14 @@ impl Grid {
   })
  }
  /// The closest free cell, the cell itself if it is free.
- fn nearest_free(&self,start:usize)->Option<usize>{self.nearest(start,|_|true)}
- /// The centre of the free cell closest to `p` that `accept` lets through, such as one no other vehicle stands on.
+ fn nearest_free(&self,start:usize)->Option<usize>{self.nearest(start,true,|_|true)}
+ /// The centre of a free cell near `p` that `accept` lets through, such as one no other vehicle stands on.
+ /// The search spreads over free ground only, so a spot behind a wall counts as far as the way round to it.
  pub fn free_near(&self,p:[f32;2],accept:impl Fn([f32;2])->bool)->Option<[f32;2]>{
-  self.nearest(self.cell(p)?,|cell|accept(self.centre(cell))).map(|cell|self.centre(cell))
+  let start=self.nearest_free(self.cell(p)?)?;
+  self.nearest(start,false,|cell|accept(self.centre(cell))).map(|cell|self.centre(cell))
  }
- fn nearest(&self,start:usize,accept:impl Fn(usize)->bool)->Option<usize>{
+ fn nearest(&self,start:usize,through_obstacles:bool,accept:impl Fn(usize)->bool)->Option<usize>{
   let mut seen=vec![false;self.blocked.len()];
   let mut queue=VecDeque::from([(start,0usize)]);
   seen[start]=true;
@@ -91,7 +94,7 @@ impl Grid {
    if !self.blocked[cell]&&accept(cell){return Some(cell);}
    if distance>=SEARCH_RADIUS{continue;}
    for (next,_) in self.neighbours(cell) {
-    if !seen[next]{seen[next]=true;queue.push_back((next,distance+1));}
+    if !seen[next]&&(through_obstacles||!self.blocked[next]){seen[next]=true;queue.push_back((next,distance+1));}
    }
   }
   None
@@ -183,6 +186,10 @@ mod tests {
   let other=grid.free_near([100.0,100.0],|p|(p[0]-taken[0]).hypot(p[1]-taken[1])>200.0).unwrap();
   assert!(grid.is_free(other)&&(other[0]-taken[0]).hypot(other[1]-taken[1])>200.0);
   assert!(grid.free_near([900.0,0.0],|_|true).is_none());
+  // Past a wall the search goes the way a vehicle would: the spot right behind it is further than one down the road.
+  let grid=walled();
+  let spot=grid.free_near([-48.0,-200.0],|p|p[1]< -250.0||p[0]>0.0).unwrap();
+  assert!(spot[0]<0.0&&spot[1]< -250.0);
  }
  #[test] fn no_way_into_a_closed_room_and_none_off_the_map(){
   let mut grid=Grid::new([320.0,320.0]);

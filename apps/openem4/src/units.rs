@@ -9,12 +9,30 @@ const TURN_RATE:f32=1.5;
 const ARRIVAL_RADIUS:f32=40.0;
 /// Corners of a route count as reached from this far away, which rounds them off.
 const PASSING_RADIUS:f32=90.0;
+/// Room a vehicle keeps to whatever stands ahead of it.
+const LANE_GAP:f32=40.0;
+
+/// The corners of a rectangle on the ground, in order round it.
+pub type Quad=[[f32;2];4];
+
+/// Whether two rectangles overlap: they do unless one lies wholly beyond an edge of the other. Touching is not overlapping.
+pub fn overlap(a:&Quad,b:&Quad)->bool{
+ [a,b].iter().all(|quad|(0..4).all(|i|{
+  let (p,q)=(quad[i],quad[(i+1)%4]);
+  let axis=[q[1]-p[1],p[0]-q[0]];
+  let span=|quad:&Quad|quad.iter().map(|v|v[0]*axis[0]+v[1]*axis[1]).fold((f32::MAX,f32::MIN),|(low,high),d|(low.min(d),high.max(d)));
+  let ((a0,a1),(b0,b1))=(span(a),span(b));
+  a0<b1&&b0<a1
+ }))
+}
 
 pub struct Unit {
  pub position:[f32;3],
  /// Direction of the model's +x axis on the ground; vehicle models face that way.
  pub heading:f32,
  pub speed:f32,
+ /// Set while something is in the way ahead: the unit brakes to a stop but keeps its route.
+ pub hold:bool,
  /// Remaining corner points of the way, the next one last.
  route:Vec<[f32;2]>,
  /// Model-space bounding box, for picking.
@@ -31,7 +49,7 @@ impl Unit {
  /// `rotation` is row-major as in the map file, `ground_z` the terrain height below `position`.
  pub fn new(position:[f32;3],rotation:[f32;9],ground_z:f32,bounds:([f32;3],[f32;3]))->Self{
   let heading=rotation[3].atan2(rotation[0]);
-  Unit{position,heading,speed:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
+  Unit{position,heading,speed:0.0,hold:false,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
  }
  /// The placed orientation turned about the vertical axis to the current heading.
  pub fn rotation(&self)->[f32;9]{
@@ -43,6 +61,35 @@ impl Unit {
   let (low,high)=self.bounds;
   low[0].abs().max(high[0].abs()).max(low[1].abs()).max(high[1].abs())
  }
+ /// The ground from `rear` to `front` along the unit and `side` to its left and right.
+ fn quad(&self,rear:f32,front:f32,side:f32)->Quad{
+  let (s,c)=self.heading.sin_cos();
+  let at=|x:f32,y:f32|[self.position[0]+c*x-s*y,self.position[1]+s*x+c*y];
+  [at(rear,-side),at(front,-side),at(front,side),at(rear,side)]
+ }
+ /// Half the width of the unit.
+ pub fn side(&self)->f32{self.bounds.0[1].abs().max(self.bounds.1[1].abs())}
+ /// The ground the unit covers, grown by `margin` all round.
+ pub fn body(&self,margin:f32)->Quad{self.quad(self.bounds.0[0]-margin,self.bounds.1[0]+margin,self.side()+margin)}
+ /// The ground ahead of the nose that has to be empty for the unit to keep going.
+ /// It reaches twice the braking distance, since what is in it may be coming the other way.
+ pub fn lane(&self)->Quad{
+  let nose=self.bounds.1[0];
+  self.quad(nose,nose+LANE_GAP+self.speed*self.speed/BRAKING,self.side())
+ }
+ /// How far `p` is from the ground the unit covers once it has arrived, 0 inside that.
+ pub fn clearance(&self,p:[f32;2])->f32{
+  // It will stand at the end of its route and face the way the last leg runs.
+  let (at,heading)=match self.route.as_slice() {
+   []=>(self.place(),self.heading),
+   [goal]=>(*goal,(goal[1]-self.position[1]).atan2(goal[0]-self.position[0])),
+   [goal,before,..]=>(*goal,(goal[1]-before[1]).atan2(goal[0]-before[0])),
+  };
+  let (s,c)=heading.sin_cos();
+  let (dx,dy)=(p[0]-at[0],p[1]-at[1]);
+  let (along,across)=(c*dx+s*dy,c*dy-s*dx);
+  (self.bounds.0[0]-along).max(along-self.bounds.1[0]).max(0.0).hypot((across.abs()-self.side()).max(0.0))
+ }
  /// Sends the unit along these corner points, the goal last. An empty list stops it.
  pub fn send(&mut self,mut corners:Vec<[f32;2]>){corners.reverse();self.route=corners;}
  pub fn moving(&self)->bool{!self.route.is_empty()}
@@ -50,7 +97,7 @@ impl Unit {
  pub fn place(&self)->[f32;2]{[self.position[0],self.position[1]]}
  pub fn destination(&self)->Option<[f32;2]>{self.route.first().copied()}
  /// Drives along the route; returns whether the unit moved.
- // shortcut: no steering wheels and no look at other moving units; they drive through each other.
+ // shortcut: wheels neither steer nor turn, and the unit turns on the spot when it stands.
  pub fn step(&mut self,dt:f32,ground:impl Fn(f32,f32)->f32)->bool{
   let ahead=|p:[f32;2],at:&[f32;3]|(p[0]-at[0],p[1]-at[1]);
   while let Some(&next)=self.route.last() {
@@ -69,7 +116,7 @@ impl Unit {
    n=>{let after=self.route[n-2];wrap((after[1]-next[1]).atan2(after[0]-next[0])-dy.atan2(dx)).cos().clamp(0.25,1.0)},
   };
   // Crawling through sharp turns keeps the turning circle smaller than the radius a point is reached at.
-  let wanted=MAX_SPEED*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
+  let wanted=if self.hold{0.0}else{1.0}*MAX_SPEED*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
   self.speed+=(wanted-self.speed).clamp(-BRAKING*dt,ACCELERATION*dt);
   self.position[0]+=self.heading.cos()*self.speed*dt;
   self.position[1]+=self.heading.sin()*self.speed*dt;
@@ -134,6 +181,43 @@ mod tests {
   assert!((unit.position[0]).hypot(unit.position[1]-2000.0)<ARRIVAL_RADIUS);
   // Corners are cut short, never overshot by much.
   assert!(furthest<2000.0+PASSING_RADIUS);
+ }
+ #[test] fn the_lane_ahead_holds_only_what_is_in_the_way(){
+  let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
+  let parked=|x:f32,y:f32|Unit::new([x,y,0.0],IDENTITY,0.0,BOX).body(0.0);
+  // Standing, the lane ends LANE_GAP past the nose at x = 150.
+  assert!(overlap(&unit.lane(),&parked(330.0,0.0))&&!overlap(&unit.lane(),&parked(350.0,0.0)));
+  assert!(!overlap(&unit.lane(),&parked(330.0,130.0))&&!overlap(&unit.lane(),&parked(-330.0,0.0)));
+  // Its own length is not part of it, or a unit could never leave one it stands in.
+  assert!(!overlap(&unit.lane(),&parked(0.0,0.0)));
+  unit.speed=MAX_SPEED;
+  assert!(overlap(&unit.lane(),&parked(600.0,0.0))&&!overlap(&unit.lane(),&parked(700.0,0.0)));
+  // Turned to the left it looks along +y.
+  unit.heading=PI/2.0;
+  assert!(overlap(&unit.lane(),&parked(0.0,400.0))&&!overlap(&unit.lane(),&parked(400.0,0.0)));
+ }
+ #[test] fn clearance_is_measured_to_where_the_unit_will_stand(){
+  let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
+  assert_eq!((unit.clearance([250.0,0.0]),unit.clearance([0.0,-160.0]),unit.clearance([100.0,30.0])),(100.0,100.0,0.0));
+  assert!((unit.clearance([190.0,90.0])-50.0).abs()<1e-3);
+  // On its way up the map it will stand at the goal, turned to the left.
+  unit.send(vec![[1000.0,0.0],[1000.0,2000.0]]);
+  assert!(unit.clearance([250.0,0.0])>1000.0);
+  assert!((unit.clearance([1000.0,2250.0])-100.0).abs()<1e-3&&(unit.clearance([1160.0,2000.0])-100.0).abs()<1e-3);
+ }
+ #[test] fn a_held_unit_stops_and_keeps_its_route(){
+  let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
+  unit.send(vec![[3000.0,0.0]]);
+  drive(&mut unit,3.0);
+  let (at,lane)=(unit.position[0],unit.lane());
+  unit.hold=true;
+  drive(&mut unit,2.0);
+  // It comes to rest well inside the lane it had at full speed.
+  assert!(unit.speed==0.0&&unit.moving());
+  assert!(unit.position[0]+BOX.1[0]<lane[1][0]-LANE_GAP&&unit.position[0]>at);
+  unit.hold=false;
+  drive(&mut unit,20.0);
+  assert!(!unit.moving());
  }
  #[test] fn placed_rotation_gives_the_heading_and_survives_turning(){
   // A quarter turn to the left: the model's +x axis points along world +y.
