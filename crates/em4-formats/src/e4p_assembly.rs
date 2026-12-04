@@ -147,6 +147,17 @@ pub fn entrances(bytes:&[u8])->Vec<[f32;3]>{
  }
  found
 }
+/// What a person withstands of each kind of harm, in the order the game numbers the reasons for an injury:
+/// the second is fire, and a firefighter has 3000 of it where a civilian has none.
+pub fn resistances(bytes:&[u8])->Vec<f32>{
+ let find=|from:usize,name:&str|{let key=key(name);bytes.get(from..)?.windows(key.len()).position(|window|window==key).map(|hit|from+hit+key.len())};
+ let (mut found,mut at)=(Vec::new(),find(0,"Resistance"));
+ while let Some(index)=at.and_then(|at|find(at,"index")).filter(|&index|value_int(bytes,index)==Some(found.len() as u32)) {
+  at=find(index,"value");
+  found.push(at.and_then(|value|value_float(bytes,value)).unwrap_or(0.0));
+ }
+ found
+}
 /// What the objects of a prototype are and have, as the bits of its `Flags` field.
 pub fn flags(bytes:&[u8])->u32{number(bytes,"Flags").unwrap_or(0)}
 /// The name a prototype gives itself, which scripts ask for and which is not the name of its file.
@@ -237,6 +248,18 @@ mod tests{
   strfield("Name","r1",&mut b);strfield("ModelName","x.v3o",&mut b);strfield("Name","Garage 02 a",&mut b);floatfield("isparticle",0.0,&mut b);
   assert_eq!(name(&b).as_deref(),Some("Garage 02 a"));
   assert_eq!(name(b"nothing"),None);
+ }
+ #[test] fn a_person_withstands_what_its_prototype_lists_by_reason(){
+  let mut b=key("Resistance");
+  for (index,value) in [(0u32,0.0),(1,3000.0),(2,0.5)] {
+   b.extend([key("Type"),key("index"),1u32.to_le_bytes().to_vec(),index.to_le_bytes().to_vec()].concat());
+   floatfield("value",value,&mut b);
+  }
+  // A list of something else further on is not part of it.
+  b.extend([key("index"),1u32.to_le_bytes().to_vec(),0u32.to_le_bytes().to_vec()].concat());
+  floatfield("value",7.0,&mut b);
+  assert_eq!(resistances(&b),[0.0,3000.0,0.5]);
+  assert!(resistances(b"nothing").is_empty());
  }
  #[test] fn fire_children_come_with_name_place_material_and_effects(){
   let effects=|x:f32|vec![FireEffect{large:false,name:"smoke".into(),position:[x,0.0,9.0],turn:90.0},FireEffect{large:true,name:"blaze".into(),position:[x,0.0,8.0],turn:90.0}];

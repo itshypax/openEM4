@@ -854,7 +854,8 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
  };
  let (x,y,rotation)=(thing.position[0] as f32,thing.position[1] as f32,thing.rotation.map(|v|v as f32));
  if !(x.is_finite()&&y.is_finite()&&rotation.iter().all(|v|v.is_finite())){return false;}
- let position=[x,y,ground(x,y)];
+ // In a house it stands on the floor the script or the map put it on, which the ground under the house is not.
+ let position=[x,y,if thing.house().is_some(){thing.position[2] as f32}else{ground(x,y)}];
  let unit=||{let mut unit=Unit::new(position,rotation,position[2],PERSON_BOUNDS);unit.top_speed=PERSON_SPEED;unit};
  let at=known.or_else(||{
   let kind=looks.iter().position(|look|look.prototype==thing.prototype).unwrap_or_else(||{
@@ -929,36 +930,60 @@ const REACH:f64=100.0;
 fn object_at(objects:impl Iterator<Item=(u64,[f64;3])>,at:[f64;3])->Option<u64>{
  objects.map(|(id,place)|((place[0]-at[0]).hypot(place[1]-at[1]),id)).filter(|(far,_)|*far<=REACH).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,id)|id)
 }
+/// Where among the animations of a look the one of this name is. It is built when first asked for.
+fn animation(renderer:&mut WorldRenderer,loader:&mut Loader,look:&mut Look,name:&str)->usize{
+ look.moves.iter().position(|(known,_)|known.eq_ignore_ascii_case(name)).unwrap_or_else(||{
+  // An animation the model has no poses for is tried once, not with every frame.
+  let built=gait(renderer,loader,&look.prototype,name,FIGURES).map_err(|error|eprintln!("script person {}: {name}: {error}",look.prototype)).ok();
+  look.moves.push((name.to_string(),built));
+  look.moves.len()-1
+ })
+}
+/// The pose of an animation that is due after so many seconds of it.
+fn pose(gait:&Gait,seconds:f32)->ModelId{gait.poses[((seconds/gait.cycle).fract()*gait.poses.len() as f32) as usize%gait.poses.len()]}
 /// Walks the persons scripts sent somewhere, and tells scripts where they are and when they are there.
 /// The others stand in the animation scripts gave them.
 // shortcut: they walk through each other and through vehicles, like the persons on the paths.
 fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look],figures:&mut [Figure],stage:&mut Stage,ground:impl Fn(f32,f32)->f32,dt:f32){
+ // Who has somebody over the shoulder walks and stands with it, and the one carried hangs there in the pose that goes
+ // with his: the animations of the game come in such pairs. It is where he was a frame ago.
+ let carried:Vec<(u64,u64)>=figures.iter().filter_map(|f|Some((stage.thing(f.thing)?.shouldered()?,f.thing))).collect();
+ let bearers:Vec<(u64,Mat4,bool,f32)>=figures.iter().filter(|f|carried.iter().any(|pair|pair.0==f.thing))
+  .map(|f|(f.thing,model_matrix(f.unit.position,&f.unit.rotation()),f.sent,if f.sent{f.unit.rolled/f.unit.top_speed}else{f.since})).collect();
  for f in figures.iter_mut() {
   let look=&mut looks[f.kind];
   let place=|f:&Figure|model_matrix(f.unit.position,&f.unit.rotation());
+  let bearer=carried.iter().find(|pair|pair.1==f.thing).and_then(|pair|bearers.iter().find(|bearer|bearer.0==pair.0));
+  if let Some(&(_,mut at,walking,seconds))=bearer {
+   for axis in 0..3{at[3][axis]+=at[0][axis]*scripts::BURDEN_AHEAD;}
+   let hangs=animation(renderer,loader,look,if walking{"walkinjured02"}else{"idleinjured02"});
+   let model=look.moves[hangs].1.as_ref().map(|gait|pose(gait,seconds)).or(look.still);
+   f.show(renderer,model,at);
+   f.playing=None;
+   continue;
+  }
+  let bears=bearers.iter().any(|bearer|bearer.0==f.thing);
   if f.sent {
    f.unit.step(dt,&ground);
    let walking=f.unit.moving();
    stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));
+   let burdened=bears.then(||animation(renderer,loader,look,"walkinjured"));
+   let gait=burdened.and_then(|at|look.moves[at].1.as_ref()).or(look.gait.as_ref());
    // The legs go as far as the person has come, as on the paths.
-   let pose=look.gait.as_ref().filter(|_|walking).map(|gait|gait.poses[((f.unit.rolled/f.unit.top_speed/gait.cycle).fract()*gait.poses.len() as f32) as usize%gait.poses.len()]);
+   let pose=gait.filter(|_|walking).map(|gait|pose(gait,f.unit.rolled/f.unit.top_speed));
    f.show(renderer,pose.or(look.still),place(f));
    f.playing=None;
    if !walking{f.sent=false;stage.arrived(f.thing);}
    continue;
   }
   let name=stage.thing(f.thing).map_or("",|thing|thing.animation());
-  let playing=(!name.is_empty()).then(||look.moves.iter().position(|(known,_)|known.eq_ignore_ascii_case(name)).unwrap_or_else(||{
-   // An animation the model has no poses for is tried once, not with every frame.
-   let built=gait(renderer,loader,&look.prototype,name,FIGURES).map_err(|error|eprintln!("script person {}: {name}: {error}",look.prototype)).ok();
-   look.moves.push((name.to_string(),built));
-   look.moves.len()-1
-  }));
+  let name=if bears{"idleinjured"}else{name};
+  let playing=(!name.is_empty()).then(||animation(renderer,loader,look,name));
   if playing!=f.playing{f.playing=playing;f.since=0.0;}
   let model=match playing.and_then(|at|look.moves[at].1.as_ref()) {
    Some(gait)=>{
     f.since+=dt;
-    Some(gait.poses[((f.since/gait.cycle).fract()*gait.poses.len() as f32) as usize%gait.poses.len()])
+    Some(pose(gait,f.since))
    },
    None=>look.still,
   };
@@ -1288,6 +1313,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}
       for change in std::mem::take(&mut scripts.stage().changes) {
        let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id))=change;
+       let seen=|thing:&&Thing|!thing.hidden&&!thing.seated()&&(!thing.carried()||thing.shouldered().is_some());
+       // A person of the map stands there as scenery until scripts do something with it. From then on it is one of
+       // theirs, which lies down, walks and is carried.
+       let person=scripts.stage().thing(id).is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id);
+       if let Some(&(model,instance,_))=placed.get(&id).filter(|_|person) {
+        renderer.set_instance(model,instance,NOWHERE);
+        if !figures.iter().any(|f|f.thing==id){stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,scripts.stage().thing(id).filter(seen),|x,y|surface_z(&map,&grid,x,y));}
+       }
        if let Change::Sent(_)=change {
         let goal=scripts.stage().goal(id).map(|to|[to[0] as f32,to[1] as f32]);
         match (vehicles.iter().position(|v|v.thing==Some(id)),figures.iter_mut().find(|f|f.thing==id),goal) {
@@ -1318,7 +1351,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if cars.iter().any(|car|car.thing==Some(id)){continue;}
        let thing=scripts.stage().thing(id);
        // An object of the map is drawn or not; a vehicle scripts created is in the world while it can be seen.
-       if let Some(&(model,instance,transform))=placed.get(&id) {
+       if let Some(&(model,instance,transform))=placed.get(&id).filter(|_|!person) {
         // A gate of the map that scripts opened shows as the model of that animation, in the place of its own.
         let shown=thing.filter(|thing|!thing.hidden);
         let posed=shown.filter(|thing|!thing.animation().is_empty()&&{let at=kind(&mut renderer,&mut loader,&mut kinds,&thing.prototype,thing.animation(),false);kinds[at].1.is_some()});
@@ -1329,7 +1362,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         continue;
        }
        if thing.is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id) {
-        let walked=stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,thing.filter(|thing|!thing.hidden&&!thing.seated()&&!thing.carried()),|x,y|surface_z(&map,&grid,x,y));
+        let walked=stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,thing.filter(seen),|x,y|surface_z(&map,&grid,x,y));
         if walked{scripts.stage().arrived(id);}
         continue;
        }

@@ -43,6 +43,10 @@ const WHOLE:f64=1000.0;
 /// Life a treatment gives back each second.
 // shortcut: a guess that takes a badly hurt person half a minute, measure it in the game.
 const HEALING:f64=25.0;
+/// How far ahead of its bearer the place of one carried over the shoulder is: the two animations of such a pair were
+/// made with the hurt person lying before the one who takes it up, and they keep that distance.
+// shortcut: read off the poses, where 55 puts the body on the bearer's shoulder; measure it in the game.
+pub const BURDEN_AHEAD:f32=55.0;
 /// The animations of a person that lies hurt and of one that treats it.
 // shortcut: one for every injury, pick it by the reason of the injury once it is known which the game takes.
 const LYING:&str="layingwounded01";
@@ -153,6 +157,8 @@ pub struct Thing {
  transports:Vec<u64>,
  carries:Option<u64>,
  carrier:Option<u64>,
+ /// Whether the one who carries it has it over the shoulder, with no stretcher.
+ shoulder:bool,
  /// Whether triage has put a hurt person in a category.
  classified:bool,
  /// The places where it can burn, in the order of its prototype: whether each burns and how hot it is.
@@ -196,7 +202,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),part:None,apart:false}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),part:None,apart:false}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
@@ -208,6 +214,10 @@ impl Thing {
  pub fn burning(&self)->bool{self.fires.iter().any(|fire|fire.0)}
  /// Whether somebody carries it, so that it is not on the map by itself.
  pub fn carried(&self)->bool{self.carrier.is_some()}
+ /// The house that can be entered in which it stands.
+ pub fn house(&self)->Option<u64>{self.house}
+ /// Who carries it over the shoulder: there the world draws it, while a stretcher team shows its patient itself.
+ pub fn shouldered(&self)->Option<u64>{self.carrier.filter(|_|self.shoulder)}
  /// The animation scripts have a person stand in; empty for the pose of its prototype.
  pub fn animation(&self)->&str{if self.animation.is_empty(){&self.idle}else{&self.animation}}
  /// The name of the prototype's file without folder and ending, which is how scripts tell prototypes apart.
@@ -316,6 +326,8 @@ struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(S
  effects:Vec<Vec<(bool,String,[f32;3],f32)>>,
  /// The bits of its `Flags` field.
  flags:i64,
+ /// What a person of it withstands, by the number of the reason for an injury.
+ resistance:Vec<f32>,
  /// Where its doors that lead outside sit on it, and its floor: what a house that can be entered has.
  doors:Vec<[f32;3]>,
  floor:Option<Rc<Floor>>}
@@ -390,7 +402,7 @@ impl Stage {
    let doors=e4p_assembly::entrances(&bytes);
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),doors,floor});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),resistance:e4p_assembly::resistances(&bytes),doors,floor});
   }
   &self.prototypes[path]
  }
@@ -640,20 +652,23 @@ impl Stage {
   if enter{if let Some(vehicle)=self.thing_mut(vehicle){vehicle.passengers.push(person);}}
  }
  /// Has a person take up a hurt one.
- // shortcut: the patient is up at once and out of sight whoever carries it; play `paramedicget` and show it over a shoulder once firefighters carry.
+ // shortcut: the patient is up at once; play `getinjuredup` and `paramedicget` once the taking up is to be seen.
  fn lift(&mut self,carrier:u64,patient:u64){
   if self.thing(carrier).map_or(true,|c|c.carries.is_some())||self.thing(patient).map_or(true,|p|p.carrier.is_some()||p.inside.is_some()){return;}
+  // Only a stretcher team has a second prototype, the one with a patient on the stretcher.
+  let team=self.thing(carrier).map(|c|c.prototype.clone()).is_some_and(|prototype|self.prototype(&prototype).other.is_some());
   self.swap(carrier);
   if let Some(c)=self.thing_mut(carrier){c.carries=Some(patient);}
   // One who is carried is in no house until it is put down.
-  if let Some(p)=self.thing_mut(patient){p.carrier=Some(carrier);p.house=None;}
+  if let Some(p)=self.thing_mut(patient){p.carrier=Some(carrier);p.shoulder=!team;p.house=None;}
   self.changes.push(Change::Hidden(patient));
  }
- /// Puts down the person one carries, where the carrier stands, and says who it was.
+ /// Puts down the person one carries and says who it was.
  fn unload(&mut self,carrier:u64)->Option<u64>{
-  let (patient,place)=self.thing_mut(carrier).and_then(|c|Some((c.carries.take()?,c.position)))?;
+  let (patient,place,turn)=self.thing_mut(carrier).and_then(|c|Some((c.carries.take()?,c.position,c.rotation)))?;
   self.swap(carrier);
-  if let Some(p)=self.thing_mut(patient){p.carrier=None;p.position=place;}
+  // From the shoulder it comes down in front of him, as in the animation of that.
+  if let Some(p)=self.thing_mut(patient){p.carrier=None;p.position=if p.shoulder{world(place,&turn,[BURDEN_AHEAD,0.0,0.0])}else{place};}
   self.rehouse(patient);
   self.changes.push(Change::Moved(patient));
   Some(patient)
@@ -938,6 +953,11 @@ impl Stage {
    let prototype=self.thing(id)?.prototype.clone();
    if let Some(name)=self.prototype(&prototype).name.clone(){return Some(Value::text(&name));}
   }
+  if name=="GetResistance" {
+   let prototype=self.thing(id)?.prototype.clone();
+   let withstood=usize::try_from(flag).ok().and_then(|reason|self.prototype(&prototype).resistance.get(reason).copied());
+   return Some(Value::Float(withstood.unwrap_or(0.0).into()));
+  }
   // What a vehicle carries from the start is a flag of its prototype.
   if name=="IsFlagSet"&&(flag==TRANSPORTABLE||CARRIED.iter().any(|carried|carried.1==flag)) {
    let prototype=self.thing(id)?.prototype.clone();
@@ -1078,7 +1098,7 @@ impl Stage {
    "SetEquipment"=>{thing.equipment=flag;Value::Void},
    "RemoveEquipment"=>{thing.equipment=0;Value::Void},
    // Persons are looked at with every frame; anything else has to say that it shows differently now.
-   "SetAnimation"=>{thing.animation=text(0);thing.acting=false;if thing.kind!=PERSON{change=Some(Change::Child(id));}Value::Void},
+   "SetAnimation"=>{thing.animation=text(0);thing.acting=false;change=Some(Change::Child(id));Value::Void},
    // Without a name it ends the animation a script set: the person stands as it does when idle.
    "SetIdleAnimation"=>{
     if args.is_empty(){thing.animation.clear();thing.acting=false;}else{thing.idle=text(0);}
@@ -1109,8 +1129,9 @@ impl Stage {
    // Scripts compare this with -1 for nobody.
    "GetArrestedID"=>Value::Int(-1),
    // shortcut: it lies down where it is and what it was doing goes on; stop a walk once persons are hurt on their way.
-   "Injure"=>{thing.hurt=Some(flag);thing.animation=LYING.into();thing.acting=false;Value::Void},
-   "Kill"=>{thing.hurt=Some(flag);thing.dead=true;thing.life=0.0;thing.animation=LYING.into();thing.acting=false;Value::Void},
+   // Its health is used up: AUBPlus has those in a burning house with health left wave for help.
+   "Injure"=>{thing.hurt=Some(flag);thing.health=0.0;thing.animation=LYING.into();thing.acting=false;change=Some(Change::Child(id));Value::Void},
+   "Kill"=>{thing.hurt=Some(flag);thing.dead=true;thing.life=0.0;thing.health=0.0;thing.animation=LYING.into();thing.acting=false;change=Some(Change::Child(id));Value::Void},
    // The dead are not hurt to scripts, which ask for both.
    "IsInjured"=>truth(thing.hurt.is_some()&&!thing.dead),
    "IsDead"=>truth(thing.dead),
@@ -1212,7 +1233,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",1)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1888,7 +1909,7 @@ mod tests {
   order(&mut scripts,11,12,0);
   scripts.step(2.0);
   let victim=scripts.stage().thing(12).unwrap();
-  assert_eq!((victim.life,victim.animation()),(480.0,LYING));
+  assert_eq!((victim.life,victim.health,victim.animation()),(480.0,0.0,LYING));
   // With the medic at work the life comes back; whole again, the victim stays down but loses no more.
   order(&mut scripts,11,12,1);
   assert_eq!(scripts.stage().thing(11).unwrap().animation(),TREATING);
@@ -1988,6 +2009,32 @@ mod tests {
   scripts.stage().lift(52,51);
   assert_eq!(scripts.stage().thing(51).unwrap().house,None);
  }
+ #[test] fn one_without_a_stretcher_carries_a_hurt_person_over_the_shoulder(){
+  let mut stage=stage();
+  stage.prototypes.insert("team.e4p".into(),Prototype{other:Some("teaminjured.e4p".into()),..Prototype::default()});
+  for (id,prototype) in [(60,"man.e4p"),(61,"team.e4p"),(62,""),(63,"")]{stage.add(Thing::new(id,"Unnamed",prototype,PERSON,[0.0;3]));}
+  stage.lift(60,62);
+  stage.lift(61,63);
+  let carried=|stage:&Stage,id|stage.thing(id).map(|thing|(thing.carried(),thing.shouldered()));
+  assert_eq!((carried(&stage,62),carried(&stage,63)),(Some((true,Some(60))),Some((true,None))));
+  stage.unload(60);
+  stage.unload(61);
+  assert_eq!((carried(&stage,62),stage.thing(62).unwrap().position,stage.thing(63).unwrap().position),(Some((false,None)),[55.0,0.0,0.0],[0.0;3]));
+ }
+ #[test] fn a_person_withstands_fire_as_its_prototype_says(){
+  let mut stage=stage();
+  stage.prototypes.insert("fireman.e4p".into(),Prototype{resistance:vec![0.0,3000.0],..Prototype::default()});
+  stage.add(Thing::new(11,"fm","fireman.e4p",PERSON,[0.0;3]));
+  stage.add(Thing::new(12,"shopper","",PERSON,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Smoke : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Person p(Caller);
+     p.SetUserData((p.GetResistance(INJUREREASON_FIRE) > 100) + 10 * (p.GetResistance(INJUREREASON_SHOT) > 100)); } };").unwrap();
+  for id in [11,12]{scripts.stage().push(id,INSERT,Action::Execute{command:"Smoke".into(),target:id,child:0});}
+  scripts.step(0.1);
+  assert_eq!((scripts.stage().thing(11).unwrap().data,scripts.stage().thing(12).unwrap().data),(1,0));
+ }
  #[test] fn a_person_is_in_the_house_on_whose_floor_it_stands_and_leaves_it_by_its_door(){
   let mut stage=stage();
   // The floor is one triangle, half of a square, with the door that leads outside on its edge.
@@ -2011,7 +2058,7 @@ mod tests {
   stage.place(52,downstairs,straight);
   stage.lift(51,52);
   assert_eq!(stage.thing(52).unwrap().house,None);
-  stage.place(51,upstairs,straight);
+  stage.place(51,[upstairs[0]-f64::from(BURDEN_AHEAD),upstairs[1],upstairs[2]],straight);
   assert_eq!((stage.unload(51),stage.thing(52).unwrap().house),(Some(52),Some(41)));
  }
  #[test] fn a_place_that_burns_shows_its_large_fire_and_below_half_its_heat_the_small_one(){
