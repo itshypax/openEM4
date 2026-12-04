@@ -10,6 +10,11 @@ pub struct Layer {
  /// How many particles are in the air at once, and how many seconds each lives.
  pub count:usize,
  pub lifetime:f32,
+ /// Whether the layer is over once it has sent out `count` particles, as that of an explosion is; otherwise it goes on.
+ pub once:bool,
+ /// How long after the start of the effect its first particle comes, and how many come each second.
+ pub delay:f32,
+ pub rate:f32,
  /// Particles start within `radius` to each side of `center`.
  pub radius:[f32;3],
  pub center:[f32;3],
@@ -43,11 +48,14 @@ fn curve(layer:&str,tag:&str,unit:f32,ends:[f32;2])->Vec<f32>{
 pub fn layers(xml:&str)->Vec<Layer>{
  xml.split("<layer>").skip(1).filter(|layer|number(layer,"Enabled","Enabled")!=0.0&&number(layer,"haze","enabled")==0.0).map(|layer|{
   let lifetime=number(layer,"lifetime","time").max(0.01);
+  // The files do not say what `Type` means. Every explosion, splash and firework has 0 and every fire, smoke and fountain 1.
+  let once=attribute(layer,"Type","Type").is_some_and(|kind|kind.trim()=="0");
+  let (rate,most)=(number(layer,"birthrate","value"),(number(layer,"maxparticles","count") as usize).max(1));
   Layer{
    texture:attribute(layer,"TexName","TexName").unwrap_or_default().to_string(),
    additive:number(layer,"blending","mode")==0.0,
-   count:((number(layer,"birthrate","value")*lifetime).ceil() as usize).clamp(1,(number(layer,"maxparticles","count") as usize).max(1)),
-   lifetime,
+   count:if once{most}else{((rate*lifetime).ceil() as usize).clamp(1,most)},
+   lifetime,once,delay:number(layer,"delay","time"),rate,
    radius:triple(layer,"radius",["x","y","z"]),center:triple(layer,"center",["x","y","z"]),
    direction:triple(layer,"direction",["x","y","z"]),spread:triple(layer,"direction",["vx","vy","vz"]),gravity:triple(layer,"gravity",["x","y","z"]),
    world:number(layer,"direction","worldspace")!=0.0,
@@ -57,6 +65,10 @@ pub fn layers(xml:&str)->Vec<Layer>{
     curve(layer,tag,255.0,[number(layer,"startcolor",name)/255.0,number(layer,"endcolor",name)/255.0])),
   }
  }).collect()
+}
+/// How long an effect shows from its start. One with a layer that goes on has no end.
+pub fn duration(layers:&[Layer])->Option<f32>{
+ layers.iter().try_fold(0.0f32,|longest,layer|layer.once.then(||longest.max(layer.delay+layer.count as f32/layer.rate.max(1e-3)+layer.lifetime)))
 }
 /// A curve at `phase` of a particle's life, from 0 to 1.
 pub fn sample(curve:&[f32],phase:f32)->f32{
@@ -87,11 +99,21 @@ mod tests {
    <TexName TexName="mod:Emitters/raucheffekt.dds" /><Enabled Enabled="1" /></layer>
    <layer><Enabled Enabled="0" /></layer><layer><Enabled Enabled="1" /><haze enabled="1" /></layer></effect>"#);
   assert_eq!(found.len(),2);
-  assert_eq!(found[0],Layer{texture:"mod:Emitters/flame_003.dds".into(),additive:true,count:15,lifetime:1.2,radius:[100.0,30.0,0.0],center:[0.0,0.0,-20.0],
+  assert_eq!(found[0],Layer{texture:"mod:Emitters/flame_003.dds".into(),additive:true,count:15,lifetime:1.2,once:false,delay:0.0,rate:12.0,radius:[100.0,30.0,0.0],center:[0.0,0.0,-20.0],
    direction:[0.0,0.0,1.0],spread:[0.1,0.15,0.14],gravity:[0.0,0.0,100.0],world:false,speed:vec![40.0,50.0],size:vec![180.0,90.0],
    colour:[vec![1.0,0.5],vec![1.0,1.0],vec![0.0,1.0],vec![0.0,0.4,0.0]]});
   let smoke=&found[1];
   assert_eq!((smoke.additive,smoke.world,smoke.count,&smoke.speed,&smoke.size,&smoke.colour[0],&smoke.colour[3]),(false,true,18,&vec![50.0,40.0],&vec![300.0,600.0],&vec![0.2,1.0],&vec![1.0,0.0]));
+ }
+ #[test] fn an_effect_whose_layers_are_all_of_type_0_ends(){
+  let layer=|kind:u8|format!(r#"<layer><birthrate value="100.000000" /><lifetime time="0.500000" variation="0.000000" /><maxparticles count="20" />
+   <delay time="0.250000" /><Type Type="{kind}" /><Enabled Enabled="1" /></layer>"#);
+  let burst=layers(&layer(0));
+  assert_eq!((burst[0].once,burst[0].count,burst[0].delay,burst[0].rate),(true,20,0.25,100.0));
+  // A quarter of a second until the first, a fifth for all twenty, and half a second for the last to live.
+  assert!((duration(&burst).unwrap()-0.95).abs()<1e-6);
+  let both=layers(&(layer(0)+&layer(1)));
+  assert_eq!((both[1].once,both[1].count,duration(&both)),(false,20,None));
  }
  #[test] fn a_curve_is_read_between_its_values(){
   assert_eq!((sample(&[0.0,0.4,0.0],0.25),sample(&[0.0,0.4,0.0],0.5),sample(&[2.0,4.0],1.0),sample(&[3.0],0.7),sample(&[],0.5)),(0.2,0.4,4.0,3.0,0.0));

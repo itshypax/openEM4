@@ -2,7 +2,7 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use std::{collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Map},e4p_assembly};
+use em4_formats::{e4m::{self,Map},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::assets;
 
@@ -81,6 +81,8 @@ const FIRES:u64=256;
 #[derive(Debug,Clone,PartialEq)]
 pub enum Action {
  Wait(f32),
+ /// Shows an effect where the thing stands: its emitter, the seconds that are left of it and those it takes in all.
+ Emit(String,f32,f32),
  Execute{command:String,target:u64,child:i64},
  /// The world takes the thing there; `going` once it has been told.
  Move{to:[f64;3],going:bool},
@@ -199,10 +201,13 @@ pub struct Thing {
  part:Option<(u64,[f32;3],[f32;9])>,
  /// Whether parts of it stand in the world as objects of their own.
  apart:bool,
+ /// When the effect it shows started: when it came into the world or caught fire, or when a script started it.
+ /// An object of particles whose effect a script stopped has none.
+ effect:Option<f64>,
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),part:None,apart:false}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),part:None,apart:false,effect:Some(0.0)}
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
@@ -326,8 +331,9 @@ struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(S
  effects:Vec<Vec<(bool,String,[f32;3],f32)>>,
  /// The bits of its `Flags` field.
  flags:i64,
- /// The emitter its objects show, when it is one of particles.
+ /// The emitter its objects show, when it is one of particles, and how long that shows if it ends.
  particle:Option<String>,
+ lasts:Option<f64>,
  /// What a person of it withstands, by the number of the reason for an injury.
  resistance:Vec<f32>,
  /// Where its doors that lead outside sit on it, and its floor: what a house that can be entered has.
@@ -401,10 +407,15 @@ impl Stage {
     let hottest=self.materials.as_ref().and_then(|materials|materials.get(&fire.material.to_lowercase())).copied().unwrap_or(0.0);
     ((fire.name,fire.position,hottest),fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
    }).unzip();
+   let particle=e4p_assembly::particle(&bytes);
+   let lasts=particle.as_ref().and_then(|name|{
+    let file=assets::resolve_game_ref(self.root.as_ref()?,&format!("Emitters/{name}.xml"))?;
+    emitter::duration(&emitter::layers(&assets::read_text(&file).ok()?)).map(f64::from)
+   });
    let doors=e4p_assembly::entrances(&bytes);
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle:e4p_assembly::particle(&bytes),resistance:e4p_assembly::resistances(&bytes),doors,floor});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),doors,floor});
   }
   &self.prototypes[path]
  }
@@ -454,7 +465,9 @@ impl Stage {
  /// What scripts ask of one place where a thing can burn.
  fn fire(&mut self,id:u64,index:usize,name:&str,args:&[Value])->Option<Value>{
   let (label,place,hottest)=self.fire_places(id).get(index)?.clone();
+  let now=self.seconds;
   let thing=self.thing_mut(id)?;
+  if name=="Burn"&&!thing.burning(){thing.effect=Some(now);}
   let (position,rotation)=(thing.position,thing.rotation);
   let fire=thing.fires.get_mut(index)?;
   Some(match name {
@@ -480,11 +493,13 @@ impl Stage {
  pub fn flames(&self)->Vec<[f64;3]>{
   self.things().filter(|thing|!thing.hidden&&thing.burning()).flat_map(|thing|self.ablaze(thing)).collect()
  }
- /// What the places that burn and the objects of particles show: a number of its own for each effect, its emitter,
- /// and where it sits in the world and how it is turned there.
+ /// What the places that burn, the objects of particles and those who were told to emit some show: a number of its own
+ /// for each effect, its emitter, where it sits in the world and how it is turned there, and for how many seconds it has run.
+ // shortcut: every place of a fire counts from when its object caught fire, also one lit later or one that went from its
+ // large effect to its small one; count for each place once fires grow and spread.
  // shortcut: a place shows its large fire while it is more than half as hot as it gets and its small one below,
  // which nobody has watched the game do; set the mark by what it shows once fires grow.
- pub fn effects(&self)->Vec<(u64,&str,[f64;3],[f64;9])>{
+ pub fn effects(&self)->Vec<(u64,&str,[f64;3],[f64;9],f64)>{
   let mut found=Vec::new();
   for thing in self.things().filter(|thing|!thing.hidden&&thing.burning()) {
    let Some(prototype)=self.prototypes.get(&thing.prototype) else{continue};
@@ -496,12 +511,16 @@ impl Stage {
      let (sin,cos)=f64::from(effect.3).to_radians().sin_cos();
      let by=&thing.rotation;
      let turn=std::array::from_fn(|i|match i%3{0=>by[i]*cos+by[i+1]*sin,1=>by[i]*cos-by[i-1]*sin,_=>by[i]});
-     found.push((thing.id<<16|(place as u64)<<8|index as u64,effect.1.as_str(),world(thing.position,by,effect.2),turn));
+     found.push((thing.id<<16|(place as u64)<<8|index as u64,effect.1.as_str(),world(thing.position,by,effect.2),turn,self.seconds-thing.effect.unwrap_or(0.0)));
     }
    }
   }
   found.extend(self.things().filter(|thing|!thing.hidden).filter_map(|thing|
-   Some((thing.id<<16,self.prototypes.get(&thing.prototype)?.particle.as_deref()?,thing.position,thing.rotation))));
+   Some((thing.id<<16,self.prototypes.get(&thing.prototype)?.particle.as_deref()?,thing.position,thing.rotation,self.seconds-thing.effect?))));
+  found.extend(self.things().filter(|thing|!thing.hidden).filter_map(|thing|match thing.actions.front(){
+   Some(Action::Emit(effect,left,all))=>Some((thing.id<<16|0xffff,effect.as_str(),thing.position,thing.rotation,f64::from(all-left))),
+   _=>None,
+  }));
   found
  }
  /// The hoses that lie out, each from what it is coupled to to who holds it.
@@ -523,6 +542,7 @@ impl Stage {
  pub fn add(&mut self,mut thing:Thing){
   let commands=self.prototype(&thing.prototype).commands.clone();
   thing.commands.extend(commands);
+  thing.effect=Some(self.seconds);
   self.next_id=self.next_id.max(thing.id+1);
   if thing.kind==OPEN_HOUSE{self.floors=None;}
   self.by_id.insert(thing.id,self.things.len());
@@ -914,7 +934,9 @@ impl Stage {
    },
    ("Burn"|"StopBurning"|"IsBurning"|"GetNumFireChilds"|"GetNumActiveFireChilds"|"GetFireChild",_)=>{
     let places=self.fire_places(id);
+    let now=self.seconds;
     let thing=self.thing_mut(id)?;
+    if name=="Burn"&&!thing.burning(){thing.effect=Some(now);}
     return Some(match name {
      "Burn"=>{for (fire,place) in thing.fires.iter_mut().zip(&places){light(fire,place.2);}Value::Void},
      "StopBurning"=>{for fire in &mut thing.fires{fire.0=false;}Value::Void},
@@ -956,6 +978,11 @@ impl Stage {
   if name=="GetPrototypeName" {
    let prototype=self.thing(id)?.prototype.clone();
    if let Some(name)=self.prototype(&prototype).name.clone(){return Some(Value::text(&name));}
+  }
+  if name=="HasParticleEffectEnded" {
+   let (prototype,started)=self.thing(id).map(|thing|(thing.prototype.clone(),thing.effect))?;
+   let lasts=self.prototype(&prototype).lasts;
+   return Some(truth(started.is_none_or(|started|lasts.is_some_and(|lasts|self.seconds-started>lasts))));
   }
   if name=="GetResistance" {
    let prototype=self.thing(id)?.prototype.clone();
@@ -1022,6 +1049,7 @@ impl Stage {
    })
   }else{None};
   if name=="GetNumUsedConnectors"{return Some(Value::Int(self.things().filter(|t|t.hose==Some(id)).count() as i64));}
+  let now=self.seconds;
   let thing=self.thing_mut(id)?;
   let mut change=None;
   let value=match name {
@@ -1064,6 +1092,8 @@ impl Stage {
    },
    "RemoveCommand"=>{thing.commands.retain(|command|!command.eq_ignore_ascii_case(&text(0)));Value::Void},
    "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
+   "StartParticleEffect"=>{thing.effect=Some(now);Value::Void},
+   "StopParticleEffect"=>{thing.effect=None;Value::Void},
    "Hide"|"Show"=>{thing.hidden=name=="Hide";change=Some(Change::Hidden(id));Value::Void},
    "IsHidden"=>truth(thing.hidden),
    "SetParking"=>{thing.parking=args.first().is_some_and(Value::truth);Value::Void},
@@ -1188,8 +1218,7 @@ impl Stage {
    },
    "PushActionShowHide"=>{self.push(id,order,Action::Hide(args.get(1).is_some_and(Value::truth)));Value::Void},
    "PushActionTurnTo"=>{if let Some(to)=goal{self.push(id,order,Action::Turn(to));}Value::Void},
-   // shortcut: no particles; the action still takes its time, which the commands after it count on.
-   "PushActionEmitParticles"=>{self.push(id,order,Action::Wait(args.get(2).map_or(0.0,Value::float) as f32));Value::Void},
+   "PushActionEmitParticles"=>{let all=args.get(2).map_or(0.0,Value::float) as f32;self.push(id,order,Action::Emit(text(1),all,all));Value::Void},
    "PushActionMove"=>{
     if let Some(mut to)=goal.filter(|to|to.iter().all(|n|n.is_finite())) {
      if let Some(coupling)=coupling{to=coupling;}
@@ -1493,7 +1522,7 @@ impl Scripts {
     let Some(thing)=stage.thing_mut(id) else{break};
     match thing.actions.front_mut() {
      None=>break,
-     Some(Action::Wait(left))=>{
+     Some(Action::Wait(left)|Action::Emit(_,left,_))=>{
       *left-=passed;
       if *left>0.0{break;}
       // The time of this step is spent; a wait that follows starts with the next one.
@@ -1811,8 +1840,11 @@ mod tests {
   let stage=scripts.stage();
   let worker=stage.thing(11).unwrap();
   assert_eq!((worker.data,worker.rotation[3].round(),stage.thing(12).unwrap().prototype.as_str(),stage.thing(12).unwrap().free),(110111,1.0,"mod:OEL2.e4p",true));
-  // The particles take their ten seconds; then the oil is bound and the hands are empty.
+  // The particles take their ten seconds and show where the worker stands; then the oil is bound and the hands are empty.
+  scripts.step(0.5);
+  assert!(scripts.stage().effects().iter().any(|effect|(effect.0,effect.1)==(11<<16|0xffff,"cardust01")&&effect.4>0.0&&effect.4<1.0));
   scripts.step(10.0);
+  assert!(scripts.stage().effects().is_empty());
   assert!(scripts.problems.is_empty());
   let stage=scripts.stage();
   assert_eq!((stage.thing(11).unwrap().data,stage.thing(12).unwrap().prototype.as_str()),(111111,"mod:OEL2b.e4p"));
@@ -2077,16 +2109,51 @@ mod tests {
   assert_eq!(shown.iter().map(|effect|(effect.0,effect.1,effect.2)).collect::<Vec<_>>(),vec![(61<<16|1,"blaze",[100.0,210.0,5.0])]);
   assert!(shown[0].3.iter().zip([-1.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,1.0]).all(|(is,wanted)|(is-wanted).abs()<1e-9));
   stage.thing_mut(61).unwrap().fires=vec![(true,150.0),(true,400.0)];
-  assert_eq!(stage.effects(),vec![(61<<16,"smoke",[100.0,210.0,5.0],quarter),(61<<16|1<<8,"embers",[100.0,200.0,0.0],quarter)]);
+  assert_eq!(stage.effects(),vec![(61<<16,"smoke",[100.0,210.0,5.0],quarter,0.0),(61<<16|1<<8,"embers",[100.0,200.0,0.0],quarter,0.0)]);
+  // The effects of a fire run from when the object caught it, so that the smoke it starts with shows then.
+  stage.seconds=40.0;
+  assert_eq!(stage.effects()[0].4,40.0);
+  let shed=stage.thing_mut(61).unwrap();
+  shed.fires=vec![(false,0.0);2];
+  stage.method(61,"Burn",&[]);
+  stage.seconds=43.0;
+  assert_eq!(stage.effects()[0].4,3.0);
   stage.thing_mut(61).unwrap().fires=vec![(false,0.0);2];
   assert!(stage.effects().is_empty());
   // What a script makes of a prototype of particles shows its emitter where it stands, until it is gone.
   stage.prototypes.insert("mist.e4p".into(),Prototype{particle:Some("useextinguish".into()),..Prototype::default()});
   stage.add(Thing::new(62,"part","mist.e4p",OBJECT,[1.0,2.0,3.0]));
   stage.thing_mut(62).unwrap().rotation=quarter;
-  assert_eq!(stage.effects(),vec![(62<<16,"useextinguish",[1.0,2.0,3.0],quarter)]);
+  assert_eq!(stage.effects(),vec![(62<<16,"useextinguish",[1.0,2.0,3.0],quarter,0.0)]);
   stage.thing_mut(62).unwrap().hidden=true;
   assert!(stage.effects().is_empty());
+ }
+ #[test] fn an_effect_that_ends_is_over_after_its_time_and_scripts_stop_and_start_it(){
+  let mut scripts=Scripts::new(stage());
+  scripts.stage().prototypes.insert("bang.e4p".into(),Prototype{particle:Some("explosion".into()),lasts:Some(2.0),..Prototype::default()});
+  scripts.stage().prototypes.insert("mist.e4p".into(),Prototype{particle:Some("fog".into()),..Prototype::default()});
+  scripts.add("object Effect : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     GameObject g(Caller);
+     if (childID == 1) g.StopParticleEffect();
+     if (childID == 2) g.StartParticleEffect();
+     g.SetUserData(g.HasParticleEffectEnded()); } };").unwrap();
+  scripts.step(5.0);
+  // What comes into the world starts its effect then, not with the game.
+  scripts.stage().add(Thing::new(70,"bang","bang.e4p",OBJECT,[0.0;3]));
+  scripts.stage().add(Thing::new(71,"mist","mist.e4p",OBJECT,[0.0;3]));
+  let mut told=|scripts:&mut Scripts,id:u64,child:i64,seconds:f32|{
+   scripts.stage().push(id,NEW_LIST,Action::Execute{command:"Effect".into(),target:id,child});
+   scripts.step(seconds);
+   (scripts.stage().thing(id).unwrap().data,scripts.stage().effects().iter().find(|effect|effect.0==id<<16).map(|effect|effect.4.round()))
+  };
+  assert_eq!(told(&mut scripts,70,0,1.0),(0,Some(1.0)));
+  // After its two seconds it is over, though it still stands there; one that goes on is never over.
+  assert_eq!(told(&mut scripts,70,0,2.0).0,1);
+  assert_eq!(told(&mut scripts,71,0,100.0),(0,Some(103.0)));
+  // Started again it runs from the beginning, and stopped it shows nothing.
+  assert_eq!(told(&mut scripts,70,2,1.0),(0,Some(0.0)));
+  assert_eq!(told(&mut scripts,71,1,1.0),(1,None));
  }
  #[test] fn a_hose_is_taken_coupled_and_used(){
   let mut stage=stage();

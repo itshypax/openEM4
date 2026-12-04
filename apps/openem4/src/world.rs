@@ -247,10 +247,14 @@ fn billboard(at:[f32;3],eye:[f32;3],right:[f32;3],up:[f32;3],half:f32)->Mat4{
 /// The particles of one layer of an effect that are in the air at `seconds`: where each is, half its width and its colour.
 /// Nothing is kept from frame to frame. Every particle is born again once its life is over, and `seed` with its
 /// number and the number of its life says where it starts and which way it strays.
+/// A layer that ends sends each particle out once, one after the other from its delay after the start of the effect on,
+/// which is when `seconds` began.
 // shortcut: every life is equally long and no particle spins; give them the variation the files name once it is missed.
+// shortcut: a layer that goes on is in full swing from the start, whatever its delay says; fill it up over time once that is missed.
 fn spray<'a>(layer:&'a Layer,seconds:f32,seed:u64,at:[f32;3],turn:&'a [f32;9])->impl Iterator<Item=([f32;3],f32,[f32;4])>+'a{
- (0..layer.count).map(move |i|{
-  let lives=seconds/layer.lifetime+i as f32/layer.count as f32;
+ (0..layer.count).filter_map(move |i|{
+  let lives=if layer.once{(seconds-layer.delay-i as f32/layer.rate.max(1e-3))/layer.lifetime}else{seconds/layer.lifetime+i as f32/layer.count as f32};
+  if layer.once&&!(0.0..1.0).contains(&lives){return None;}
   let (phase,age)=(lives.fract(),lives.fract()*layer.lifetime);
   let mut state=((seed^0x9E37_79B9_7F4A_7C15).wrapping_mul(2*i as u64+1).wrapping_add(lives as u64)).wrapping_mul(0x2545_F491_4F6C_DD1D)|1;
   // Xorshift, from -1 to 1.
@@ -264,7 +268,7 @@ fn spray<'a>(layer:&'a Layer,seconds:f32,seed:u64,at:[f32;3],turn:&'a [f32;9])->
   let place=std::array::from_fn(|k|at[k]+start[k]+flown[k]*way+layer.gravity[k]*age*age/2.0);
   // The files give colours as the screen shows them, the renderer mixes light.
   let tint=std::array::from_fn(|k|{let value=emitter::sample(&layer.colour[k],phase);if k<3{value.powf(2.2)}else{value}});
-  (place,emitter::sample(&layer.size,phase)/2.0,tint)
+  Some((place,emitter::sample(&layer.size,phase)/2.0,tint))
  })
 }
 
@@ -1454,10 +1458,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      if let Some(scripts)=&mut scripts {
       let ((right,up),eye,seconds)=(camera.screen_axes(),camera.eye(),started.elapsed().as_secs_f32());
-      for (seed,effect,at,turn) in scripts.stage().effects() {
+      for (seed,effect,at,turn,since) in scripts.stage().effects() {
        let (at,turn)=(at.map(|v|v as f32),turn.map(|v|v as f32));
        for (layer,_,particles) in loader.emitter(&mut renderer,effect) {
-        particles.extend(spray(layer,seconds,seed,at,&turn).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
+        particles.extend(spray(layer,since as f32,seed,at,&turn).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
        }
       }
       for (seed,(from,to,hose)) in scripts.stage().jets().into_iter().enumerate() {
@@ -1562,7 +1566,7 @@ mod tests {
  use super::*;
  use em4_formats::v3o_mesh::{Surface,Triangle,Vertex};
  #[test] fn particles_fly_grow_and_fade_over_their_lives_and_turn_with_their_object(){
-  let mut layer=Layer{texture:String::new(),additive:true,count:2,lifetime:2.0,radius:[0.0;3],center:[0.0,0.0,1.0],direction:[1.0,0.0,0.0],spread:[0.0;3],
+  let mut layer=Layer{texture:String::new(),additive:true,count:2,lifetime:2.0,once:false,delay:0.0,rate:1.0,radius:[0.0;3],center:[0.0,0.0,1.0],direction:[1.0,0.0,0.0],spread:[0.0;3],
    gravity:[0.0,0.0,4.0],world:false,speed:vec![10.0,30.0],size:vec![100.0,200.0],colour:[vec![1.0],vec![1.0],vec![0.0],vec![0.0,1.0,0.0]]};
   let quarter=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
   // After a second one is half through its life and the other is just born again.
@@ -1576,9 +1580,13 @@ mod tests {
   assert!(places.iter().all(|place|place[1].abs()<=50.0));
   assert!(places.iter().map(|place|place[1].round() as i32).collect::<HashSet<_>>().len()>40);
   assert_ne!(places[..64],places[64..]);
+  // A layer that ends sends its two out a second apart from its delay on, and none of them a second time.
+  (layer.once,layer.delay,layer.count)=(true,0.5,2);
+  let shown=|seconds:f32|spray(&layer,seconds,7,[0.0;3],&quarter).count();
+  assert_eq!([0.4,1.0,2.0,2.6,3.4,3.6].map(shown),[0,1,2,1,1,0]);
  }
  #[test] fn a_jet_of_water_rises_on_its_way_and_comes_down_where_it_is_aimed(){
-  let layer=Layer{texture:String::new(),additive:false,count:1,lifetime:2.0,radius:[0.0,2.0,2.0],center:[0.0;3],direction:[1.0,0.0,0.0],spread:[0.0;3],
+  let layer=Layer{texture:String::new(),additive:false,count:1,lifetime:2.0,once:false,delay:0.0,rate:1.0,radius:[0.0,2.0,2.0],center:[0.0;3],direction:[1.0,0.0,0.0],spread:[0.0;3],
    gravity:[0.0,0.0,-100.0],world:false,speed:vec![150.0,150.0],size:vec![10.0],colour:[vec![1.0],vec![1.0],vec![1.0],vec![1.0]]};
   let (from,to)=([0.0,0.0,50.0],[0.0,300.0,10.0]);
   let (jet,turn)=aimed(&layer,from,to);
