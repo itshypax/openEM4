@@ -326,6 +326,8 @@ struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(S
  effects:Vec<Vec<(bool,String,[f32;3],f32)>>,
  /// The bits of its `Flags` field.
  flags:i64,
+ /// The emitter its objects show, when it is one of particles.
+ particle:Option<String>,
  /// What a person of it withstands, by the number of the reason for an injury.
  resistance:Vec<f32>,
  /// Where its doors that lead outside sit on it, and its floor: what a house that can be entered has.
@@ -402,7 +404,7 @@ impl Stage {
    let doors=e4p_assembly::entrances(&bytes);
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),resistance:e4p_assembly::resistances(&bytes),doors,floor});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle:e4p_assembly::particle(&bytes),resistance:e4p_assembly::resistances(&bytes),doors,floor});
   }
   &self.prototypes[path]
  }
@@ -478,8 +480,8 @@ impl Stage {
  pub fn flames(&self)->Vec<[f64;3]>{
   self.things().filter(|thing|!thing.hidden&&thing.burning()).flat_map(|thing|self.ablaze(thing)).collect()
  }
- /// What the places that burn show: a number of its own for each effect, its emitter, and where it sits in the
- /// world and how it is turned there.
+ /// What the places that burn and the objects of particles show: a number of its own for each effect, its emitter,
+ /// and where it sits in the world and how it is turned there.
  // shortcut: a place shows its large fire while it is more than half as hot as it gets and its small one below,
  // which nobody has watched the game do; set the mark by what it shows once fires grow.
  pub fn effects(&self)->Vec<(u64,&str,[f64;3],[f64;9])>{
@@ -498,6 +500,8 @@ impl Stage {
     }
    }
   }
+  found.extend(self.things().filter(|thing|!thing.hidden).filter_map(|thing|
+   Some((thing.id<<16,self.prototypes.get(&thing.prototype)?.particle.as_deref()?,thing.position,thing.rotation))));
   found
  }
  /// The hoses that lie out, each from what it is coupled to to who holds it.
@@ -507,11 +511,11 @@ impl Stage {
    Some((self.connector(from,thing.position).map_or(from.position,|at|world(from.position,&from.rotation,at)),thing.position))
   }).collect()
  }
- /// The jets in the air, each from who fights a fire to the first place of it that burns.
- pub fn jets(&self)->Vec<([f64;3],[f64;3])>{
+ /// The jets in the air, each from who fights a fire to the first place of it that burns, and whether it comes from a hose.
+ pub fn jets(&self)->Vec<([f64;3],[f64;3],bool)>{
   self.things().filter_map(|thing|match thing.actions.front(){
-   Some(&Action::Extinguish{target,..})=>Some((thing.position,self.ablaze(self.thing(target)?).next()?)),
-   Some(&Action::Cool(target))=>Some((thing.position,self.thing(target)?.position)),
+   Some(&Action::Extinguish{target,..})=>Some((thing.position,self.ablaze(self.thing(target)?).next()?,thing.hose.is_some())),
+   Some(&Action::Cool(target))=>Some((thing.position,self.thing(target)?.position,thing.hose.is_some())),
    _=>None,
   }).collect()
  }
@@ -2076,6 +2080,13 @@ mod tests {
   assert_eq!(stage.effects(),vec![(61<<16,"smoke",[100.0,210.0,5.0],quarter),(61<<16|1<<8,"embers",[100.0,200.0,0.0],quarter)]);
   stage.thing_mut(61).unwrap().fires=vec![(false,0.0);2];
   assert!(stage.effects().is_empty());
+  // What a script makes of a prototype of particles shows its emitter where it stands, until it is gone.
+  stage.prototypes.insert("mist.e4p".into(),Prototype{particle:Some("useextinguish".into()),..Prototype::default()});
+  stage.add(Thing::new(62,"part","mist.e4p",OBJECT,[1.0,2.0,3.0]));
+  stage.thing_mut(62).unwrap().rotation=quarter;
+  assert_eq!(stage.effects(),vec![(62<<16,"useextinguish",[1.0,2.0,3.0],quarter)]);
+  stage.thing_mut(62).unwrap().hidden=true;
+  assert!(stage.effects().is_empty());
  }
  #[test] fn a_hose_is_taken_coupled_and_used(){
   let mut stage=stage();
@@ -2212,7 +2223,7 @@ mod tests {
   // The fire fight was left out, the cooling stays until something else is ordered.
   let fm=scripts.stage().thing(9).unwrap();
   assert_eq!((fm.data,fm.actions.front()),(705,Some(&Action::Cool(5))));
-  assert_eq!(scripts.stage().jets(),[([0.0;3],[1.0,2.0,3.0])]);
+  assert_eq!(scripts.stage().jets(),[([0.0;3],[1.0,2.0,3.0],false)]);
   scripts.stage().push(5,INSERT,Action::Execute{command:"Foam".into(),target:9,child:1});
   scripts.step(0.1);
   assert_eq!(scripts.stage().thing(5).unwrap().data,0);
@@ -2256,7 +2267,7 @@ mod tests {
   assert_eq!(burning(&mut scripts),[true;3]);
   scripts.stage().push(53,INSERT,Action::Execute{command:"Aim".into(),target:53,child:0});
   for _ in 0..2{scripts.step(0.1);}
-  assert_eq!((scripts.stage().hoses(),scripts.stage().jets()),(vec![([0.0;3],[900.0,0.0,0.0])],vec![([900.0,0.0,0.0],[1000.0,0.0,0.0])]));
+  assert_eq!((scripts.stage().hoses(),scripts.stage().jets()),(vec![([0.0;3],[900.0,0.0,0.0])],vec![([900.0,0.0,0.0],[1000.0,0.0,0.0],true)]));
   // Two bins of 400 degrees at 40 a second, the third is out of reach.
   for _ in 0..220{scripts.step(0.1);}
   assert_eq!(burning(&mut scripts),[false,false,true]);

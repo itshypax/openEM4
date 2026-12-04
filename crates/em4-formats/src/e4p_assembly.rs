@@ -167,6 +167,12 @@ pub fn name(bytes:&[u8])->Option<String>{
  let at=bytes.windows(key.len()).rposition(|window|window==key)?;
  value_string(bytes,at+key.len())
 }
+/// The emitter that objects of a prototype of particles show; such a prototype names it where others name their model.
+pub fn particle(bytes:&[u8])->Option<String>{
+ let key=key("ModelName");
+ let at=bytes.windows(key.len()).rposition(|window|window==key).filter(|_|number(bytes,"isparticle")==Some(1))?;
+ value_string(bytes,at+key.len())
+}
 fn number(bytes:&[u8],name:&str)->Option<u32>{
  let key=key(name);
  // Children are files of their own, so such a field stands once, near the end.
@@ -248,6 +254,17 @@ mod tests{
   strfield("Name","r1",&mut b);strfield("ModelName","x.v3o",&mut b);strfield("Name","Garage 02 a",&mut b);floatfield("isparticle",0.0,&mut b);
   assert_eq!(name(&b).as_deref(),Some("Garage 02 a"));
   assert_eq!(name(b"nothing"),None);
+ }
+ #[test] fn a_prototype_of_particles_names_its_emitter(){
+  let mut b=Vec::new();
+  strfield("Name","Use Extinguish",&mut b);
+  b.extend([key("isparticle"),1u32.to_le_bytes().to_vec(),1u32.to_le_bytes().to_vec()].concat());
+  strfield("ModelName","useextinguish",&mut b);
+  assert_eq!(particle(&b).as_deref(),Some("useextinguish"));
+  let mut b=Vec::new();
+  b.extend([key("isparticle"),1u32.to_le_bytes().to_vec(),0u32.to_le_bytes().to_vec()].concat());
+  strfield("ModelName","mod:Models/a.v3o",&mut b);
+  assert_eq!(particle(&b),None);
  }
  #[test] fn a_person_withstands_what_its_prototype_lists_by_reason(){
   let mut b=key("Resistance");

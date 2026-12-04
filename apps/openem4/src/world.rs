@@ -268,6 +268,25 @@ fn spray<'a>(layer:&'a Layer,seconds:f32,seed:u64,at:[f32;3],turn:&'a [f32;9])->
  })
 }
 
+/// A layer of a jet of water as it flies from the nozzle at `from` so that it comes down at `to` when its life is over,
+/// and how it is turned for that. What gravity takes from it on the way it is given at the start, as an arc.
+// shortcut: the range of the file is not kept and the arc rises a tenth of the way at most; watch a hose in the game for both.
+fn aimed(layer:&Layer,from:[f32;3],to:[f32;3])->(Layer,[f32;9]){
+ let length=|v:[f32;3]|v.iter().map(|v|v*v).sum::<f32>().sqrt().max(1e-3);
+ let along:[f32;3]=std::array::from_fn(|k|to[k]-from[k]);
+ let (flat,far)=(along[0].hypot(along[1]).max(1e-3),length(along));
+ // Particles start along the first stretch of the jet, none behind the nozzle.
+ let first=layer.radius[0].min(far/2.0);
+ let way=(layer.lifetime*(emitter::sample(&layer.speed,0.0)+emitter::sample(&layer.speed,1.0))/2.0).max(1e-3);
+ let fall=layer.gravity.map(|pull|pull*layer.lifetime*layer.lifetime/2.0);
+ // A quarter of the fall is how high the arc rises.
+ let tamed=(far/10.0/(length(fall)/4.0)).min(1.0);
+ let direction:[f32;3]=std::array::from_fn(|k|(along[k]*(1.0-first/far)-fall[k]*tamed)/way);
+ (Layer{direction,spread:layer.spread.map(|stray|stray*length(direction)),gravity:layer.gravity.map(|pull|pull*tamed),world:true,
+   center:[first,layer.center[1],layer.center[2]],radius:[first,layer.radius[1],layer.radius[2]],..layer.clone()},
+  [along[0]/flat,-along[1]/flat,0.0,along[1]/flat,along[0]/flat,0.0,0.0,0.0,1.0])
+}
+
 /// Stretches a `quad` into a band from `a` to `b` that is `half` wide to each side and level across.
 fn band(a:[f32;3],b:[f32;3],half:f32)->Mat4{
  let along:[f32;3]=std::array::from_fn(|i|(b[i]-a[i])/2.0);
@@ -366,8 +385,13 @@ fn on_foot(mut way:Vec<[f32;2]>,from:[f32;2],to:[f32;2])->Vec<[f32;2]>{
 }
 /// How many fires can show the same effect at once before particles are left out.
 const FIRES:u32=16;
-/// How many hoses and how many jets of water are drawn at once.
+/// How many hoses are drawn at once.
 const BANDS:usize=32;
+/// The effects of water in the air, from a hose and from an extinguisher, and how high above the feet of who holds
+/// it the water leaves and above those of what burns it comes down.
+// shortcut: the effects are picked by their names, the data of the game does not say which it takes; watch it for that.
+const JETS:[&str;2]=["waterjet01","useextinguish"];
+const NOZZLE:[f32;2]=[45.0,25.0];
 /// Room kept between two of the player's vehicles when one is put down or told where to park.
 /// More than a vehicle rolling up to its spot looks ahead, or it would stop short of it for the one next to it.
 const PARKING_GAP:f32=80.0;
@@ -1093,10 +1117,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
  let catalog=assets::units(&root);
  let mut loader=Loader::new(&mut renderer,root)?;
- // shortcut: a hose is a straight grey band on the ground and a jet a straight blue one in the air; lay the hose
- // around corners once it matters where it lies, and spray the jet once it is known which emitter the game takes for it.
+ // shortcut: a hose is a straight grey band on the ground; lay it around corners once it matters where it lies.
  let mut water=Vec::new();
- for (colour,half,lift) in [([150u8,150,140],4.0,[4.0,4.0]),([150,200,255],5.0,[45.0,25.0])] {
+ for (colour,half,lift) in [([150u8,150,140],4.0,[4.0,4.0])] {
   let texture=renderer.add_texture(2,2,&[colour[0],colour[1],colour[2],255].repeat(4))?;
   water.push((renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&[NOWHERE;BANDS]),half,lift));
  }
@@ -1437,6 +1460,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         particles.extend(spray(layer,seconds,seed,at,&turn).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
        }
       }
+      for (seed,(from,to,hose)) in scripts.stage().jets().into_iter().enumerate() {
+       let (from,to)=([from[0] as f32,from[1] as f32,from[2] as f32+NOZZLE[0]],[to[0] as f32,to[1] as f32,to[2] as f32+NOZZLE[1]]);
+       for (layer,_,particles) in loader.emitter(&mut renderer,JETS[usize::from(!hose)]) {
+        let (layer,turn)=aimed(layer,from,to);
+        particles.extend(spray(&layer,seconds,seed as u64,from,&turn).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
+       }
+      }
       for (_,cloud,particles) in loader.emitters.values_mut().flatten() {
        renderer.set_cloud(*cloud,particles);
        particles.clear();
@@ -1444,7 +1474,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
 
      if let Some(scripts)=&mut scripts {
-      let bands=[scripts.stage().hoses(),scripts.stage().jets()];
+      let bands=[scripts.stage().hoses()];
       if wet||bands.iter().any(|bands|!bands.is_empty()) {
        for ((model,half,lift),bands) in water.iter().zip(&bands) {
         for i in 0..BANDS {
@@ -1546,6 +1576,20 @@ mod tests {
   assert!(places.iter().all(|place|place[1].abs()<=50.0));
   assert!(places.iter().map(|place|place[1].round() as i32).collect::<HashSet<_>>().len()>40);
   assert_ne!(places[..64],places[64..]);
+ }
+ #[test] fn a_jet_of_water_rises_on_its_way_and_comes_down_where_it_is_aimed(){
+  let layer=Layer{texture:String::new(),additive:false,count:1,lifetime:2.0,radius:[0.0,2.0,2.0],center:[0.0;3],direction:[1.0,0.0,0.0],spread:[0.0;3],
+   gravity:[0.0,0.0,-100.0],world:false,speed:vec![150.0,150.0],size:vec![10.0],colour:[vec![1.0],vec![1.0],vec![1.0],vec![1.0]]};
+  let (from,to)=([0.0,0.0,50.0],[0.0,300.0,10.0]);
+  let (jet,turn)=aimed(&layer,from,to);
+  let at=|seconds:f32|spray(&jet,seconds,7,from,&turn).next().unwrap().0;
+  let (half,end)=(at(1.0),at(1.999));
+  // Half way it is a tenth of the way above the straight line, which is at 30 there.
+  assert!((half[1]-150.0).abs()<3.0&&(half[2]-60.3).abs()<3.0,"{half:?}");
+  assert!((end[0]-to[0]).abs()<3.0&&(end[1]-to[1]).abs()<3.0&&(end[2]-to[2]).abs()<3.0,"{end:?}");
+  // What stands close is reached without an arc worth the name, and no water starts behind the nozzle.
+  let (near,turn)=aimed(&Layer{radius:[100.0,0.0,0.0],..layer.clone()},from,[40.0,0.0,50.0]);
+  assert!((0..20).all(|i|{let place=spray(&near,i as f32*0.1,7,from,&turn).next().unwrap().0;place[0]>=-0.1&&place[0]<=60.0&&(place[2]-50.0).abs()<5.0}));
  }
  #[test] fn a_person_cuts_across_where_the_lanes_go_around(){
   let (from,to)=([0.0,0.0],[100.0,0.0]);
