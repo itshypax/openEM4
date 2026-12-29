@@ -174,6 +174,9 @@ const MUZZLE:&str="muzzleflash01";
 const ARRIVED:f64=100.0;
 /// The areas somebody can dive in, by the terrain the maps give them.
 const DIVING:&str="Diver";
+/// The units a second one step of the speed of `PushActionMoveToPoint` is. Mission 11 takes 10 for 14.4 km/h, with it the
+/// airliner stops when the sound of its landing ends, and the walls of mission 8 fall about as fast as things do.
+const PACE:f64=16.0;
 /// The units of a map in a metre.
 const METRE:f64=40.0;
 /// Work one person does on something, as the action a script gives, the name missions hear it by and its seconds.
@@ -313,8 +316,8 @@ pub enum Action {
  Work{name:&'static str,target:u64,left:f32},
  /// Takes this out of the water, as a boat does.
  Fish(u64),
- /// Goes in a straight line to where this thing is and turns as it is turned, at this speed.
- Glide(u64,f64),
+ /// Goes in a straight line to where this thing is and turns as it is turned.
+ Glide(Box<Glide>),
  /// Tells the mission that the actions before it are done.
  Tag(String),
  /// Stands in this animation from now on.
@@ -566,6 +569,8 @@ pub struct Thing {
  shots:[Option<f64>;3],
  /// When it last fired.
  fired:Option<f64>,
+ /// How fast it goes from thing to thing, in the steps of `PACE`.
+ speed:Option<f64>,
  /// How fast it falls, and whether water carries it.
  falling:Option<f64>,
  floats:bool,
@@ -582,7 +587,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,speed:None,path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
@@ -829,6 +834,20 @@ impl Floor {
 fn distance(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f64>().sqrt()}
 /// How much of the heat of a fire reaches a place: all within the first radius and none beyond the second.
 fn arriving(from:[f64;3],at:[f64;3],reach:[f64;2])->f64{((reach[1]-distance(from,at))/(reach[1]-reach[0]).max(1e-3)).clamp(0.0,1.0)}
+/// The way of a thing to another: the speed it ends with, how long it turns on the spot, and once it is under way where
+/// it began, how it was turned, how fast it was and for how long it has been going.
+#[derive(Clone,Debug,PartialEq)]
+pub struct Glide {aim:u64,end:f64,turning:f64,from:Option<([f64;3],[f64;9],f64)>,gone:f64}
+/// The way a thing is turned that is this share between two others.
+fn between(a:&[f64;9],b:&[f64;9],share:f64)->[f64;9]{
+ let row=|n:usize|->[f64;3]{std::array::from_fn(|i|a[3*n+i]+(b[3*n+i]-a[3*n+i])*share)};
+ let unit=|v:[f64;3]|{let long=v.iter().map(|n|n*n).sum::<f64>().sqrt().max(1e-9);v.map(|n|n/long)};
+ let cross=|a:[f64;3],b:[f64;3]|[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+ let x=unit(row(0));
+ let z=unit(cross(x,row(1)));
+ let y=cross(z,x);
+ [x[0],x[1],x[2],y[0],y[1],y[2],z[0],z[1],z[2]]
+}
 /// Where a place on a thing is in the world.
 fn world(place:[f64;3],turn:&[f64;9],part:[f32;3])->[f64;3]{
  let part=part.map(f64::from);
@@ -2741,6 +2760,7 @@ impl Stage {
    "IsAiming"=>truth(thing.aiming),
    "GetAimTargetID"=>Value::Int(match thing.actions.front(){Some(&Action::Shoot{target,..})=>target as i64,_=>-1}),
    "SetPrimaryTarget"=>{thing.favours=id_of(args.first());Value::Void},
+   "SetSpeed"=>{thing.speed=args.first().map(Value::float);Value::Void},
    "SetShootPower"=>{thing.shots[0]=args.first().map(Value::float);Value::Void},
    "SetShootRange"=>{thing.shots[1]=args.first().map(|range|range.float()*SHOOT_UNIT);Value::Void},
    "SetShootFrequency"=>{thing.shots[2]=args.first().map(|pause|pause.float()/1000.0);Value::Void},
@@ -2890,7 +2910,12 @@ impl Stage {
    },
    "PushActionDive"=>{self.push(id,order,Action::Work{name:"EActionDive",target:0,left:args.get(1).map_or(0.0,Value::float) as f32});Value::Void},
    "PushActionPickUp"=>{if let Some(what)=other_arg{self.push(id,order,Action::Fish(what));}Value::Void},
-   "PushActionMoveToPoint"=>{if let Some(aim)=other_arg{self.push(id,order,Action::Glide(aim,args.get(2).map_or(1.0,Value::float).max(0.1)));}Value::Void},
+   // shortcut: the fourth number, which only the swaying wagon of mission 14 has, counts as seconds; that is a guess.
+   "PushActionMoveToPoint"=>{
+    let number=|at:usize,none:f64|args.get(at).map_or(none,Value::float).max(0.0);
+    if let Some(aim)=other_arg{self.push(id,order,Action::Glide(Box::new(Glide{aim,end:number(2,1.0),turning:number(3,0.0),from:None,gone:0.0})));}
+    Value::Void
+   },
    "PushActionTag"=>{self.push(id,order,Action::Tag(text(1)));Value::Void},
    "PushActionLinkPerson"=>{if let Some(target)=other_arg{self.push(id,order,Action::Arrest{target,fight:false,left:0.0,chases:1});}Value::Void},
    // shortcut: only the squad fights, and it always wins; let gangsters win once they go for the squad by themselves.
@@ -3588,22 +3613,28 @@ impl Scripts {
       }
       self.tell_done(id,what,"EActionPickUp");
      },
-     Some(&mut Action::Glide(aim,speed))=>{
-      let at=thing.position;
+     Some(Action::Glide(glide))=>{
+      let (at,turned,speed)=*glide.from.get_or_insert((thing.position,thing.rotation,thing.speed.unwrap_or(glide.end)));
+      glide.gone+=f64::from(passed);
+      let (aim,end,turning,gone)=(glide.aim,glide.end,glide.turning,glide.gone);
       let Some((to,turn))=stage.thing(aim).map(|aim|(aim.position,aim.rotation)) else{
        if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
        continue;
       };
-      let gap:[f64;3]=std::array::from_fn(|i|to[i]-at[i]);
-      let far=gap.iter().map(|n|n*n).sum::<f64>().sqrt();
-      let share=(speed*METRE*f64::from(passed)/far.max(1e-9)).min(1.0);
+      // It gains or loses speed evenly on the way.
+      let far=distance(at,to);
+      let lasts=if far>0.0{2.0*far/((speed+end)*PACE).max(1e-3)}else{turning};
+      let time=(gone/lasts.max(1e-9)).min(1.0);
+      let share=if far>0.0&&time<1.0{(speed*time+(end-speed)*time*time/2.0)*PACE*lasts/far}else{time};
       if let Some(thing)=stage.thing_mut(id) {
-       thing.position=std::array::from_fn(|i|at[i]+gap[i]*share);
-       if share==1.0{thing.rotation=turn;thing.actions.pop_front();}
+       thing.position=std::array::from_fn(|i|at[i]+(to[i]-at[i])*share);
+       thing.rotation=if time<1.0{between(&turned,&turn,share)}else{turn};
+       if time==1.0{thing.speed=Some(end);thing.actions.pop_front();}
       }
       stage.changes.push(Change::Moved(id));
-      if share<1.0{break;}
-      passed=0.0;
+      if time<1.0{break;}
+      passed=(gone-lasts) as f32;
+      self.tell_with(id,[end,0.0,0.0,0.0],"EActionMoveToPoint");
      },
      Some(Action::Tag(_))=>{
       let Some(Action::Tag(tag))=thing.actions.pop_front() else{unreachable!()};
@@ -4594,6 +4625,27 @@ mod tests {
   // The driver of the sunken car is with the diver.
   assert!(scripts.stage().trapped(84).is_none());
   assert_eq!(scripts.stage().thing(83).unwrap().position,[20.0,20.0,-5.0]);
+ }
+ #[test] fn a_plane_slows_down_from_mark_to_mark_and_turns_with_them(){
+  let mut stage=stage();
+  for (id,at) in [(80,0.0),(81,1600.0),(82,1600.0)]{stage.add(Thing::new(id,"plane","",OBJECT,[at,0.0,0.0]));}
+  stage.thing_mut(81).unwrap().rotation=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object M : MissionScript {
+   ActionCallbackResult OnPostAction(const char *a, ActionCallback *d) { System::Log(\"%s %.0f\", a, d->Parameters[0].fValue); } };").unwrap());
+  let stage=scripts.stage();
+  stage.method(80,"SetSpeed",&[Value::Float(30.0)]);
+  stage.method(80,"PushActionMoveToPoint",&[Value::Int(NEW_LIST),handle(81),Value::Float(10.0)]);
+  stage.method(80,"PushActionMoveToPoint",&[Value::Int(APPEND),handle(82),Value::Float(2.0),Value::Float(3.0)]);
+  let now=|scripts:&mut Scripts|{let plane=scripts.stage().thing(80).unwrap();(plane.position[0].round(),(plane.rotation[0]*100.0).round())};
+  // From 480 units a second down to 160 it takes five seconds, and after half of that it is more than half way.
+  for _ in 0..5{scripts.step(0.5);}
+  assert_eq!(now(&mut scripts),(1000.0,51.0));
+  for _ in 0..6{scripts.step(0.5);}
+  assert_eq!(now(&mut scripts).0,1600.0);
+  assert!(now(&mut scripts).1<50.0);
+  for _ in 0..6{scripts.step(0.5);}
+  assert_eq!((now(&mut scripts),scripts.stage().log.clone()),((1600.0,100.0),vec!["EActionMoveToPoint 10".to_string(),"EActionMoveToPoint 2".to_string()]));
  }
  #[test] fn gunmen_shoot_whom_they_reach_and_police_shoot_back(){
   let mut stage=stage();
