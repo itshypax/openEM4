@@ -107,6 +107,12 @@ const FALLOFF:f64=3.0;
 // shortcut: which reason the game gives for an explosion is not known; take it over once a script is seen to ask for it.
 const FIRE:i64=1;
 const BLAST:i64=0;
+/// The kinds of contamination. Each has the number of the injury it leads to, as AUBPlus takes one for the other. Of the
+/// eight resistances the suits against such substances have only the last three, and the light one leaves out the first.
+const CONTAMINATIONS:[(&str,&str,i64);3]=[("CONTAMINATION_ATOMIC","INJUREREASON_CONTAM_ATOM",5),("CONTAMINATION_CHEMICAL","INJUREREASON_CONTAM_CHEM",6),("CONTAMINATION_BIOLOGICAL","INJUREREASON_CONTAM_BIO",7)];
+/// What a contaminated person loses of its health each second.
+// shortcut: the game's own texts say that such people get worse until they are hurt, not how fast; measure it in the game.
+const SICKENING:f64=5.0;
 /// How far the jet of a hose carries and how hard it hits when its holder picks the fire himself.
 // shortcut: the reach is a guess and the energy is what AUBPlus gives its own order for a hose, measure both in the game.
 const JET:(f64,f64)=(600.0,20.0);
@@ -123,6 +129,9 @@ const HIDDEN:i64=0x7003;
 const COUPLING:f32=35.0;
 /// A fire hose in a person's hands, one of `GEAR`.
 const HOSE:i64=0x10;
+/// How far from a door one stands before or behind it, unless a script says how far.
+// shortcut: a guess, a little more than a person is wide; measure it in the game.
+const THRESHOLD:f64=50.0;
 /// The radius of a person.
 const BODY:f64=20.0;
 /// What persons hold: the name scripts have for it, its number, its model and how one stands and walks with it. The
@@ -276,6 +285,8 @@ pub struct Thing {
  house:Option<u64>,
  /// The hurt persons that lie in a vehicle, the one a person carries, and for one carried who does.
  transports:Vec<u64>,
+ /// How many passengers and how many who are transported it takes, where a script changed what its prototype says.
+ places:[Option<i64>;2],
  carries:Option<u64>,
  carrier:Option<u64>,
  /// What a tow truck has on its bed or a crane on its hook.
@@ -334,6 +345,9 @@ pub struct Thing {
  health:f64,
  /// What scripts have it withstand, by the reason for an injury, in place of what its prototype says.
  resistance:HashMap<i64,f64>,
+ /// What it is contaminated with, and what it contaminates others with, up to how far.
+ tainted:BTreeSet<i64>,
+ taints:Option<(i64,f64)>,
  actions:VecDeque<Action>,
  /// The line of the map a script set it on, as its number in `Stage::paths`, and whether it follows it from first to last.
  path:Option<(usize,bool)>,
@@ -352,7 +366,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
@@ -799,6 +813,26 @@ impl Stage {
   person.resistance.get(&reason).copied().unwrap_or_else(||self.prototypes.get(&person.prototype)
    .and_then(|prototype|prototype.resistance.get(usize::try_from(reason).ok()?)).map_or(0.0,|&withstood|withstood.into()))
  }
+ /// Contaminates a person that has nothing against it.
+ fn expose(&mut self,id:u64,what:i64){
+  if self.thing(id).is_some_and(|person|person.kind==PERSON&&self.withstood(person,what)<=0.0) {
+   if let Some(person)=self.thing_mut(id){person.tainted.insert(what);}
+  }
+ }
+ /// Contaminates who comes too near to what gives it off, or carries or leads somebody who has it, and makes those
+ /// worse who have it. Says who fell.
+ // shortcut: walls hold nothing back, as with heat.
+ fn sicken(&mut self,dt:f64)->Vec<u64>{
+  let sources:Vec<(u64,[f64;3],i64,f64)>=self.things().filter(|thing|!thing.hidden).filter_map(|thing|thing.taints.map(|(what,reach)|(thing.id,thing.position,what,reach))).collect();
+  let mut reached:Vec<(u64,i64)>=self.things().filter(|person|person.kind==PERSON&&!person.hidden&&!person.seated()&&!person.carried())
+   .flat_map(|person|sources.iter().filter(|source|source.0!=person.id&&distance(source.1,person.position)<=source.3).map(|source|(person.id,source.2))).collect();
+  for person in self.things() {
+   for held in [person.carries,person.leads].into_iter().flatten().filter_map(|id|self.thing(id)){reached.extend(held.tainted.iter().map(|&what|(person.id,what)));}
+  }
+  for (id,what) in reached{self.expose(id,what);}
+  let sick:Vec<(u64,i64)>=self.standing().filter_map(|person|Some((person.id,*person.tainted.first()?))).collect();
+  sick.into_iter().filter(|&(id,what)|self.harm(id,what,SICKENING,dt)).map(|(id,_)|id).collect()
+ }
  /// Takes from the health of a person a share of the harm that it does not withstand. `true` if that made it fall.
  fn harm(&mut self,id:u64,reason:i64,harm:f64,share:f64)->bool{
   let Some(lost)=self.thing(id).filter(|person|person.hurt.is_none()).map(|person|(harm-self.withstood(person,reason)).max(0.0)*share) else{return false};
@@ -968,6 +1002,21 @@ impl Stage {
   let Some((prototype,place,turn))=self.thing(house).map(|house|(house.prototype.clone(),house.position,house.rotation)) else{return false};
   let doors:Vec<[f64;3]>=self.prototype(&prototype).doors.iter().map(|&door|world(place,&turn,door)).collect();
   doors.iter().any(|door|self.floor_height(door[0],door[1]).is_none_or(|ground|door[2]-ground<STEP))
+ }
+ /// A place in front of the door of a house that leads outside, or behind it, so far from the door. Of several doors the
+ /// first one counts.
+ fn entrance(&mut self,house:u64,outside:bool,far:f64)->Option<[f64;3]>{
+  let (prototype,place,turn)=self.thing(house).map(|house|(house.prototype.clone(),house.position,house.rotation))?;
+  let built=self.prototype(&prototype);
+  let door=built.doors.first()?.map(f64::from);
+  // A door lies on the edge of the floor: outside is where a step along one of the sides of the house leaves it and one back does not.
+  let on=|by:[f64;2]|built.floor.as_ref().is_some_and(|floor|floor.above([door[0]+by[0],door[1]+by[1],door[2]]).is_some());
+  let out=[[1.0,0.0],[-1.0,0.0],[0.0,1.0],[0.0,-1.0]].into_iter().find(|side|!on(side.map(|v|v*THRESHOLD))&&on(side.map(|v|-v*THRESHOLD))).unwrap_or_else(||{
+   let length=door[0].hypot(door[1]).max(1e-3);
+   [door[0]/length,door[1]/length]
+  });
+  let by=if outside{far}else{-far};
+  Some(world(place,&turn,[door[0]+out[0]*by,door[1]+out[1]*by,door[2]].map(|v|v as f32)))
  }
  /// How high the ground of the map lies at a place.
  // shortcut: the terrain alone, so a thing on a bridge is put under it; ask the world once scripts place things on bridges.
@@ -1293,7 +1342,11 @@ impl Stage {
    "Game::ShowEvent"=>{self.messages.push(text(0));Value::Int(0)},
    "Game::SetEventFinished"=>Value::Void,
    // shortcut: nothing drowns and the sky is clear; count and measure once there is damage and weather.
-   "Mission::GetCounter"=>Value::Int(if text(0)=="Burning Objects"{self.things().filter(|thing|thing.burning()).count() as i64}else{0}),
+   "Mission::GetCounter"=>Value::Int(match text(0).as_str() {
+    "Burning Objects"=>self.things().filter(|thing|thing.burning()).count() as i64,
+    "Contaminated Persons"=>self.things().filter(|thing|!thing.tainted.is_empty()).count() as i64,
+    _=>0,
+   }),
    "Weather::GetRainIntensity"|"Weather::GetFlashIntensity"=>Value::Float(0.0),
    "Audio::PlaySample"=>Value::Int(self.play(text(0),None,false)),
    "Audio::PlaySample3D"=>Value::Int(self.play(text(0),args.get(1).and_then(Value::as_vector),args.get(2).is_some_and(Value::truth))),
@@ -1544,6 +1597,15 @@ impl Stage {
    let person=self.thing(id)?;
    return Some(Value::Float(self.withstood(person,flag)));
   }
+  // Scripts only take a person out of somebody's arms this way.
+  if name=="Carried" {
+   if let Some(carrier)=self.thing(id)?.carrier.filter(|_|flag==0){self.unload(carrier);}
+   return Some(Value::Void);
+  }
+  if name=="ExposeContamination"{self.expose(id,flag);return Some(Value::Void);}
+  if let Some(held)=match name{"IsCarryingContaminatedPerson"=>Some(self.thing(id)?.carries),"IsLinkedWithContaminatedPerson"=>Some(self.thing(id)?.leads),_=>None} {
+   return Some(truth(held.and_then(|held|self.thing(held)).is_some_and(|held|!held.tainted.is_empty())));
+  }
   if name=="Hurt" {
    self.harm(id,flag,args.get(1).map_or(0.0,Value::float),1.0);
    return Some(Value::Void);
@@ -1555,8 +1617,8 @@ impl Stage {
    if !changed&&self.prototype(&prototype).flags&flag!=0{return Some(truth(true));}
   }
   if name=="GetFreePassengers"||name=="GetFreeTransports" {
-   let prototype=self.thing(id)?.prototype.clone();
-   let (passengers,transports)={let seats=self.prototype(&prototype);(seats.passengers,seats.transports)};
+   let (prototype,places)=self.thing(id).map(|thing|(thing.prototype.clone(),thing.places))?;
+   let (passengers,transports)={let seats=self.prototype(&prototype);(places[0].unwrap_or(seats.passengers),places[1].unwrap_or(seats.transports))};
    return Some(Value::Int(if name=="GetFreeTransports"{transports-self.patients(id).len() as i64}else{passengers-self.riders(id).len() as i64}.max(0)));
   }
   // A sample goes with the thing it is attached to, and stays where the thing was when it is let go.
@@ -1587,6 +1649,14 @@ impl Stage {
   if name=="PushActionUsePath" {
    self.follow(id,id_of(args.get(1))? as usize,args.get(2).is_none_or(Value::truth),order);
    return Some(Value::Void);
+  }
+  if name=="GetEntrancePosition" {
+   return self.entrance(id,args.first().is_none_or(Value::truth),args.get(1).map_or(THRESHOLD,Value::float)).map(Value::vector);
+  }
+  if name=="GetClosestObjectInRange" {
+   let (at,range,kinds)=(self.thing(id)?.position,args.first().map_or(0.0,Value::float),args.get(1).map_or(0,Value::int));
+   let nearest=self.things().filter(|t|t.id!=id&&t.kind&kinds!=0).map(|t|((t.position[0]-at[0]).hypot(t.position[1]-at[1]),t.id)).filter(|t|t.0<=range).min_by(|a,b|a.0.total_cmp(&b.0));
+   return Some(handle(nearest.map_or(0,|t|t.1)));
   }
   if name=="GetObjectsInRange" {
    let (at,range,kinds)=(self.thing(id)?.position,args.first().map_or(0.0,Value::float),args.get(1).map_or(0,Value::int));
@@ -1807,6 +1877,14 @@ impl Stage {
    "GetLife"=>Value::Float(thing.life),
    "SetLife"=>{thing.life=args.first().map_or(0.0,Value::float).clamp(0.0,WHOLE);Value::Void},
    "SetResistance"=>{thing.resistance.insert(flag,args.get(1).map_or(0.0,Value::float));Value::Void},
+   "SetMaxPassengers"=>{thing.places[0]=Some(flag);Value::Void},
+   "SetMaxTransports"=>{thing.places[1]=Some(flag);Value::Void},
+   "SetInjuredAnimation"=>{thing.animation=LYING.into();change=Some(Change::Child(id));Value::Void},
+   "Contaminate"=>{thing.tainted.insert(flag);Value::Void},
+   "Decontaminate"=>{thing.tainted.remove(&flag);Value::Void},
+   "IsContaminated"=>truth(if args.is_empty(){!thing.tainted.is_empty()}else{thing.tainted.contains(&flag)}),
+   "SetContaminationArea"=>{thing.taints=Some((flag,args.get(1).map_or(0.0,Value::float)));Value::Void},
+   "RemoveContaminationArea"=>{thing.taints=None;Value::Void},
    "GetHealth"=>Value::Float(thing.health),
    "SetHealth"=>{thing.health=args.first().map_or(0.0,Value::float);Value::Void},
    "SetInjuredLifeDrain"=>{thing.drain=args.first().map_or(0.0,Value::float).max(0.0);Value::Void},
@@ -1849,6 +1927,12 @@ impl Stage {
     let to=thing.home.unwrap_or(thing.position);
     self.push(id,order,Action::Move{to,going:false});
     self.push(id,APPEND,Action::Delete);
+    Value::Void
+   },
+   // shortcut: it goes all at once when its time is over, fade it once objects can be drawn half seen.
+   "PushActionDisappear"=>{
+    self.push(id,order,Action::Wait(args.get(1).map_or(0.0,Value::float) as f32));
+    self.push(id,APPEND,if args.get(3).is_some_and(Value::truth){Action::Delete}else{Action::Hide(true)});
     Value::Void
    },
    "PushActionShowHide"=>{self.push(id,order,Action::Hide(args.get(1).is_some_and(Value::truth)));Value::Void},
@@ -1905,6 +1989,7 @@ impl Host for Stage {
  }
  fn constant(&self,name:&str)->Option<Value>{
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
+  if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
   KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
@@ -2173,6 +2258,7 @@ impl Scripts {
    let Some(thing)=stage.thing_mut(id) else{continue};
    for ((fire,spent),_) in thing.fires.iter_mut().zip(&mut thing.spent).zip(&places).filter(|(_,place)|place.material.explodes){(*fire,*spent)=((false,0.0),0.0);}
   }
+  for fallen in self.interp.host.sicken(f64::from(dt)){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}
   // A hurt person gets worse while nobody treats it.
   // shortcut: nobody dies of waiting, life stops at nothing; let them die once the dead can be dealt with.
   let treated:Vec<u64>=self.interp.host.things().filter_map(|t|match t.actions.front(){Some(&Action::Heal{patient,..})=>Some(patient),_=>None}).collect();
@@ -2938,6 +3024,10 @@ mod tests {
   assert_eq!(stage.entered(),BTreeSet::from([40]));
   assert_eq!((stage.doors(downstairs,[2000.0,0.0,0.0]),stage.doors(downstairs,upstairs),stage.doors(downstairs,[980.0,-20.0,12.0])),
    (vec![[1040.0,0.0,10.0]],vec![[1040.0,0.0,10.0],[1000.0,40.0,300.0]],Vec::new()));
+  // The door is in the wall towards +x, which on the flat that is turned looks to +y.
+  let mut entrance=|house:u64,args:&[Value]|stage.method(house,"GetEntrancePosition",args).and_then(|place|place.as_vector());
+  assert_eq!((entrance(40,&[Value::Int(1)]),entrance(40,&[Value::Int(0),Value::Float(20.0)]),entrance(41,&[Value::Int(1),Value::Float(100.0)])),
+   (Some([1090.0,0.0,10.0]),Some([1020.0,0.0,10.0]),Some([1000.0,140.0,300.0])));
   // Who is carried out is in no house, and who is put down in one is in it.
   stage.place(52,downstairs,straight);
   stage.lift(51,52);
@@ -3047,6 +3137,36 @@ mod tests {
   scripts.mission=Some(scripts.add("bool OnExplode(GameObject *o) { return !o->HasName(\"safe\"); }
    void OnPersonInjured(Person *p) { Person t(p); t.SetUserData(t.GetUserData() + 1 + 10 * (t.GetInjuryReason() == INJUREREASON_FIRE)); }").unwrap());
   scripts
+ }
+ #[test] fn contamination_reaches_the_unprotected_and_wears_them_down(){
+  let mut scripts=danger();
+  let stage=scripts.stage();
+  stage.prototypes.insert("suit.e4p".into(),Prototype{resistance:vec![0.0,3000.0,0.0,0.0,0.0,1e5,1e5,1e5],..Prototype::default()});
+  stage.add(Thing::new(60,"barrel","",OBJECT,[0.0;3]));
+  for (id,prototype,x) in [(62,"civilian.e4p",200.0),(63,"suit.e4p",20.0),(64,"civilian.e4p",400.0),(65,"civilian.e4p",800.0),(66,"suit.e4p",800.0)]{stage.add(Thing::new(id,"p",prototype,PERSON,[x,0.0,0.0]));}
+  let (atomic,chemical)=(stage.constant("CONTAMINATION_ATOMIC").unwrap(),stage.constant("CONTAMINATION_CHEMICAL").unwrap());
+  stage.method(60,"SetContaminationArea",&[chemical.clone(),Value::Float(300.0)]);
+  // Without a suit it goes over by the hands of who carries, and `Contaminate` asks for no suit.
+  stage.method(66,"Contaminate",std::slice::from_ref(&atomic));
+  stage.lift(65,66);
+  scripts.step(1.0);
+  let sick=|scripts:&mut Scripts,with:&[Value]|[62,63,64,65,66].map(|id|scripts.stage().method(id,"IsContaminated",with).unwrap().truth());
+  assert_eq!(sick(&mut scripts,&[]),[true,false,false,true,true]);
+  assert_eq!(sick(&mut scripts,std::slice::from_ref(&atomic)),[false,false,false,true,true]);
+  assert_eq!([62,63,64].map(|id|scripts.stage().thing(id).unwrap().health),[WHOLE-SICKENING,WHOLE,WHOLE]);
+  assert!(scripts.stage().method(65,"IsCarryingContaminatedPerson",&[]).unwrap().truth());
+  let stage=scripts.stage();
+  stage.method(66,"Carried",&[Value::Int(0),Value::Int(0),handle(65)]);
+  assert_eq!((stage.thing(65).unwrap().carries,stage.thing(66).unwrap().carried()),(None,false));
+  stage.method(60,"RemoveContaminationArea",&[]);
+  stage.method(65,"Decontaminate",&[atomic.clone()]);
+  stage.method(66,"Decontaminate",&[atomic]);
+  for _ in 0..200{scripts.step(1.0);}
+  // Nobody saw to the first, so it fell, and the mission heard of it once.
+  let person=scripts.stage().thing(62).unwrap();
+  assert_eq!((person.hurt.map(Value::Int).map(|reason|reason.int()),person.data),(Some(chemical.int()),1));
+  assert_eq!(sick(&mut scripts,&[]),[true,false,false,false,false]);
+  assert_eq!(scripts.stage().method(60,"GetClosestObjectInRange",&[Value::Float(500.0),Value::Int(PERSON)]).and_then(|found|id_of(Some(&found))),Some(63));
  }
  #[test] fn heat_hurts_those_who_bear_less_and_they_drop_what_they_do(){
   let mut scripts=danger();
@@ -3569,6 +3689,12 @@ mod tests {
   let stage=scripts.stage();
   let (team,victim)=(stage.thing(11).unwrap(),stage.thing(12).unwrap());
   assert_eq!((team.data,team.prototype.as_str(),victim.carried(),victim.seated(),victim.position),(100,"team.e4p",false,false,place));
+  // Scripts give a vehicle more places than its prototype has.
+  let free=|scripts:&mut Scripts|["GetFreePassengers","GetFreeTransports"].map(|name|scripts.stage().method(13,name,&[]).unwrap().int());
+  assert_eq!(free(&mut scripts),[2,1]);
+  scripts.stage().method(13,"SetMaxPassengers",&[Value::Int(5)]);
+  scripts.stage().method(13,"SetMaxTransports",&[Value::Int(0)]);
+  assert_eq!(free(&mut scripts),[5,0]);
   assert_eq!(scripts.problems,BTreeSet::new());
  }
  #[test] fn a_script_selects_marks_and_finds_what_is_near(){
