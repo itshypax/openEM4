@@ -60,6 +60,14 @@ const VICTIM:f64=1000.0;
 /// How long what is left of a crash lies about once it is dealt with, as `cleanup` in `freeplayparameters.xml` says.
 const LITTER:f64=300.0;
 
+/// The events that come more or less often by the hour, and what the hours of `timezones` call them.
+const HOURLY:[(&str,&str);4]=[("EFPPickpocketing","pickpocketing"),("EFPBecomingMurderer","murderer"),("EFPEventShopLifting","shoplifting"),("EFPBankRobbery","bankrobbery")];
+
+/// A file of parameters without what is commented out in it.
+fn plain(text:&str)->String{
+ text.split("<!--").enumerate().map(|(i,part)|if i==0{part}else{part.split_once("-->").map_or("",|rest|rest.1)}).collect()
+}
+
 #[derive(Default)]
 pub struct FreePlay {
  /// The events that happen here: which, how many come in ten minutes, and the key of what the player is told.
@@ -78,14 +86,17 @@ pub struct FreePlay {
  /// The vehicles the map has standing about.
  cars:Vec<u64>,
  litter:Vec<(f64,Vec<u64>)>,
+ /// From which second of the day on how often each of the events comes, as a share of its rate.
+ hours:Vec<(f64,Vec<(usize,f64)>)>,
+ /// The sounds of the weather that play, by their files.
+ skies:HashMap<String,i64>,
  pub incidents:Vec<Incident>,
  pub finished:u32,
 }
 impl FreePlay {
  /// Reads the file of the events.
  fn read(text:&str)->FreePlay{
-  let mut plain=String::new();
-  for (i,part) in text.split("<!--").enumerate(){plain.push_str(if i==0{part}else{part.split_once("-->").map_or("",|rest|rest.1)});}
+  let plain=plain(text);
   let value=|within:&str,key:&str|within.match_indices(&format!("<{key}")).map(|(at,start)|&within[at+start.len()..]).find(|rest|rest.starts_with(char::is_whitespace))
    .and_then(|rest|rest.split('>').next()?.split('"').nth(1).map(str::to_string));
   let number=|within:&str,key:&str|value(within,key).and_then(|number|number.trim().parse::<f64>().ok());
@@ -102,6 +113,22 @@ impl FreePlay {
   }
   play
  }
+ /// Reads how the hour changes how often events come.
+ // shortcut: the traffic of the hours is left out, as the game has more of it by day and mods more by night; take it over once the game shows which way it counts.
+ fn read_hours(&mut self,text:&str){
+  let kinds:Vec<(usize,&str)>=HOURLY.iter().filter_map(|(event,name)|Some((EVENTS.iter().position(|known|known.0==*event)?,*name))).collect();
+  self.hours=text.split("<timezone ").skip(1).filter_map(|part|{
+   let part=&format!("<timezone {}",part.split("</timezone>").next()?);
+   let (hours,minutes)=assets::attribute(part,0,"timezone","starttime")?.split_once(':')?;
+   let from=hours.trim().parse::<f64>().ok()?*3600.0+minutes.trim().parse::<f64>().ok()?*60.0;
+   Some((from,kinds.iter().filter_map(|&(event,name)|Some((event,assets::attribute(part,0,name,"factor")?.trim().parse().ok()?))).collect()))
+  }).collect();
+  self.hours.sort_by(|a,b|a.0.total_cmp(&b.0));
+ }
+ /// How often an event comes at a time of the day, as a share of its rate. Before the first hour the last still holds.
+ fn hourly(&self,event:usize,hour:f64)->f64{
+  self.hours.iter().rev().find(|hours|hours.0<=hour).or(self.hours.last()).and_then(|hours|hours.1.iter().find(|share|share.0==event)).map_or(1.0,|share|share.1)
+ }
  /// A number from 0 up to but not with 1.
  fn random(&mut self)->f64{
   self.seed^=self.seed<<13;self.seed^=self.seed>>7;self.seed^=self.seed<<17;
@@ -114,12 +141,16 @@ impl FreePlay {
 impl Stage {
  /// Gets a map ready for the free play.
  pub(super) fn freeplay(&mut self,map:&str){
-  let file=format!("Specs/fp_params_endless{}.xml",if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""});
-  let text=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,&file)).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
-  self.play_events(FreePlay::read(&text));
+  let text=|file:&str|plain(&self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,file)).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default());
+  let (own,common)=(text(&format!("Specs/fp_params_endless{}.xml",if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})),text("Specs/freeplayparameters.xml"));
+  self.play_events(FreePlay::read(&own));
   let seed=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|since|since.as_nanos() as u64);
   // Spread over all bits: two starts a moment apart would else begin alike.
-  self.freeplay.seed=seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)|1;
+  let seed=seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)|1;
+  self.freeplay.seed=seed;
+  // What the file of this kind of game leaves out stands in the common one.
+  self.freeplay.read_hours(if own.contains("<timezone "){&own}else{&common});
+  if !self.weather.change(&own,seed){self.weather.change(&common,seed);}
  }
  fn play_events(&mut self,play:FreePlay){
   self.freeplay=play;
@@ -131,6 +162,18 @@ impl Stage {
    else if thing.kind==VEHICLE&&!thing.prototype.to_lowercase().contains("/water craft/"){self.freeplay.cars.push(thing.id);}
   }
  }
+ /// Has the weather be heard.
+ pub(super) fn hear_weather(&mut self){
+  let wanted=self.weather.sounds();
+  if wanted.is_empty()&&self.freeplay.skies.is_empty(){return;}
+  let mut skies=std::mem::take(&mut self.freeplay.skies);
+  skies.retain(|file,id|{let keep=wanted.iter().any(|sound|sound.0==*file);if !keep{self.sounds.remove(id);}keep});
+  for (file,volume) in wanted {
+   let id=*skies.entry(file).or_insert_with_key(|file|self.play(file.clone(),None,true));
+   if let Some(sound)=self.sounds.get_mut(&id){sound.volume=volume;}
+  }
+  self.freeplay.skies=skies;
+ }
  /// Lets events come and looks how far each is dealt with, once a second.
  pub(super) fn events(&mut self,dt:f64){
   if self.freeplay.rates.is_empty(){return;}
@@ -138,11 +181,11 @@ impl Stage {
   if self.freeplay.since<1.0{return;}
   let dt=std::mem::take(&mut self.freeplay.since);
   self.look_after();
-  let lightning=self.weather.lightning();
+  let (lightning,hour)=(self.weather.lightning(),self.hour());
   let play=&mut self.freeplay;
   play.last+=dt;
   play.calm=if play.incidents.is_empty(){play.calm+dt}else{0.0};
-  let rates:Vec<f64>=play.rates.iter().map(|rate|if matches!(EVENTS[rate.0].2,Kind::Lightning){rate.1*lightning}else{rate.1}).collect();
+  let rates:Vec<f64>=play.rates.iter().map(|rate|if matches!(EVENTS[rate.0].2,Kind::Lightning){rate.1*lightning}else{rate.1*play.hourly(rate.0,hour)}).collect();
   let all:f64=rates.iter().sum();
   if play.last<play.between||play.calm<play.idle&&play.random()>=all*dt/600.0{return;}
   // Some cannot happen: every crash was had, or nobody is about.
@@ -366,6 +409,14 @@ mod tests {
   stage
  }
  fn event(name:&str)->usize{EVENTS.iter().position(|event|event.0==name).unwrap()}
+ #[test] fn some_events_come_more_often_at_some_hours(){
+  let mut play=FreePlay::read(LIST);
+  let (shop,fall)=(event("EFPEventShopLifting"),event("EFPEventFall"));
+  assert_eq!(play.hourly(shop,0.0),1.0);
+  play.read_hours("<timezones><timezone starttime=\"06:00\"><shoplifting factor=\"0.0\"/></timezone><timezone starttime=\"18:30\"><shoplifting factor=\"3.0\"/></timezone></timezones>");
+  assert_eq!([5.9,6.0,18.4,18.5].map(|hour|play.hourly(shop,hour*3600.0)),[3.0,0.0,0.0,3.0]);
+  assert_eq!(play.hourly(fall,7.0*3600.0),1.0);
+ }
  #[test] fn the_list_of_the_game_says_what_happens_and_when(){
   let play=FreePlay::read(LIST);
   assert_eq!((play.rates,play.between,play.idle,play.last),(vec![(event("EFPEventStroke"),0.6,"ID_SUPERV_EVENT22".into())],30.0,5.0,25.0));

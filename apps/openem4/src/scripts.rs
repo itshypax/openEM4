@@ -4330,6 +4330,7 @@ impl Scripts {
   self.interp.host.wail();
   self.interp.host.cry();
   self.interp.host.weather.step(f64::from(dt));
+  self.interp.host.hear_weather();
   self.interp.host.events(f64::from(dt));
   self.interp.host.signal(dt);
   self.interp.host.run_trains(dt.into());
