@@ -91,6 +91,18 @@ fn radius(kind:i64)->f64{if kind==VEHICLE{150.0}else{25.0}}
 /// A place where a thing burns is told by the id of the thing and its number among the thing's places, which are fewer than this.
 const FIRES:u64=256;
 
+/// Seconds a door of a vehicle takes to open or to shut, and for how long it stays open behind the one who boards.
+// shortcut: a guess; scripts give a number with each door, nearly always 1, take that once its meaning is known.
+pub const DOOR_TIME:f64=1.0;
+/// What the doors of a vehicle are for, as the `ActionType` of its prototype counts it: those persons get in and out by, and
+/// those a stretcher goes through. Scripts open them by these names too.
+// shortcut: matched by the doors that have each number, the front ones 2 and the rear ones of ambulances 3; see it in the game.
+const DAT_PERSON:i64=2;
+const DAT_SPECIAL:i64=3;
+/// The doors of a vehicle one means: the one of this name in small letters, or all for a purpose.
+#[derive(Debug,Clone,PartialEq,Eq,Hash)]
+enum Doors {Named(String),For(i64)}
+
 #[derive(Debug,Clone,PartialEq)]
 pub enum Action {
  Wait(f32),
@@ -150,6 +162,8 @@ pub struct Thing {
  pub commands:BTreeSet<String>,
  /// The parts a script switched on or off, by name.
  pub children:HashMap<String,bool>,
+ /// The seconds of the game from when until when doors of it are open.
+ ajar:HashMap<Doors,(f64,f64)>,
  pub hidden:bool,
  /// Deleted things keep their place, so that the others keep theirs.
  pub gone:bool,
@@ -228,7 +242,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0)}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0)}
  }
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
  fn fall(&mut self,reason:i64){
@@ -382,6 +396,8 @@ struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(S
  made:Material,
  /// Where its doors that lead outside sit on it, and its floor: what a house that can be entered has.
  doors:Vec<[f32;3]>,
+ /// What the doors of a vehicle are for, one number for each.
+ purposes:Vec<i64>,
  floor:Option<Rc<Floor>>}
 /// The floor of a house that can be entered: the triangles of its model one can stand on and the box around them on the ground.
 struct Floor {low:[f32;2],high:[f32;2],triangles:Vec<[[f32;3];3]>}
@@ -442,7 +458,9 @@ impl Stage {
  fn prototype(&mut self,path:&str)->&Prototype{
   if !self.prototypes.contains_key(path) {
    let bytes=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
-   let named:Vec<_>=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments.into_iter().filter(|part|!part.name.is_empty()).collect());
+   let attached=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments);
+   let purposes=attached.iter().filter(|part|part.door_axis.is_some()).map(|part|part.purpose.into()).collect();
+   let named:Vec<_>=attached.into_iter().filter(|part|!part.name.is_empty()).collect();
    let own=named.iter().filter(|part|part.own).map(|part|(part.name.clone(),part.prototype.clone(),part.position,part.rotation)).collect();
    let parts=named.into_iter().map(|part|(part.name,part.position)).collect();
    let (passengers,transports)=e4p_assembly::seats(&bytes);
@@ -467,7 +485,7 @@ impl Stage {
    let doors=e4p_assembly::entrances(&bytes);
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),made,doors,floor});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),made,doors,purposes,floor});
   }
   &self.prototypes[path]
  }
@@ -834,6 +852,26 @@ impl Stage {
   (0..).map(|n|(((n+7)/8) as f64*APART,n as f64*std::f64::consts::FRAC_PI_4)).take_while(|&(ring,_)|ring<=range)
    .map(|(ring,turn)|[at[0]+ring*turn.cos(),at[1]+ring*turn.sin(),at[2]])
    .find(|spot|taken.iter().all(|other|(other[0]-spot[0]).hypot(other[1]-spot[1])>=APART*0.9))
+ }
+ /// Whether a door of a vehicle, told by its name and by what it is for, is to be open now.
+ pub fn door_open(&self,vehicle:u64,name:&str,purpose:i64)->bool{
+  let Some(thing)=self.thing(vehicle).filter(|thing|!thing.ajar.is_empty()) else{return false};
+  let open=|doors:&Doors|thing.ajar.get(doors).is_some_and(|&(_,until)|self.seconds<until);
+  open(&Doors::For(purpose))||!name.is_empty()&&open(&Doors::Named(name.to_lowercase()))
+ }
+ /// Opens the door of a vehicle a person boards or leaves by, the one for stretchers if it carries somebody, and says whether it
+ /// is still on its way open. A vehicle with no such door lets everybody in at once.
+ fn at_door(&mut self,person:u64,vehicle:u64)->bool{
+  let now=self.seconds;
+  let carrying=self.thing(person).is_some_and(|p|p.carries.is_some());
+  let Some(prototype)=self.thing(vehicle).map(|v|v.prototype.clone()) else{return false};
+  let purposes=&self.prototype(&prototype).purposes;
+  let Some(purpose)=[DAT_SPECIAL,DAT_PERSON].into_iter().skip(usize::from(!carrying)).find(|purpose|purposes.contains(purpose)) else{return false};
+  let Some(v)=self.thing_mut(vehicle) else{return false};
+  let (from,until)=v.ajar.entry(Doors::For(purpose)).or_insert((now,now));
+  if *until<now{*from=now;}
+  *until=until.max(now+2.0*DOOR_TIME);
+  now-*from<DOOR_TIME
  }
  fn board(&mut self,person:u64,vehicle:u64,enter:bool){
   let Some((spot,turn))=self.thing(vehicle).map(|v|(beside(v),v.rotation)) else{return};
@@ -1277,6 +1315,11 @@ impl Stage {
    },
    "RemoveCommand"=>{thing.commands.retain(|command|!command.eq_ignore_ascii_case(&text(0)));Value::Void},
    "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
+   "PlayAnimOpenDoor"|"PlayAnimCloseDoor"=>{
+    let doors=if let Some(Value::Text(_))=args.first(){Doors::Named(text(0).to_lowercase())}else{Doors::For(flag)};
+    if name=="PlayAnimOpenDoor"{thing.ajar.insert(doors,(now,f64::INFINITY));}else{thing.ajar.remove(&doors);}
+    Value::Void
+   },
    "StartParticleEffect"=>{thing.effect=Some(now);Value::Void},
    "StopParticleEffect"=>{thing.effect=None;Value::Void},
    "Hide"|"Show"=>{thing.hidden=name=="Hide";change=Some(Change::Hidden(id));Value::Void},
@@ -1303,6 +1346,7 @@ impl Stage {
    "IsCurrentAction"=>truth(match thing.actions.front() {
     Some(Action::Move{..})=>text(0)=="EActionMove"||text(0)=="EActionFindPath",
     Some(Action::Wait(_))=>text(0)=="EActionWait",
+    Some(&Action::Board(_,enter))=>text(0)==if enter{"EActionEnterCar"}else{"EActionLeaveCar"},
     Some(Action::Heal{..})=>text(0)=="EActionTreatPerson",
     Some(Action::Extinguish{..})=>text(0)=="EActionExtinguish",
     Some(Action::Cool(_))=>text(0)=="EActionCool",
@@ -1451,7 +1495,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1734,9 +1778,10 @@ impl Scripts {
       if !std::mem::replace(going,true){thing.animation.clear();stage.changes.push(Change::Sent(id));}
       break;
      },
-     // Scripts and the player send a person to the vehicle first; from there it is in at once.
+     // Scripts and the player send a person to the vehicle first; from there it is in once the door is open.
      Some(&mut Action::Board(vehicle,enter))=>{
-      thing.actions.pop_front();
+      if stage.at_door(id,vehicle){break;}
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
       stage.board(id,vehicle,enter);
      },
      Some(&mut Action::Turn(to))=>{
@@ -2843,6 +2888,38 @@ mod tests {
   assert_eq!(doing(&mut scripts),32);
   scripts.stage().arrived(5);
   assert_eq!(doing(&mut scripts),41);
+ }
+ #[test] fn doors_open_for_those_who_board_and_for_scripts(){
+  let mut stage=stage();
+  stage.add(Thing::new(5,"rtw","p",VEHICLE,[0.0;3]));
+  for id in [9,10]{stage.add(Thing::new(id,"fm","",PERSON,[0.0;3]));}
+  stage.prototypes.insert("p".into(),Prototype{purposes:vec![DAT_PERSON,0],..Default::default()});
+  stage.push(9,APPEND,Action::Board(5,true));
+  let mut scripts=Scripts::new(stage);
+  let state=|scripts:&mut Scripts|{let stage=scripts.stage();(stage.riders(5),stage.door_open(5,"",DAT_PERSON),stage.door_open(5,"G_1",0))};
+  // Nobody is in before the door is open; it shuts behind the last one.
+  scripts.step(0.5);
+  assert_eq!(state(&mut scripts),(vec![],true,false));
+  scripts.step(0.5);
+  scripts.step(0.5);
+  assert_eq!(state(&mut scripts),(vec![9],true,false));
+  // The next one finds it open.
+  scripts.stage().push(10,APPEND,Action::Board(5,true));
+  scripts.step(0.5);
+  assert_eq!(state(&mut scripts),(vec![9,10],true,false));
+  for _ in 0..5{scripts.step(0.5);}
+  assert_eq!(state(&mut scripts),(vec![9,10],false,false));
+  // What a script opens stays open until a script shuts it.
+  scripts.add("object Open : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    Vehicle v(Caller); v.PlayAnimOpenDoor(\"g_1\", 1.0f, NULL); v.PlayAnimOpenDoor(DAT_PERSON, 1.0f, NULL); } };
+   object Shut : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    Vehicle v(Caller); v.PlayAnimCloseDoor(\"G_1\", 1.0f, NULL); } };").unwrap();
+  scripts.order(5,"Open");
+  for _ in 0..9{scripts.step(0.5);}
+  assert_eq!(state(&mut scripts),(vec![9,10],true,true));
+  scripts.order(5,"Shut");
+  scripts.step(0.5);
+  assert_eq!((state(&mut scripts),scripts.problems.len()),((vec![9,10],true,false),0));
  }
  #[test] fn a_vehicle_tells_its_free_seats_and_where_its_doors_are(){
   let mut stage=stage();

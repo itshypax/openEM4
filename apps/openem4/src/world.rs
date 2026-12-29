@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},scripts::{self,Change,Scripts,Stage,Thing},units::{overlap,wheel_rotation,Quad,Unit}};
+use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},scripts::{self,Change,Scripts,Stage,Thing},units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit}};
 
 #[derive(Default)]
 pub struct Options {
@@ -220,7 +220,14 @@ fn water_mesh(liquid:&Liquid)->(Vec<ModelVertex>,Vec<u32>){
 struct Wheel {model:ModelId,position:[f32;3],rotation:[f32;9],radius:f32,steering:bool}
 
 /// A child of a vehicle that scripts switch on and off by its name.
-struct Part {name:String,model:ModelId,position:[f32;3],rotation:[f32;9],shown:bool}
+struct Part {name:String,model:ModelId,position:[f32;3],rotation:[f32;9],shown:bool,door:Option<Door>}
+/// What makes a part a door: what it is for, and the axis it turns about by so many degrees until it is open. `at` is how
+/// far it is open, from 0 to 1.
+struct Door {purpose:i64,axis:[f32;3],angle:f32,at:f32,
+ /// The prototype of a door that plays an animation of its model in place of turning, and how many vertices the model has.
+ played:Option<(String,usize)>,
+ /// Whether it is open or on its way there, and what is left to play of that: the seconds so far, the vertices and the frames.
+ open:bool,playing:Option<(f32,Vec<Vertex>,Vec<Frame>)>}
 
 /// A matrix of zeros draws nothing.
 const NOWHERE:Mat4=[[0.0;4];4];
@@ -339,8 +346,37 @@ impl Vehicle {
    renderer.set_instance(w.model,0,mul(body,model_matrix(w.position,&rotation)));
   }
   for p in &self.parts {
-   renderer.set_instance(p.model,0,if p.shown{mul(body,model_matrix(p.position,&p.rotation))}else{NOWHERE});
+   let rotation=p.door.as_ref().map_or(p.rotation,|door|hinge_rotation(&p.rotation,door.axis,door.angle*door.at));
+   renderer.set_instance(p.model,0,if p.shown{mul(body,model_matrix(p.position,&rotation))}else{NOWHERE});
   }
+ }
+ /// Moves the doors on for a frame to how `open` wants them, by the name of each and what it is for.
+ // shortcut: a door told to turn back while its animation plays jumps to the start of the other one; run them backwards once that is seen.
+ fn move_doors(&mut self,renderer:&mut WorldRenderer,loader:&Loader,open:impl Fn(&str,i64)->bool,dt:f32){
+  let mut turned=false;
+  for p in &mut self.parts {
+   let Some(door)=&mut p.door else{continue};
+   let wanted=open(&p.name,door.purpose);
+   let changed=std::mem::replace(&mut door.open,wanted)!=wanted;
+   let Some((prototype,count))=&door.played else{
+    let at=(door.at+if wanted{dt}else{-dt}/scripts::DOOR_TIME as f32).clamp(0.0,1.0);
+    turned|=at!=door.at;
+    door.at=at;
+    continue;
+   };
+   if changed {
+    door.playing=assets::load_animation(&loader.root,prototype,if wanted{"open"}else{"close"}).ok().flatten().map(|(mut still,frames)|{
+     // The door is shown without parts of its own, which come behind its vertices.
+     still.truncate(*count);
+     (0.0,still,frames)
+    });
+   }
+   let Some((at,still,frames))=&mut door.playing else{continue};
+   *at+=dt;
+   renderer.set_vertices(p.model,&model_vertices(&v3o_mesh::pose(still,frames,*at)));
+   if *at>=v3o_mesh::duration(frames){door.playing=None;}
+  }
+  if turned{self.show(renderer);}
  }
  /// Takes over what a script set: the parts it switched, and with `placed` where the vehicle stands and faces.
  fn follow(&mut self,thing:&Thing,placed:bool,ground:impl Fn(f32,f32)->f32){
@@ -682,8 +718,13 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  for (place,mesh) in parts {
   let Ok((vertices,indices,batches))=loader.buffers(renderer,&mesh) else{continue};
   if place.category!="wheel" {
-   let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(place.position,&place.rotation)]);
-   named.push(Part{name:place.name,model,position:place.position,rotation:place.rotation,shown:true});
+   let transform=model_matrix(place.position,&place.rotation);
+   let model=renderer.add_model(&vertices,&indices,batches,&[transform]);
+   // A shut door is part of the body; other parts can be switched off and do not count.
+   if place.name.is_empty(){for v in &vertices{let at=transform_point(transform,v.pos);for i in 0..3{bounds.0[i]=bounds.0[i].min(at[i]);bounds.1[i]=bounds.1[i].max(at[i]);}}}
+   let door=place.door_axis.map(|axis|Door{purpose:place.purpose.into(),axis,angle:if place.played{0.0}else{place.open_angle.unwrap_or(0.0)},at:0.0,
+    played:place.played.then_some((place.prototype,vertices.len())),open:false,playing:None});
+   named.push(Part{name:place.name,model,position:place.position,rotation:place.rotation,shown:true,door});
    continue;
   }
   let radius=vertices.iter().fold(1.0f32,|r,v|r.max(v.pos[2].abs()));
@@ -1484,6 +1525,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
       }
       swing_on(&mut renderer,&kinds,&mut swings,dt);
+      for vehicle in &mut vehicles {
+       let Some(id)=vehicle.thing else{continue};
+       let stage=scripts.stage();
+       vehicle.move_doors(&mut renderer,&loader,|name,purpose|stage.door_open(id,name,purpose),dt);
+      }
       walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y|surface_z(&map,&grid,x,y),dt);
       // The cover of a house is off while somebody of the squad is in it, so that the player sees them at work.
       let entered=scripts.stage().entered();
@@ -1803,7 +1849,7 @@ mod tests {
  }
  #[test] fn a_vehicle_follows_what_a_script_set_unless_it_makes_no_sense(){
   let mut vehicle=truck([0.0,0.0]);
-  vehicle.parts.push(Part{name:"adi".into(),model:ModelId::default(),position:[0.0;3],rotation:[0.0;9],shown:true});
+  vehicle.parts.push(Part{name:"adi".into(),model:ModelId::default(),position:[0.0;3],rotation:[0.0;9],shown:true,door:None});
   let mut thing=Thing::new(1,"1_RTW_1","rtw.e4p",scripts::VEHICLE,[300.0,-200.0,0.0]);
   thing.rotation=[0.0,-1.0,0.0, 1.0,0.0,0.0, 0.0,0.0,1.0];
   thing.children.insert("adi".into(),false);

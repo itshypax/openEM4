@@ -222,9 +222,9 @@ pub fn units(root:&Path)->Vec<UnitSpec>{
  }
  Vec::new()
 }
-/// A prototype's body with its directly attached children in their closed, resting pose. Its wheels,
+/// A prototype's body with its directly attached children in their closed, resting pose. Its wheels, its doors,
 /// the children that have a name and what covers a house that can be entered come apart, each with where
-/// it sits: wheels turn, scripts switch named children on and off, and the cover comes off.
+/// it sits: wheels turn, doors open, scripts switch named children on and off, and the cover comes off.
 pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)>),String>{
  let path=resolve_game_ref(root,prototype).ok_or("prototype file not found")?;
  let bytes=fs::read(&path).map_err(|e|e.to_string())?;
@@ -241,7 +241,7 @@ pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)
    });
   let Some(mut part)=part else{continue};
   mesh.warnings.append(&mut part.warnings);
-  if child.category=="wheel"||child.category=="ceiling"||!child.name.is_empty(){wheels.push((child,part));}else{append_model(&mut mesh,part,Some(&child),false);}
+  if child.category=="wheel"||child.category=="ceiling"||child.door_axis.is_some()||!child.name.is_empty(){wheels.push((child,part));}else{append_model(&mut mesh,part,Some(&child),false);}
  }
  Ok((mesh,wheels))
 }

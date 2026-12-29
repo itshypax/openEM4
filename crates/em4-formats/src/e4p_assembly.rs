@@ -11,7 +11,11 @@ pub struct Attachment {
  /// Whether a wheel turns with the steering.
  pub steering:bool,
  /// Whether the game makes it an object of its own, which scripts find by its name: the roof of a house, a bed.
- pub own:bool
+ pub own:bool,
+ /// Whether a door plays the animations `open` and `close` of its model; any other turns on its axis.
+ pub played:bool,
+ /// What a door is for, the way scripts count it (`ActionType`): 2 for persons, 3 for special use. 0 for most.
+ pub purpose:u32
 }
 #[derive(Debug,Serialize)]
 pub struct Assembly {
@@ -50,7 +54,7 @@ fn scan(bytes:&[u8])->Vec<(usize,String,usize)>{
  while at+8<=bytes.len(){
   if let Some((name,end))=word(bytes,at){
    // only recognize known keys, so other bytes are not interpreted as values
-   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"Name"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"|"Instantiate"|"Children"|"Ceiling"|"Walls"){
+   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"Name"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"|"Type"|"ActionType"|"Instantiate"|"Children"|"Ceiling"|"Walls"){
     result.push((at,name,end));at=end;continue;
    }
   }
@@ -96,7 +100,7 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
   let ceiling=tokens[..i].iter().rev().find(|(_,k,_)|matches!(k.as_str(),"Children"|"Ceiling"|"Walls"|"Doors")).is_some_and(|(_,k,_)|k=="Ceiling");
   let category=if wheel.is_some()||filename.to_ascii_lowercase().contains("wheel"){"wheel"}else if ceiling{"ceiling"}
    else if filename.to_ascii_lowercase().contains("door"){"door"}else{"child"};
-  let mut door_axis=None;let mut open_angle=None;
+  let mut door_axis=None;let mut open_angle=None;let mut played=None;let mut purpose=0;
   if category=="door" {
    if let Some(j)=(0..i).rev().find(|&j|tokens[j].1=="Door") {
     let intervening=tokens[j+1..i].iter().any(|(_,key,_)|
@@ -108,6 +112,9 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
        "AxisX"=>axis[0]=value_float(bytes,*end),
        "AxisY"=>axis[1]=value_float(bytes,*end),
        "AxisZ"=>axis[2]=value_float(bytes,*end),
+       // The part the door is has a `Type` as well, after that of the door.
+       "Type"=>played=played.or(value_int(bytes,*end)),
+       "ActionType"=>purpose=value_int(bytes,*end).unwrap_or(0),
        "OpenAngle"=>open_angle=value_float(bytes,*end).filter(|v|v.abs()<=360.0),
        _=>{}
       }
@@ -124,7 +131,7 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
   attachments.push(Attachment{name,prototype:filename,
    position:[pos[0].unwrap(),pos[1].unwrap(),pos[2].unwrap()],
    rotation:rotation.unwrap_or([1.,0.,0.,0.,1.,0.,0.,0.,1.]),
-   category:category.to_string(),door_axis,open_angle,steering,own});
+   category:category.to_string(),door_axis,open_angle,steering,own,played:played==Some(1),purpose});
  }
  let mut warnings=Vec::new();
  if body_model.is_none(){warnings.push("Could not locate ModelName V3O reference".into());}
@@ -359,10 +366,13 @@ mod tests{
   b.extend_from_slice(&0u32.to_le_bytes());
   floatfield("AxisX",0.,&mut b);floatfield("AxisY",1.,&mut b);
   floatfield("AxisZ",0.,&mut b);floatfield("OpenAngle",-125.,&mut b);
+  // The first `Type` is the door's, the second that of the part it is.
+  for (name,value) in [("Type",1u32),("ActionType",3),("Type",0)]{b.extend([key(name),1u32.to_le_bytes().to_vec(),value.to_le_bytes().to_vec()].concat());}
   strfield("Filename","mod:Prototypes/car_door.e4p",&mut b);
   floatfield("PosX",1.,&mut b);floatfield("PosY",2.,&mut b);floatfield("PosZ",3.,&mut b);
   let result=parse(&b).unwrap();
   assert_eq!(result.attachments[0].door_axis,Some([0.,1.,0.]));
+  assert_eq!((result.attachments[0].played,result.attachments[0].purpose),(true,3));
   assert_eq!(result.attachments[0].open_angle,Some(-125.));
  }
  #[test]fn a_wheel_is_known_by_its_record_and_says_whether_it_steers(){

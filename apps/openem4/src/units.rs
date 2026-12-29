@@ -60,6 +60,14 @@ pub fn wheel_rotation(attached:&[f32;9],steer:f32,roll:f32)->[f32;9]{
  times(times([cs,-ss,0.0,ss,cs,0.0,0.0,0.0,1.0],&[cr,0.0,sr,0.0,1.0,0.0,-sr,0.0,cr]),attached)
 }
 
+/// The orientation of a door in its vehicle, turned by an angle in degrees about an axis of its own frame, where its hinge is the origin.
+pub fn hinge_rotation(attached:&[f32;9],[x,y,z]:[f32;3],angle:f32)->[f32;9]{
+ let (s,c)=angle.to_radians().sin_cos();
+ let u=1.0-c;
+ let turn=[c+x*x*u,x*y*u-z*s,x*z*u+y*s, y*x*u+z*s,c+y*y*u,y*z*u-x*s, z*x*u-y*s,z*y*u+x*s,c+z*z*u];
+ std::array::from_fn(|i|(0..3).map(|k|attached[i/3*3+k]*turn[k*3+i%3]).sum())
+}
+
 fn wrap(angle:f32)->f32{(angle+PI).rem_euclid(TAU)-PI}
 
 impl Unit {
@@ -179,6 +187,17 @@ mod tests {
   }
   // Steering left points the front of the wheel to the left.
   assert!(close(apply(wheel_rotation(&IDENTITY,PI/2.0,0.0),[1.0,0.0,0.0]),[0.0,1.0,0.0]));
+ }
+ #[test] fn doors_open_outwards_about_axes_of_their_own_frame(){
+  let apply=|r:[f32;9],p:[f32;3]|->[f32;3]{std::array::from_fn(|i|r[i*3]*p[0]+r[i*3+1]*p[1]+r[i*3+2]*p[2])};
+  let close=|a:[f32;3],b:[f32;3]|a.iter().zip(b).all(|(x,y)|(x-y).abs()<1e-5);
+  // The front door on the right of the base game's ambulance reaches back from its hinge and swings to the right.
+  let right=[0.0,1.0,0.0,-1.0,0.0,0.0,0.0,0.0,1.0];
+  assert!(close(apply(hinge_rotation(&right,[0.0,0.0,1.0],0.0),[0.0,-45.0,0.0]),[-45.0,0.0,0.0]));
+  assert!(close(apply(hinge_rotation(&right,[0.0,0.0,1.0],90.0),[0.0,-45.0,0.0]),[0.0,-45.0,0.0]));
+  // The tailgate of a police car stands on its hinge, attached turned half round, and comes down to the rear.
+  let rear=[-1.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,1.0];
+  assert!(close(apply(hinge_rotation(&rear,[0.0,1.0,0.0],90.0),[0.0,0.0,60.0]),[-60.0,0.0,0.0]));
  }
  #[test] fn a_unit_counts_the_way_it_rolls_and_steers_towards_its_route(){
   let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
