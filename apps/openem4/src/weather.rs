@@ -16,6 +16,7 @@ const GUST:[f64;2]=[700.0,300.0];
 /// How many seconds lie between two flashes on average when lightning is at its strongest, and how long one lights the ground.
 const FLASHES:f64=5.0;
 const FLASH:f64=0.35;
+const HAILSTORM:&str="mod:Audio/FX/misc/hailstorm.wav";
 const KINDS:[&str;5]=["rain","fog","storm","snow","flash"];
 
 /// A weather the free play can have: how long it takes to come and stays, what it is like, the sounds it makes and which
@@ -48,6 +49,8 @@ pub struct Weather {
  rain_at:[f64;3],snow_at:[f64;3],
  /// How long ago it last flashed.
  dark:f64,seed:u64,
+ /// How many seconds it still hails.
+ hail:f64,
  climate:Option<Climate>,
 }
 impl Default for Weather {
@@ -55,7 +58,7 @@ impl Default for Weather {
 }
 impl Weather {
  pub fn new(sky:&Sky)->Self{
-  Self{strength:[sky.rain,sky.fog,sky.storm,sky.snow,sky.flash].map(f64::from),visible:[true;5],color:sky.fog_color,rain_at:[0.0;3],snow_at:[0.0;3],dark:FLASH,seed:1,climate:None}
+  Self{strength:[sky.rain,sky.fog,sky.storm,sky.snow,sky.flash].map(f64::from),visible:[true;5],color:sky.fog_color,rain_at:[0.0;3],snow_at:[0.0;3],dark:FLASH,seed:1,hail:0.0,climate:None}
  }
  /// Has the weather change by itself from now on, as the parameters of the free play say.
  pub fn change(&mut self,text:&str,seed:u64)->bool{
@@ -101,12 +104,15 @@ impl Weather {
   self.strength=std::array::from_fn(|i|climate.before.0[i]+(kind.strength[i]-climate.before.0[i])*part);
   self.color=std::array::from_fn(|i|(f64::from(climate.before.1[i])+(f64::from(kind.color[i])-f64::from(climate.before.1[i]))*part).round() as u8);
  }
+ /// Has it hail for so many seconds, whatever the weather is.
+ pub fn hail(&mut self,seconds:f64){self.hail=seconds;}
  /// The sounds of the weather of the free play, and how loud each is, of 1.
  pub fn sounds(&self)->Vec<(String,f64)>{
-  let Some(climate)=&self.climate else{return Vec::new()};
+  let hail=(self.hail>0.0).then(||(HAILSTORM.to_string(),1.0));
+  let Some(climate)=&self.climate else{return hail.into_iter().collect()};
   let (now,part)=(&climate.kinds[climate.now].sounds,climate.part());
-  now.iter().map(|sound|(sound.clone(),if climate.before.2.contains(sound){1.0}else{part}))
-   .chain(climate.before.2.iter().filter(|sound|!now.contains(sound)&&part<1.0).map(|sound|(sound.clone(),1.0-part))).collect()
+  hail.into_iter().chain(now.iter().map(|sound|(sound.clone(),if climate.before.2.contains(sound){1.0}else{part}))
+   .chain(climate.before.2.iter().filter(|sound|!now.contains(sound)&&part<1.0).map(|sound|(sound.clone(),1.0-part)))).collect()
  }
  /// What the scripts call as `Weather::<name>`.
  pub fn call(&mut self,name:&str,args:&[Value])->Value{
@@ -131,11 +137,12 @@ impl Weather {
  fn wind(&self)->[f64;2]{GUST.map(|gust|gust*self.shown(2))}
  pub fn step(&mut self,dt:f64){
   let [x,y]=self.wind();
-  for (at,speed) in [(&mut self.rain_at,RAIN),(&mut self.snow_at,SNOW)] {
+  for (at,speed) in [(&mut self.rain_at,RAIN),(&mut self.snow_at,if self.hail>0.0{RAIN}else{SNOW})] {
    // The renderer repeats what falls every `FALL` units, so the way wraps there and stays exact however long the game runs.
    for (at,by) in at.iter_mut().zip([x,y,-speed]){*at=(*at+by*dt).rem_euclid(f64::from(FALL));}
   }
   self.turn(dt);
+  self.hail-=dt;
   self.dark+=dt;
   let chance=self.chance();
   if self.dark>FLASH&&chance<self.shown(4)*dt/FLASHES{self.dark=0.0;}
@@ -149,7 +156,7 @@ impl Weather {
  }
  pub fn drawn(&self)->Drawn{
   let [x,y]=self.wind();
-  Drawn{fog:self.shown(1) as f32,fog_color:self.color,rain:self.shown(0) as f32,snow:self.shown(3) as f32,
+  Drawn{fog:self.shown(1) as f32,fog_color:self.color,rain:self.shown(0) as f32,snow:if self.hail>0.0{1.0}else{self.shown(3) as f32},
    rain_at:self.rain_at.map(|v|v as f32),snow_at:self.snow_at.map(|v|v as f32),lean:[x/RAIN,y/RAIN,-1.0].map(|v|v as f32),flash:self.glare() as f32}
  }
 }

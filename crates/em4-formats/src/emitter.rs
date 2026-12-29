@@ -28,6 +28,8 @@ pub struct Layer {
  pub speed:Vec<f32>,
  pub size:Vec<f32>,
  pub colour:[Vec<f32>;4],
+ /// The emitter whose effect each particle leaves behind on its way.
+ pub trail:Option<String>,
 }
 
 fn attribute<'a>(layer:&'a str,tag:&str,name:&str)->Option<&'a str>{
@@ -63,12 +65,20 @@ pub fn layers(xml:&str)->Vec<Layer>{
    size:curve(layer,"newsize",1.0,[number(layer,"size","start"),number(layer,"size","end")]),
    colour:[("colorRed","r"),("colorGreen","g"),("colorBlue","b"),("colorAlpha","a")].map(|(tag,name)|
     curve(layer,tag,255.0,[number(layer,"startcolor",name)/255.0,number(layer,"endcolor",name)/255.0])),
+   trail:attribute(layer,"emitter","name").filter(|name|!name.is_empty()).map(str::to_string),
   }
  }).collect()
 }
 /// How long an effect shows from its start. One with a layer that goes on has no end.
 pub fn duration(layers:&[Layer])->Option<f32>{
  layers.iter().try_fold(0.0f32,|longest,layer|layer.once.then(||longest.max(layer.delay+layer.count as f32/layer.rate.max(1e-3)+layer.lifetime)))
+}
+/// What a curve adds up to from birth to `phase` of a particle's life: the way flown, as a share of that at a speed of 1 all life long.
+pub fn gained(curve:&[f32],phase:f32)->f32{
+ let parts=(curve.len().max(2)-1) as f32;
+ let at=phase.clamp(0.0,1.0)*parts;
+ let whole:f32=(0..at as usize).map(|i|(sample(curve,i as f32/parts)+sample(curve,(i+1) as f32/parts))/2.0).sum();
+ (whole+at.fract()*(sample(curve,at.floor()/parts)+sample(curve,phase))/2.0)/parts
 }
 /// A curve at `phase` of a particle's life, from 0 to 1.
 pub fn sample(curve:&[f32],phase:f32)->f32{
@@ -80,6 +90,10 @@ pub fn sample(curve:&[f32],phase:f32)->f32{
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn a_curve_adds_up_over_its_life(){
+  assert_eq!([0.0,0.25,0.5,1.0].map(|phase|gained(&[800.0,0.0,0.0],phase)),[0.0,150.0,200.0,200.0]);
+  assert_eq!((gained(&[4.0],0.5),gained(&[2.0,4.0],1.0)),(2.0,3.0));
+ }
  #[test] fn layers_come_with_their_curves_and_old_files_with_a_line_from_start_to_end(){
   let found=layers(r#"<effect version="0.1"><layer>
    <birthrate value="12.000000" /><radius x="100.000000" y="30.000000" z="0.000000" />
@@ -101,8 +115,9 @@ mod tests {
   assert_eq!(found.len(),2);
   assert_eq!(found[0],Layer{texture:"mod:Emitters/flame_003.dds".into(),additive:true,count:15,lifetime:1.2,once:false,delay:0.0,rate:12.0,radius:[100.0,30.0,0.0],center:[0.0,0.0,-20.0],
    direction:[0.0,0.0,1.0],spread:[0.1,0.15,0.14],gravity:[0.0,0.0,100.0],world:false,speed:vec![40.0,50.0],size:vec![180.0,90.0],
-   colour:[vec![1.0,0.5],vec![1.0,1.0],vec![0.0,1.0],vec![0.0,0.4,0.0]]});
+   colour:[vec![1.0,0.5],vec![1.0,1.0],vec![0.0,1.0],vec![0.0,0.4,0.0]],trail:None});
   let smoke=&found[1];
+  assert_eq!(layers("<layer><Enabled Enabled=\"1\" /><emitter name=\"tail\" /></layer>")[0].trail.as_deref(),Some("tail"));
   assert_eq!((smoke.additive,smoke.world,smoke.count,&smoke.speed,&smoke.size,&smoke.colour[0],&smoke.colour[3]),(false,true,18,&vec![50.0,40.0],&vec![300.0,600.0],&vec![0.2,1.0],&vec![1.0,0.0]));
  }
  #[test] fn an_effect_whose_layers_are_all_of_type_0_ends(){

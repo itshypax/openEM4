@@ -319,31 +319,47 @@ fn billboard(at:[f32;3],eye:[f32;3],right:[f32;3],up:[f32;3],half:f32)->Mat4{
  [[right[0]*half,right[1]*half,right[2]*half,0.0],[up[0]*half,up[1]*half,up[2]*half,0.0],[0.0,0.0,1.0,0.0],[p[0],p[1],p[2],1.0]]
 }
 
-/// The particles of one layer of an effect that are in the air at `seconds`: where each is, half its width and its colour.
+/// A particle on its way: where it started, where it heads for, and how many seconds ago it was sent out.
+struct Flight<'a> {layer:&'a Layer,start:[f32;3],heading:[f32;3],age:f32}
+impl Flight<'_> {
+ /// Where it is at an age.
+ fn at(&self,age:f32)->[f32;3]{
+  let (layer,age)=(self.layer,age.max(0.0));
+  let way=layer.lifetime*emitter::gained(&layer.speed,age/layer.lifetime);
+  std::array::from_fn(|k|self.start[k]+self.heading[k]*way+layer.gravity[k]*age*age/2.0)
+ }
+ /// Where it is, half its width and its colour.
+ fn shown(&self)->([f32;3],f32,[f32;4]){
+  let phase=self.age/self.layer.lifetime;
+  // The files give colours as the screen shows them, the renderer mixes light.
+  let tint=std::array::from_fn(|k|{let value=emitter::sample(&self.layer.colour[k],phase);if k<3{value.powf(2.2)}else{value}});
+  (self.at(self.age),emitter::sample(&self.layer.size,phase)/2.0,tint)
+ }
+}
+/// The particles of one layer of an effect that are in the air at `seconds`. `from` says where the effect was so many
+/// seconds ago, as one that another particle leaves behind moves with that.
 /// Nothing is kept from frame to frame. Every particle is born again once its life is over, and `seed` with its
 /// number and the number of its life says where it starts and which way it strays.
 /// A layer that ends sends each particle out once, one after the other from its delay after the start of the effect on,
 /// which is when `seconds` began.
 // shortcut: every life is equally long and no particle spins; give them the variation the files name once it is missed.
 // shortcut: a layer that goes on is in full swing from the start, whatever its delay says; fill it up over time once that is missed.
-fn spray<'a>(layer:&'a Layer,seconds:f32,seed:u64,at:[f32;3],turn:&'a [f32;9])->impl Iterator<Item=([f32;3],f32,[f32;4])>+'a{
+fn spray<'a>(layer:&'a Layer,seconds:f32,seed:u64,from:impl Fn(f32)->[f32;3]+'a,turn:&'a [f32;9])->impl Iterator<Item=Flight<'a>>+'a{
  (0..layer.count).filter_map(move |i|{
   let lives=if layer.once{(seconds-layer.delay-i as f32/layer.rate.max(1e-3))/layer.lifetime}else{seconds/layer.lifetime+i as f32/layer.count as f32};
   if layer.once&&!(0.0..1.0).contains(&lives){return None;}
-  let (phase,age)=(lives.fract(),lives.fract()*layer.lifetime);
+  let age=lives.fract()*layer.lifetime;
   let mut state=((seed^0x9E37_79B9_7F4A_7C15).wrapping_mul(2*i as u64+1).wrapping_add(lives as u64)).wrapping_mul(0x2545_F491_4F6C_DD1D)|1;
   // Xorshift, from -1 to 1.
   let mut draw=||{state^=state<<13;state^=state>>7;state^=state<<17;(state>>40) as f32/8_388_608.0-1.0};
   let start:[f32;3]=std::array::from_fn(|k|layer.center[k]+layer.radius[k]*draw());
   let heading:[f32;3]=std::array::from_fn(|k|layer.direction[k]+layer.spread[k]*draw());
-  // The mean of the speed at birth and now, which is the way flown where the speed changes evenly.
-  let way=age*(emitter::sample(&layer.speed,0.0)+emitter::sample(&layer.speed,phase))/2.0;
+  // Only the way it points counts: rockets burst to all sides from a direction of 0 that strays by a hundredth.
+  let long=heading.iter().map(|v|v*v).sum::<f32>().sqrt().max(1e-6);
+  let heading=heading.map(|v|v/long);
   let turned=|v:[f32;3]|->[f32;3]{std::array::from_fn(|k|turn[3*k]*v[0]+turn[3*k+1]*v[1]+turn[3*k+2]*v[2])};
-  let (start,flown)=(turned(start),if layer.world{heading}else{turned(heading)});
-  let place=std::array::from_fn(|k|at[k]+start[k]+flown[k]*way+layer.gravity[k]*age*age/2.0);
-  // The files give colours as the screen shows them, the renderer mixes light.
-  let tint=std::array::from_fn(|k|{let value=emitter::sample(&layer.colour[k],phase);if k<3{value.powf(2.2)}else{value}});
-  Some((place,emitter::sample(&layer.size,phase)/2.0,tint))
+  let (at,start)=(from(age),turned(start));
+  Some(Flight{layer,start:std::array::from_fn(|k|at[k]+start[k]),heading:if layer.world{heading}else{turned(heading)},age})
  })
 }
 
@@ -356,12 +372,13 @@ fn aimed(layer:&Layer,from:[f32;3],to:[f32;3])->(Layer,[f32;9]){
  let (flat,far)=(along[0].hypot(along[1]).max(1e-3),length(along));
  // Particles start along the first stretch of the jet, none behind the nozzle.
  let first=layer.radius[0].min(far/2.0);
- let way=(layer.lifetime*(emitter::sample(&layer.speed,0.0)+emitter::sample(&layer.speed,1.0))/2.0).max(1e-3);
+ let way=(layer.lifetime*emitter::gained(&layer.speed,1.0)).max(1e-3);
  let fall=layer.gravity.map(|pull|pull*layer.lifetime*layer.lifetime/2.0);
  // A quarter of the fall is how high the arc rises.
  let tamed=(far/10.0/(length(fall)/4.0)).min(1.0);
  let direction:[f32;3]=std::array::from_fn(|k|(along[k]*(1.0-first/far)-fall[k]*tamed)/way);
- (Layer{direction,spread:layer.spread.map(|stray|stray*length(direction)),gravity:layer.gravity.map(|pull|pull*tamed),world:true,
+ let swift=length(direction);
+ (Layer{direction:direction.map(|v|v/swift),speed:layer.speed.iter().map(|speed|speed*swift).collect(),gravity:layer.gravity.map(|pull|pull*tamed),world:true,
    center:[first,layer.center[1],layer.center[2]],radius:[first,layer.radius[1],layer.radius[2]],..layer.clone()},
   [along[0]/flat,-along[1]/flat,0.0,along[1]/flat,along[0]/flat,0.0,0.0,0.0,1.0])
 }
@@ -2240,8 +2257,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       }
       for (seed,effect,at,turn,since) in scripts.stage().effects() {
        let (at,turn)=(at.map(|v|v as f32),turn.map(|v|v as f32));
-       for (layer,_,particles) in loader.emitter(&mut renderer,effect) {
-        particles.extend(spray(layer,since as f32,seed,at,&turn).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
+       let drawn=|flight:Flight|{let (at,half,tint)=flight.shown();Particle{transform:billboard(at,eye,right,up,half),tint}};
+       let trails:Vec<(Layer,String)>=loader.emitter(&mut renderer,effect).iter().filter_map(|(layer,..)|Some((layer.clone(),layer.trail.clone()?))).collect();
+       for (layer,_,particles) in loader.emitter(&mut renderer,effect){particles.extend(spray(layer,since as f32,seed,|_|at,&turn).map(drawn));}
+       // shortcut: what a trail leaves behind has no trail of its own; the game has none that would.
+       for (layer,trail) in &trails {
+        for (i,flight) in spray(layer,since as f32,seed,|_|at,&turn).enumerate() {
+         for (layer,_,particles) in loader.emitter(&mut renderer,trail){particles.extend(spray(layer,flight.age,seed^(i as u64+1)<<40,|ago|flight.at(flight.age-ago),&turn).map(drawn));}
+        }
        }
       }
       for (seed,(who,from,to,hose)) in scripts.stage().jets().into_iter().enumerate() {
@@ -2249,7 +2272,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let from=vehicles.iter_mut().find(|v|v.thing==Some(who)).and_then(|v|v.aim(&mut renderer,to)).unwrap_or([from[0] as f32,from[1] as f32,from[2] as f32+NOZZLE[0]]);
        for (layer,_,particles) in loader.emitter(&mut renderer,JETS[usize::from(!hose)]) {
         let (layer,turn)=aimed(layer,from,to);
-        particles.extend(spray(&layer,seconds,seed as u64,from,&turn).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
+        particles.extend(spray(&layer,seconds,seed as u64,|_|from,&turn).map(|flight|flight.shown()).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
        }
       }
       for (_,cloud,particles) in loader.emitters.values_mut().flatten() {
@@ -2362,37 +2385,41 @@ mod tests {
  use em4_formats::v3o_mesh::{Surface,Triangle,Vertex};
  #[test] fn particles_fly_grow_and_fade_over_their_lives_and_turn_with_their_object(){
   let mut layer=Layer{texture:String::new(),additive:true,count:2,lifetime:2.0,once:false,delay:0.0,rate:1.0,radius:[0.0;3],center:[0.0,0.0,1.0],direction:[1.0,0.0,0.0],spread:[0.0;3],
-   gravity:[0.0,0.0,4.0],world:false,speed:vec![10.0,30.0],size:vec![100.0,200.0],colour:[vec![1.0],vec![1.0],vec![0.0],vec![0.0,1.0,0.0]]};
+   gravity:[0.0,0.0,4.0],world:false,speed:vec![10.0,30.0],size:vec![100.0,200.0],colour:[vec![1.0],vec![1.0],vec![0.0],vec![0.0,1.0,0.0]],trail:None};
   let quarter=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
   // After a second one is half through its life and the other is just born again.
-  assert_eq!(spray(&layer,1.0,7,[100.0,200.0,0.0],&quarter).collect::<Vec<_>>(),vec![
+  assert_eq!(spray(&layer,1.0,7,|_|[100.0,200.0,0.0],&quarter).map(|flight|flight.shown()).collect::<Vec<_>>(),vec![
    ([100.0,215.0,3.0],75.0,[1.0,1.0,0.0,1.0]),([100.0,200.0,1.0],50.0,[1.0,1.0,0.0,0.0])]);
   layer.world=true;
-  assert_eq!(spray(&layer,1.0,7,[100.0,200.0,0.0],&quarter).next().unwrap().0,[115.0,200.0,3.0]);
+  assert_eq!(spray(&layer,1.0,7,|_|[100.0,200.0,0.0],&quarter).next().unwrap().shown().0,[115.0,200.0,3.0]);
   // Where they start and stray differs from one to the next and from life to life, within what the layer allows.
   (layer.radius,layer.spread,layer.count)=([50.0,0.0,0.0],[0.0,0.0,0.5],64);
-  let places:Vec<_>=spray(&layer,1.0,7,[0.0;3],&quarter).chain(spray(&layer,3.0,7,[0.0;3],&quarter)).map(|particle|particle.0).collect();
+  let places:Vec<_>=spray(&layer,1.0,7,|_|[0.0;3],&quarter).chain(spray(&layer,3.0,7,|_|[0.0;3],&quarter)).map(|particle|particle.shown().0).collect();
   assert!(places.iter().all(|place|place[1].abs()<=50.0));
   assert!(places.iter().map(|place|place[1].round() as i32).collect::<HashSet<_>>().len()>40);
   assert_ne!(places[..64],places[64..]);
   // A layer that ends sends its two out a second apart from its delay on, and none of them a second time.
   (layer.once,layer.delay,layer.count)=(true,0.5,2);
-  let shown=|seconds:f32|spray(&layer,seconds,7,[0.0;3],&quarter).count();
+  // What another particle leaves behind starts where that was, and stays there while it flies on.
+  let mut left=layer.clone();
+  (left.direction,left.spread,left.gravity,left.center,left.radius)=([0.0;3],[0.0;3],[0.0;3],[0.0;3],[0.0;3]);
+  assert!(spray(&left,1.0,7,|ago|[1000.0-ago*100.0,0.0,0.0],&quarter).all(|flight|(flight.shown().0[0]-(1000.0-flight.age*100.0)).abs()<0.01));
+  let shown=|seconds:f32|spray(&layer,seconds,7,|_|[0.0;3],&quarter).count();
   assert_eq!([0.4,1.0,2.0,2.6,3.4,3.6].map(shown),[0,1,2,1,1,0]);
  }
  #[test] fn a_jet_of_water_rises_on_its_way_and_comes_down_where_it_is_aimed(){
   let layer=Layer{texture:String::new(),additive:false,count:1,lifetime:2.0,once:false,delay:0.0,rate:1.0,radius:[0.0,2.0,2.0],center:[0.0;3],direction:[1.0,0.0,0.0],spread:[0.0;3],
-   gravity:[0.0,0.0,-100.0],world:false,speed:vec![150.0,150.0],size:vec![10.0],colour:[vec![1.0],vec![1.0],vec![1.0],vec![1.0]]};
+   gravity:[0.0,0.0,-100.0],world:false,speed:vec![150.0,150.0],size:vec![10.0],colour:[vec![1.0],vec![1.0],vec![1.0],vec![1.0]],trail:None};
   let (from,to)=([0.0,0.0,50.0],[0.0,300.0,10.0]);
   let (jet,turn)=aimed(&layer,from,to);
-  let at=|seconds:f32|spray(&jet,seconds,7,from,&turn).next().unwrap().0;
+  let at=|seconds:f32|spray(&jet,seconds,7,|_|from,&turn).next().unwrap().shown().0;
   let (half,end)=(at(1.0),at(1.999));
   // Half way it is a tenth of the way above the straight line, which is at 30 there.
   assert!((half[1]-150.0).abs()<3.0&&(half[2]-60.3).abs()<3.0,"{half:?}");
   assert!((end[0]-to[0]).abs()<3.0&&(end[1]-to[1]).abs()<3.0&&(end[2]-to[2]).abs()<3.0,"{end:?}");
   // What stands close is reached without an arc worth the name, and no water starts behind the nozzle.
   let (near,turn)=aimed(&Layer{radius:[100.0,0.0,0.0],..layer.clone()},from,[40.0,0.0,50.0]);
-  assert!((0..20).all(|i|{let place=spray(&near,i as f32*0.1,7,from,&turn).next().unwrap().0;place[0]>=-0.1&&place[0]<=60.0&&(place[2]-50.0).abs()<5.0}));
+  assert!((0..20).all(|i|{let place=spray(&near,i as f32*0.1,7,|_|from,&turn).next().unwrap().shown().0;place[0]>=-0.1&&place[0]<=60.0&&(place[2]-50.0).abs()<5.0}));
  }
  #[test] fn a_person_cuts_across_where_the_lanes_go_around(){
   let (from,to)=([0.0,0.0],[100.0,0.0]);

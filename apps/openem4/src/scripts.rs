@@ -779,7 +779,8 @@ impl Thing {
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
  fn fall(&mut self,reason:i64){
   (self.hurt,self.health,self.acting)=(Some(reason),0.0,false);
-  self.animation=LYING.into();
+  // Every animal of the game has this one and none has that of people.
+  self.animation=if self.role==ANIMAL{"dead"}else{LYING}.into();
  }
  /// Takes something else in its hands. Scripts may name the model for it before or after; with nothing left to hold it goes too.
  fn equip(&mut self,what:i64){
@@ -913,6 +914,8 @@ pub struct Stage {
  pub ground:Option<(usize,usize,Vec<u16>)>,
  /// The virtual objects with their outlines, and the waters of the map.
  pub areas:Vec<Area>,
+ /// The cars of the traffic that are on the road.
+ traffic:BTreeSet<u64>,
  triggers:Vec<Trigger>,
  liquids:Vec<Liquid>,
  /// The lines of the map that persons and vehicles follow, with their names.
@@ -2108,11 +2111,13 @@ impl Stage {
  pub fn drive_in(&mut self,name:&str,prototype:&str,position:[f64;3])->u64{
   let id=self.next_id;
   self.add(Thing::new(id,name,prototype,VEHICLE,position));
+  self.traffic.insert(id);
   id
  }
  /// Forgets such a vehicle once it has left the map. Traffic comes and goes for hours, so nothing of it stays.
  pub fn drive_out(&mut self,id:u64){
   let Some(at)=self.by_id.remove(&id) else{return};
+  self.traffic.remove(&id);
   self.things.swap_remove(at);
   if let Some(moved)=self.things.get(at){self.by_id.insert(moved.id,at);}
  }
@@ -2978,6 +2983,11 @@ impl Stage {
     truth(if name=="Game::IsWater"{self.is_water(at)&&!above&&!self.quay(at)}else{self.dive_area(at).is_some()})
    },
    "Game::ExistsDiveArea"=>truth(self.areas.iter().any(|area|area.terrain==DIVING)),
+   "Game::ExistsPickableAnimal"=>{
+    let dead:Vec<u64>=self.things().filter(|thing|thing.kind==PERSON&&thing.role==ANIMAL&&thing.dead&&!thing.hidden).map(|thing|thing.id).collect();
+    truth(dead.into_iter().any(|id|self.marked(id,PULLABLE)))
+   },
+   "Game::IsHomicideEventRunning"=>truth(!self.freeplay.murdered.is_empty()),
    "Game::ExistsDrowningPerson"=>truth(self.count("drowning")>0),
    "Game::CollectObstaclesOnVirtualObject"|"Game::CollectObstaclesOnTrigger"=>{
     if let Some(Value::List(out))=args.get(1) {
@@ -3147,6 +3157,7 @@ impl Stage {
     self.push_asked(id,args.first().map_or(NEW_LIST,Value::int),"EActionBasketDown",0,0.0,Action::Dismount(to));
     return Some(Value::Void);
    },
+   ("IsVictim",_)=>return Some(truth(self.freeplay.murdered.contains(&id))),
    ("HasAnimation",_)=>{
     let (root,prototype)=(self.root.as_ref()?,&self.thing(id)?.prototype);
     return Some(truth(assets::load_animation(root,prototype,&args.first()?.to_text()).is_ok_and(|found|found.is_some())));
@@ -4688,7 +4699,7 @@ impl Scripts {
       if *left>0.0{break;}
       thing.actions.pop_front();
       let at=thing.position;
-      match name{"EActionUse"=>stage.used(target),"EActionNegotiate"=>stage.talked(target),_=>{}}
+      match name{"EActionUse"=>stage.used(target),"EActionNegotiate"=>stage.talked(target),"EActionCheckVictim"=>stage.examined(target),_=>{}}
       if name!="EActionDive"{self.tell_done(id,target,name);continue;}
       // A diver finds who sits in the wreck below him. Whom a mission has hidden there it brings up itself.
       let area=stage.dive_area(at);
@@ -4710,7 +4721,7 @@ impl Scripts {
       let boat=thing.kind==VEHICLE;
       match stage.thing_mut(what) {
        None=>continue,
-       Some(person) if person.kind==PERSON=>{
+       Some(person) if person.kind==PERSON&&(boat||person.role!=ANIMAL)=>{
         if !boat{continue;}
         person.path=None;
         stage.transport(what,Some(id));
