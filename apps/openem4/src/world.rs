@@ -120,27 +120,46 @@ fn footprint(vertices:&[ModelVertex],indices:&[u32],transform:Mat4,band:(f32,f32
 fn is_deck(prototype:&str)->bool{
  ["bridge","bruecke","brucke"].iter().any(|word|prototype.contains(word))&&!prototype.contains("railway")
 }
-/// Records the upward faces of one placed model as a surface to drive on.
-fn raise_deck(grid:&mut Grid,vertices:&[ModelVertex],indices:&[u32],transform:Mat4){
+/// Hands on points of the upward faces of one placed model, close enough together that no cell under one is missed.
+fn upward(vertices:&[ModelVertex],indices:&[u32],transform:Mat4,mut take:impl FnMut([f32;2],f32)){
  let world:Vec<[f32;4]>=vertices.iter().map(|v|transform_point(transform,v.pos)).collect();
  for triangle in indices.chunks_exact(3) {
-  let [a,b,c]=[world[triangle[0] as usize],world[triangle[1] as usize],world[triangle[2] as usize]];
+  let corners=[0,1,2].map(|i|world[triangle[i] as usize]);
+  // It is gone over from an end of its shortest side, or a wire across the whole map would take as many points as a square that size.
+  let side=|i:usize|{let (a,c)=(corners[i],corners[(i+2)%3]);(c[0]-a[0]).hypot(c[1]-a[1])};
+  let first=(0..3).min_by(|&i,&j|side(i).total_cmp(&side(j))).unwrap_or(0);
+  let [a,b,c]=[0,1,2].map(|i|corners[(first+i)%3]);
   let (u,v)=([b[0]-a[0],b[1]-a[1],b[2]-a[2]],[c[0]-a[0],c[1]-a[1],c[2]-a[2]]);
   let normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
   let area=(normal[0].powi(2)+normal[1].powi(2)+normal[2].powi(2)).sqrt();
   if area<1e-3||normal[2].abs()/area<0.7{continue;}
-  // Sample the face finer than the grid so that no cell under it is missed.
-  let steps=((u[0].hypot(u[1])).max(v[0].hypot(v[1]))/(nav::CELL/2.0)).ceil().max(1.0) as usize;
-  for i in 0..=steps {for j in 0..=steps-i {
-   let (s,t)=(i as f32/steps as f32,j as f32/steps as f32);
-   grid.raise([a[0]+u[0]*s+v[0]*t,a[1]+u[1]*s+v[1]*t],a[2]+u[2]*s+v[2]*t);
-  }}
+  let steps=[u,v].map(|side|(side[0].hypot(side[1])/(nav::CELL/2.0)).ceil().max(1.0));
+  for i in 0..=steps[0] as usize {
+   let s=i as f32/steps[0];
+   for j in 0..=((1.0-s)*steps[1]).ceil() as usize {
+    let t=(j as f32/steps[1]).min(1.0-s);
+    take([a[0]+u[0]*s+v[0]*t,a[1]+u[1]*s+v[1]*t],a[2]+u[2]*s+v[2]*t);
+   }
+  }
  }
 }
 /// Height vehicles drive at: the terrain or a bridge deck above it.
 fn surface_z(map:&Map,grid:&Grid,x:f32,y:f32)->f32{
  let ground=map.ground_z(x,y);
  grid.deck([x,y]).map_or(ground,|deck|deck.max(ground))
+}
+/// Where a person at the height `z` has its feet: on the ground, unless it is higher up on something to stand on, or
+/// keeps itself on the water.
+fn footing(map:&Map,grid:&Grid,x:f32,y:f32,z:f32)->f32{
+ let ground=surface_z(map,grid,x,y);
+ if !(z>ground+nav::STEP){return ground;}
+ let level=grid.under(true).deck([x,y]).filter(|&level|level>ground&&(z-level).abs()<=nav::STEP);
+ grid.storey([x,y],z).or(level.map(|_|z)).unwrap_or(ground)
+}
+/// The same for one that stands still: up on something it keeps the very height it was put at, on the middle of a stair for one.
+fn standing(map:&Map,grid:&Grid,x:f32,y:f32,z:f32)->f32{
+ let feet=footing(map,grid,x,y,z);
+ if feet>surface_z(map,grid,x,y)&&(feet-z).abs()<=nav::STEP{z}else{feet}
 }
 /// What the camera looks at: the ground, or the water over it, or the camera would dive to the bed of the sea.
 fn sight(map:&Map,grid:&Grid,[x,y]:[f32;2])->[f32;3]{[x,y,surface_z(map,grid.under(true),x,y)]}
@@ -741,9 +760,21 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
   let (vertices,indices,_)=buffers;
   let (placed,transforms):(Vec<usize>,Vec<Mat4>)=placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(&i,&t)|(i,t)).unzip();
   if is_deck(key) {
-   for &transform in &transforms {raise_deck(&mut report.grid,&vertices,&indices,transform);}
-  // Persons stand where vehicles drive; they are no wall.
-  } else if !opens(key)&&!key.contains("/persons/") {
+   for &transform in &transforms {upward(&vertices,&indices,transform,|p,z|report.grid.raise(p,z));}
+  }
+  // Persons stand where vehicles drive; they are no wall. They do stand on roofs, platforms and the floors of houses, but in no tree.
+  if !key.contains("/persons/")&&!key.contains("/trees/") {
+   // The small faces of a model meet the same spot again and again, which takes seconds on a large map unless it is told once.
+   let mut told=[i32::MAX;3];
+   for &transform in &transforms {
+    upward(&vertices,&indices,transform,|p,z|{
+     let spot=[p[0]/nav::CELL,p[1]/nav::CELL,z*2.0/nav::STEP].map(|v|v.floor() as i32);
+     if spot!=told&&z>surface_z(map,&report.grid,p[0],p[1])+nav::STEP{report.grid.floor(p,z);}
+     told=spot;
+    });
+   }
+  }
+  if !is_deck(key)&&!opens(key)&&!key.contains("/persons/") {
    // shortcut: trees are told by their folder, a tree model elsewhere blocks with its whole crown.
    let band=(OBSTACLE_BAND.0,if key.contains("/trees/"){TRUNK_TOP}else{OBSTACLE_BAND.1});
    for &transform in &transforms {
@@ -1083,7 +1114,7 @@ impl Figure {
 }
 /// Draws a person of scripts where it stands, or takes it away: `thing` is `None` for one that is gone, hidden or in a vehicle.
 /// Returns whether that ended a walk, which scripts then have to hear of.
-fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,figures:&mut Vec<Figure>,id:u64,thing:Option<&Thing>,ground:impl Fn(f32,f32)->f32)->bool{
+fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,figures:&mut Vec<Figure>,id:u64,thing:Option<&Thing>,ground:impl Fn(f32,f32,f32)->f32)->bool{
  let mut known=figures.iter().position(|f|f.thing==id);
  // One a script gave another prototype, as a stretcher team that takes up a patient, gets a new figure below.
  if let Some(at)=known.filter(|&at|thing.is_some_and(|thing|looks[figures[at].kind].prototype!=thing.prototype)) {
@@ -1097,8 +1128,8 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
  };
  let (x,y,rotation)=(thing.position[0] as f32,thing.position[1] as f32,thing.rotation.map(|v|v as f32));
  if !(x.is_finite()&&y.is_finite()&&rotation.iter().all(|v|v.is_finite())){return false;}
- // In a house it stands on the floor the script or the map put it on, which the ground under the house is not.
- let position=[x,y,if thing.house().is_some(){thing.position[2] as f32}else{ground(x,y)}];
+ // In a house it stands on the floor the script or the map put it on, which the ground under the house is not. A bird is in the air.
+ let position=[x,y,if thing.free||thing.house().is_some(){thing.position[2] as f32}else{ground(x,y,thing.position[2] as f32)}];
  let unit=||{let mut unit=Unit::new(position,rotation,position[2],PERSON_BOUNDS);unit.top_speed=PERSON_SPEED;unit};
  let at=known.or_else(||{
   let kind=looks.iter().position(|look|look.prototype==thing.prototype).unwrap_or_else(||{
@@ -1241,7 +1272,7 @@ fn due(cycles:f32,count:usize,once:bool)->usize{
 /// Walks the persons scripts sent somewhere, and tells scripts where they are and when they are there.
 /// The others stand in the animation scripts gave them.
 // shortcut: they walk through each other and through vehicles, like the persons on the paths.
-fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look],figures:&mut [Figure],stage:&mut Stage,ground:impl Fn(f32,f32)->f32,dt:f32){
+fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look],figures:&mut [Figure],stage:&mut Stage,ground:impl Fn(f32,f32,f32)->f32,dt:f32){
  // Who has somebody over the shoulder walks and stands with it, and the one carried hangs there in the pose that goes
  // with his: the animations of the game come in such pairs. It is where he was a frame ago.
  let carried:Vec<(u64,u64)>=figures.iter().filter_map(|f|Some((stage.thing(f.thing)?.shouldered()?,f.thing))).collect();
@@ -1277,7 +1308,9 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
   }
   let bears=bearers.iter().any(|bearer|bearer.0==f.thing);
   if f.sent {
-   f.unit.step(dt,&ground);
+   let feet=f.unit.position[2];
+   let free=stage.thing(f.thing).is_some_and(|thing|thing.free);
+   f.unit.step(dt,|x,y|if free{feet}else{ground(x,y,feet)});
    let walking=f.unit.moving();
    stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));
    let burdened=bears.then(||animation(renderer,loader,look,"walkinjured"));
@@ -1671,7 +1704,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let person=scripts.stage().thing(id).is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id);
        if let Some(&(model,instance,_))=placed.get(&id).filter(|_|person) {
         renderer.set_instance(model,instance,NOWHERE);
-        if !figures.iter().any(|f|f.thing==id){stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,scripts.stage().thing(id).filter(seen),|x,y|surface_z(&map,&grid,x,y));}
+        if !figures.iter().any(|f|f.thing==id){stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,scripts.stage().thing(id).filter(seen),|x,y,z|standing(&map,&grid,x,y,z));}
        }
        if let Change::Sent(_)=change {
         // It sets off once it is there.
@@ -1690,9 +1723,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            // Out of a house and into one it goes by the door.
            let doors=scripts.stage().doors(f.unit.position.map(f64::from),goal);
            let mut from=f.unit.place();
+           let raised=f.unit.position[2]>surface_z(&map,&grid,from[0],from[1])+nav::STEP;
            doors.iter().chain([&goal]).flat_map(|stop|{
             let to=[stop[0] as f32,stop[1] as f32];
-            let leg=on_foot(grid.path(from,to).unwrap_or_default(),from,to);
+            // shortcut: up on a roof or a platform a person walks straight, over its edge too; give storeys ways of their own once somebody has to walk round there.
+            let leg=on_foot(if raised{Vec::new()}else{grid.path(from,to).unwrap_or_default()},from,to);
             from=to;
             leg
            }).collect()
@@ -1722,7 +1757,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         continue;
        }
        if thing.is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id) {
-        let walked=stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,thing.filter(seen),|x,y|surface_z(&map,&grid,x,y));
+        let walked=stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,thing.filter(seen),|x,y,z|standing(&map,&grid,x,y,z));
         if walked{scripts.stage().arrived(id);}
         continue;
        }
@@ -1778,7 +1813,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let stage=scripts.stage();
        vehicle.move_doors(&mut renderer,&loader,|name,purpose|stage.door_open(id,name,purpose),dt);
       }
-      walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y|surface_z(&map,&grid,x,y),dt);
+      walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y,z|footing(&map,&grid,x,y,z),dt);
       // The cover of a house is off while somebody of the squad is in it, so that the player sees them at work.
       let entered=scripts.stage().entered();
       for house in entered.symmetric_difference(&open) {
@@ -1985,7 +2020,7 @@ mod tests {
   let mut grid=Grid::new(map.half_extent());
   let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,50.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
   let deck=[corner(-100.0,-40.0),corner(100.0,-40.0),corner(100.0,40.0),corner(-100.0,40.0)];
-  raise_deck(&mut grid,&deck,&[0,1,2,0,2,3],model_matrix([0.0,100.0,10.0],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]));
+  upward(&deck,&[0,1,2,0,2,3],model_matrix([0.0,100.0,10.0],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]),|p,z|grid.raise(p,z));
   assert_eq!(surface_z(&map,&grid,0.0,100.0),60.0);
   assert_eq!(surface_z(&map,&grid,90.0,130.0),60.0);
   assert_eq!(surface_z(&map,&grid,0.0,-100.0),0.0);
@@ -2154,6 +2189,10 @@ mod tests {
   let water=waterways(&map,&walls);
   assert!(water.is_free([-100.0,-100.0])&&!water.is_free([350.0,350.0])&&!water.is_free([100.0,100.0]));
   assert_eq!(surface_z(&map,&water,-100.0,-100.0),-4.0);
+  // Somebody in the water stays at its surface, somebody on a platform over it stays up there, and nobody floats in the air.
+  grid.water=Some(water.into());
+  grid.floor([-100.0,-100.0],200.0);
+  assert_eq!([5.0,205.0,120.0].map(|z|[footing(&map,&grid,-100.0,-100.0,z),standing(&map,&grid,-100.0,-100.0,z)]),[[5.0;2],[200.0,205.0],[-16.0;2]]);
   block_water(&mut grid,&map);
   // The basin is under water, its rim inside the outline is dry, and so is the deck.
   assert!(!grid.is_free([100.0,100.0])&&!grid.is_free([-150.0,-150.0])&&grid.is_free([350.0,350.0])&&grid.is_free([450.0,450.0]));

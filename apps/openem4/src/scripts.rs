@@ -471,8 +471,8 @@ impl Thing {
   let model=if self.hose.is_some(){"firehose02"}else{self.gear()?.2};
   Some(format!("{MODELS}Equipment/{model}.v3o"))
  }
- /// The animations it stands and walks in for what it holds.
- pub fn stance(&self)->Option<(&'static str,&'static str)>{self.gear().map(|gear|(gear.3,gear.4))}
+ /// The animations it stands and walks in for what it holds, or in the air.
+ pub fn stance(&self)->Option<(&'static str,&'static str)>{if self.free&&self.role==ANIMAL{return Some(("flying","flying"));}self.gear().map(|gear|(gear.3,gear.4))}
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
  /// What its hose is coupled to.
@@ -636,7 +636,7 @@ struct Place {name:String,id:u32,at:[f32;3],material:Material,reach:[f64;2],link
 /// team: the one with a patient on the stretcher is named like the empty one with `injured` at the end, as
 /// the game's own `paramedic` and `paramedicinjured`.
 #[derive(Default)]
-struct Prototype {name:Option<String>,kind:i64,role:i64,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
+struct Prototype {name:Option<String>,kind:i64,role:i64,flies:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
  /// Its named parts that the game makes objects of their own: name, prototype, place and turn on it.
  own:Vec<(String,String,[f32;3],[f32;9])>,
  /// The places where its objects can burn.
@@ -743,7 +743,7 @@ impl Stage {
    let made=e4p_assembly::material(&bytes).and_then(|name|self.materials.as_ref()?.get(&name.to_lowercase())).copied().unwrap_or_default();
    let doors=e4p_assembly::entrances(&bytes);
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
-   self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
+   self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),commands:e4p_assembly::commands(&bytes),parts,own,
     passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),made,doors,hinged,floor});
   }
   &self.prototypes[path]
@@ -1166,8 +1166,9 @@ impl Stage {
  }
  /// Takes a thing in, with the commands its prototype gives it.
  pub fn add(&mut self,mut thing:Thing){
-  let (commands,role)={let prototype=self.prototype(&thing.prototype);(prototype.commands.clone(),prototype.role)};
+  let (commands,role,flies)={let prototype=self.prototype(&thing.prototype);(prototype.commands.clone(),prototype.role,prototype.flies)};
   if thing.kind==PERSON&&thing.role==0{thing.role=role;}
+  thing.free|=flies;
   thing.commands.extend(commands);
   thing.effect=Some(self.seconds);
   self.next_id=self.next_id.max(thing.id+1);
@@ -3322,6 +3323,9 @@ mod tests {
  #[test] fn a_person_works_on_an_object_with_what_it_holds(){
   let mut stage=stage();
   stage.prototypes.insert("civil".into(),Prototype{role:CIVILIAN,..Default::default()});
+  stage.prototypes.insert("gull".into(),Prototype{role:ANIMAL,flies:true,..Default::default()});
+  stage.add(Thing::new(90,"gull","gull",PERSON,[0.0,0.0,800.0]));
+  assert!(stage.thing(90).is_some_and(|gull|gull.free&&gull.stance()==Some(("flying","flying"))));
   stage.add(Thing::new(11,"fm","",PERSON,[0.0;3]));
   stage.add(Thing::new(12,"oil","mod:OEL2.e4p",OBJECT,[0.0,50.0,0.0]));
   stage.add(Thing::new(13,"bus","",VEHICLE,[0.0;3]));

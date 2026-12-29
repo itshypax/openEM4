@@ -149,6 +149,8 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
 pub fn task_type(bytes:&[u8])->Option<u32>{number(bytes,"TaskType")}
 /// What a person is to the game: 1 a civilian, 2 one of the services, 3 a gangster, 5 an animal.
 pub fn role(bytes:&[u8])->Option<u32>{number(bytes,"Role")}
+/// Whether an animal is one of the birds in the air: their `AnimalRole` is 7, 8 or 9, and they alone have an animation `flying`.
+pub fn flies(bytes:&[u8])->bool{number(bytes,"AnimalRole").is_some_and(|role|(7..=9).contains(&role))}
 /// How many persons a vehicle seats (`NumPassengers`) and how many it carries besides them (`NumTransports`).
 pub fn seats(bytes:&[u8])->(u32,u32){(number(bytes,"NumPassengers").unwrap_or(0),number(bytes,"NumTransports").unwrap_or(0))}
 /// A name as it stands in the file in front of its value.

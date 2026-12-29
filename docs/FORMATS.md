@@ -57,6 +57,8 @@ The integer field `TaskType` near the end of a prototype says what kind of vehic
 | 101, 102 | `fgr_rb`, `fgr_t` | `VT_THW_FGRR_RL`, `VT_THW_FGRT_BH` |
 | 200, 300, 400 | `gtf`, `gtw`, `transevac` | `VT_FIREFIGHTERS_GTF`, `VT_POLICE_GTW`, `VT_AMBULANCE_TRANSEVAC` |
 
+`AnimalRole` tells the animals apart. In the prototypes of the base game 7, 8 and 9 are the three gulls, the only ones with an animation `flying`; maps place them about 800 units above the ground. The sitting dove is 11.
+
 ## Maps: E4M and EFT
 
 Both layouts were worked out from the map files themselves: the 28 maps of the original game, its `default.e4m` and the maps of two mods. All values are little-endian.

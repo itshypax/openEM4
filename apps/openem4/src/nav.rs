@@ -1,22 +1,28 @@
 //! What the ground is like for vehicles: obstacles, bridge decks and shortest paths across the map.
-use std::{cmp::Reverse,collections::{BinaryHeap,VecDeque},rc::Rc};
+use std::{cmp::Reverse,collections::{BinaryHeap,HashMap,VecDeque},rc::Rc};
 
 /// Side of one grid cell in world units, half a heightmap cell.
 pub const CELL:f32=32.0;
 /// How far `nearest_free` looks for a free cell, in cells.
 const SEARCH_RADIUS:usize=60;
 
+/// What a person steps up without a ladder, and how far down the next surface may be: half a metre and two.
+pub const STEP:f32=20.0;
+const JUMP:f32=80.0;
+
 #[derive(Clone)]
 pub struct Grid {width:usize,height:usize,half:[f32;2],blocked:Vec<bool>,
  /// Height of a surface built over the terrain, `f32::MIN` where there is none.
  decks:Vec<f32>,
+ /// Heights in a cell where somebody can stand on a thing, such as a roof or a platform.
+ storeys:Rc<HashMap<usize,Vec<f32>>>,
  /// The same map for boats, for which everything but the water is in the way.
  pub water:Option<Rc<Grid>>}
 
 impl Grid {
  pub fn new(half:[f32;2])->Self{
   let (width,height)=((half[0]*2.0/CELL).ceil() as usize,(half[1]*2.0/CELL).ceil() as usize);
-  Grid{width,height,half,blocked:vec![false;width*height],decks:vec![f32::MIN;width*height],water:None}
+  Grid{width,height,half,blocked:vec![false;width*height],decks:vec![f32::MIN;width*height],storeys:Rc::default(),water:None}
  }
  /// The ground a vehicle moves on, which for a boat is the water.
  pub fn under(&self,boat:bool)->&Grid{self.water.as_deref().filter(|_|boat).unwrap_or(self)}
@@ -40,6 +46,19 @@ impl Grid {
  pub fn cells(&self)->(usize,&[bool]){(self.width,&self.blocked)}
  /// Records a drivable surface above the terrain; the highest one per cell wins.
  pub fn raise(&mut self,p:[f32;2],z:f32){if let Some(c)=self.cell(p){self.decks[c]=self.decks[c].max(z);}}
+ /// Records a surface of a thing to stand on. Ones closer together than a step count as one.
+ pub fn floor(&mut self,p:[f32;2],z:f32){
+  let Some(cell)=self.cell(p) else{return};
+  let storeys=Rc::make_mut(&mut self.storeys).entry(cell).or_default();
+  match storeys.iter_mut().find(|storey|(**storey-z).abs()<STEP/2.0){Some(storey)=>*storey=storey.max(z),None=>storeys.push(z)}
+ }
+ /// The surface somebody at the height `z` stands on: the highest one no more than a step above the feet and no further
+ /// below them than one can jump, in the cell or, where it has none, in those around it.
+ pub fn storey(&self,p:[f32;2],z:f32)->Option<f32>{
+  let cell=self.cell(p)?;
+  let of=|cell:usize|self.storeys.get(&cell)?.iter().copied().filter(|&storey|storey<=z+STEP&&storey>=z-JUMP).reduce(f32::max);
+  of(cell).or_else(||self.neighbours(cell).filter_map(|(next,_)|of(next)).reduce(f32::max))
+ }
  pub fn deck(&self,p:[f32;2])->Option<f32>{self.cell(p).map(|c|self.decks[c]).filter(|&z|z>f32::MIN)}
  /// Blocks every free cell that cannot be reached from the largest connected free area,
  /// such as the inside of buildings and river beds.
@@ -215,6 +234,13 @@ mod tests {
   grid.raise([10.0,10.0],5.0);
   grid.raise([12.0,12.0],-3.0);
   assert_eq!(grid.deck([10.0,10.0]),Some(5.0));
+ }
+ #[test] fn a_person_stands_on_the_storey_at_its_feet(){
+  let mut grid=Grid::new([320.0,320.0]);
+  for z in [100.0,104.0,300.0]{grid.floor([10.0,10.0],z);}
+  // A roof over the head does not count, nor one far below the feet; the cell next to it still holds.
+  assert_eq!([110.0,85.0,310.0,60.0,250.0].map(|z|grid.storey([10.0,10.0],z)),[Some(104.0),Some(104.0),Some(300.0),None,None]);
+  assert_eq!((grid.storey([40.0,10.0],100.0),grid.storey([90.0,10.0],100.0)),(Some(104.0),None));
  }
  #[test] fn inflating_widens_obstacles_by_whole_cells(){
   let mut grid=Grid::new([320.0,320.0]);
