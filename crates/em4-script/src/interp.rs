@@ -661,14 +661,15 @@ impl<H:Host> Interp<H> {
     "~"=>Value::Int(!self.eval(inner,frame)?.int()),
     "*"=>self.eval(inner,frame)?.plain(),
     // The address of a number is its variable; a thing stands for itself.
-    "&"=>match self.eval(inner,frame)? {
-     Value::Int(_)|Value::Float(_)|Value::Void=>match self.place(inner,frame) {
-      Ok(Place::Cell(cell))=>Value::Ref(cell),
+    // The place is looked up once: `&beds[next++]` counts on with every look.
+    "&"=>match self.place(inner,frame) {
+     Ok(place)=>match (Self::read(&place),place) {
       // shortcut: the address of a character is a copy of the text from there on, so writing through it does not reach the buffer; share the text once a script does that.
-      Ok(Place::Char(text,at))=>Value::text(&text.borrow().chars().skip(at).collect::<String>()),
-      _=>self.eval(inner,frame)?,
+      (_,Place::Char(text,at))=>Value::text(&text.borrow().chars().skip(at).collect::<String>()),
+      (Value::Int(_)|Value::Float(_)|Value::Void,Place::Cell(cell))=>Value::Ref(cell),
+      (value,_)=>value,
      },
-     other=>other,
+     Err(_)=>self.eval(inner,frame)?,
     },
     sign=>{
      let place=self.place(inner,frame)?;
@@ -985,6 +986,10 @@ mod tests {
    while (i < 31 && strncmp(&rest[i], \"\", 1) != 0) { if (strncmp(&rest[i], \"-\", 1) == 0 && dash < 0) dash = i; i++; }
    char mid[32]; snprintf(mid, 32, \"%s\", &rest[dash + 1]); rest[dash] = 0;
    System::Log(\"%s %s %d %d %d\", rest, mid, dash, i, strncmp(name, \"Florian X\", 8));"),["1 KDOW-1 1 8 0"]);
+ }
+ #[test] fn an_index_counts_on_once_when_an_address_is_taken(){
+  assert_eq!(said("int beds[3]; beds[0] = 5; beds[1] = 6; int next = 0; int got = 0; void lay(int bed) { got = got * 10 + bed; }
+   lay(&beds[next++]); lay(&beds[next++]); System::Log(\"%d %d\", got, next);"),["56 2"]);
  }
  #[test] fn a_vector_is_copied_where_c_copies_it(){
   assert_eq!(said("Vector a(1, 2, 3); Vector b = a; b.x += 10; Vector c; c = b; c.z = 0.5; Vector far[2]; far[1] = Vector(7, 8, 9); far[1].y = 1;
