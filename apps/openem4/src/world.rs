@@ -425,13 +425,18 @@ fn ring_matrix(place:Option<([f32;3],f32)>)->Mat4{
 
 /// Turns prototypes into models for the renderer and remembers the textures already uploaded.
 struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureId,loaded:usize,missing:usize,warnings:BTreeSet<String>,
+ /// What shows on surfaces that shine.
+ sky:TextureId,
  /// The effects read so far by name: each layer with the cloud it is drawn in and its particles of this frame.
  emitters:HashMap<String,Vec<(Layer,CloudId,Vec<Particle>)>>}
 
 impl Loader {
  fn new(renderer:&mut WorldRenderer,root:PathBuf)->Result<Self,String>{
   let fallback=renderer.add_texture(2,2,&[220,220,220,255,120,120,120,255,120,120,120,255,220,220,220,255])?;
-  Ok(Loader{root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
+  // Without the picture nothing shines.
+  let (width,height,pixels)=assets::resolve_game_ref(&root,"Textures/alpha_spec.dds").and_then(|path|assets::decode_image(&path).ok()).unwrap_or((1,1,vec![0,0,0,255]));
+  let sky=renderer.add_texture(width,height,&pixels)?;
+  Ok(Loader{sky,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
  }
  /// A corona texture by its file name.
  fn corona(&mut self,renderer:&mut WorldRenderer,name:&str)->Option<TextureId>{self.glow(renderer,&format!("Textures/Coronas/{name}"))}
@@ -508,16 +513,12 @@ impl Loader {
   for (range,surface) in runs {
    let Surface{texture:path,see_through,..}=&mesh.surfaces[surface];
    // The same file can be the glass of one prototype and the shine of another.
-   let key=if *see_through{path.clone()}else{format!("{path}|solid")};
+   let key=if *see_through{path.clone()}else{format!("{path}|shine")};
    let texture=match self.textures.get(&key){
     Some(&id)=>id,
     None=>{
      let loaded=if path.is_empty(){None}else{
-      assets::decode_image(Path::new(path)).and_then(|(w,h,mut pixels)|{
-        // shortcut: what shines looks dull, its shine is dropped; mix in the sky by the alpha once surfaces have a shader for it.
-        if !see_through{for pixel in pixels.chunks_exact_mut(4){pixel[3]=255;}}
-        renderer.add_texture(w,h,&pixels)
-       })
+      assets::decode_image(Path::new(path)).and_then(|(w,h,pixels)|if *see_through{renderer.add_texture(w,h,&pixels)}else{renderer.add_shiny_texture(w,h,&pixels,self.sky)})
        .map_err(|e|self.warnings.insert(format!("texture unreadable: {path}: {e}"))).ok()};
      if loaded.is_some(){self.loaded+=1;}else{self.missing+=1;}
      let id=loaded.unwrap_or(self.fallback);

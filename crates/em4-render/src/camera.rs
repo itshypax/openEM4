@@ -96,6 +96,16 @@ mod tests {
   let to_point=normalize(sub(point,origin));
   assert!(dot(direction,to_point)>0.99999);
  }
+ // The shader for what shines takes the axes of the screen from the matrix.
+ #[test] fn the_rows_of_the_matrix_are_the_axes_of_the_screen(){
+  let cam=OrbitCamera{target:[100.0,-50.0,7.0],yaw:0.7,pitch:0.9,distance:800.0};
+  let vp=cam.view_proj(1.6);
+  let row=|r:usize|[vp[0][r],vp[1][r],vp[2][r]];
+  let (right,up)=cam.screen_axes();
+  let ahead=normalize(sub(cam.target,cam.eye()));
+  assert!(dot(normalize(row(0)),right)>0.9999&&dot(normalize(row(1)),up)>0.9999);
+  assert!((dot(row(3),ahead)-1.0).abs()<1e-4);
+ }
  #[test] fn model_matrix_applies_rows_then_offset(){
   let m=model_matrix([10.0,20.0,30.0],&[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]);
   assert_eq!(transform_point(m,[1.0,0.0,0.0]),[10.0,21.0,30.0,1.0]);

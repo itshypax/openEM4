@@ -29,10 +29,10 @@ pub struct FloorTiles<'a> {pub tiles_x:u32,pub tiles_y:u32,pub tile_size:u32,pub
 #[repr(C)]
 #[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
 struct CameraUniform {view_proj:Mat4,terrain:[f32;4]}
-/// How a texture's surfaces are drawn: opaque, blended over what is behind them, or added to it as light.
+/// How a texture's surfaces are drawn: opaque, opaque with the sky on them, blended over what is behind them, or added to it as light.
 #[derive(Clone,Copy,PartialEq)]
-enum Surface {Solid,Blended,Glow}
-struct Texture {bind:wgpu::BindGroup,surface:Surface}
+enum Surface {Solid,Shiny,Blended,Glow}
+struct Texture {view:wgpu::TextureView,bind:wgpu::BindGroup,surface:Surface}
 struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,instances:wgpu::Buffer,instance_count:u32}
 struct Cloud {texture:TextureId,additive:bool,particles:wgpu::Buffer,room:u32,count:u32}
 struct Terrain {vertices:wgpu::Buffer,indices:wgpu::Buffer,index_count:u32,bind:wgpu::BindGroup}
@@ -42,8 +42,8 @@ const DEPTH:wgpu::TextureFormat=wgpu::TextureFormat::Depth32Float;
 pub struct WorldRenderer {
  gpu:crate::Gpu,depth:wgpu::TextureView,
  camera_buffer:wgpu::Buffer,camera_bind:wgpu::BindGroup,terrain_params:[f32;4],
- texture_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
- solid:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
+ texture_layout:wgpu::BindGroupLayout,shiny_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
+ solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
  smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,
  textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,terrain:Option<Terrain>,
 }
@@ -84,6 +84,8 @@ impl WorldRenderer {
     ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None}}]});
   let texture_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("model texture"),
    entries:&[texture_entry(0,wgpu::TextureViewDimension::D2),sampler_entry(1)]});
+  let shiny_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shiny texture"),
+   entries:&[texture_entry(0,wgpu::TextureViewDimension::D2),sampler_entry(1),texture_entry(4,wgpu::TextureViewDimension::D2)]});
   let floor_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("floor texture"),
    entries:&[texture_entry(2,wgpu::TextureViewDimension::D2Array),sampler_entry(3)]});
   let camera_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:std::mem::size_of::<CameraUniform>() as u64,
@@ -124,6 +126,7 @@ impl WorldRenderer {
     multisample:Default::default(),multiview:None})
   };
   let solid=pipeline("solid models",&texture_layout,"vs_model","fs_solid",&model_buffers,wgpu::BlendState::REPLACE,true);
+  let shiny=pipeline("shiny models",&shiny_layout,"vs_shiny","fs_shiny",&model_buffers,wgpu::BlendState::REPLACE,true);
   let blended=pipeline("blended models",&texture_layout,"vs_model","fs_blended",&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
   // Light hides nothing, and neither does a particle, so they leave the depth alone.
   let glow=pipeline("glowing models",&texture_layout,"vs_model","fs_glow",&model_buffers,light(false),false);
@@ -131,8 +134,8 @@ impl WorldRenderer {
   let smoke=pipeline("covering particles",&texture_layout,"vs_particle","fs_particle",&particle_buffers,wgpu::BlendState::ALPHA_BLENDING,false);
   let fire=pipeline("glowing particles",&texture_layout,"vs_particle","fs_particle",&particle_buffers,light(true),false);
   let depth=depth_view(device,&gpu.config);
-  Ok(Self{gpu,depth,camera_buffer,camera_bind,terrain_params:[1.0;4],texture_layout,floor_layout,sampler,
-   solid,blended,glow,terrain_pipeline,smoke,fire,textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
+  Ok(Self{gpu,depth,camera_buffer,camera_bind,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
+   solid,shiny,blended,glow,terrain_pipeline,smoke,fire,textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -197,8 +200,19 @@ impl WorldRenderer {
   let bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("model texture"),layout:&self.texture_layout,entries:&[
    wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
    wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&self.sampler)}]});
-  self.textures.push(Texture{bind,surface:if blended{Surface::Blended}else{Surface::Solid}});
+  self.textures.push(Texture{view,bind,surface:if blended{Surface::Blended}else{Surface::Solid}});
   Ok(TextureId(self.textures.len()-1))
+ }
+ /// Uploads a texture whose alpha says how much of `sky`, the picture of a mirror ball, shows on its surfaces.
+ pub fn add_shiny_texture(&mut self,width:u32,height:u32,pixels:&[u8],sky:TextureId)->Result<TextureId,String>{
+  let id=self.add_texture(width,height,pixels)?;
+  let bind=self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shiny texture"),layout:&self.shiny_layout,entries:&[
+   wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&self.textures[id.0].view)},
+   wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&self.sampler)},
+   wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&self.textures[sky.0].view)}]});
+  let texture=&mut self.textures[id.0];
+  (texture.bind,texture.surface)=(bind,Surface::Shiny);
+  Ok(id)
  }
  /// Uploads a texture whose surfaces add their colour, weighted by alpha, to what is behind them. Coronas are drawn so.
  pub fn add_glow_texture(&mut self,width:u32,height:u32,pixels:&[u8])->Result<TextureId,String>{
@@ -266,7 +280,7 @@ impl WorldRenderer {
     pass.draw_indexed(0..t.index_count,0,0..1);
    }
    // Blended surfaces and light go last so they see everything solid behind them.
-   for (pipeline,wanted) in [(&self.solid,Surface::Solid),(&self.blended,Surface::Blended),(&self.glow,Surface::Glow)] {
+   for (pipeline,wanted) in [(&self.solid,Surface::Solid),(&self.shiny,Surface::Shiny),(&self.blended,Surface::Blended),(&self.glow,Surface::Glow)] {
     pass.set_pipeline(pipeline);
     for m in &self.models {
      if m.instance_count==0||!m.batches.iter().any(|b|self.textures[b.texture.0].surface==wanted){continue;}
@@ -300,6 +314,10 @@ impl WorldRenderer {
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn the_shader_is_valid(){
+  let module=wgpu::naga::front::wgsl::parse_str(include_str!("world.wgsl")).unwrap_or_else(|e|panic!("{}",e.emit_to_string(include_str!("world.wgsl"))));
+  wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(),wgpu::naga::valid::Capabilities::empty()).validate(&module).unwrap();
+ }
  #[test] fn half_image_averages_and_handles_odd_sizes(){
   let (w,h,p)=half_image(2,2,&[0,0,0,255, 100,0,0,255, 0,200,0,255, 100,200,0,255]);
   assert_eq!((w,h,p),(1,1,vec![50,100,0,255]));

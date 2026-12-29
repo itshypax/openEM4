@@ -4,6 +4,7 @@ struct Camera { view_proj: mat4x4<f32>, terrain: vec4<f32> };
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var floor_texture: texture_2d_array<f32>;
 @group(1) @binding(3) var floor_sampler: sampler;
+@group(1) @binding(4) var sky_texture: texture_2d<f32>;
 
 fn shade(normal: vec3<f32>) -> f32 {
  let n = normalize(normal + vec3<f32>(0.00001));
@@ -16,7 +17,7 @@ struct ModelIn {
  @location(3) m0: vec4<f32>, @location(4) m1: vec4<f32>, @location(5) m2: vec4<f32>, @location(6) m3: vec4<f32>,
 };
 struct ModelOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) uv: vec2<f32> };
-@vertex fn vs_model(v: ModelIn) -> ModelOut {
+fn placed(v: ModelIn) -> ModelOut {
  let model = mat4x4<f32>(v.m0, v.m1, v.m2, v.m3);
  var out: ModelOut;
  out.position = camera.view_proj * model * vec4<f32>(v.pos, 1.0);
@@ -24,6 +25,7 @@ struct ModelOut { @builtin(position) position: vec4<f32>, @location(0) normal: v
  out.uv = v.uv;
  return out;
 }
+@vertex fn vs_model(v: ModelIn) -> ModelOut { return placed(v); }
 @fragment fn fs_solid(v: ModelOut) -> @location(0) vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
  if (texel.a < 0.5) { discard; }
@@ -33,6 +35,30 @@ struct ModelOut { @builtin(position) position: vec4<f32>, @location(0) normal: v
  let texel = textureSample(color_texture, color_sampler, v.uv);
  if (texel.a < 0.05) { discard; }
  return vec4<f32>(texel.rgb * shade(v.normal), texel.a);
+}
+struct ShinyOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) seen: vec3<f32>, @location(3) facing: vec3<f32> };
+@vertex fn vs_shiny(v: ModelIn) -> ShinyOut {
+ let model = placed(v);
+ // The first two rows of the camera matrix are the right and up of the screen, stretched by the lens; w is the depth.
+ let m = transpose(camera.view_proj);
+ let lens = vec2<f32>(length(m[0].xyz), length(m[1].xyz));
+ var out: ShinyOut;
+ out.position = model.position;
+ out.normal = model.normal;
+ out.uv = model.uv;
+ out.seen = vec3<f32>(model.position.xy / lens, -model.position.w);
+ out.facing = vec3<f32>(dot(m[0].xyz, model.normal) / lens.x, dot(m[1].xyz, model.normal) / lens.y, -dot(m[3].xyz, model.normal));
+ return out;
+}
+// The sky is the picture of a mirror ball. Its sun is in the lower half, so up is down in it.
+// It is painted to be added to colours as the screen shows them; added as light its clouds would not show.
+@fragment fn fs_shiny(v: ShinyOut) -> @location(0) vec4<f32> {
+ let texel = textureSample(color_texture, color_sampler, v.uv);
+ let r = reflect(normalize(v.seen), normalize(v.facing + vec3<f32>(0.00001)));
+ let ball = r.xy / (2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0)) + 0.00001) + 0.5;
+ let sky = textureSample(sky_texture, color_sampler, ball).rgb;
+ let shown = pow(texel.rgb * shade(v.normal), vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * texel.a;
+ return vec4<f32>(pow(shown, vec3<f32>(2.2)), 1.0);
 }
 // Coronas add their light to what is behind them.
 @fragment fn fs_glow(v: ModelOut) -> @location(0) vec4<f32> {
