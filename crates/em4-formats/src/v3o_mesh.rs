@@ -6,7 +6,9 @@ fn bad(s:&str)->io::Error {io::Error::new(ErrorKind::InvalidData,s.to_owned())}
 #[derive(Debug,Serialize)]
 pub struct Vertex {pub position:[f32;3],pub normal:[f32;3],pub uv:[f32;2]}
 #[derive(Debug,Serialize)]
-pub struct Surface {pub name:String,pub texture:String}
+pub struct Surface {pub name:String,pub texture:String,
+ /// Whether the alpha of the texture is how much one sees of the surface. A file marks most of those that are, but not all.
+ pub see_through:bool}
 #[derive(Debug,Serialize)]
 pub struct Triangle {pub indices:[u32;3],pub surface_index:usize}
 #[derive(Debug,Serialize)]
@@ -34,7 +36,7 @@ pub fn parse(bytes:&[u8])->io::Result<Mesh>{
   match parts[0] {
    "SRF"=>{
     if parts.len()<6{return Err(bad("truncated V3O surface"));}
-    surfaces.push(Surface{name:parts[1].into(),texture:parts[5].into()});
+    surfaces.push(Surface{name:parts[1].into(),texture:parts[5].into(),see_through:parts.get(7).is_some_and(|kind|*kind=="2")});
    },
    "D"=>{
     if parts.len()<9{return Err(bad("truncated V3O vertex"));}
@@ -127,6 +129,10 @@ mod tests {
   let m=parse(s).unwrap();
   assert_eq!((m.version.as_str(),m.triangles.len(),m.surfaces[0].name.as_str()),("1.41",1,"T\u{fc}r"));
   assert!(m.warnings.is_empty());
+ }
+ #[test] fn a_surface_says_whether_it_is_see_through(){
+  let s=b"[VNUM=1.43]\nSRF, wall, 0, 0, 0, wall.dds, 517, 0, 0, 0, , 0, 0\nSRF, glass, 0, 0, 0, glass.dds, 517, 2, 0, 0, , 0, 1\nSRF, old, 0, 0, 0, old.dds\n";
+  assert_eq!(parse(s).unwrap().surfaces.iter().map(|surface|surface.see_through).collect::<Vec<_>>(),[false,true,false]);
  }
  #[test] fn rejects_non_model_text(){assert!(parse(b"just some text\n").is_err());}
 }

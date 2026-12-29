@@ -1,7 +1,7 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::Arc,time::Instant};
-use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},v3o_mesh::Mesh};
+use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},v3o_mesh::{Mesh,Surface}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
@@ -506,16 +506,22 @@ impl Loader {
   if indices.is_empty(){return Err("model has no triangles".into());}
   let mut batches=Vec::with_capacity(runs.len());
   for (range,surface) in runs {
-   let path=&mesh.surfaces[surface].texture;
-   let texture=match self.textures.get(path){
+   let Surface{texture:path,see_through,..}=&mesh.surfaces[surface];
+   // The same file can be the glass of one prototype and the shine of another.
+   let key=if *see_through{path.clone()}else{format!("{path}|solid")};
+   let texture=match self.textures.get(&key){
     Some(&id)=>id,
     None=>{
      let loaded=if path.is_empty(){None}else{
-      assets::decode_image(Path::new(path)).and_then(|(w,h,pixels)|renderer.add_texture(w,h,&pixels))
+      assets::decode_image(Path::new(path)).and_then(|(w,h,mut pixels)|{
+        // shortcut: what shines looks dull, its shine is dropped; mix in the sky by the alpha once surfaces have a shader for it.
+        if !see_through{for pixel in pixels.chunks_exact_mut(4){pixel[3]=255;}}
+        renderer.add_texture(w,h,&pixels)
+       })
        .map_err(|e|self.warnings.insert(format!("texture unreadable: {path}: {e}"))).ok()};
      if loaded.is_some(){self.loaded+=1;}else{self.missing+=1;}
      let id=loaded.unwrap_or(self.fallback);
-     self.textures.insert(path.clone(),id);id
+     self.textures.insert(key,id);id
     }
    };
    batches.push(Batch{indices:range,texture});
@@ -1863,7 +1869,7 @@ mod tests {
  }
  #[test] fn triangles_are_grouped_by_surface(){
   let v=|x:f32|Vertex{position:[x,0.0,0.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
-  let s=|n:&str|Surface{name:n.into(),texture:format!("{n}.dds")};
+  let s=|n:&str|Surface{name:n.into(),texture:format!("{n}.dds"),see_through:true};
   let mesh=Mesh{version:"1.43".into(),vertices:vec![v(0.0),v(1.0),v(2.0),v(3.0)],surfaces:vec![s("a"),s("b")],warnings:Vec::new(),
    triangles:vec![Triangle{indices:[0,1,2],surface_index:1},Triangle{indices:[1,2,3],surface_index:0},Triangle{indices:[0,2,3],surface_index:1}]};
   let (vertices,indices,runs)=model_buffers(&mesh);

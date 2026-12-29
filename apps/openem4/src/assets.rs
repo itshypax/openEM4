@@ -132,15 +132,17 @@ fn read_model(root:&Path,model_ref:&str)->Result<(PathBuf,Mesh,Option<skeletal::
  Ok((path,mesh,skeleton))
 }
 /// Replaces every surface texture of a model by its resolved absolute path, or empty if missing.
-fn find_textures(path:&Path,mesh:&mut Mesh){
+fn find_textures(path:&Path,mesh:&mut Mesh,shines:bool){
  for surface in &mut mesh.surfaces {
+  // Railings and leaves are not always marked in the model, so only a prototype that shines makes the rest solid.
+  surface.see_through|=!shines;
   let found=resolve_texture(path,&surface.texture);
   if found.is_none()&&!surface.texture.trim().is_empty(){mesh.warnings.push(format!("texture not found: {}",surface.texture));}
   surface.texture=found.map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
  }
 }
-/// A model with its textures found. A skeletal model stands as the first frame of `animation` has it.
-fn load_part(root:&Path,model_ref:&str,animation:Option<&str>)->Result<Mesh,String>{
+/// A model with its textures found, of a prototype that `shines` or not. A skeletal model stands as the first frame of `animation` has it.
+fn load_part(root:&Path,model_ref:&str,animation:Option<&str>,shines:bool)->Result<Mesh,String>{
  let (path,mut mesh,skeleton)=read_model(root,model_ref)?;
  if let Some(skeleton)=skeleton {
   // Some models have no `BindPose`; the first animation of their file starts with one.
@@ -148,7 +150,7 @@ fn load_part(root:&Path,model_ref:&str,animation:Option<&str>)->Result<Mesh,Stri
   mesh.vertices=animation_for(root,model_ref,&skeleton,&mesh,&names).and_then(|found|found.pose(0.0,&skeleton,&mesh.vertices))
    .ok_or_else(||format!("{}: no pose for the bones of the model",path.display()))?;
  }
- find_textures(&path,&mut mesh);
+ find_textures(&path,&mut mesh,shines);
  Ok(mesh)
 }
 /// Poses an animation is drawn with for each second it lasts, and the most for one.
@@ -156,7 +158,7 @@ const POSES_A_SECOND:f32=20.0;
 const MOST_POSES:usize=60;
 /// The body of a person's prototype, its vertices in the poses of an animation, evenly spread over one cycle, and the seconds a cycle takes.
 pub fn load_poses(root:&Path,prototype:&str,animation:&str)->Result<(Mesh,Vec<Vec<Vertex>>,f32),String>{
- let model_ref=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|assembly.body_model)
+ let (model_ref,shines)=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|Some((assembly.body_model?,assembly.shines)))
   .ok_or("prototype names no model")?;
  let (path,mut mesh,skeleton)=read_model(root,&model_ref)?;
  let skeleton=skeleton.ok_or("the model has no bones")?;
@@ -165,7 +167,7 @@ pub fn load_poses(root:&Path,prototype:&str,animation:&str)->Result<(Mesh,Vec<Ve
  let cycle=(found.durations.iter().sum::<u32>() as f32/1000.0).max(0.001);
  let count=((cycle*POSES_A_SECOND).round() as usize).clamp(1,MOST_POSES);
  let poses=(0..count).filter_map(|i|found.pose(found.frame_at(cycle*i as f32/count as f32),&skeleton,&mesh.vertices)).collect();
- find_textures(&path,&mut mesh);
+ find_textures(&path,&mut mesh,shines);
  Ok((mesh,poses,cycle))
 }
 /// Reads a text file of the game: UTF-16 with a byte order mark, or one byte per character.
@@ -225,12 +227,12 @@ pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)
  let path=resolve_game_ref(root,prototype).ok_or("prototype file not found")?;
  let bytes=fs::read(&path).map_err(|e|e.to_string())?;
  let assembly=e4p_assembly::parse(&bytes).map_err(|e|e.to_string())?;
- let mut mesh=load_part(root,&assembly.body_model.ok_or("prototype names no model")?,e4p_assembly::default_animation(&bytes).as_deref())?;
+ let mut mesh=load_part(root,&assembly.body_model.ok_or("prototype names no model")?,e4p_assembly::default_animation(&bytes).as_deref(),assembly.shines)?;
  let mut wheels=Vec::new();
  for child in assembly.attachments {
   // A missing or unreadable child must not cost the whole object.
   let part=resolve_game_ref(root,&child.prototype).and_then(|p|e4p_assembly::parse_file(&p).ok())
-   .and_then(|d|d.body_model).and_then(|m|load_part(root,&m,None).ok());
+   .and_then(|d|load_part(root,&d.body_model?,None,d.shines).ok());
   let Some(mut part)=part else{continue};
   mesh.warnings.append(&mut part.warnings);
   if child.category=="wheel"||child.category=="ceiling"||!child.name.is_empty(){wheels.push((child,part));}else{append_model(&mut mesh,part,Some(&child),false);}
@@ -246,7 +248,7 @@ pub fn load_static(root:&Path,prototype:&str)->Result<Mesh,String>{
 /// What an object of a prototype looks like half burnt down, or with `full` burnt out, if it has a model for that.
 pub fn load_burnt(root:&Path,prototype:&str,full:bool)->Result<Mesh,String>{
  let bytes=resolve_game_ref(root,prototype).and_then(|path|fs::read(path).ok()).ok_or("prototype file not found")?;
- load_part(root,&e4p_assembly::burnt_model(&bytes,full).ok_or("prototype names no burnt model")?,None)
+ load_part(root,&e4p_assembly::burnt_model(&bytes,full).ok_or("prototype names no burnt model")?,None,e4p_assembly::parse(&bytes).is_ok_and(|assembly|assembly.shines))
 }
 /// A prototype that does not move, and apart from it what covers it: the storeys above the floor of a house that
 /// can be entered, placed as they sit on it.
@@ -319,6 +321,20 @@ mod tests {
   fs::remove_file(modded.join("Models/Cars/Car.DDS")).unwrap();
   assert_eq!(fs::read(resolve_game_ref(&modded,"mod:Models/Cars/car.dds").unwrap()).unwrap(),b"base");
   assert!(resolve_game_ref(&data,"mod:../secret").is_none());
+  fs::remove_dir_all(base).unwrap();
+ }
+ #[test] fn alpha_is_shine_where_the_prototype_says_so_and_the_surface_does_not_object(){
+  let base=tree("shine");
+  let data=base.join("Data");
+  let model=b"[VNUM=1.43]\nSRF, body, 0, 0, 0, car.dds, 517, 0, 0, 0, , 0, 0\nSRF, glass, 0, 0, 0, car.dds, 517, 2, 0, 0, , 0, 0\nD,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,1024,0\nD,0,100,0,0,256,0,0,1024\nP,3,1,2,3,0,0,0,0,1\n";
+  fs::write(data.join("Models/Cars/car.v3o"),model).unwrap();
+  let word=|text:&str|(text.len() as u32).to_le_bytes().into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>();
+  for shines in [0u32,1] {
+   let bytes=[word("ModelName"),4u32.to_le_bytes().to_vec(),word("mod:Models/Cars/car.v3o"),word("AlphaReflection"),1u32.to_le_bytes().to_vec(),shines.to_le_bytes().to_vec()].concat();
+   fs::write(data.join(format!("{shines}.e4p")),bytes).unwrap();
+  }
+  let found=["mod:0.e4p","mod:1.e4p"].map(|prototype|load_static(&data,prototype).unwrap().surfaces.iter().map(|surface|surface.see_through).collect::<Vec<_>>());
+  assert_eq!(found,[[true,true],[false,true]]);
   fs::remove_dir_all(base).unwrap();
  }
  #[test] fn units_come_from_the_mod_if_it_has_any(){

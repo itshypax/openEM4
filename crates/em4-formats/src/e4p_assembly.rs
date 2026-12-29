@@ -14,6 +14,9 @@ pub struct Attachment {
 }
 #[derive(Debug,Serialize)]
 pub struct Assembly {
+ /// Whether the textures of its model say with their alpha how much a place shines (`AlphaReflection`), where others
+ /// say how much one sees of it.
+ pub shines:bool,
  pub body_model:Option<String>,pub attachments:Vec<Attachment>,pub warnings:Vec<String>
 }
 fn invalid(s:&str)->io::Error {io::Error::new(ErrorKind::InvalidData,s)}
@@ -127,7 +130,7 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
  let mut warnings=Vec::new();
  if body_model.is_none(){warnings.push("Could not locate ModelName V3O reference".into());}
  if attachments.is_empty(){warnings.push("No positioned child attachments decoded".into());}
- Ok(Assembly{body_model,attachments,warnings})
+ Ok(Assembly{shines:number(bytes,"AlphaReflection")==Some(1),body_model,attachments,warnings})
 }
 /// What a prototype is to the game, as the number its `TaskType` field holds. For a vehicle it is
 /// the type scripts compare with names such as `VT_AMBULANCE_RTW`.
