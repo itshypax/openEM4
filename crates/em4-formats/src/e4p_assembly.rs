@@ -167,6 +167,13 @@ pub fn name(bytes:&[u8])->Option<String>{
  let at=bytes.windows(key.len()).rposition(|window|window==key)?;
  value_string(bytes,at+key.len())
 }
+/// The material a prototype has for itself, as persons and vehicles do, besides those of the places where it burns.
+pub fn material(bytes:&[u8])->Option<String>{
+ let key=key("Material");
+ // Fires name theirs too and stand earlier in the file.
+ let at=bytes.windows(key.len()).rposition(|window|window==key)?;
+ value_string(bytes,at+key.len())
+}
 /// The model an object of a prototype shows once it is half burnt down, or with `full` once it is burnt out. Few have one.
 pub fn burnt_model(bytes:&[u8],full:bool)->Option<String>{
  let key=key(if full{"FullBurnedModelName"}else{"HalfBurnedModelName"});
@@ -323,6 +330,10 @@ mod tests{
   }
   assert_eq!((task_type(&b),seats(&b)),(Some(24),(2,0)));
   assert_eq!(task_type(&b[..40]),None);
+ }
+ #[test]fn a_person_has_the_last_material_of_its_file(){
+  let mut b=Vec::new();strfield("Material","Wood",&mut b);strfield("Material","EmPerson_02",&mut b);
+  assert_eq!((material(&b).as_deref(),material(b"")),(Some("EmPerson_02"),None));
  }
  #[test]fn the_default_animation_is_the_name_in_its_group(){
   let mut b=Vec::new();strfield("ModelName","mod:Models/a.V3O",&mut b);

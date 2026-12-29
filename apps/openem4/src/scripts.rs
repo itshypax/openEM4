@@ -67,6 +67,16 @@ const HAS_EXTINGUISHER:i64=0x10000;
 const TRANSPORTABLE:i64=0x10;
 const CARRIED:[(&str,i64);8]=[("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
  ("OF_HAS_JUMPPAD",0x100000),("OF_HAS_ROADBLOCK",0x200000),("OF_HAS_FLASHGRENADE",0x400000),("OF_HAS_FIREAXE",0x800000)];
+/// What a person loses of its health each second for each degree more than it bears.
+// shortcut: a guess that has a civilian fall after some seven seconds in a burning house, measure it in the game.
+const SCORCHING:f64=0.05;
+/// How steeply the force of an explosion falls off over its radius: at the edge a twentieth of it is left.
+// shortcut: the manual only says that it falls off exponentially, measure the slope in the game.
+const FALLOFF:f64=3.0;
+/// The reasons for an injury that the engine itself gives, numbered like the resistances in a prototype.
+// shortcut: which reason the game gives for an explosion is not known; take it over once a script is seen to ask for it.
+const FIRE:i64=1;
+const BLAST:i64=0;
 /// How far the jet of a hose carries and how hard it hits when its holder picks the fire himself.
 // shortcut: the reach is a guess and the energy is what AUBPlus gives its own order for a hose, measure both in the game.
 const JET:(f64,f64)=(600.0,20.0);
@@ -203,6 +213,8 @@ pub struct Thing {
  life:f64,
  drain:f64,
  health:f64,
+ /// What scripts have it withstand, by the reason for an injury, in place of what its prototype says.
+ resistance:HashMap<i64,f64>,
  actions:VecDeque<Action>,
  /// The line of the map a script set it on, as its number in `Stage::paths`, and whether it follows it from first to last.
  path:Option<(usize,bool)>,
@@ -216,7 +228,12 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0)}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0)}
+ }
+ /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
+ fn fall(&mut self,reason:i64){
+  (self.hurt,self.health,self.acting)=(Some(reason),0.0,false);
+  self.animation=LYING.into();
  }
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
@@ -334,7 +351,9 @@ fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_
 #[derive(Debug,Clone,Copy,Default,PartialEq)]
 struct Material {hottest:f64,charge:f64,combustion:f64,cooling:f64,resistance:f64,
  /// How many seconds it burns before it is burnt out, and whether it blows up where others catch fire.
- burns:f64,explodes:bool}
+ burns:f64,explodes:bool,
+ /// How hard it hits those around it when it blows up, and how far from it.
+ force:f64,radius:f64}
 /// A place where the objects of a prototype can burn: its name, where it sits on the model and its material. Its heat
 /// is whole within the first radius of `reach` and gone at the second, and those that are `linked` heat each other.
 #[derive(Clone,Default)]
@@ -359,6 +378,8 @@ struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(S
  lasts:Option<f64>,
  /// What a person of it withstands, by the number of the reason for an injury.
  resistance:Vec<f32>,
+ /// What persons and vehicles of it are made of: the heat a person bears unharmed, the blast of a vehicle.
+ made:Material,
  /// Where its doors that lead outside sit on it, and its floor: what a house that can be entered has.
  doors:Vec<[f32;3]>,
  floor:Option<Rc<Floor>>}
@@ -382,6 +403,9 @@ impl Floor {
   }).min_by(|a,b|a.abs().total_cmp(&b.abs()))
  }
 }
+fn distance(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f64>().sqrt()}
+/// How much of the heat of a fire reaches a place: all within the first radius and none beyond the second.
+fn arriving(from:[f64;3],at:[f64;3],reach:[f64;2])->f64{((reach[1]-distance(from,at))/(reach[1]-reach[0]).max(1e-3)).clamp(0.0,1.0)}
 /// Where a place on a thing is in the world.
 fn world(place:[f64;3],turn:&[f64;9],part:[f32;3])->[f64;3]{
  let part=part.map(f64::from);
@@ -406,7 +430,7 @@ fn materials(text:&str)->HashMap<String,Material>{
  text.split("<material ").skip(1).filter_map(|line|Some((value(line,"name=\"")?.to_lowercase(),Material{hottest:number(line,"maxtemp=\"")?,
   charge:number(line,"chargetime=\"").unwrap_or(0.0),combustion:number(line,"combustion=\"").unwrap_or(0.0),
   cooling:number(line,"cooling=\"").unwrap_or(0.0),resistance:number(line,"heatres=\"").unwrap_or(0.0),
-  burns:number(line,"burntime=\"").unwrap_or(0.0),explodes:number(line,"explode=\"")==Some(1.0)}))).collect()
+  burns:number(line,"burntime=\"").unwrap_or(0.0),explodes:number(line,"explode=\"")==Some(1.0),force:number(line,"force=\"").unwrap_or(0.0),radius:number(line,"forceradius=\"").unwrap_or(0.0)}))).collect()
 }
 /// Sets a place on fire. One whose material takes time to get hot starts as cold as it is.
 fn light(fire:&mut (bool,f64),material:&Material){
@@ -439,10 +463,11 @@ impl Stage {
     let file=assets::resolve_game_ref(self.root.as_ref()?,&format!("Emitters/{name}.xml"))?;
     emitter::duration(&emitter::layers(&assets::read_text(&file).ok()?)).map(f64::from)
    });
+   let made=e4p_assembly::material(&bytes).and_then(|name|self.materials.as_ref()?.get(&name.to_lowercase())).copied().unwrap_or_default();
    let doors=e4p_assembly::entrances(&bytes);
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),doors,floor});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),made,doors,floor});
   }
   &self.prototypes[path]
  }
@@ -546,7 +571,7 @@ impl Stage {
      *spent+=dt;
      if charge>0.0&&!fought.contains(&thing.id){fire.1=fire.1.max((fire.1+hottest/charge*dt).min(hottest));}
      // The mission may still say no to an explosion, so it heats nothing yet.
-     if !blows&&(place.linked||explodes){sources.push((world(thing.position,&thing.rotation,place.at),fire.1,place.reach));}
+     if !blows{sources.push((world(thing.position,&thing.rotation,place.at),fire.1,place.reach,place.linked||explodes));}
      if burns>0.0&&*spent>=burns{*fire=(false,0.0);}
     }
     let shares:Vec<f64>=thing.spent.iter().zip(&prototype.fires).filter(|(spent,place)|place.material.burns>0.0&&!place.material.explodes&&(place.linked||**spent>0.0))
@@ -559,6 +584,16 @@ impl Stage {
    if thing.alight&&!thing.burning(){told.push(("OnStopBurning",thing.id));}
    thing.alight=thing.burning();
   }
+  // Persons feel every fire, also one that is not linked to other things that burn.
+  // Each counts for itself: the manual has one that is cooler than what somebody bears do nothing to it.
+  // shortcut: walls hold no heat back; ask for the house a person and a fire are in once somebody is seen to fall behind one.
+  let scorched:Vec<(u64,f64)>=self.standing().filter_map(|person|{
+   let bears=self.prototypes.get(&person.prototype).map_or(0.0,|prototype|prototype.made.resistance);
+   let heat:f64=sources.iter().map(|&(from,heat,reach,_)|(heat*arriving(from,person.position,reach)-bears).max(0.0)).sum();
+   (heat>0.0).then_some((person.id,heat))
+  }).collect();
+  for (id,heat) in scorched{if self.harm(id,FIRE,heat,SCORCHING*dt){told.push(("OnPersonInjured",id));}}
+  sources.retain(|source|source.3);
   if sources.is_empty()&&self.heated.is_empty(){return told;}
   let (mut heated,mut lit)=(HashMap::new(),Vec::new());
   for (index,thing) in self.things.iter().enumerate().filter(|(_,thing)|!thing.gone&&!thing.hidden&&thing.burnt<BURNT&&!cooled.contains(&thing.id)) {
@@ -566,10 +601,7 @@ impl Stage {
    for (number,place) in prototype.fires.iter().enumerate().filter(|(number,place)|place.linked&&!thing.fires.get(*number).is_some_and(|fire|fire.0)
     &&!thing.spent.get(*number).is_some_and(|&spent|place.material.burns>0.0&&spent>=place.material.burns)) {
     let at=world(thing.position,&thing.rotation,place.at);
-    let reaching:f64=sources.iter().map(|(from,heat,reach)|{
-     let far=(0..3).map(|i|(from[i]-at[i]).powi(2)).sum::<f64>().sqrt();
-     heat*((reach[1]-far)/(reach[1]-reach[0]).max(1e-3)).clamp(0.0,1.0)
-    }).sum();
+    let reaching:f64=sources.iter().map(|&(from,heat,reach,_)|heat*arriving(from,at,reach)).sum();
     let material=place.material;
     let taken=(reaching-material.resistance).max(0.0);
     let has=(self.heated.get(&(thing.id,number)).copied().unwrap_or(0.0)+(taken-material.cooling)*dt).max(0.0);
@@ -586,10 +618,46 @@ impl Stage {
   }
   told
  }
- /// A thing blows up: nothing is left of it but its wreck.
+ /// The persons whom fire and explosions can reach: those who stand somewhere on their own feet.
+ fn standing(&self)->impl Iterator<Item=&Thing>{
+  self.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&!thing.seated()&&!thing.carried()&&thing.hurt.is_none())
+ }
+ /// What a person withstands of a kind of harm.
+ fn withstood(&self,person:&Thing,reason:i64)->f64{
+  person.resistance.get(&reason).copied().unwrap_or_else(||self.prototypes.get(&person.prototype)
+   .and_then(|prototype|prototype.resistance.get(usize::try_from(reason).ok()?)).map_or(0.0,|&withstood|withstood.into()))
+ }
+ /// Takes from the health of a person a share of the harm that it does not withstand. `true` if that made it fall.
+ fn harm(&mut self,id:u64,reason:i64,harm:f64,share:f64)->bool{
+  let Some(lost)=self.thing(id).filter(|person|person.hurt.is_none()).map(|person|(harm-self.withstood(person,reason)).max(0.0)*share) else{return false};
+  let Some(person)=self.thing_mut(id) else{return false};
+  person.health=(person.health-lost).max(0.0);
+  if lost<=0.0||person.health>0.0{return false;}
+  person.fall(reason);
+  // Whoever falls lets go of everything: what it was about to do, its hose and the one on its shoulder.
+  let walked=person.actions.drain(..).any(|action|matches!(action,Action::Move{going:true,..}));
+  if person.hose.take().is_some(){person.equipment=0;}
+  if walked{self.changes.push(Change::Sent(id));}
+  self.unload(id);
+  self.changes.push(Change::Child(id));
+  true
+ }
+ /// A thing blows up: nothing is left of it but its wreck, and the blast hits those around it. Says who fell.
  // shortcut: the window shows no wreck of a vehicle; give vehicles their burnt model once one of them blows up in view.
- fn explode(&mut self,id:u64){
-  if let Some(thing)=self.thing_mut(id){thing.burnt=BURNT;self.changes.push(Change::Child(id));}
+ // shortcut: the blast moves and breaks no things; let it once their physics are there.
+ fn explode(&mut self,id:u64)->Vec<u64>{
+  let mut places=self.fire_places(id);
+  let Some(thing)=self.thing_mut(id) else{return Vec::new()};
+  thing.burnt=BURNT;
+  let (position,rotation)=(thing.position,thing.rotation);
+  self.changes.push(Change::Child(id));
+  // A vehicle without a place that burns blows up as what it is made of.
+  if places.is_empty(){places.extend(self.thing(id).and_then(|thing|self.prototypes.get(&thing.prototype)).map(|prototype|Place{material:prototype.made,..Place::default()}));}
+  // One thing is one explosion, as strong as the strongest of its places.
+  let Some(place)=places.iter().max_by(|a,b|(a.material.explodes,a.material.force).partial_cmp(&(b.material.explodes,b.material.force)).unwrap_or(std::cmp::Ordering::Equal)) else{return Vec::new()};
+  let (centre,Material{force,radius,..})=(world(position,&rotation,place.at),place.material);
+  let hit:Vec<(u64,f64)>=self.standing().map(|person|(person.id,distance(centre,person.position))).filter(|&(_,far)|far<radius).collect();
+  hit.into_iter().filter(|&(id,far)|self.harm(id,BLAST,force*(-FALLOFF*far/radius).exp(),1.0)).map(|(id,_)|id).collect()
  }
  /// Every place that burns, in the world.
  pub fn flames(&self)->Vec<[f64;3]>{
@@ -748,11 +816,13 @@ impl Stage {
   moving
  }
  /// The player sends a thing to a point, in place of what it was doing.
- pub fn send(&mut self,id:u64,to:[f64;3]){self.push(id,NEW_LIST,Action::Move{to,going:false});}
+ pub fn send(&mut self,id:u64,to:[f64;3]){if self.obeys(id){self.push(id,NEW_LIST,Action::Move{to,going:false});}}
+ /// Whether a thing does what the player tells it: whoever lies there hurt does not.
+ fn obeys(&self,id:u64)->bool{self.thing(id).is_some_and(|thing|thing.hurt.is_none())}
  /// The player has a person walk to a vehicle and get in.
  // shortcut: any person gets into any vehicle; ask `Commands::CheckEnterCarConditions` once the host has it.
  pub fn enter(&mut self,person:u64,vehicle:u64){
-  let Some(spot)=self.thing(vehicle).map(|v|beside(v)) else{return};
+  let Some(spot)=self.thing(vehicle).filter(|_|self.obeys(person)).map(|v|beside(v)) else{return};
   self.send(person,spot);
   self.push(person,APPEND,Action::Board(vehicle,true));
  }
@@ -1097,9 +1167,12 @@ impl Stage {
    return Some(truth(started.is_none_or(|started|lasts.is_some_and(|lasts|self.seconds-started>lasts))));
   }
   if name=="GetResistance" {
-   let prototype=self.thing(id)?.prototype.clone();
-   let withstood=usize::try_from(flag).ok().and_then(|reason|self.prototype(&prototype).resistance.get(reason).copied());
-   return Some(Value::Float(withstood.unwrap_or(0.0).into()));
+   let person=self.thing(id)?;
+   return Some(Value::Float(self.withstood(person,flag)));
+  }
+  if name=="Hurt" {
+   self.harm(id,flag,args.get(1).map_or(0.0,Value::float),1.0);
+   return Some(Value::Void);
   }
   // What a vehicle carries from the start is a flag of its prototype.
   if name=="IsFlagSet"&&(flag==TRANSPORTABLE||CARRIED.iter().any(|carried|carried.1==flag)) {
@@ -1274,16 +1347,16 @@ impl Stage {
    },
    // Scripts compare this with -1 for nobody.
    "GetArrestedID"=>Value::Int(-1),
-   // shortcut: it lies down where it is and what it was doing goes on; stop a walk once persons are hurt on their way.
-   // Its health is used up: AUBPlus has those in a burning house with health left wave for help.
-   "Injure"=>{thing.hurt=Some(flag);thing.health=0.0;thing.animation=LYING.into();thing.acting=false;change=Some(Change::Child(id));Value::Void},
-   "Kill"=>{thing.hurt=Some(flag);thing.dead=true;thing.life=0.0;thing.health=0.0;thing.animation=LYING.into();thing.acting=false;change=Some(Change::Child(id));Value::Void},
+   // shortcut: what it was doing goes on, as scripts tell it what to do before they hurt it; stop its walk once one is seen to slide.
+   "Injure"=>{thing.fall(flag);change=Some(Change::Child(id));Value::Void},
+   "Kill"=>{thing.fall(flag);thing.dead=true;thing.life=0.0;change=Some(Change::Child(id));Value::Void},
    // The dead are not hurt to scripts, which ask for both.
    "IsInjured"=>truth(thing.hurt.is_some()&&!thing.dead),
    "IsDead"=>truth(thing.dead),
    "GetInjuryReason"=>Value::Int(thing.hurt.unwrap_or(0)),
    "GetLife"=>Value::Float(thing.life),
    "SetLife"=>{thing.life=args.first().map_or(0.0,Value::float).clamp(0.0,WHOLE);Value::Void},
+   "SetResistance"=>{thing.resistance.insert(flag,args.get(1).map_or(0.0,Value::float));Value::Void},
    "GetHealth"=>Value::Float(thing.health),
    "SetHealth"=>{thing.health=args.first().map_or(0.0,Value::float);Value::Void},
    "SetInjuredLifeDrain"=>{thing.drain=args.first().map_or(0.0,Value::float).max(0.0);Value::Void},
@@ -1378,7 +1451,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",1),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1568,6 +1641,7 @@ impl Scripts {
  /// Gives a thing a command that asks for a target: another thing, or the ground at `at`.
  /// `false` if the script of the command does not take that target.
  pub fn aim(&mut self,id:u64,command:&str,target:Option<u64>,at:[f64;3])->bool{
+  if !self.interp.host.obeys(id){return false;}
   let Some((object,kinds))=self.commands.get(&command.to_lowercase()).map(|command|(command.object.clone(),command.targets)) else{return false};
   let ground=self.interp.host.ground(at);
   let target=target.unwrap_or(ground);
@@ -1614,7 +1688,10 @@ impl Scripts {
    let refused=self.ask_mission(event,vec![handle(id)]).is_some_and(|answer|!answer.truth());
    if event!="OnExplode"{continue;}
    let stage=&mut self.interp.host;
-   if !refused{stage.explode(id);continue;}
+   if !refused {
+    for fallen in stage.explode(id){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}
+    continue;
+   }
    let places=stage.fire_places(id);
    let Some(thing)=stage.thing_mut(id) else{continue};
    for ((fire,spent),_) in thing.fires.iter_mut().zip(&mut thing.spent).zip(&places).filter(|(_,place)|place.material.explodes){(*fire,*spent)=((false,0.0),0.0);}
@@ -2085,8 +2162,8 @@ mod tests {
   assert_eq!(scripts.problems,BTreeSet::new());
  }
  #[test] fn materials_say_what_they_do_in_a_fire(){
-  let found=materials("<Materials>\n <material name=\"Bush Hedge small\" combustion=\"750.00\" maxtemp=\"200.00\" burntime=\"480.00\" chargetime=\"70.00\" cooling=\"5.00\" heatres=\"3.00\" force=\"9.00\" explode=\"1\" />\n <material name=\"Car\" maxtemp=\"15000.00\" />\n</Materials>");
-  assert_eq!((found["bush hedge small"],found["car"],found.len()),(Material{hottest:200.0,charge:70.0,combustion:750.0,cooling:5.0,resistance:3.0,burns:480.0,explodes:true},Material{hottest:15000.0,..Material::default()},2));
+  let found=materials("<Materials>\n <material name=\"Bush Hedge small\" combustion=\"750.00\" maxtemp=\"200.00\" burntime=\"480.00\" chargetime=\"70.00\" cooling=\"5.00\" heatres=\"3.00\" force=\"9.00\" forceradius=\"12.00\" explode=\"1\" />\n <material name=\"Car\" maxtemp=\"15000.00\" />\n</Materials>");
+  assert_eq!((found["bush hedge small"],found["car"],found.len()),(Material{hottest:200.0,charge:70.0,combustion:750.0,cooling:5.0,resistance:3.0,burns:480.0,explodes:true,force:9.0,radius:12.0},Material{hottest:15000.0,..Material::default()},2));
  }
  #[test] fn a_thing_follows_a_path_to_its_end_and_is_gone(){
   let mut stage=stage();
@@ -2308,6 +2385,61 @@ mod tests {
   scripts.stage().method(85,"Burn",&[]);
   for _ in 0..8{scripts.step(0.5);}
   assert_eq!(at(&mut scripts,81),(false,BURNT,1));
+  assert_eq!(scripts.problems,BTreeSet::new());
+ }
+ /// A stage with a fire and a gas bottle, and a mission that counts on each person how often it heard of its injury.
+ fn danger()->Scripts{
+  let mut stage=stage();
+  let spot=|material:Material|Prototype{fires:vec![Place{name:"FireObject".into(),material,reach:[50.0,250.0],linked:material.explodes,..Place::default()}],..Prototype::default()};
+  stage.prototypes.insert("fire.e4p".into(),spot(Material{hottest:3000.0,combustion:9e9,..Material::default()}));
+  stage.prototypes.insert("gas.e4p".into(),spot(Material{combustion:9e9,burns:0.1,explodes:true,force:1200.0,radius:1000.0,..Material::default()}));
+  stage.prototypes.insert("civilian.e4p".into(),Prototype{made:Material{resistance:290.0,..Material::default()},..Prototype::default()});
+  stage.prototypes.insert("fireman.e4p".into(),Prototype{made:Material{resistance:1500.0,..Material::default()},resistance:vec![0.0,3000.0],..Prototype::default()});
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("bool OnExplode(GameObject *o) { return !o->HasName(\"safe\"); }
+   void OnPersonInjured(Person *p) { Person t(p); t.SetUserData(t.GetUserData() + 1 + 10 * (t.GetInjuryReason() == INJUREREASON_FIRE)); }").unwrap());
+  scripts
+ }
+ #[test] fn heat_hurts_those_who_bear_less_and_they_drop_what_they_do(){
+  let mut scripts=danger();
+  let stage=scripts.stage();
+  stage.add(Thing::new(60,"fire","fire.e4p",OBJECT,[0.0;3]));
+  stage.add(Thing::new(61,"car","",VEHICLE,[60.0,0.0,0.0]));
+  for (id,prototype,x) in [(62,"civilian.e4p",40.0),(63,"fireman.e4p",40.0),(64,"civilian.e4p",240.0),(65,"civilian.e4p",40.0),(66,"civilian.e4p",40.0),(67,"civilian.e4p",60.0)]{stage.add(Thing::new(id,"p",prototype,PERSON,[x,0.0,0.0]));}
+  stage.thing_mut(65).unwrap().inside=Some(61);
+  stage.method(66,"SetResistance",&[Value::Int(FIRE),Value::Float(9999.0)]);
+  stage.lift(62,67);
+  stage.method(60,"Burn",&[]);
+  stage.send(62,[900.0,0.0,0.0]);
+  scripts.step(1.0);
+  // Everybody still stands, but the civilian in the heat has lost health.
+  let state=|scripts:&mut Scripts,id:u64|{let person=scripts.stage().thing(id).unwrap();(person.hurt,person.health,person.data)};
+  assert_eq!(state(&mut scripts,62),(None,WHOLE-2710.0*SCORCHING,0));
+  scripts.stage().changes.clear();
+  for _ in 0..7{scripts.step(1.0);}
+  assert_eq!((state(&mut scripts,62),scripts.stage().thing(62).unwrap().animation()),((Some(FIRE),0.0,11),LYING));
+  // The walk is over, the burden is down, and the player has nobody to send any more.
+  assert!(scripts.stage().changes.iter().any(|change|matches!(change,Change::Sent(62))));
+  scripts.stage().send(62,[900.0,0.0,0.0]);
+  assert_eq!((scripts.stage().goal(62),scripts.stage().thing(62).unwrap().carries,scripts.stage().thing(67).unwrap().carried()),(None,None,false));
+  // A fireman bears it, one far off feels less than it bears, a vehicle shields, and so does what a script gave.
+  for id in [63,64,65,66]{assert_eq!(state(&mut scripts,id),(None,WHOLE,0),"{id}");}
+  scripts.stage().method(64,"Hurt",&[Value::Int(BLAST),Value::Float(400.0)]);
+  assert_eq!(state(&mut scripts,64),(None,600.0,0));
+  assert_eq!(scripts.problems,BTreeSet::new());
+ }
+ #[test] fn a_blast_hurts_by_how_near_one_stands_and_not_at_all_when_refused(){
+  let mut scripts=danger();
+  let stage=scripts.stage();
+  for (id,name,x) in [(70,"gas",0.0),(71,"safe",9000.0)]{stage.add(Thing::new(id,name,"gas.e4p",OBJECT,[x,0.0,0.0]));}
+  for (id,prototype,x) in [(72,"civilian.e4p",30.0),(73,"fireman.e4p",30.0),(74,"civilian.e4p",500.0),(75,"civilian.e4p",1001.0),(76,"civilian.e4p",9030.0)]{stage.add(Thing::new(id,"p",prototype,PERSON,[x,0.0,0.0]));}
+  stage.prototypes.insert("van.e4p".into(),Prototype{made:Material{force:3500.0,radius:700.0,..Material::default()},..Prototype::default()});
+  stage.add(Thing::new(77,"van","van.e4p",VEHICLE,[20000.0,0.0,0.0]));
+  stage.add(Thing::new(78,"p","civilian.e4p",PERSON,[20200.0,0.0,0.0]));
+  for id in [70,71,77]{stage.method(id,"Explode",&[]);}
+  scripts.step(0.1);
+  let found=[72,73,74,75,76,78].map(|id|{let person=scripts.stage().thing(id).unwrap();(person.hurt,person.health.round(),person.data)});
+  assert_eq!(found,[(Some(BLAST),0.0,1),(Some(BLAST),0.0,1),(None,(WHOLE-1200.0*(-1.5f64).exp()).round(),0),(None,WHOLE,0),(None,WHOLE,0),(Some(BLAST),0.0,1)]);
   assert_eq!(scripts.problems,BTreeSet::new());
  }
  #[test] fn an_effect_that_ends_is_over_after_its_time_and_scripts_stop_and_start_it(){
