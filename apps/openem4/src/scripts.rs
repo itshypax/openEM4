@@ -47,15 +47,17 @@ const NEW_LIST:i64=0;
 /// The bit in the restrictions of a command that makes a click run it at once, on the caller itself.
 /// Scripts join restrictions with `|`, so it lies above every number an unknown name stands for.
 const SELF_EXECUTE:i64=1<<40;
+/// The flag of what has a use, such as a switch. The maps have it at those a script only takes it from.
+const USABLE:i64=0x4;
 /// What the restrictions of a command ask of its target by the flags it has, each a bit above that one, and after those what
 /// they ask of its state. `FREE` are those that nothing here can answer yet, which stop no command.
-const MARKS:[(&str,i64);13]=[("RESTRICT_PULLABLE",PULLABLE),("RESTRICT_CUTABLE",CUTTABLE),("RESTRICT_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_RECOVERABLE",RECOVERABLE),
+const MARKS:[(&str,i64);14]=[("RESTRICT_USABLE",USABLE),("RESTRICT_PULLABLE",PULLABLE),("RESTRICT_CUTABLE",CUTTABLE),("RESTRICT_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_RECOVERABLE",RECOVERABLE),
  ("RESTRICT_HASFIREEXT",HAS_EXTINGUISHER),("RESTRICT_HASSHEARS",0x20000),("RESTRICT_HASCHAINSAW",0x40000),("RESTRICT_HASFIREHOSE",0x80000),
  ("RESTRICT_HASJUMPPAD",0x100000),("RESTRICT_HASROADBLOCK",0x200000),("RESTRICT_HASFLASHGRENADE",0x400000),("RESTRICT_HASFIREAXE",0x800000),
  // Nothing in the data of the base game is marked for this, so its bit is not known and `Planate` has no target.
  ("RESTRICT_BULLDOZABLE",0)];
 const STATES:[&str;7]=["RESTRICT_BURNING","RESTRICT_NOTBURNING","RESTRICT_NOTDESTROYED","RESTRICT_NOTINJURED","RESTRICT_NOTARRESTED","RESTRICT_NOTLINKED","RESTRICT_COOLABLE"];
-const FREE:[&str;4]=["RESTRICT_IDLE","RESTRICT_SHOOTABLE","RESTRICT_USABLE","RESTRICT_FLOTSAM"];
+const FREE:[&str;3]=["RESTRICT_IDLE","RESTRICT_SHOOTABLE","RESTRICT_FLOTSAM"];
 fn restriction(name:&str)->Option<i64>{
  if name=="RESTRICT_SELFEXECUTE"{return Some(SELF_EXECUTE);}
  if FREE.contains(&name){return Some(0);}
@@ -121,7 +123,7 @@ const ACCESSIBLE:i64=0x40;
 /// The tools that free somebody, as the numbers of what is held.
 const SHEARS:i64=0x8;
 const CHAINSAW:i64=0x40;
-const CARRIED:[(&str,i64);8]=[("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
+const CARRIED:[(&str,i64);9]=[("OF_USABLE",USABLE),("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
  ("OF_HAS_JUMPPAD",0x100000),("OF_HAS_ROADBLOCK",0x200000),("OF_HAS_FLASHGRENADE",0x400000),("OF_HAS_FIREAXE",0x800000)];
 /// Within which distance a person takes hold of another, for how many seconds it has to until that one is under arrest, and for
 /// how many if the other fights back.
@@ -4665,6 +4667,7 @@ impl Scripts {
       if *left>0.0{break;}
       thing.actions.pop_front();
       let at=thing.position;
+      if name=="EActionUse"{stage.used(target);}
       if name!="EActionDive"{self.tell_done(id,target,name);continue;}
       // A diver finds who sits in the wreck below him. Whom a mission has hidden there it brings up itself.
       let area=stage.dive_area(at);

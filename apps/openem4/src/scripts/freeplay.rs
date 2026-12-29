@@ -22,11 +22,41 @@ enum Kind {
  Theft(&'static str),
  /// A passer-by attacks another and runs off.
  Murder,
+ /// Somebody does harm again and again until he is stopped.
+ Deed(Deed),
+ /// One of the bombs the map has ready ticks, and who laid it runs off.
+ Bomb,
+ /// A car the map has for it is stolen.
+ CarTheft,
+ /// Somebody walks into the water.
+ Drown,
+ /// An armed man holds people in a house of the map.
+ Hostages,
+ /// Passers-by gather and throw things at the squad.
+ Crowd,
 }
+/// What a culprit does.
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum Deed {
+ /// Sets one thing after the other on fire.
+ Arson,
+ /// Knocks people down.
+ Brawl,
+ /// A dog with rabies bites people.
+ Bite,
+ /// Shoots at whoever is near.
+ Amok,
+ /// Gets into a car and drives off with it, and runs once that has no tyres left.
+ Drive,
+ /// Goes under once he is in the water.
+ Drown,
+}
+/// Somebody at his deed: what he has picked for it and when he turns to the next.
+struct Culprit {who:u64,deed:Deed,target:Option<u64>,next:f64}
 /// The events by the names of the file, with what the list of incidents calls them.
-// shortcut: 13 of the file's 31 events are missing, those with bombs, hostages, crowds, dogs and suicides among them; add
-// each as its behaviour is built. How fast the ill get worse is a guess, the file has no number for it.
-const EVENTS:[(&str,&str,Kind);18]=[
+// shortcut: 4 of the file's 31 events are missing, broken traffic lights and barriers and two of the suicides; add each as
+// its behaviour is built. How fast the ill get worse is a guess, the file has no number for it.
+const EVENTS:[(&str,&str,Kind);27]=[
  ("EFPEventFall","Gestürzte Person",Kind::Ill(0.5)),
  ("EFPEventShock","Person unter Schock",Kind::Ill(1.0)),
  ("EFPEventCirculatoryCollapse","Kreislaufversagen",Kind::Ill(1.5)),
@@ -45,11 +75,29 @@ const EVENTS:[(&str,&str,Kind);18]=[
  ("EFPBankRobbery","Banküberfall",Kind::Theft("bank")),
  ("EFPPickpocketing","Taschendiebstahl",Kind::Theft("")),
  ("EFPBecomingMurderer","Gewaltverbrechen",Kind::Murder),
+ ("EFPArsonist","Brandstiftung",Kind::Deed(Deed::Arson)),
+ ("EFPRowdy","Randalierer",Kind::Deed(Deed::Brawl)),
+ ("EFPRabidDog","Tollwütiger Hund",Kind::Deed(Deed::Bite)),
+ ("EFPRunningAmok","Amoklauf",Kind::Deed(Deed::Amok)),
+ ("EFPBomber","Bombenalarm",Kind::Bomb),
+ ("EFPEventCarTheft","Autodiebstahl",Kind::CarTheft),
+ ("EFPEventSuicideDrowning","Person im Wasser",Kind::Drown),
+ ("EFPHostageTaking","Geiselnahme",Kind::Hostages),
+ ("EFPDemonstration","Demonstration",Kind::Crowd),
 ];
 /// What the maps have ready for the events, by how the names begin. It is not to be seen before its event comes.
 const READY:[&str;10]=["ccar_","ccard_","ccarp_","bomb","gasexplosion","house_person","person_suicide","flu","missing","zombie"];
 /// The injury of those who fall ill. The number is this engine's own.
 const ILL:i64=0x7200;
+const DOG:&str="mod:Prototypes/Persons/Animals/dog01.e4p";
+/// How long somebody who has knocked another down or bitten him leaves the next in peace, and how many are held in a house.
+// shortcut: guesses; count both in the game.
+const PEACE:f64=10.0;
+const HELD:usize=2;
+/// Seconds somebody who strikes is seen to.
+const BLOW:f32=2.0;
+/// World units in a metre, in which the file has its distances.
+const METRES:f64=40.0;
 const THIEVES:[&str;2]=["mod:Prototypes/Persons/Civil/gangster02.e4p","mod:Prototypes/Persons/Civil/gangster03.e4p"];
 /// How far from a parked car things catch fire, so that somebody can drive there.
 const NEAR:f64=1500.0;
@@ -61,7 +109,8 @@ const VICTIM:f64=1000.0;
 const LITTER:f64=300.0;
 
 /// The events that come more or less often by the hour, and what the hours of `timezones` call them.
-const HOURLY:[(&str,&str);4]=[("EFPPickpocketing","pickpocketing"),("EFPBecomingMurderer","murderer"),("EFPEventShopLifting","shoplifting"),("EFPBankRobbery","bankrobbery")];
+const HOURLY:[(&str,&str);11]=[("EFPRunningAmok","runningamok"),("EFPBomber","bomber"),("EFPRowdy","rowdy"),("EFPHostageTaking","hostagetaking"),("EFPArsonist","arsonist"),("EFPRabidDog","rabiddog"),
+ ("EFPDemonstration","demonstration"),("EFPPickpocketing","pickpocketing"),("EFPBecomingMurderer","murderer"),("EFPEventShopLifting","shoplifting"),("EFPBankRobbery","bankrobbery")];
 
 /// A file of parameters without what is commented out in it.
 fn plain(text:&str)->String{
@@ -82,6 +131,11 @@ pub struct FreePlay {
  /// What those hurt in a crash lose of their life each second, and after how long a burning car blows up.
  bleeding:f64,
  fuse:f64,
+ /// The numbers the file has for the events, as `<event>.<name>`.
+ facts:HashMap<String,f64>,
+ culprits:Vec<Culprit>,
+ /// The bombs that tick, and when each goes off.
+ bombs:Vec<(u64,f64)>,
  seed:u64,
  /// The vehicles the map has standing about.
  cars:Vec<u64>,
@@ -109,10 +163,15 @@ impl FreePlay {
    if number(block,"Enabled")==Some(0.0)||rate<=0.0{continue;}
    if let Some(drain)=number(block,"LifeDrain"){play.bleeding=drain;}
    if let Some(fuse)=number(block,"AverageTimeTillExplode"){play.fuse=fuse;}
+   for part in block.split('<').skip(1) {
+    let key=part.split(char::is_whitespace).next().unwrap_or("");
+    if let Some(fact)=number(&format!("<{part}"),key){play.facts.insert(format!("{name}.{key}"),fact);}
+   }
    play.rates.push((index,rate,value(block,"SupervisorStart").unwrap_or_default()));
   }
   play
  }
+ fn fact(&self,name:&str,usual:f64)->f64{self.facts.get(name).copied().unwrap_or(usual)}
  /// Reads how the hour changes how often events come.
  // shortcut: the traffic of the hours is left out, as the game has more of it by day and mods more by night; take it over once the game shows which way it counts.
  fn read_hours(&mut self,text:&str){
@@ -180,6 +239,7 @@ impl Stage {
   self.freeplay.since+=dt;
   if self.freeplay.since<1.0{return;}
   let dt=std::mem::take(&mut self.freeplay.since);
+  self.act();
   self.look_after();
   let (lightning,hour)=(self.weather.lightning(),self.hour());
   let play=&mut self.freeplay;
@@ -230,6 +290,132 @@ impl Stage {
   light(&mut thing.fires[at],&material);
   thing.effect=Some(now);
   true
+ }
+ /// Puts somebody new into the world.
+ fn appear(&mut self,prototype:&str,kind:i64,at:[f64;3])->u64{
+  let id=self.next_id;
+  self.add(Thing::new(id,"Unnamed",prototype,kind,at));
+  self.changes.push(Change::Created(id));
+  id
+ }
+ /// The way of the map that begins nearest to a place, of those whose name begins like this.
+ fn way_from(&self,name:&str,from:[f64;3])->Option<usize>{
+  self.paths.iter().enumerate().filter(|(_,path)|path.0.get(..name.len()).is_some_and(|start|start.eq_ignore_ascii_case(name)))
+   .filter_map(|(index,path)|Some((index,distance(from,*path.1.first()?)))).min_by(|a,b|a.1.total_cmp(&b.1)).map(|path|path.0)
+ }
+ /// Has the culprits go on with what they do, and lets the bombs go off whose time is up.
+ fn act(&mut self){
+  let now=self.seconds;
+  let mut culprits=std::mem::take(&mut self.freeplay.culprits);
+  culprits.retain_mut(|culprit|self.goes_on(culprit,now).unwrap_or(false));
+  self.freeplay.culprits=culprits;
+  let (due,ticking)=std::mem::take(&mut self.freeplay.bombs).into_iter().partition(|bomb:&(u64,f64)|bomb.1<=now);
+  self.freeplay.bombs=ticking;
+  for (bomb,_) in due{self.kindle(bomb);}
+ }
+ /// The next step of a culprit. Nothing or `false` once he does no more harm.
+ fn goes_on(&mut self,culprit:&mut Culprit,now:f64)->Option<bool>{
+  let who=culprit.who;
+  if culprit.deed==Deed::Drive&&self.thing(who).is_some_and(|thief|thief.inside.is_some()) {
+   let car=culprit.target?;
+   let (flat,at)=self.thing(car).map(|car|(car.flat||car.burnt==BURNT,beside(car)))?;
+   if !flat{return Some(true);}
+   self.board(who,car,false);
+   let thief=self.thing_mut(who)?;
+   (thief.position,thief.inside,thief.hidden)=(at,None,false);
+   self.changes.push(Change::Hidden(who));
+   self.run_off(who);
+   return Some(false);
+  }
+  let person=self.thing(who).filter(|person|!person.dead&&person.hurt.is_none()&&!person.arrested&&person.guard.is_none()&&person.inside.is_none())?;
+  if person.dazed.is_some(){return Some(true);}
+  let (at,busy)=(person.position,!person.actions.is_empty());
+  match culprit.deed {
+   Deed::Drive=>{
+    let car=culprit.target?;
+    let door=self.thing(car).filter(|car|!car.flat&&car.burnt==0).map(beside)?;
+    if distance(at,door)>GRASP {
+     if !busy{self.push(who,NEW_LIST,Action::Move{to:door,going:false});}
+     return Some(true);
+    }
+    let path=self.way_from("carthief",door)?;
+    self.board(who,car,true);
+    self.thing_mut(car)?.parking=false;
+    self.follow(car,path,true,NEW_LIST)?;
+    return Some(true);
+   },
+   Deed::Drown=>{
+    if !self.is_water(at){return Some(busy);}
+    let drain=self.freeplay.bleeding;
+    let person=self.thing_mut(who)?;
+    person.actions.clear();
+    person.path=None;
+    person.fall(DROWNED);
+    person.drain=drain;
+    self.changes.push(Change::Child(who));
+    return Some(false);
+   },
+   Deed::Amok=>{
+    // Whom he can see he shoots at, and he looks for others once nobody is left there.
+    if let Some(target)=self.nearest_victim(who).filter(|_|!busy){self.push(who,NEW_LIST,Action::Shoot{target,left:0.0,chases:CHASES});}
+    return Some(true);
+   },
+   _=>{},
+  }
+  let Some(target)=culprit.target else{
+   if now<culprit.next{return Some(true);}
+   let range=self.range(culprit.deed);
+   culprit.target=if culprit.deed==Deed::Arson {
+    let near:Vec<u64>=self.things().filter(|thing|matches!(thing.kind,OBJECT|HOUSE)&&!thing.hidden&&!thing.burning()&&thing.burnt==0&&distance(at,thing.position)<range).map(|thing|thing.id).collect();
+    (0..16).find_map(|_|self.freeplay.pick(&near).filter(|&id|self.fire_places(id).iter().any(|place|place.material.hottest>0.0)))
+   }else{
+    let near=self.victims(who,range);
+    // With nobody left around him he goes to where people are.
+    self.freeplay.pick(&near).or_else(||self.nearest_victim(who))
+   };
+   culprit.next=now;
+   return Some(true);
+  };
+  // Who cannot be got at, or is down by another hand, is left alone.
+  let goal=self.thing(target).filter(|mark|!mark.hidden&&!mark.seated()&&mark.hurt.is_none()&&!mark.burning()).map(|mark|mark.position);
+  let Some(goal)=goal.filter(|_|now-culprit.next<PEACE*3.0) else{culprit.target=None;culprit.next=now;return Some(true);};
+  let reach=if culprit.deed==Deed::Arson{self.reach(target)?+GRASP}else{GRASP};
+  let far=distance(at,goal);
+  if far>reach {
+   // A person walks on in the meantime.
+   if !busy||culprit.deed!=Deed::Arson{
+    let share=if culprit.deed==Deed::Arson{(reach-GRASP/2.0)/far}else{0.0};
+    self.push(who,NEW_LIST,Action::Move{to:std::array::from_fn(|i|goal[i]+(at[i]-goal[i])*share),going:false});
+   }
+   return Some(true);
+  }
+  self.push(who,NEW_LIST,Action::Turn(goal,target));
+  if let Some(blow)=match culprit.deed{Deed::Bite=>Some("attack"),Deed::Brawl=>Some("fistfight"),_=>None} {
+   for part in [Action::Animate(blow.into()),Action::Wait(BLOW),Action::Animate(String::new())]{self.push(who,APPEND,part);}
+  }
+  let pause=if culprit.deed==Deed::Arson{self.kindle(target);self.freeplay.fact("EFPArsonist.TimeToNextArson",45.0)}else{self.strike(target,self.freeplay.bleeding);PEACE};
+  (culprit.target,culprit.next)=(None,now+pause);
+  Some(true)
+ }
+ /// How far from him a culprit looks for what he does harm to.
+ fn range(&self,deed:Deed)->f64{
+  self.freeplay.fact(match deed{Deed::Arson=>"EFPArsonist.MaxDistance",Deed::Bite=>"EFPRabidDog.MaxDistance",Deed::Amok=>"EFPRunningAmok.ReactionRange",_=>"EFPRowdy.MaxDistance"},25.0)*METRES
+ }
+ /// Whom somebody could attack from where he is.
+ fn victims(&self,who:u64,range:f64)->Vec<u64>{
+  let Some(at)=self.thing(who).map(|thing|thing.position) else{return Vec::new()};
+  self.standing().filter(|other|other.id!=who&&matches!(other.role,CIVILIAN|SQUAD)&&other.house.is_none()&&distance(at,other.position)<range).map(|other|other.id).collect()
+ }
+ fn nearest_victim(&self,who:u64)->Option<u64>{
+  let far=|id|self.thing(id).zip(self.thing(who)).map_or(f64::MAX,|(thing,who)|distance(who.position,thing.position));
+  self.victims(who,f64::MAX).into_iter().min_by(|&a,&b|far(a).total_cmp(&far(b)))
+ }
+ /// Somebody has done with a thing what it is there for: a bomb is harmless then.
+ pub(super) fn used(&mut self,id:u64){
+  if !self.freeplay.bombs.iter().any(|bomb|bomb.0==id){return;}
+  self.freeplay.bombs.retain(|bomb|bomb.0!=id);
+  if let Some(bomb)=self.thing_mut(id){bomb.hidden=true;bomb.flags.insert(USABLE,false);self.changes.push(Change::Hidden(id));}
+  self.tell("Die Bombe ist entschärft.".into());
  }
  /// Has somebody run off along the nearest way the map has for it.
  fn run_off(&mut self,id:u64)->Option<()>{
@@ -315,15 +501,115 @@ impl Stage {
      let robbed=self.freeplay.pick(&robbed)?;
      self.entrance(robbed,true,GRASP)?
     };
-    let (id,prototype)=(self.next_id,self.freeplay.pick(&THIEVES)?);
-    self.add(Thing::new(id,"Unnamed",prototype,PERSON,at));
-    self.changes.push(Change::Created(id));
+    let prototype=self.freeplay.pick(&THIEVES)?;
+    let id=self.appear(prototype,PERSON,at);
     if self.run_off(id).is_none() {
      self.thing_mut(id)?.gone=true;
      self.changes.push(Change::Deleted(id));
      return None;
     }
     things.push(id);
+   },
+   Kind::Deed(deed)=>{
+    let (near,range)=(self.passers(),self.range(deed));
+    // The file wants somebody near him to be harmed; anybody can set a fire.
+    let who=(0..16).find_map(|_|self.freeplay.pick(&near).filter(|&who|deed==Deed::Arson||!self.victims(who,range).is_empty()))?;
+    let who=if deed==Deed::Bite {
+     // It comes from somewhere near by, not out of the ground beside a man.
+     let at=self.thing(who)?.position;
+     let car=self.freeplay.cars.iter().filter_map(|&id|{let car=self.thing(id)?;Some((distance(at,car.position),beside(car)))}).min_by(|a,b|a.0.total_cmp(&b.0))?.1;
+     let dog=self.appear(DOG,PERSON,car);
+     self.thing_mut(dog)?.role=ANIMAL;
+     dog
+    }else {
+     let shot=["ShootPower","ShootRange","ShotDuration"].map(|name|self.freeplay.facts.get(&format!("EFPRunningAmok.{name}")).copied());
+     let person=self.thing_mut(who)?;
+     person.actions.clear();
+     (person.role,person.path)=(GANGSTER_ROLE,None);
+     if deed==Deed::Amok{person.equip(PISTOL);person.shots=[shot[0],shot[1].map(|range|range*METRES),shot[2]];}
+     self.changes.push(Change::Child(who));
+     who
+    };
+    self.freeplay.culprits.push(Culprit{who,deed,target:None,next:self.seconds});
+    things.push(who);
+   },
+   Kind::Bomb=>{
+    let ready:Vec<u64>=self.things().filter(|thing|thing.hidden&&thing.burnt==0&&thing.is_named("bomb")).map(|thing|thing.id).collect();
+    let bomb=self.freeplay.pick(&ready)?;
+    let at=self.thing(bomb)?.position;
+    let prototype=self.freeplay.pick(&THIEVES)?;
+    let who=self.appear(prototype,PERSON,at);
+    self.run_off(who)?;
+    let (least,most)=(self.freeplay.fact("EFPBomber.MinBombTime",90.0),self.freeplay.fact("EFPBomber.MaxBombTime",120.0));
+    let due=self.seconds+least+(most-least)*self.freeplay.random();
+    self.freeplay.bombs.push((bomb,due));
+    let thing=self.thing_mut(bomb)?;
+    thing.hidden=false;
+    thing.flags.insert(USABLE,true);
+    self.changes.push(Change::Hidden(bomb));
+    things=vec![bomb,who];
+   },
+   Kind::CarTheft=>{
+    let ready:Vec<u64>=self.things().filter(|thing|thing.is_named("stolencar")&&!thing.hidden&&thing.burnt==0&&!thing.flat&&!self.freeplay.involved(thing.id)).map(|thing|thing.id).collect();
+    let near=self.passers();
+    let (car,who)=(self.freeplay.pick(&ready)?,self.freeplay.pick(&near)?);
+    // That is why the file can ask for it so often: hardly ever is somebody near enough.
+    if distance(self.thing(car)?.position,self.thing(who)?.position)>self.freeplay.fact("EFPEventCarTheft.MaxRadius",75.0)*METRES{return None;}
+    self.way_from("carthief",self.thing(car)?.position)?;
+    let person=self.thing_mut(who)?;
+    person.actions.clear();
+    (person.role,person.path)=(GANGSTER_ROLE,None);
+    self.changes.push(Change::Child(who));
+    self.freeplay.culprits.push(Culprit{who,deed:Deed::Drive,target:Some(car),next:self.seconds});
+    things=vec![car,who];
+   },
+   Kind::Drown=>{
+    let ways:Vec<usize>=self.paths.iter().enumerate().filter(|(_,path)|path.0.to_lowercase().starts_with("drowning")&&!path.1.is_empty()).map(|path|path.0).collect();
+    let path=self.freeplay.pick(&ways)?;
+    let near=self.passers();
+    let model=self.freeplay.pick(&near)?;
+    let model=self.thing(model)?.prototype.clone();
+    let who=self.appear(&model,PERSON,self.paths[path].1[0]);
+    self.follow(who,path,true,NEW_LIST)?;
+    self.freeplay.culprits.push(Culprit{who,deed:Deed::Drown,target:None,next:self.seconds});
+    things.push(who);
+   },
+   Kind::Hostages=>{
+    let ready:Vec<u64>=self.things().filter(|thing|thing.hidden&&thing.is_named("house_person")&&thing.house.is_some()).map(|thing|thing.id).collect();
+    let who=self.freeplay.pick(&ready)?;
+    let near=self.passers();
+    let armed=GANGSTERS.iter().position(|name|*name=="ATTACKSQUAD")? as i64;
+    let taker=self.thing_mut(who)?;
+    (taker.hidden,taker.role,taker.behaviour)=(false,GANGSTER_ROLE,BEHAVIOURS+armed);
+    taker.equip(PISTOL);
+    let (at,house)=(taker.position,taker.house);
+    self.changes.push(Change::Hidden(who));
+    for side in 0..HELD {
+     let model=self.freeplay.pick(&near)?;
+     let model=self.thing(model)?.prototype.clone();
+     let held=self.appear(&model,PERSON,[at[0]+GRASP*(side as f64-0.5),at[1]+GRASP*(side as f64-0.5),at[2]]);
+     self.thing_mut(held)?.house=house;
+     scene.push(held);
+    }
+    things.push(who);
+   },
+   Kind::Crowd=>{
+    let near=self.passers();
+    let (range,most)=(self.freeplay.fact("EFPDemonstration.MaxDistance",50.0)*METRES,self.freeplay.fact("EFPDemonstration.MaxDemonstrants",10.0));
+    // Two are no crowd.
+    let middle=(0..16).find_map(|_|{
+     let middle=self.freeplay.pick(&near)?;
+     let middle=self.thing(middle)?.position;
+     things=near.iter().copied().filter(|&id|self.thing(id).is_some_and(|person|distance(middle,person.position)<range)).take(most as usize).collect();
+     (things.len()>2).then_some(middle)
+    })?;
+    let throws=["THROWSTONES","THROWSTONES","THROWMOLOTOV"].map(|name|BEHAVIOURS+GANGSTERS.iter().position(|known|*known==name).unwrap_or(0) as i64);
+    for (at,&id) in things.iter().enumerate() {
+     let (sin,cos)=(at as f64/things.len() as f64*std::f64::consts::TAU).sin_cos();
+     let person=self.thing_mut(id)?;
+     (person.role,person.path,person.behaviour)=(GANGSTER_ROLE,None,throws[at%throws.len()]);
+     self.push(id,NEW_LIST,Action::Move{to:[middle[0]+cos*GRASP*1.5,middle[1]+sin*GRASP*1.5,middle[2]],going:false});
+    }
    },
    Kind::Murder=>{
     let about:Vec<(u64,[f64;3])>=self.passers().into_iter().filter_map(|id|Some((id,self.thing(id)?.position))).collect();
@@ -347,10 +633,13 @@ impl Stage {
   let towed=|id:u64|self.things().any(|truck|truck.cargo==Some(id));
   incident.things.iter().filter_map(|&id|{
    let thing=self.thing(id)?;
+   if self.freeplay.culprits.iter().any(|culprit|culprit.deed==Deed::Drive&&culprit.target==Some(id)&&self.thing(culprit.who).is_some_and(|thief|thief.inside==Some(id))){return Some((id,POLICE));}
+   if self.freeplay.bombs.iter().any(|bomb|bomb.0==id){return Some((id,TECHNICAL));}
+   if self.freeplay.culprits.iter().any(|culprit|culprit.deed==Deed::Drown&&culprit.who==id){return Some((id,RESCUE));}
    let mut needs=if thing.burning()||thing.smoking.is_some(){FIRE_SERVICE}else{0};
    if thing.kind==PERSON {
     if thing.inside.is_some()||thing.dead{return None;}
-    if thing.role==GANGSTER_ROLE{needs|=POLICE;}
+    if thing.role==GANGSTER_ROLE||self.freeplay.culprits.iter().any(|culprit|culprit.who==id&&culprit.deed==Deed::Bite&&thing.hurt.is_none()){needs|=POLICE;}
     if thing.hurt.is_some()&&thing.role!=ANIMAL{needs|=RESCUE;}
     if thing.hurt.is_some()&&self.held_fast(id){needs|=TECHNICAL;}
    }else if (incident.wrecks.contains(&id)||thing.kind==VEHICLE&&thing.burnt==BURNT)&&!towed(id){needs|=TECHNICAL;}
@@ -373,7 +662,7 @@ impl Stage {
    incident.needs=open.iter().fold(0,|all,need|all|need.1);
    incident.progress=1.0-open.len() as f32/incident.things.len().max(1) as f32;
    if let Some(thing)=open.first().and_then(|need|self.thing(need.0)){incident.at=[thing.position[0] as f32,thing.position[1] as f32];}
-   escaped|=open.is_empty()&&incident.things.iter().filter_map(|id|self.by_id.get(id)).any(|&at|{let thing=&self.things[at];thing.gone&&thing.role==GANGSTER_ROLE&&!thing.arrested&&!thing.dead&&thing.inside.is_none()});
+   escaped|=open.is_empty()&&incident.things.iter().filter_map(|id|self.by_id.get(id)).any(|&at|{let thing=&self.things[at];thing.gone&&thing.role==GANGSTER_ROLE&&!thing.arrested&&!thing.dead&&thing.inside.is_none_or(|car|self.thing(car).is_none())});
    if open.is_empty()&&!incident.scene.is_empty(){self.freeplay.litter.push((now+LITTER,std::mem::take(&mut incident.scene)));}
   }
   if escaped{self.tell("Der Täter ist entkommen.".into());}
@@ -453,6 +742,70 @@ mod tests {
   stage.seconds+=LITTER;
   stage.look_after();
   assert!(stage.thing(4).unwrap().hidden&&stage.happen(event("EFPEventCarAccident")).is_none());
+ }
+ /// A stage with somebody for an event, whom the list of the game asks to have others near him.
+ fn crowded()->Stage{
+  let mut stage=stage();
+  for (id,x) in [(20,300.0),(21,600.0)]{let mut person=Thing::new(id,"Unnamed","",PERSON,[x,0.0,0.0]);person.role=CIVILIAN;stage.add(person);}
+  stage.play_events(FreePlay::read(LIST));
+  stage
+ }
+ /// Lets time pass, in which everybody gets where he wants to.
+ fn pass(stage:&mut Stage,seconds:u32){
+  for _ in 0..seconds {
+   stage.seconds+=1.0;
+   stage.act();
+   let goals:Vec<(u64,[f64;3])>=stage.things().filter_map(|thing|match thing.actions.front(){Some(&Action::Move{to,..})=>Some((thing.id,to)),_=>None}).collect();
+   for (id,to) in goals{let thing=stage.thing_mut(id).unwrap();thing.position=to;thing.actions.clear();}
+  }
+ }
+ #[test] fn a_rowdy_strikes_one_after_the_other_until_he_is_held(){
+  let mut stage=crowded();
+  stage.happen(event("EFPRowdy")).unwrap();
+  let who=stage.freeplay.incidents[0].things[0];
+  let down=|stage:&Stage|stage.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&thing.hurt.is_some()).count();
+  pass(&mut stage,4);
+  assert_eq!((stage.freeplay.incidents[0].needs,down(&stage)),(POLICE,1));
+  pass(&mut stage,PEACE as u32+4);
+  assert_eq!(down(&stage),2);
+  stage.add({let mut person=Thing::new(22,"Unnamed","",PERSON,[0.0;3]);person.role=CIVILIAN;person});
+  stage.thing_mut(who).unwrap().arrested=true;
+  pass(&mut stage,30);
+  assert_eq!((down(&stage),stage.freeplay.culprits.len()),(2,0));
+ }
+ #[test] fn a_bomb_ticks_until_somebody_sees_to_it(){
+  let mut stage=crowded();
+  stage.add(Thing::new(30,"bomb","",OBJECT,[0.0;3]));
+  stage.thing_mut(30).unwrap().hidden=true;
+  stage.happen(event("EFPBomber")).unwrap();
+  let bomb=stage.thing(30).unwrap();
+  assert_eq!((bomb.hidden,bomb.flags.get(&USABLE),stage.freeplay.incidents[0].needs),(false,Some(&true),POLICE|TECHNICAL));
+  stage.used(30);
+  assert!(stage.thing(30).unwrap().hidden&&stage.freeplay.bombs.is_empty()&&stage.messages.len()==1);
+  // Nobody sees to the next one.
+  let bomb=stage.thing_mut(30).unwrap();
+  bomb.hidden=true;
+  stage.happen(event("EFPBomber")).unwrap();
+  pass(&mut stage,89);
+  assert_eq!(stage.freeplay.bombs.len(),1);
+  pass(&mut stage,32);
+  assert!(stage.freeplay.bombs.is_empty());
+ }
+ #[test] fn a_thief_takes_a_car_that_somebody_stands_near(){
+  let mut stage=crowded();
+  stage.paths.push(("CarThief01".into(),vec![[0.0,0.0,0.0],[9000.0,0.0,0.0]]));
+  stage.add(Thing::new(31,"stolencar","",VEHICLE,[9000.0,9000.0,0.0]));
+  assert!(stage.happen(event("EFPEventCarTheft")).is_none());
+  stage.thing_mut(31).unwrap().position=[0.0;3];
+  stage.happen(event("EFPEventCarTheft")).unwrap();
+  let who=stage.freeplay.incidents[0].things[1];
+  for _ in 0..3{stage.seconds+=1.0;stage.act();let to=stage.goal(who);if let Some(to)=to{let thief=stage.thing_mut(who).unwrap();thief.position=to;thief.actions.clear();}}
+  stage.look_after();
+  assert_eq!((stage.thing(who).unwrap().inside,stage.thing(31).unwrap().line(),stage.freeplay.incidents[0].needs),(Some(31),Some(1),POLICE));
+  // Without tyres it stands, and he runs.
+  stage.thing_mut(31).unwrap().flat=true;
+  stage.act();
+  assert!(stage.thing(who).unwrap().flees()&&stage.thing(who).unwrap().inside.is_none());
  }
  #[test] fn a_thief_runs_and_is_gone_or_caught(){
   let mut stage=stage();
