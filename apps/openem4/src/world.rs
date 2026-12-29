@@ -1134,6 +1134,8 @@ fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str,animation:
 const FIGURES:usize=24;
 /// World units a second a person of scripts walks.
 const PERSON_SPEED:f32=70.0;
+/// How fast somebody runs who flees.
+const RUN_SPEED:f32=160.0;
 /// The box a click has to hit to select a person, wider than the person so that it can be hit from far away.
 const PERSON_BOUNDS:([f32;3],[f32;3])=([-25.0,-25.0,0.0],[25.0,25.0,80.0]);
 /// How the persons of one prototype look: standing, in the poses of their walk if they have one, and in those of the
@@ -1357,6 +1359,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    let feet=f.unit.position[2];
    let free=stage.thing(f.thing).is_some_and(|thing|thing.free);
    let dives=stage.dives(f.thing);
+   f.unit.top_speed=if stage.thing(f.thing).is_some_and(Thing::flees){RUN_SPEED}else{PERSON_SPEED};
    f.unit.step(dt,|x,y|if free{feet}else if dives{ground(x,y,feet).max(water(x,y))}else{ground(x,y,feet)});
    let walking=f.unit.moving();
    stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));
@@ -1375,6 +1378,8 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
   let name=match stage.swims(f.thing){Some((idle,_)) if name.is_empty()||bears=>idle,_ if bears=>"idleinjured",_=>name};
   let playing=(!name.is_empty()).then(||animation(renderer,loader,look,name));
   if playing!=f.playing{f.playing=playing;f.since=0.0;}
+  // The next shot is the same animation from its start.
+  if let Some(since)=stage.since_shot(f.thing){f.since=since as f32-dt;}
   let model=match playing.and_then(|at|look.moves[at].1.as_ref()) {
    Some(gait)=>{
     f.since+=dt;

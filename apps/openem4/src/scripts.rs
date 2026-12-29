@@ -150,6 +150,28 @@ const GANGSTER_ROLE:i64=3;
 /// How gangsters behave, by the names scripts use. The numbers are this engine's own.
 const GANGSTERS:[&str;10]=["ATTACKALL","ATTACKSQUAD","ATTACKSQUAD_SMART","CIVILARMED","CIVILUNARMED","FISTFIGHT","GUARDHOSTAGE","GUARDPASSAGE","THROWMOLOTOV","THROWSTONES"];
 const BEHAVIOURS:i64=0x7100;
+/// Those that open fire by themselves on whoever they have in range.
+const HOSTILE:[&str;3]=["ATTACKALL","ATTACKSQUAD","ATTACKSQUAD_SMART"];
+const PISTOL:i64=0x1;
+const RIFLE:i64=0x2;
+const SHOT:i64=2;
+/// What a shot does: how much health it takes, how far it reaches, the seconds from one to the next, how it looks, and where the muzzle is then.
+// shortcut: guesses, but for the range of the rifle, which is that of the game's command `AimedShot`. The scripts set
+// 15 to 100 for the power, 500 to 1500 for the reach and 1.5 to 2 seconds; no file has the numbers of the game itself.
+struct Weapon {power:f64,reach:f64,pause:f64,shoots:&'static str,muzzle:[f32;3]}
+const WEAPONS:[Weapon;2]=[Weapon{power:200.0,reach:750.0,pause:1.5,shoots:"pistolshoot",muzzle:[25.0,0.0,90.0]},Weapon{power:1000.0,reach:2048.0,pause:3.0,shoots:"shootrifle",muzzle:[45.0,0.0,65.0]}];
+/// How often a gunman walks after a target that is out of range before he gives up.
+const PURSUITS:u8=3;
+/// The share of the reach somebody goes up to, so that a step of the target does not take it out of range again.
+const CLOSER:f64=0.8;
+/// The units of the numbers `SetShootRange` takes: the missions divide the ranges of theirs by it.
+const SHOOT_UNIT:f64=50.0;
+const SHOT_SOUND:&str="mod:Audio/FX/equipment/Shot01.wav";
+/// How long the flash shows, by its file.
+const FLASH:f64=0.35;
+const MUZZLE:&str="muzzleflash01";
+/// How near the end of a path somebody has arrived, if a script does not say.
+const ARRIVED:f64=100.0;
 /// The areas somebody can dive in, by the terrain the maps give them.
 const DIVING:&str="Diver";
 /// The units of a map in a metre.
@@ -178,6 +200,12 @@ const WINDOW_PARKING:i64=0x7004;
 const REAR_DOOR:i64=0x7006;
 /// The bank from which the bridge layer puts its bridge over the water.
 const BANK:i64=0x7007;
+/// In front of a house, where those inside hear a megaphone, and how far from its door that is.
+// shortcut: ten metres are a guess, measure it in the game.
+const MEGAPHONE:i64=0x7008;
+const HEARD:f64=400.0;
+/// Where a thing is in range of the weapon somebody holds.
+const IN_RANGE:i64=0x7009;
 /// The piece of the bridge, half its length, the seconds each takes, how far beside the bridge a click still means it and
 /// how far from its end the vehicle stands meanwhile.
 // shortcut: the pieces lie end to end and a little into each other, and all but the first number is a guess; watch the game lay one.
@@ -332,6 +360,10 @@ pub enum Action {
  Deinstall,
  /// Brings the basket up to the window, or with `false` down.
  Basket(bool),
+ /// Takes the rifle to the shoulder, or with `false` down.
+ Aim(bool),
+ /// Shoots at this thing until it is down: the seconds to the next shot, and how often it is still followed.
+ Shoot{target:u64,left:f32,chases:u8},
  /// Lays the bridge at this place of the map.
  Bridge(u32),
  /// Gets into the basket of this ladder.
@@ -453,9 +485,11 @@ pub struct Thing {
  guard:Option<u64>,
  leads:Option<u64>,
  /// How scripts want a person to behave, as the number the name stands for, and whether it is to flee.
- // shortcut: kept for the scripts that ask, and nobody acts by it; have them flee and attack once persons do so on their own.
+ // shortcut: only the `HOSTILE` ones act by it; have the others throw stones, guard a door or panic once a mission waits for it.
  behaviour:i64,
  fleeing:bool,
+ /// The path it takes once it flees.
+ escape:Option<usize>,
  /// Whether triage has put a hurt person in a category.
  classified:bool,
  /// The name of the person trapped in or under it.
@@ -525,6 +559,13 @@ pub struct Thing {
  hum:i64,
  /// Whom a helicopter has on its stretcher.
  stretcher:Option<u64>,
+ /// Whether it has its rifle at the shoulder, whom it shoots at rather than at others, and what a script set for its
+ /// shots: power, reach and the seconds between them.
+ aiming:bool,
+ favours:Option<u64>,
+ shots:[Option<f64>;3],
+ /// When it last fired.
+ fired:Option<f64>,
  /// How fast it falls, and whether water carries it.
  falling:Option<f64>,
  floats:bool,
@@ -541,7 +582,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
@@ -566,7 +607,12 @@ impl Thing {
   Some(format!("{MODELS}Equipment/{model}.v3o"))
  }
  /// The animations it stands and walks in for what it holds, or in the air.
- pub fn stance(&self)->Option<(&'static str,&'static str)>{if self.free&&self.role==ANIMAL{return Some(("flying","flying"));}self.gear().map(|gear|(gear.3,gear.4))}
+ pub fn stance(&self)->Option<(&'static str,&'static str)>{
+  if self.free&&self.role==ANIMAL{return Some(("flying","flying"));}
+  let runs=match self.equipment{PISTOL=>"rungun",RIFLE=>"runrifle",_=>"run"};
+  self.gear().map(|gear|(gear.3,if self.fleeing{runs}else{gear.4})).or(self.fleeing.then_some(("",runs)))
+ }
+ pub fn flees(&self)->bool{self.fleeing}
  /// Whether it is a helicopter in the air.
  pub fn aloft(&self)->bool{self.aloft.is_some()}
  /// Whether it sits in a vehicle. Who stands in the basket of a ladder is out in the open.
@@ -947,6 +993,36 @@ impl Stage {
   self.changes.push(Change::Child(vehicle));
   done
  }
+ /// What the shots of a person do, by what it holds and what scripts set.
+ fn weapon(&self,person:&Thing)->Option<Weapon>{
+  let Weapon{power,reach,pause,shoots,muzzle}=WEAPONS[match person.equipment{PISTOL=>0,RIFLE=>1,_=>return None}];
+  let [own_power,own_reach,own_pause]=person.shots;
+  Some(Weapon{power:own_power.unwrap_or(power),reach:own_reach.unwrap_or(reach),pause:own_pause.unwrap_or(pause),shoots,muzzle})
+ }
+ /// The seconds since a person fired, while it shows that.
+ pub fn since_shot(&self,id:u64)->Option<f64>{self.thing(id).filter(|person|WEAPONS.iter().any(|weapon|weapon.shoots==person.animation))?.fired.map(|at|self.seconds-at)}
+ /// Whether there is something left to shoot at.
+ fn is_mark(&self,target:u64)->bool{
+  self.thing(target).is_some_and(|mark|!mark.hidden&&mark.inside.is_none()&&!mark.arrested&&mark.hurt.is_none()&&!mark.dead&&mark.burnt!=BURNT)
+ }
+ /// Has gunmen with nothing else to do turn on whom they were told to, or on the nearest of the squad they can reach.
+ // shortcut: they see through walls but not into houses, never take cover, and the squad does not shoot back unasked.
+ fn attack(&mut self){
+  let marks:Vec<(u64,[f64;3],Option<u64>)>=self.standing().filter(|person|person.role==SQUAD).map(|person|(person.id,person.position,person.house)).collect();
+  let hostile=|thing:&Thing|usize::try_from(thing.behaviour-BEHAVIOURS).ok().and_then(|at|GANGSTERS.get(at)).is_some_and(|name|HOSTILE.contains(name));
+  let orders:Vec<(u64,u64,bool)>=self.standing().filter(|thing|thing.role==GANGSTER_ROLE&&thing.actions.is_empty()&&!thing.arrested&&thing.guard.is_none()&&hostile(thing)).filter_map(|thing|{
+   let armed=self.weapon(thing);
+   let reach=armed.as_ref().map_or(WEAPONS[0].reach,|weapon|weapon.reach);
+   let near=|at:[f64;3]|distance(thing.position,at)<=reach;
+   let favoured=thing.favours.filter(|&mark|self.is_mark(mark)&&self.thing(mark).is_some_and(|mark|mark.house==thing.house&&near(mark.position)));
+   let nearest=||marks.iter().filter(|mark|mark.2==thing.house&&near(mark.1)).min_by(|a,b|distance(thing.position,a.1).total_cmp(&distance(thing.position,b.1))).map(|mark|mark.0);
+   Some((thing.id,favoured.or_else(nearest)?,armed.is_some()))
+  }).collect();
+  for (id,target,armed) in orders {
+   if !armed{if let Some(thing)=self.thing_mut(id){thing.equip(PISTOL);}}
+   self.push(id,NEW_LIST,Action::Shoot{target,left:0.0,chases:0});
+  }
+ }
  /// Lets things fall whose physics a script switched on, to the ground or, what is buoyant, onto the water.
  // shortcut: they fall straight down by their origin and neither turn nor push each other; simulate bodies once a scene depends on it.
  fn fall(&mut self,dt:f64){
@@ -1309,6 +1385,11 @@ impl Stage {
   // shortcut: the smoke sits where a car of common length has its bonnet, take the place from the model once a bus is seen to smoke from its middle.
   found.extend(self.things().filter(|thing|!thing.hidden&&thing.kind==VEHICLE).filter_map(|thing|
    Some((thing.id<<16|0xfffe,CAR_SMOKE.0,world(thing.position,&thing.rotation,CAR_SMOKE.1),thing.rotation,self.seconds-thing.smoking?))));
+  found.extend(self.things().filter(|thing|!thing.hidden).filter_map(|thing|{
+   let since=self.seconds-thing.fired?;
+   let muzzle=self.weapon(thing).filter(|_|since<FLASH)?.muzzle;
+   Some((thing.id<<16|0xfffd,MUZZLE,world(thing.position,&thing.rotation,muzzle),thing.rotation,since))
+  }));
   found.extend(self.things().filter(|thing|!thing.hidden).filter_map(|thing|match thing.actions.front(){
    Some(Action::Emit(effect,left,all))=>Some((thing.id<<16|0xffff,effect.as_str(),thing.position,thing.rotation,f64::from(all-left))),
    _=>None,
@@ -1989,8 +2070,8 @@ impl Stage {
    "Game::SetTime"=>{self.clock=Some(std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)));Value::Void},
    // shortcut: the ground is the floor, as nothing stands on a bridge or a platform yet; tell them apart once things do.
    "Game::GetFloorHeight"|"Game::GetGroundHeight"=>Value::Float(self.floor_height(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float)).unwrap_or(0.0)),
-   // Scripts keep the number of a thing and ask for the thing later; it may be gone by then.
-   "Game::GetActor"=>args.first().and_then(|id|u64::try_from(id.int()).ok()).filter(|&id|self.thing(id).is_some()).map_or(Value::Void,handle),
+   // Scripts keep the number of a thing and ask for the thing later; it may be gone by then, which `IsValid` tells them.
+   "Game::GetActor"=>args.first().and_then(|id|u64::try_from(id.int()).ok()).filter(|id|self.by_id.contains_key(id)).map_or(Value::Void,handle),
    "Game::AddToGroup"|"Game::RemoveFromGroup"|"Game::IsInGroup"=>{
     let (thing,group)=(id_of(args.first()).unwrap_or(0),self.groups.entry(args.get(1).map_or(0,Value::int)).or_default());
     let within=group.contains(&thing);
@@ -2137,6 +2218,19 @@ impl Stage {
   let flag=args.first().map_or(0,Value::int);
   // The ground under a click has a type and a place, but scripts tell it from things by its not being valid.
   if name=="IsValid"{return Some(truth(self.thing(id).is_some()&&self.floor!=Some(id)));}
+  // Missions go on asking where somebody is, in which car and whether arrested, after he has been driven off the map:
+  // he is as he left.
+  if self.thing(id).is_none() {
+   let left=self.by_id.get(&id).map(|&at|&self.things[at]);
+   let number=|other:Option<u64>|Some(Value::Int(other.map_or(-1,|other|other as i64)));
+   match name {
+    "GetPosition"=>return Some(Value::vector(left.map_or([0.0;3],|thing|thing.position))),
+    "GetEnteredCarID"=>return number(left.and_then(|thing|thing.inside)),
+    "GetEnteredHouseID"=>return number(left.and_then(|thing|thing.house)),
+    "IsArrested"=>return Some(truth(left.is_some_and(|thing|thing.arrested))),
+    _=>if name.starts_with("Get")&&name.ends_with("ID"){return number(None);},
+   }
+  }
   // `SetRotation` takes the nine numbers of a matrix, or a thing to stand like.
   let like=id_of(args.first()).and_then(|other|self.thing(other)).map(|other|other.rotation);
   let other=id_of(args.first());
@@ -2420,6 +2514,11 @@ impl Stage {
    let (at,range)=(self.thing(id)?.position,args.first().map_or(0.0,Value::float));
    return Some(truth(self.things().any(|thing|thing.id!=id&&matches!(thing.kind,PERSON|VEHICLE)&&!thing.hidden&&!thing.seated()&&self.side(thing)==SQUAD&&(thing.position[0]-at[0]).hypot(thing.position[1]-at[1])<=range)));
   }
+  if name=="SetEscapePath" {
+   let path=self.paths.iter().position(|path|path.0.eq_ignore_ascii_case(&text(0)));
+   self.thing_mut(id)?.escape=path;
+   return Some(Value::Void);
+  }
   if name=="SetObjectPath"||name=="SetStandardPath" {
    let path=match args.first().map(Value::plain) {
     Some(Value::Native(kind,path)) if &*kind=="Path"=>Some(path as usize),
@@ -2427,6 +2526,13 @@ impl Stage {
    };
    self.thing_mut(id)?.path=path.map(|path|(path,args.get(2).is_none_or(Value::truth)));
    return Some(Value::Void);
+  }
+  // shortcut: without a distance a guess counts as there, make it that of the game once somebody is seen to stop earlier.
+  if name=="HasArrived" {
+   let (at,wanted)=(self.thing(id)?.position,text(0));
+   let near=args.get(1).map_or(ARRIVED,Value::float);
+   let end=self.paths.iter().find(|path|path.0.eq_ignore_ascii_case(&wanted)).and_then(|path|path.1.last());
+   return Some(truth(end.is_some_and(|end|(at[0]-end[0]).hypot(at[1]-end[1])<=near)));
   }
   if name=="HasObjectPath" {
    // `NULL` asks for any path.
@@ -2478,6 +2584,14 @@ impl Stage {
   // A hose is coupled at a connector of the vehicle and from just outside it, where the prototype says where they are.
   let coupling=if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(REAR_DOOR) {
    other_arg.and_then(|other|self.behind(other))
+  }else if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(MEGAPHONE) {
+   other_arg.and_then(|other|self.entrance(other,true,HEARD))
+  }else if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(IN_RANGE) {
+   other_arg.and_then(|other|self.thing(other)).zip(self.thing(id)).and_then(|(other,thing)|{
+    let (from,at)=(thing.position,other.position);
+    let share=(self.weapon(thing)?.reach*CLOSER/distance(from,at)).min(1.0);
+    Some(std::array::from_fn(|i|at[i]+(from[i]-at[i])*share))
+   })
   }else if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(CONNECTOR) {
    other_arg.and_then(|other|self.thing(other)).zip(self.thing(id)).and_then(|(other,thing)|{
     let at=self.connector(other,thing.position)?;
@@ -2603,6 +2717,7 @@ impl Stage {
     Some(Action::Extinguish{..})=>text(0)=="EActionExtinguish",
     Some(Action::Cool(_))=>text(0)=="EActionCool",
     Some(Action::Arrest{..})=>text(0)=="EActionArrestPerson",
+    Some(Action::Shoot{..})=>text(0)=="EActionShoot",
     Some(Action::PutIn(_))=>text(0)=="EActionPutInCar",
     _=>false,
    }),
@@ -2620,6 +2735,15 @@ impl Stage {
    "PushActionDeinstall"=>{self.push(id,order,Action::Deinstall);Value::Void},
    "PushActionBasketUp"|"PushActionBasketDown"=>{self.push(id,order,Action::Basket(name=="PushActionBasketUp"));Value::Void},
    "GetEquipment"=>Value::Int(thing.equipment),
+   "PushActionEquipWeapon"=>{self.push(id,order,Action::Equip(if args.get(1).is_some_and(Value::truth){PISTOL}else{0}));Value::Void},
+   "PushActionPrepareAim"|"PushActionAimEnd"=>{self.push(id,order,Action::Aim(name=="PushActionPrepareAim"));Value::Void},
+   "PushActionShoot"=>{if let Some(target)=other_arg{self.push(id,order,Action::Shoot{target,left:0.0,chases:PURSUITS});}Value::Void},
+   "IsAiming"=>truth(thing.aiming),
+   "GetAimTargetID"=>Value::Int(match thing.actions.front(){Some(&Action::Shoot{target,..})=>target as i64,_=>-1}),
+   "SetPrimaryTarget"=>{thing.favours=id_of(args.first());Value::Void},
+   "SetShootPower"=>{thing.shots[0]=args.first().map(Value::float);Value::Void},
+   "SetShootRange"=>{thing.shots[1]=args.first().map(|range|range.float()*SHOOT_UNIT);Value::Void},
+   "SetShootFrequency"=>{thing.shots[2]=args.first().map(|pause|pause.float()/1000.0);Value::Void},
    "SetEquipment"=>{thing.equip(flag);Value::Void},
    "RemoveEquipment"=>{thing.equip(0);Value::Void},
    "PlaceObjectInRightHand"=>{let model=text(0);thing.held=if model.contains(':'){model}else{format!("{MODELS}{model}")};Value::Void},
@@ -2647,7 +2771,11 @@ impl Stage {
     Value::Void
    },
    "GetBehaviour"=>Value::Int(thing.behaviour),
-   "SetFleeing"=>{thing.fleeing=args.first().is_some_and(Value::truth);Value::Void},
+   "SetFleeing"=>{
+    thing.fleeing=args.first().is_some_and(Value::truth);
+    if let Some(path)=thing.escape.filter(|_|thing.fleeing){thing.path=Some((path,true));}
+    Value::Void
+   },
    "IsFleeing"=>truth(thing.fleeing),
    "PushActionArrest"=>{
     let fight=args.get(2).is_some_and(Value::truth);
@@ -2856,7 +2984,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -3205,6 +3333,7 @@ impl Scripts {
   }
   self.interp.host.rinse(dt);
   self.interp.host.fall(f64::from(dt));
+  self.interp.host.attack();
   for fallen in self.interp.host.sicken(f64::from(dt)){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}
   // A hurt person gets worse while nobody treats it.
   // shortcut: nobody dies of waiting, life stops at nothing; let them die once the dead can be dealt with.
@@ -3312,6 +3441,53 @@ impl Scripts {
       if stand.out<1.0{break;}
       thing.actions.pop_front();
       self.tell_done(id,house.unwrap_or(0),"EActionInstall");
+     },
+     Some(&mut Action::Aim(up))=>{
+      thing.actions.pop_front();
+      thing.aiming=up;
+      (thing.animation,thing.acting)=(if up{"targetrifle"}else{""}.into(),up);
+     },
+     Some(&mut Action::Shoot{target,left,chases})=>{
+      let from=thing.position;
+      let shooter=&*thing;
+      let (walks,house)=(!shooter.aiming&&shooter.equipment!=RIFLE,shooter.house);
+      let weapon=stage.thing(id).and_then(|shooter|stage.weapon(shooter));
+      let mark=stage.is_mark(target).then(||stage.thing(target)).flatten().map(|mark|(mark.position,mark.kind,mark.house));
+      let (Some(weapon),Some((at,kind,other)))=(weapon,mark) else{
+       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();if !thing.aiming&&thing.fired.is_some(){thing.animation.clear();thing.acting=false;}}
+       self.tell_done(id,target,"EActionShoot");
+       continue;
+      };
+      let far=distance(from,at);
+      if far>weapon.reach {
+       if !walks||chases==0||house!=other{if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}continue;}
+       if let Some(Action::Shoot{chases,..})=stage.thing_mut(id).and_then(|thing|thing.actions.front_mut()){*chases-=1;}
+       let share=weapon.reach*CLOSER/far;
+       stage.push(id,INSERT,Action::Move{to:std::array::from_fn(|i|at[i]+(from[i]-at[i])*share),going:false});
+       continue;
+      }
+      let left=left-passed;
+      if let Some(Action::Shoot{left:kept,..})=stage.thing_mut(id).and_then(|thing|thing.actions.front_mut()){*kept=if left>0.0{left}else{weapon.pause as f32};}
+      if left>0.0{break;}
+      stage.face(id,at);
+      let now=stage.seconds;
+      if let Some(thing)=stage.thing_mut(id){(thing.animation,thing.acting,thing.fired)=(weapon.shoots.into(),true,Some(now));}
+      stage.play(SHOT_SOUND.into(),Some(from),false);
+      // The walls of a house take the shots that come from outside.
+      // shortcut: so do those of the open side somebody stands at; look for doors and windows once a siege needs them.
+      if house!=other{break;}
+      // shortcut: every other shot hits, and what the mission answers is not looked at; let some miss once a fight is seen to end too soon.
+      self.ask_mission("OnHit",vec![handle(id),handle(target),Value::vector(at)]);
+      let stage=&mut self.interp.host;
+      match kind {
+       PERSON=>if stage.harm(target,SHOT,weapon.power,1.0){self.ask_mission("OnPersonInjured",vec![handle(target)]);},
+       _=>{
+        let Some(mark)=stage.thing_mut(target) else{break};
+        mark.health-=weapon.power;
+        if mark.health<=0.0&&kind==VEHICLE{for fallen in stage.explode(target){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}}
+       },
+      }
+      break;
      },
      Some(&mut Action::Bridge(place))=>{
       if !stage.lay(id,place,passed){break;}
@@ -4419,6 +4595,53 @@ mod tests {
   assert!(scripts.stage().trapped(84).is_none());
   assert_eq!(scripts.stage().thing(83).unwrap().position,[20.0,20.0,-5.0]);
  }
+ #[test] fn gunmen_shoot_whom_they_reach_and_police_shoot_back(){
+  let mut stage=stage();
+  let officer=|id,at|{let mut man=Thing::new(id,"officer","",PERSON,at);man.role=SQUAD;man};
+  stage.add(Thing::new(80,"gunman","",PERSON,[0.0;3]));
+  stage.add(officer(81,[300.0,0.0,0.0]));
+  stage.add(officer(82,[5000.0,0.0,0.0]));
+  stage.add(Thing::new(83,"dealer","",PERSON,[5200.0,0.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object M : MissionScript { bool OnHit(GameObject *s, GameObject *h, Vector *at) { System::Log(\"%s hits %s\", s->GetName(), h->GetName()); return true; } };").unwrap());
+  let gangster=scripts.stage().constant("BEHAVIOUR_GANGSTER_ATTACKSQUAD").unwrap();
+  let stage=scripts.stage();
+  stage.method(80,"SetBehaviour",&[gangster]);
+  stage.method(80,"SetShootPower",&[Value::Float(500.0)]);
+  stage.method(80,"SetShootFrequency",&[Value::Float(2000.0)]);
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().method(80,"GetAimTargetID",&[]).unwrap().int(),81);
+  for _ in 0..30{scripts.step(0.1);}
+  let stage=scripts.stage();
+  assert_eq!(stage.log,["gunman hits officer","gunman hits officer"]);
+  assert_eq!(stage.thing(81).unwrap().hurt,Some(SHOT));
+  // The other one is out of reach, walls take what comes from outside, and nobody shoots without a weapon.
+  assert_eq!(stage.method(80,"GetAimTargetID",&[]).unwrap().int(),-1);
+  let man=Value::Native(Rc::from("Person"),83);
+  stage.method(82,"PushActionShoot",&[Value::Int(NEW_LIST),man.clone()]);
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  assert!(stage.thing(82).unwrap().actions.is_empty()&&stage.log.len()==2);
+  stage.method(82,"PushActionEquipWeapon",&[Value::Int(NEW_LIST),Value::Int(1)]);
+  stage.method(82,"PushActionShoot",&[Value::Int(APPEND),man]);
+  scripts.stage().thing_mut(83).unwrap().house=Some(40);
+  for _ in 0..80{scripts.step(0.1);}
+  let stage=scripts.stage();
+  assert!(stage.log.len()==2&&stage.thing(82).unwrap().fired.is_some());
+  stage.thing_mut(83).unwrap().house=None;
+  for _ in 0..80{scripts.step(0.1);}
+  let dealer=scripts.stage().thing(83).unwrap();
+  assert!(dealer.hurt==Some(SHOT)&&scripts.stage().log.len()==7);
+  // Who flees runs, and takes the path a script gave it for that.
+  let stage=scripts.stage();
+  stage.paths.push(("away".into(),vec![[0.0;3],[900.0,0.0,0.0]]));
+  stage.method(80,"SetEscapePath",&[Value::text("away")]);
+  assert!(stage.goal(80).is_none()&&stage.thing(80).unwrap().stance()==Some(("idlegun","walkgun")));
+  stage.method(80,"SetFleeing",&[Value::Int(1)]);
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  assert!(stage.goal(80).is_some()&&stage.thing(80).unwrap().stance()==Some(("idlegun","rungun")));
+ }
  #[test] fn a_mission_hears_who_comes_dies_and_leaves(){
   let mut stage=stage();
   stage.prototypes.insert("medic.e4p".into(),Prototype{role:SQUAD,..Prototype::default()});
@@ -4442,6 +4665,12 @@ mod tests {
   for _ in 0..4{scripts.step(0.5);}
   let mut log=scripts.stage().log.clone();log.sort();
   assert_eq!(log,["comes 2","dies man","leaves dealer 1","leaves tow 0","leaves wreck 0"]);
+  // Who was driven away stays arrested and in the car he left in.
+  let stage=scripts.stage();
+  let at=stage.by_id[&80];
+  (stage.things[at].arrested,stage.things[at].inside)=(true,Some(82));
+  let mut ask=|name:&str|stage.method(80,name,&[]).unwrap().int();
+  assert_eq!((ask("IsValid"),ask("IsArrested"),ask("GetEnteredCarID"),ask("GetEnteredHouseID")),(0,1,82,-1));
  }
  #[test] fn a_ladder_takes_a_person_up_to_a_window_and_down_again(){
   let mut stage=stage();
