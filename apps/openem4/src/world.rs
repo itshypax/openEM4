@@ -152,28 +152,11 @@ fn block_slopes(grid:&mut Grid,map:&Map){
  }).collect();
  for p in steep{grid.block(p);}
 }
-/// Whether the water of a liquid lies over a point, whatever the ground does there.
-fn covers(liquid:&Liquid,p:[f32;2])->bool{
- let points=&liquid.points;
- match liquid.half_width {
-  Some(reach)=>points.windows(2).any(|s|{
-   // How far the point is from this stretch of the river's course.
-   let (d,v)=([s[1][0]-s[0][0],s[1][1]-s[0][1]],[p[0]-s[0][0],p[1]-s[0][1]]);
-   let t=((v[0]*d[0]+v[1]*d[1])/(d[0]*d[0]+d[1]*d[1]).max(1e-6)).clamp(0.0,1.0);
-   (v[0]-d[0]*t).hypot(v[1]-d[1]*t)<=reach
-  }),
-  // A line from the point to the right crosses the outline an odd number of times.
-  None=>(0..points.len()).filter(|&i|{
-   let (a,b)=(points[i],points[(i+1)%points.len()]);
-   (a[1]>p[1])!=(b[1]>p[1])&&p[0]<a[0]+(p[1]-a[1])/(b[1]-a[1])*(b[0]-a[0])
-  }).count()%2==1,
- }
-}
 /// Blocks the ground that lies under the water of the map. A bridge deck over the water stays open.
 fn block_water(grid:&mut Grid,map:&Map){
  for liquid in &map.liquids {
   let Some(level)=liquid.points.first().map(|p|p[2]) else{continue};
-  let wet:Vec<[f32;2]>=grid.centres().filter(|&p|surface_z(map,grid,p[0],p[1])<level&&covers(liquid,p)).collect();
+  let wet:Vec<[f32;2]>=grid.centres().filter(|&p|surface_z(map,grid,p[0],p[1])<level&&liquid.covers(p)).collect();
   for p in wet{grid.block(p);}
  }
 }
@@ -385,7 +368,7 @@ impl Vehicle {
  }
  /// Takes over what a script set: the parts it switched, and with `placed` where the vehicle stands and faces.
  fn follow(&mut self,thing:&Thing,placed:bool,ground:impl Fn(f32,f32)->f32){
-  for p in &mut self.parts{p.shown=thing.children.get(&p.name).copied().unwrap_or(true);}
+  for p in &mut self.parts{p.shown=thing.children.get(&p.name.to_lowercase()).copied().unwrap_or(true);}
   self.blue=thing.blue;
   if !placed{return;}
   let (x,y)=(thing.position[0] as f32,thing.position[1] as f32);
@@ -523,6 +506,8 @@ struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureI
  sways:Vec<Swaying>,
  /// The things persons have held so far by the file of their model, with nothing for one that cannot be read.
  tools:HashMap<String,Option<ModelId>>,
+ /// The names of the parts of the prototypes scripts switched parts of.
+ part_names:HashMap<String,Vec<String>>,
  /// The animations of persons that do not go round.
  single:HashSet<String>}
 
@@ -535,7 +520,7 @@ impl Loader {
    renderer.add_texture(width,height,&pixels)
   };
   let skies=[sky("alpha_spec")?,sky("reflection_spec")?];
-  Ok(Loader{workshop:Workshop::new(root.clone()),pictures:HashMap::new(),sways:Vec::new(),tools:HashMap::new(),single:assets::single_animations(&root),skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
+  Ok(Loader{workshop:Workshop::new(root.clone()),pictures:HashMap::new(),sways:Vec::new(),tools:HashMap::new(),part_names:HashMap::new(),single:assets::single_animations(&root),skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
  }
  /// Whether a prototype can be built without reading files. If not, it is read beside the game from now on.
  fn prepared(&mut self,prototype:&str)->bool{self.workshop.ready(prototype,||self.textures.keys().cloned().collect())}
@@ -596,9 +581,17 @@ impl Loader {
   let (mesh,cover)=assets::load_covered(&self.root,prototype)?;
   Ok([Some((self.buffers(renderer,&mesh)?,Sway::of(mesh))),cover.and_then(|cover|Some((self.buffers(renderer,&cover).ok()?,Sway::of(cover))))])
  }
- /// A prototype without the parts that stand in the world as objects of their own.
- fn bare(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>),String>{
-  let mesh=assets::load_bare(&self.root,prototype)?;
+ /// The parts of a thing that scripts switched off, by name. They switch many a thing by names its prototype has no part for.
+ fn off(&mut self,thing:&Thing)->Vec<String>{
+  if thing.children.values().all(|&shown|shown){return Vec::new();}
+  let names=self.part_names.entry(thing.prototype.clone()).or_insert_with(||assets::part_names(&self.root,&thing.prototype));
+  let mut off:Vec<String>=thing.children.iter().filter(|(name,shown)|!**shown&&names.contains(name)).map(|(name,_)|name.clone()).collect();
+  off.sort();
+  off
+ }
+ /// A prototype without some of its parts, see `assets::load_less`.
+ fn less(&mut self,renderer:&mut WorldRenderer,prototype:&str,apart:bool,off:&[String])->Result<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>),String>{
+  let mesh=assets::load_less(&self.root,prototype,apart,off)?;
   Ok((self.buffers(renderer,&mesh)?,Sway::of(mesh)))
  }
  fn burnt(&mut self,renderer:&mut WorldRenderer,prototype:&str,full:bool)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
@@ -930,7 +923,7 @@ fn spawn_lanes(map:&Map,vehicles:bool)->Vec<Lane>{
 }
 /// The height traffic moves at: the ground, or the water where it lies over the ground, for the ships.
 fn float_z(map:&Map,grid:&Grid,x:f32,y:f32)->f32{
- map.liquids.iter().filter(|liquid|covers(liquid,[x,y])).filter_map(|liquid|liquid.points.first())
+ map.liquids.iter().filter(|liquid|liquid.covers([x,y])).filter_map(|liquid|liquid.points.first())
   .fold(surface_z(map,grid,x,y),|z,p|z.max(p[2]))
 }
 /// What holds each car up: something it queues behind (one of the player's vehicles, a car on its own path),
@@ -1110,10 +1103,11 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
 const PROPS:usize=64;
 /// An object scripts created: which model shows it and which instance of that.
 struct Prop {thing:u64,kind:usize,slot:u32}
-/// How an object of a prototype shows: as it is, without the parts that are objects of their own, as a model only the thing
-/// with this id shows as, because it moves, half burnt down, or burnt out.
-#[derive(Debug,Clone,Copy)]
-enum Shape {Whole,Bare,Own(u64),HalfBurnt,Burnt}
+/// How an object of a prototype shows: as it is, without the parts that are objects of their own or are switched off, as a
+/// model only the thing with this id shows as, because it moves, half burnt down, or burnt out.
+// shortcut: each mix of parts is a model of its own, read when it first shows; draw parts one by one, as with vehicles, once a thing goes through dozens.
+#[derive(Debug)]
+enum Shape {Whole,Less{apart:bool,off:Vec<String>},Own(u64),HalfBurnt,Burnt}
 /// A thing in an animation of its model, a gate that opens: `at` is the seconds it has been in it, `kind` the model it
 /// shows as meanwhile, or nothing if its model has no such animation. `frames` is empty once it has come to its end.
 struct Swing {prototype:String,animation:String,at:f32,kind:Option<usize>,still:Vec<Vertex>,frames:Vec<Frame>}
@@ -1143,11 +1137,11 @@ fn swing_on(renderer:&mut WorldRenderer,kinds:&[(String,Option<ModelId>)],swings
 fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,prototype:&str,shape:Shape)->usize{
  let key=if let Shape::Own(id)=shape{format!("{prototype}\n{id}")}else{format!("{prototype}\n{shape:?}")};
  if let Some(at)=kinds.iter().position(|(known,_)|*known==key){return at;}
- let buffers=match shape {
+ let buffers=match &shape {
   Shape::Whole=>loader.model(renderer,prototype).ok(),
   // Scripts have it in an animation, which is not to be mixed with the one it has from the start.
   Shape::Own(_)=>loader.model(renderer,prototype).ok().map(|(buffers,_)|(buffers,None)),
-  Shape::Bare=>loader.bare(renderer,prototype).ok(),
+  Shape::Less{apart,off}=>loader.less(renderer,prototype,*apart,off).ok(),
   Shape::HalfBurnt|Shape::Burnt=>loader.burnt(renderer,prototype,matches!(shape,Shape::Burnt)).ok().map(|buffers|(buffers,None)),
  };
  // Scripts create many objects that are only there to run commands; their prototype has no model.
@@ -1170,8 +1164,10 @@ fn changed(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String
 /// `kinds` holds the models seen so far, see `kind`.
 // shortcut: it stands in nobody's way; block the grid under it once scripts build barriers.
 fn put(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,swings:&mut HashMap<u64,Swing>,props:&mut Vec<Prop>,id:u64,thing:Option<&Thing>){
- let wanted=thing.map(|thing|changed(renderer,loader,kinds,swings,thing)
-  .unwrap_or_else(||kind(renderer,loader,kinds,&thing.prototype,if thing.apart(){Shape::Bare}else{Shape::Whole})));
+ let wanted=thing.map(|thing|changed(renderer,loader,kinds,swings,thing).unwrap_or_else(||{
+  let (apart,off)=(thing.apart(),loader.off(thing));
+  kind(renderer,loader,kinds,&thing.prototype,if apart||!off.is_empty(){Shape::Less{apart,off}}else{Shape::Whole})
+ }));
  let mut known=props.iter().position(|p|p.thing==id);
  // One that is gone leaves its place, and so does one that shows as another model now: that follows below.
  if let Some(at)=known.filter(|&at|wanted!=Some(props[at].kind)) {
@@ -1687,7 +1683,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         let shown=thing.filter(|thing|thing.visible());
         // Scripts move some of them too, a crane for one.
         let transform=shown.map_or(transform,|thing|model_matrix(thing.position.map(|v|v as f32),&thing.rotation.map(|v|v as f32)));
-        let posed=shown.filter(|thing|changed(&mut renderer,&mut loader,&mut kinds,&mut swings,thing).is_some());
+        // A house that can be entered keeps its model, which its ceiling comes off.
+        let posed=shown.filter(|thing|changed(&mut renderer,&mut loader,&mut kinds,&mut swings,thing).is_some()||!lids.contains_key(&id)&&!loader.off(thing).is_empty());
         put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,posed);
         let stands_in=props.iter().any(|p|p.thing==id);
         renderer.set_instance(model,instance,if shown.is_some()&&!stands_in{transform}else{NOWHERE});

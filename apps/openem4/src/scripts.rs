@@ -2,7 +2,7 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use std::{collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Map},e4p_assembly,emitter};
+use em4_formats::{e4m::{self,Area,Liquid,Map},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::assets;
 
@@ -78,6 +78,8 @@ const SMOULDER:f64=30.0;
 const CIVIL_CARS:[i64;3]=[0,25,26];
 /// What a crane may lift: cars, trucks, wrecks and rubble have it, read off the data as the others.
 const RECOVERABLE:i64=0x800;
+/// What a chainsaw or an axe may cut down. Bushes, hedges and trees have it, and AUBPlus gave it to the log its saw takes.
+const CUTTABLE:i64=0x200;
 const CARRIED:[(&str,i64);8]=[("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
  ("OF_HAS_JUMPPAD",0x100000),("OF_HAS_ROADBLOCK",0x200000),("OF_HAS_FLASHGRENADE",0x400000),("OF_HAS_FIREAXE",0x800000)];
 /// Within which distance a person takes hold of another, for how many seconds it has to until that one is under arrest, and for
@@ -250,7 +252,7 @@ pub struct Thing {
  /// Row-major 3x3 as in the map file: world = rotation * local.
  pub rotation:[f64;9],
  pub commands:BTreeSet<String>,
- /// The parts a script switched on or off, by name.
+ /// The parts a script switched on or off, by name in small letters: AUBPlus writes both `Ast` and `AST`.
  pub children:HashMap<String,bool>,
  /// The doors of it that are open or were until just now.
  ajar:HashMap<Doors,Ajar>,
@@ -352,6 +354,9 @@ impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
   Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
+ /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
+ fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
+ fn begins(&self,prefix:&str)->bool{self.name.get(..prefix.len()).is_some_and(|start|start.eq_ignore_ascii_case(prefix))}
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
  fn fall(&mut self,reason:i64){
   (self.hurt,self.health,self.acting)=(Some(reason),0.0,false);
@@ -465,6 +470,9 @@ pub struct Stage {
  floors:Option<Vec<(u64,Rc<Floor>)>>,
  /// The ground of the map: its size in points and the height at each.
  pub ground:Option<(usize,usize,Vec<u16>)>,
+ /// The virtual objects with their outlines, and the waters of the map.
+ areas:Vec<Area>,
+ liquids:Vec<Liquid>,
  /// The lines of the map that persons and vehicles follow, with their names.
  pub paths:Vec<(String,Vec<[f64;3]>)>,
  /// The things the player has selected; a script may select one too.
@@ -967,6 +975,8 @@ impl Stage {
   let (width,height,heights)=self.ground.as_ref()?;
   Some(e4m::ground_z(*width,*height,heights,x as f32,y as f32).into())
  }
+ /// Whether a point lies in a virtual object of that name.
+ fn within(&self,name:&str,at:[f64;3])->bool{self.areas.iter().any(|area|area.name.eq_ignore_ascii_case(name)&&area.contains(at.map(|v|v as f32)))}
  /// Takes in a vehicle the world drives by itself, a car of the traffic. Scripts find it under the name of the place it appeared at.
  pub fn drive_in(&mut self,name:&str,prototype:&str,position:[f64;3])->u64{
   let id=self.next_id;
@@ -1231,7 +1241,7 @@ impl Stage {
  fn list(&self,which:Option<&Value>,actors:bool)->Value{
   // A number asks for a kind, a text for a name.
   let (name,kind)=match which.map(Value::plain){Some(Value::Int(kind))=>(None,Some(kind)),other=>(other.as_ref().map(Value::to_text),None)};
-  Value::List(Rc::new(self.things().filter(|t|(actors||t.kind!=VIRTUAL)&&t.kind!=FLOOR&&name.as_ref().is_none_or(|n|t.name==*n)&&kind.is_none_or(|k|t.kind==k))
+  Value::List(Rc::new(self.things().filter(|t|(actors||t.kind!=VIRTUAL)&&t.kind!=FLOOR&&name.as_ref().is_none_or(|n|t.is_named(n))&&kind.is_none_or(|k|t.kind==k))
    .map(|t|handle(t.id)).collect::<Vec<_>>().into()))
  }
  /// Has a thing put water on another: until its fire is out, or with `cool` for as long as it is left to.
@@ -1300,7 +1310,7 @@ impl Stage {
    },
    "Game::GetGameObjects"=>self.list(args.first(),false),
    "Game::GetActors"=>self.list(args.first(),true),
-   "Game::GetGameObjectsWithPrefix"=>Value::List(Rc::new(self.things().filter(|t|t.kind!=VIRTUAL&&t.kind!=FLOOR&&t.name.starts_with(&text(0))).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
+   "Game::GetGameObjectsWithPrefix"=>Value::List(Rc::new(self.things().filter(|t|t.kind!=VIRTUAL&&t.kind!=FLOOR&&t.begins(&text(0))).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
    "Game::GetSelectedGameObjects"=>Value::List(Rc::new(self.selected.iter().filter(|&&id|self.thing(id).is_some()).map(|&id|handle(id)).collect::<Vec<_>>().into())),
    "Game::GetNumSelectedGameObjects"=>Value::Int(self.selected.iter().filter(|&&id|self.thing(id).is_some()).count() as i64),
    _ if name.starts_with("Input::")&&name.ends_with("Pressed")=>Value::Int(self.keys.contains(&name) as i64),
@@ -1364,6 +1374,32 @@ impl Stage {
     let (sin,cos)=args.first().map_or(0.0,Value::float).to_radians().sin_cos();
     if let Some(Value::List(out))=args.get(3) {
      for (slot,number) in out.borrow_mut().iter_mut().zip([cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0]){*slot=Value::Float(number);}
+    }
+    Value::Void
+   },
+   // shortcut: a * b is taken; which side the game puts first shows only with two turns about different axes.
+   "Math::MultiplyMatrices"=>{
+    if let (Some(Value::List(a)),Some(Value::List(b)))=(args.first(),args.get(1)) {
+     let [a_,b_]=[a,b].map(|m|m.borrow().iter().map(Value::float).collect::<Vec<_>>());
+     if a_.len()==9&&b_.len()==9 {
+      for (i,slot) in a.borrow_mut().iter_mut().enumerate(){*slot=Value::Float((0..3).map(|k|a_[i/3*3+k]*b_[k*3+i%3]).sum());}
+     }
+    }
+    Value::Void
+   },
+   // The point comes as a vector or as three numbers. The game's own scripts look at the height themselves to tell a bridge
+   // from the water under it, so the height does not count here.
+   // shortcut: the switch behind the vector is left out, its meaning is not known.
+   "Game::IsWater"=>{
+    let at=args.first().and_then(Value::as_vector).unwrap_or_else(||std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)));
+    let ground=self.floor_height(at[0],at[1]).unwrap_or(f64::MIN);
+    Value::Int(self.liquids.iter().any(|water|water.points.first().is_some_and(|p|ground<f64::from(p[2]))&&water.covers([at[0] as f32,at[1] as f32])) as i64)
+   },
+   "Game::CollectObstaclesOnVirtualObject"=>{
+    if let Some(Value::List(out))=args.get(1) {
+     let kinds=args.get(2).map_or(!0,Value::int);
+     let found:Vec<Value>=self.things().filter(|t|t.kind&kinds!=0&&t.kind!=VIRTUAL&&t.kind!=FLOOR&&self.within(&text(0),t.position)).map(|t|handle(t.id)).collect();
+     out.borrow_mut().extend(found);
     }
     Value::Void
    },
@@ -1471,10 +1507,16 @@ impl Stage {
   // the thing has it, so a part the prototype lacks stays missing, and one switched off counts as missing too.
   if name=="IsChildEnabled"||name=="HasChild" {
    let thing=self.thing(id)?;
-   let (switched,prototype)=(thing.children.get(&text(0)).copied(),thing.prototype.clone());
+   let (switched,prototype)=(thing.children.get(&text(0).to_lowercase()).copied(),thing.prototype.clone());
    let has=self.prototype(&prototype).parts.iter().any(|(part,_)|part.eq_ignore_ascii_case(&text(0)));
    return Some(truth(has&&switched.unwrap_or(true)));
   }
+  if name=="IsInsideVirtualObject" {
+   let at=args.first()?.as_vector()?;
+   return Some(truth(self.areas.iter().any(|area|u64::from(area.id)==id&&area.contains(at.map(|v|v as f32)))));
+  }
+  // shortcut: a thing counts as in an area once its middle is; take its box when a long vehicle has to touch one.
+  if name=="IsCollidingWithVirtualObject"{return Some(truth(self.within(&text(0),self.thing(id)?.position)));}
   // Where a part of a thing is on the map; a part it does not have is where the thing is.
   if name=="GetChildPosition" {
    let thing=self.thing(id)?;
@@ -1507,7 +1549,7 @@ impl Stage {
    return Some(Value::Void);
   }
   // What a vehicle carries from the start is a flag of its prototype, until a script takes it away.
-  if name=="IsFlagSet"&&(flag==TRANSPORTABLE||flag==RECOVERABLE||CARRIED.iter().any(|carried|carried.1==flag)) {
+  if name=="IsFlagSet"&&([TRANSPORTABLE,RECOVERABLE,CUTTABLE].contains(&flag)||CARRIED.iter().any(|carried|carried.1==flag)) {
    let thing=self.thing(id)?;
    let (changed,prototype)=(thing.flags.contains_key(&flag),thing.prototype.clone());
    if !changed&&self.prototype(&prototype).flags&flag!=0{return Some(truth(true));}
@@ -1603,8 +1645,8 @@ impl Stage {
   let value=match name {
    "GetID"=>Value::Int(id as i64),
    "GetName"=>Value::text(&thing.name),
-   "HasName"=>truth(thing.name==text(0)),
-   "HasNamePrefix"=>truth(thing.name.starts_with(&text(0))),
+   "HasName"=>truth(thing.is_named(&text(0))),
+   "HasNamePrefix"=>truth(thing.begins(&text(0))),
    "GetPrototypeName"=>Value::text(thing.prototype_name()),
    "GetPrototypeFileName"=>Value::text(&thing.prototype),
    "GetType"|"GetObjectType"=>Value::Int(thing.kind),
@@ -1639,7 +1681,7 @@ impl Stage {
     Value::Void
    },
    "RemoveCommand"=>{thing.commands.retain(|command|!command.eq_ignore_ascii_case(&text(0)));thing.given.retain(|command|!command.eq_ignore_ascii_case(&text(0)));Value::Void},
-   "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
+   "SetChildEnabled"=>{thing.children.insert(text(0).to_lowercase(),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
    "PlayAnimOpenDoor"|"PlayAnimCloseDoor"=>{
     let doors=if let Some(Value::Text(_))=args.first(){Doors::Named(text(0).to_lowercase())}else{Doors::For(flag)};
     if name=="PlayAnimOpenDoor" {
@@ -1841,8 +1883,8 @@ impl Host for Stage {
    Some(Value::Native(kind,fire)) if &**kind=="Fire"=>self.fire(fire/FIRES,(fire%FIRES) as usize,name,args),
    Some(Value::Native(kind,path)) if &**kind=="Path"=>self.path(*path as usize,name,args),
    Some(Value::List(list))=>match name {
-    "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"|"GetNumPaths"=>Some(Value::Int(list.borrow().len() as i64)),
-    "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"|"GetPath"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
+    "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"|"GetNumPaths"|"GetNumOpenHouses"=>Some(Value::Int(list.borrow().len() as i64)),
+    "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"|"GetPath"|"GetOpenHouse"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
     _=>None,
    },
    Some(object @ Value::Object(_)) if name=="CommandScript"=>{
@@ -1863,7 +1905,7 @@ impl Host for Stage {
  }
  fn constant(&self,name:&str)->Option<Value>{
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1878,11 +1920,11 @@ impl Host for Stage {
     let other=id_of(args.first()).and_then(|id|self.thing(id)).is_some_and(|thing|thing.kind!=kind);
     Some(if other{handle(0)}else{args.first().map_or(Value::Void,Value::plain)})
    },
-   "GameObjectList"|"ActorList"|"VehicleList"|"PersonList"=>Some(match args {
+   "GameObjectList"|"ActorList"|"VehicleList"|"PersonList"|"OpenHouseList"=>Some(match args {
     // A crew carries the name of its vehicle, so a list by name holds only what the list is of.
-    [name @ Value::Text(_)] if ty=="VehicleList"||ty=="PersonList"=>{
-     let kind=if ty=="VehicleList"{VEHICLE}else{PERSON};
-     Value::List(Rc::new(self.things().filter(|t|t.kind==kind&&t.name==name.to_text()).map(|t|handle(t.id)).collect::<Vec<_>>().into()))
+    [name @ Value::Text(_)] if !matches!(ty,"GameObjectList"|"ActorList")=>{
+     let kind=match ty{"VehicleList"=>VEHICLE,"PersonList"=>PERSON,_=>OPEN_HOUSE};
+     Value::List(Rc::new(self.things().filter(|t|t.kind==kind&&t.is_named(&name.to_text())).map(|t|handle(t.id)).collect::<Vec<_>>().into()))
     },
     [name @ Value::Text(_)]=>self.list(Some(name),ty=="ActorList"),
     // A list made of a list is that list, as in `GameObjectList near(p.GetObjectsInRange(...))`.
@@ -1985,6 +2027,7 @@ impl Scripts {
   }
   stage.ground=Some((map.width,map.height,map.heights.clone()));
   stage.paths=map.paths.iter().map(|path|(path.name.clone(),path.points.iter().map(|point|point.map(f64::from)).collect())).collect();
+  (stage.areas,stage.liquids)=(map.areas.clone(),map.liquids.clone());
   for area in &map.areas {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
    stage.add(Thing::new(area.id as u64,&area.name,"",VIRTUAL,centre));
@@ -2513,7 +2556,7 @@ mod tests {
   stage.add(Thing::new(9,"fm","",PERSON,[0.0;3]));
   stage.add(Thing::new(5,"rtw","p",VEHICLE,[0.0;3]));
   stage.prototypes.insert("p".into(),Prototype{parts:vec![("RETP".into(),[0.0;3])],..Default::default()});
-  stage.thing_mut(5).unwrap().children.insert("RETP".into(),false);
+  stage.thing_mut(5).unwrap().children.insert("retp".into(),false);
   stage.thing_mut(9).unwrap().commands.extend(["Walk","Enter","Fetch","Unloaded"].map(String::from));
   let mut scripts=Scripts::new(stage);
   let body="bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { return true; } void PushActions(GameObject *Caller, Actor *Target, int childID) {} };";
@@ -2526,7 +2569,7 @@ mod tests {
   assert_eq!(scripts.default_command(9,None,[10.0,0.0,0.0]).as_deref(),Some("Walk"));
   // A vehicle is, but the part the highest one asks for is switched off until a script shows it.
   assert_eq!(scripts.default_command(9,Some(5),[0.0;3]).as_deref(),Some("Enter"));
-  scripts.stage().thing_mut(5).unwrap().children.insert("RETP".into(),true);
+  scripts.stage().thing_mut(5).unwrap().children.insert("retp".into(),true);
   assert_eq!(scripts.default_command(9,Some(5),[0.0;3]).as_deref(),Some("Fetch"));
   // A command a script switched off is passed over, and with none left the click means nothing.
   scripts.stage().thing_mut(9).unwrap().disabled.extend(["fetch","enter"].map(String::from));
@@ -2782,6 +2825,29 @@ mod tests {
   scripts.stage().add(tram);
   scripts.step(0.1);
   assert_eq!(scripts.stage().goal(43),Some([100.0,80.0,0.0]));
+ }
+ #[test] fn scripts_ask_for_areas_waters_and_names_in_any_case(){
+  let square=|from:f32,to:f32,z:f32|vec![[from,from,z],[to,from,z],[to,to,z],[from,to,z]];
+  let mut stage=stage();
+  stage.ground=Some((3,3,vec![32512-160;9]));
+  stage.areas=vec![Area{name:"Festplatz".into(),id:70,min:[0.0,0.0,-50.0],max:[100.0,100.0,50.0],terrain:String::new(),points:square(0.0,100.0,0.0)}];
+  stage.liquids=[(0.0,-5.0),(300.0,-20.0)].map(|(from,level)|Liquid{name:String::new(),id:1,points:square(from,from+50.0,level),half_width:None,material:String::new()}).to_vec();
+  for (id,name,kind,x,z) in [(50,"Baum",OBJECT,50.0,0.0),(51,"baum",OPEN_HOUSE,50.0,90.0),(52,"Mann",PERSON,60.0,0.0),(70,"Festplatz",VIRTUAL,50.0,0.0)]{stage.add(Thing::new(id,name,"",kind,[x,50.0,z]));}
+  let mut scripts=Scripts::new(stage);
+  let ask=|scripts:&mut Scripts,code:&str|{
+   scripts.mission=Some(scripts.add(&format!("int Result; bool OnLoad() {{ {code} return true; }}")).unwrap());
+   scripts.start();
+   let result=scripts.stage().thing(50).unwrap().data;
+   result
+  };
+  let put="GameObjectList put(\"baum\"); put.GetObject(0)->SetUserData";
+  // Both things of the name are found, whatever its letters; a list of open houses has only the house.
+  assert_eq!(ask(&mut scripts,&format!("GameObjectList all(\"BAUM\"); OpenHouseList o(\"BAUM\"); {put}(all.GetNumObjects() * 10 + o.GetNumOpenHouses());")),21);
+  // The tree, the man and the thing every test stage has near the origin are in the area; the house is above it.
+  assert_eq!(ask(&mut scripts,&format!("GameObjectList a; GameObjectList b; Game::CollectObstaclesOnVirtualObject(\"festplatz\", a); Game::CollectObstaclesOnVirtualObject(\"Festplatz\", b, ACTOR_PERSON); {put}(a.GetNumObjects() * 10 + b.GetNumObjects());")),31);
+  assert_eq!(ask(&mut scripts,&format!("ActorList v(\"Festplatz\"); Vector in(10, 10, 0); Vector out(110, 10, 0); {put}(v.GetActor(0)->IsInsideVirtualObject(in) * 10 + v.GetActor(0)->IsInsideVirtualObject(out));")),10);
+  // The ground is at -10: the first water lies over it, the second under it.
+  assert_eq!(ask(&mut scripts,&format!("Vector wet(20, 20, 0); {put}(Game::IsWater(wet, false) * 10 + Game::IsWater(320, 320, 0));")),10);
  }
  #[test] fn scripts_read_the_time_of_day_and_set_it(){
   let mut scripts=Scripts::new(stage());
@@ -3290,7 +3356,7 @@ mod tests {
  }
  #[test] fn a_tow_truck_takes_what_is_parked_or_transportable_and_leaves_where_it_came_in(){
   let mut stage=stage();
-  stage.prototypes.insert("wreck.e4p".into(),Prototype{flags:0x890,..Prototype::default()});
+  stage.prototypes.insert("wreck.e4p".into(),Prototype{flags:0xa90,..Prototype::default()});
   stage.prototypes.insert("truck.e4p".into(),Prototype{kind:6,..Prototype::default()});
   stage.add(Thing::new(71,"wreck","wreck.e4p",OBJECT,[0.0;3]));
   let mut scripts=Scripts::new(stage);
@@ -3299,7 +3365,7 @@ mod tests {
      Vehicle v = Game::CreateVehicle(\"truck.e4p\", \"truck\");
      v.SetPosition(Vector(100, 0, 0));
      v.SetPosition(Vector(500, 0, 0));
-     Caller->SetUserData(Caller->IsFlagSet(OF_TRANSPORTABLE) + 10 * v.IsParking());
+     Caller->SetUserData((Caller->IsFlagSet(OF_TRANSPORTABLE) && Caller->IsFlagSet(OF_CUTABLE)) + 10 * v.IsParking());
      v.SetParking(true);
      Caller->SetUserData(Caller->GetUserData() + 100 * v.IsParking() + 1000 * v.GetID());
      v.PushActionReturnToBase(ACTION_NEWLIST); } };").unwrap();

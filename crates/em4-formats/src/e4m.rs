@@ -45,7 +45,19 @@ pub struct Map {
  pub warnings:Vec<String>,
 }
 #[derive(Debug,Clone,PartialEq,Serialize)]
-pub struct Area {pub name:String,pub id:u32,pub min:[f32;3],pub max:[f32;3]}
+pub struct Area {
+ pub name:String,
+ pub id:u32,
+ pub min:[f32;3],
+ pub max:[f32;3],
+ /// Who may be there, such as `Barricade`, `Deep Water` or `Freely accessible`.
+ pub terrain:String,
+ /// The outline. A few areas of the game's own maps have none.
+ pub points:Vec<[f32;3]>,
+}
+impl Area {
+ pub fn contains(&self,p:[f32;3])->bool{(self.min[2]..=self.max[2]).contains(&p[2])&&encloses(&self.points,[p[0],p[1]])}
+}
 /// The water of a river, a lake or the sea. All points lie at the level of the water.
 #[derive(Debug,Clone,PartialEq,Serialize)]
 pub struct Liquid {
@@ -57,6 +69,28 @@ pub struct Liquid {
  pub half_width:Option<f32>,
  /// The look of the water, such as `Liquid10` or `River2`.
  pub material:String,
+}
+impl Liquid {
+ /// Whether the water lies over a point, whatever the ground does there.
+ pub fn covers(&self,p:[f32;2])->bool{
+  match self.half_width {
+   Some(reach)=>self.points.windows(2).any(|s|{
+    // How far the point is from this stretch of the river's course.
+    let (d,v)=([s[1][0]-s[0][0],s[1][1]-s[0][1]],[p[0]-s[0][0],p[1]-s[0][1]]);
+    let t=((v[0]*d[0]+v[1]*d[1])/(d[0]*d[0]+d[1]*d[1]).max(1e-6)).clamp(0.0,1.0);
+    (v[0]-d[0]*t).hypot(v[1]-d[1]*t)<=reach
+   }),
+   None=>encloses(&self.points,p),
+  }
+ }
+}
+/// Whether a point lies within an outline, seen from above.
+fn encloses(points:&[[f32;3]],p:[f32;2])->bool{
+ // A line from the point to the right crosses the outline an odd number of times.
+ (0..points.len()).filter(|&i|{
+  let (a,b)=(points[i],points[(i+1)%points.len()]);
+  (a[1]>p[1])!=(b[1]>p[1])&&p[0]<a[0]+(p[1]-a[1])/(b[1]-a[1])*(b[0]-a[0])
+ }).count()%2==1
 }
 /// A line that vehicles or persons follow, such as a lane of the traffic.
 #[derive(Debug,Clone,PartialEq,Serialize)]
@@ -255,7 +289,15 @@ fn records(bytes:&[u8],kind:u32)->Vec<(String,u32,[f32;6],usize)>{
  out
 }
 fn scan_areas(bytes:&[u8])->Vec<Area>{
- records(bytes,VIRTUAL).into_iter().map(|(name,id,f,_)|Area{name,id,min:[f[0],f[1],f[2]],max:[f[3],f[4],f[5]]}).collect()
+ records(bytes,VIRTUAL).into_iter().map(|(name,id,f,body)|{
+  // A number, the height and the terrain in single bytes stand before the outline.
+  let (terrain,points)=(||{
+   let start=body+12;
+   let end=start+u32_at(bytes,body+8)? as usize;
+   Some((String::from_utf8_lossy(bytes.get(start..end)?).into_owned(),line(bytes,end+1)?.0))
+  })().unwrap_or_default();
+  Area{name,id,min:[f[0],f[1],f[2]],max:[f[3],f[4],f[5]],terrain,points}
+ }).collect()
 }
 /// A string with its length in front, and where it ends.
 fn text_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
@@ -366,11 +408,19 @@ mod tests {
   for v in [RECORD,VIRTUAL,9]{bytes.extend_from_slice(&v.to_le_bytes());}
   wide("1_RTW_1",&mut bytes);
   for v in [1.0f32,2.0,3.0,4.0,5.0,6.0]{bytes.extend_from_slice(&v.to_le_bytes());}
+  let points=vec![[1.0f32,2.0,4.5],[4.0,2.0,4.5],[1.0,5.0,4.5]];
+  for v in [260,3f32.to_bits(),5]{bytes.extend_from_slice(&v.to_le_bytes());}
+  bytes.extend_from_slice(b"Rails\0");
+  for v in [0x102u32,3]{bytes.extend_from_slice(&v.to_le_bytes());}
+  for v in points.iter().flatten(){bytes.extend_from_slice(&v.to_le_bytes());}
   // A box whose corners are the wrong way round is a chance hit.
   for v in [RECORD,VIRTUAL,10]{bytes.extend_from_slice(&v.to_le_bytes());}
   wide("x",&mut bytes);
   for v in [9.0f32,2.0,3.0,4.0,5.0,6.0]{bytes.extend_from_slice(&v.to_le_bytes());}
-  assert_eq!(parse(&bytes).unwrap().areas,[Area{name:"1_RTW_1".into(),id:9,min:[1.0,2.0,3.0],max:[4.0,5.0,6.0]}]);
+  let areas=parse(&bytes).unwrap().areas;
+  assert_eq!(areas,[Area{name:"1_RTW_1".into(),id:9,min:[1.0,2.0,3.0],max:[4.0,5.0,6.0],terrain:"Rails".into(),points}]);
+  // Within the outline and its height, in the corner of the box beyond the outline, and above.
+  assert_eq!([[2.0,3.0,4.0],[3.5,4.5,4.0],[2.0,3.0,7.0]].map(|p|areas[0].contains(p)),[true,false,false]);
  }
  #[test] fn reads_lakes_and_rivers(){
   let mut bytes=sample(0x123,&[]);

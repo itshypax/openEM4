@@ -324,10 +324,16 @@ pub fn extent(root:&Path,prototype:&str)->Option<[f64;4]>{
  mesh.vertices.iter().map(|vertex|[f64::from(vertex.position[0]),f64::from(vertex.position[1])]).map(|[x,y]|[x,y,x,y])
   .reduce(|all,one|[all[0].min(one[0]),all[1].min(one[1]),all[2].max(one[2]),all[3].max(one[3])])
 }
-/// A prototype without the parts that are objects of their own, for where those stand in the world as such.
-pub fn load_bare(root:&Path,prototype:&str)->Result<Mesh,String>{
+/// The names of the parts of a prototype, in small letters.
+pub fn part_names(root:&Path,prototype:&str)->Vec<String>{
+ let assembly=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok());
+ assembly.map_or(Vec::new(),|assembly|assembly.attachments.iter().map(|part|part.name.to_lowercase()).filter(|name|!name.is_empty()).collect())
+}
+/// A prototype without the parts of the names in `off`, which are in small letters, and with `apart` without those that are
+/// objects of their own, for where they stand in the world as such.
+pub fn load_less(root:&Path,prototype:&str,apart:bool,off:&[String])->Result<Mesh,String>{
  let (mut mesh,parts)=load_parts(root,prototype)?;
- for (place,part) in parts{if !place.own{append_model(&mut mesh,part,Some(&place),false);}}
+ for (place,part) in parts{if !(apart&&place.own||off.contains(&place.name.to_lowercase())){append_model(&mut mesh,part,Some(&place),false);}}
  Ok(mesh)
 }
 /// An animation the model of a prototype brings itself, a garage door that opens, and the vertices it moves: those of
@@ -419,6 +425,22 @@ mod tests {
    load_static(&data,"mod:fan.e4p").unwrap().sways.len()
   });
   assert_eq!(moving,[1,1,0]);
+  fs::remove_dir_all(base).unwrap();
+ }
+ #[test] fn a_prototype_shows_without_the_parts_switched_off(){
+  let base=tree("parts");
+  let data=base.join("Data");
+  let model="[VNUM=1.43]\nSRF, wood, 0, 0, 0, car.dds, 517, 0, 0, 0, , 0, 0\nD,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,1024,0\nD,0,100,0,0,256,0,0,1024\nP,3,1,2,3,0,0,0,0,1\n";
+  fs::write(data.join("Models/Cars/log.v3o"),model).unwrap();
+  let word=|text:&str|(text.len() as u32).to_le_bytes().into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>();
+  let text=|name:&str,value:&str|[word(name),4u32.to_le_bytes().to_vec(),word(value)].concat();
+  let part=|name:&str,x:f32|[text("Name",name),text("Filename","mod:log.e4p"),["PosX","PosY","PosZ"].map(|axis|[word(axis),2u32.to_le_bytes().to_vec(),x.to_le_bytes().to_vec()].concat()).concat()].concat();
+  let log=text("ModelName","mod:Models/Cars/log.v3o");
+  fs::write(data.join("log.e4p"),&log).unwrap();
+  fs::write(data.join("tree.e4p"),[part("B1",1.0),part("S2",2.0),log].concat()).unwrap();
+  assert_eq!(part_names(&data,"mod:tree.e4p"),["b1","s2"]);
+  let left=|off:&[&str]|load_less(&data,"mod:tree.e4p",false,&off.iter().map(|name|name.to_string()).collect::<Vec<_>>()).unwrap().vertices.iter().step_by(3).map(|vertex|vertex.position[2]).collect::<Vec<_>>();
+  assert_eq!((left(&[]),left(&["b1"]),left(&["b1","s2"])),(vec![0.0,1.0,2.0],vec![0.0,2.0],vec![0.0]));
   fs::remove_dir_all(base).unwrap();
  }
  #[test] fn bones_move_a_model_over_and_over_but_not_in_place_of_a_missing_animation(){
