@@ -34,6 +34,14 @@ enum Kind {
  Hostages,
  /// Passers-by gather and throw things at the squad.
  Crowd,
+ /// The traffic lights of a crossing go out.
+ Lights,
+ /// The gates of a level crossing no longer close.
+ Gates,
+ /// Somebody at a window threatens to jump.
+ Window,
+ /// Somebody walks onto the rails.
+ Track,
 }
 /// What a culprit does.
 #[derive(Clone,Copy,Debug,PartialEq)]
@@ -50,13 +58,17 @@ enum Deed {
  Drive,
  /// Goes under once he is in the water.
  Drown,
+ /// Jumps from the house that is its target when his time is up, or once a cushion lies below.
+ Jump,
+ /// Waits on the rails for the train.
+ Wait,
 }
 /// Somebody at his deed: what he has picked for it and when he turns to the next.
 struct Culprit {who:u64,deed:Deed,target:Option<u64>,next:f64}
 /// The events by the names of the file, with what the list of incidents calls them.
-// shortcut: 4 of the file's 31 events are missing, broken traffic lights and barriers and two of the suicides; add each as
-// its behaviour is built. How fast the ill get worse is a guess, the file has no number for it.
-const EVENTS:[(&str,&str,Kind);27]=[
+// shortcut: those only the second map has are missing; add each as its behaviour is built. How fast the ill get worse is a
+// guess, the file has no number for it.
+const EVENTS:[(&str,&str,Kind);31]=[
  ("EFPEventFall","Gestürzte Person",Kind::Ill(0.5)),
  ("EFPEventShock","Person unter Schock",Kind::Ill(1.0)),
  ("EFPEventCirculatoryCollapse","Kreislaufversagen",Kind::Ill(1.5)),
@@ -84,11 +96,19 @@ const EVENTS:[(&str,&str,Kind);27]=[
  ("EFPEventSuicideDrowning","Person im Wasser",Kind::Drown),
  ("EFPHostageTaking","Geiselnahme",Kind::Hostages),
  ("EFPDemonstration","Demonstration",Kind::Crowd),
+ ("EFPEventTrafficLightFailure","Ampelausfall",Kind::Lights),
+ ("EFPEventRailwayCrossingFailure","Bahnschranke defekt",Kind::Gates),
+ ("EFPEventSuicideWindow","Person droht zu springen",Kind::Window),
+ ("EFPEventSuicideTrack","Person auf den Gleisen",Kind::Track),
 ];
 /// What the maps have ready for the events, by how the names begin. It is not to be seen before its event comes.
 const READY:[&str;10]=["ccar_","ccard_","ccarp_","bomb","gasexplosion","house_person","person_suicide","flu","missing","zombie"];
 /// The injury of those who fall ill. The number is this engine's own.
 const ILL:i64=0x7200;
+/// The cushion as it lies ready.
+const CUSHION_LAID:&str="mod:Prototypes/Objects/Equipment/jumppad02.e4p";
+/// How near to a wagon somebody on the rails is hit: a wagon is 32 metres long.
+const HIT:f64=640.0;
 const DOG:&str="mod:Prototypes/Persons/Animals/dog01.e4p";
 /// How long somebody who has knocked another down or bitten him leaves the next in peace, and how many are held in a house.
 // shortcut: guesses; count both in the game.
@@ -136,6 +156,8 @@ pub struct FreePlay {
  culprits:Vec<Culprit>,
  /// The bombs that tick, and when each goes off.
  bombs:Vec<(u64,f64)>,
+ /// The houses with a cushion in front of them.
+ cushions:Vec<u64>,
  seed:u64,
  /// The vehicles the map has standing about.
  cars:Vec<u64>,
@@ -203,6 +225,7 @@ impl Stage {
   let text=|file:&str|plain(&self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,file)).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default());
   let (own,common)=(text(&format!("Specs/fp_params_endless{}.xml",if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})),text("Specs/freeplayparameters.xml"));
   self.play_events(FreePlay::read(&own));
+  self.rails.cycle=[&own,&common].into_iter().find_map(|text|assets::attribute(text,0,"TrainCycle","value")?.trim().parse().ok());
   let seed=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|since|since.as_nanos() as u64);
   // Spread over all bits: two starts a moment apart would else begin alike.
   let seed=seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)|1;
@@ -355,6 +378,27 @@ impl Stage {
     self.changes.push(Change::Child(who));
     return Some(false);
    },
+   Deed::Jump=>{
+    let house=culprit.target?;
+    let safe=self.freeplay.cushions.contains(&house);
+    if person.house.is_some() {
+     if now<culprit.next&&!safe{return Some(true);}
+     let place=self.cushion_place(house)?;
+     let person=self.thing_mut(who)?;
+     (person.position,person.house,person.falling)=([place[0],place[1],at[2]],None,Some(0.0));
+     self.changes.push(Change::Moved(who));
+     return Some(true);
+    }
+    if self.floor_height(at[0],at[1]).is_some_and(|ground|at[2]>ground+GRASP/4.0){return Some(true);}
+    if let Some(house)=self.thing_mut(house){house.flags.insert(TALKABLE,false);}
+    if safe{self.calmed(who);}else{self.strike(who,self.freeplay.bleeding);}
+    return Some(false);
+   },
+   Deed::Wait=>{
+    let train=!busy&&self.rails.cars().filter_map(|car|self.thing(car)).any(|car|distance(at,car.position)<HIT);
+    if train{self.strike(who,self.freeplay.bleeding);}
+    return Some(!train);
+   },
    Deed::Amok=>{
     // Whom he can see he shoots at, and he looks for others once nobody is left there.
     if let Some(target)=self.nearest_victim(who).filter(|_|!busy){self.push(who,NEW_LIST,Action::Shoot{target,left:0.0,chases:CHASES});}
@@ -412,10 +456,59 @@ impl Stage {
  }
  /// Somebody has done with a thing what it is there for: a bomb is harmless then.
  pub(super) fn used(&mut self,id:u64){
+  if let Some(fixed)=self.crossings.iter_mut().find(|crossing|crossing.broken&&crossing.lights().contains(&id)) {
+   fixed.broken=false;
+   let lights=fixed.lights();
+   self.usable(&lights,false);
+   self.tell("Die Ampel ist repariert.".into());
+  }
+  if let Some(fixed)=self.rails.crossings.iter_mut().find(|crossing|crossing.broken&&crossing.gates.contains(&id)) {
+   fixed.broken=false;
+   let gates=fixed.gates.clone();
+   self.usable(&gates,false);
+   self.tell("Die Bahnschranke ist repariert.".into());
+  }
   if !self.freeplay.bombs.iter().any(|bomb|bomb.0==id){return;}
   self.freeplay.bombs.retain(|bomb|bomb.0!=id);
   if let Some(bomb)=self.thing_mut(id){bomb.hidden=true;bomb.flags.insert(USABLE,false);self.changes.push(Change::Hidden(id));}
   self.tell("Die Bombe ist entschärft.".into());
+ }
+ fn usable(&mut self,things:&[u64],usable:bool){
+  for &id in things{if let Some(thing)=self.thing_mut(id){thing.flags.insert(USABLE,usable);}}
+ }
+ /// Somebody no longer wants to die.
+ fn calmed(&mut self,who:u64){
+  if let Some(person)=self.thing_mut(who){(person.behaviour,person.falling)=(0,None);person.actions.clear();person.path=None;}
+  self.freeplay.litter.push((self.seconds+LITTER,vec![who]));
+  self.tell("Die Person ist in Sicherheit.".into());
+ }
+ /// Somebody has been talked to, himself or up to his house: he may give up what he is about to do, or he waits longer.
+ pub(super) fn talked(&mut self,to:u64){
+  let Some(at)=self.freeplay.culprits.iter().position(|culprit|match culprit.deed {
+   Deed::Jump=>(culprit.who==to||culprit.target==Some(to))&&self.thing(culprit.who).is_some_and(|person|person.house.is_some()),
+   Deed::Wait=>culprit.who==to,
+   _=>false,
+  }) else{return};
+  let name=if self.freeplay.culprits[at].deed==Deed::Jump{"EFPEventSuicideWindow"}else{"EFPEventSuicideTrack"};
+  if self.freeplay.random()*100.0>=self.freeplay.fact(&format!("{name}.ChanceChangeMind"),25.0) {
+   self.freeplay.culprits[at].next+=self.freeplay.fact(&format!("{name}.WaitingTimeIncrease"),0.0);
+   self.tell("Die Person lässt sich noch nicht überzeugen.".into());
+   return;
+  }
+  let culprit=self.freeplay.culprits.remove(at);
+  self.calmed(culprit.who);
+  let Some(house)=culprit.target else{return};
+  if let Some(house)=self.thing_mut(house){house.flags.insert(TALKABLE,false);}
+  // He goes back into the room behind him, which cannot be seen.
+  if let Some(person)=self.thing_mut(culprit.who){person.hidden=true;}
+  self.changes.push(Change::Hidden(culprit.who));
+ }
+ /// Lays the jump cushion in front of a house.
+ pub(super) fn lay_cushion(&mut self,house:u64){
+  let Some(place)=self.cushion_place(house) else{return};
+  let laid=self.appear(CUSHION_LAID,OBJECT,place);
+  self.freeplay.cushions.push(house);
+  self.freeplay.litter.push((self.seconds+LITTER,vec![laid]));
  }
  /// Has somebody run off along the nearest way the map has for it.
  fn run_off(&mut self,id:u64)->Option<()>{
@@ -611,6 +704,50 @@ impl Stage {
      self.push(id,NEW_LIST,Action::Move{to:[middle[0]+cos*GRASP*1.5,middle[1]+sin*GRASP*1.5,middle[2]],going:false});
     }
    },
+   Kind::Lights=>{
+    let whole:Vec<usize>=self.crossings.iter().enumerate().filter(|(_,crossing)|!crossing.broken&&!crossing.lights().is_empty()).map(|crossing|crossing.0).collect();
+    let crossing=self.freeplay.pick(&whole)?;
+    self.crossings[crossing].broken=true;
+    let lights=self.crossings[crossing].lights();
+    self.usable(&lights,true);
+    things.push(lights[0]);
+   },
+   Kind::Gates=>{
+    let whole:Vec<usize>=self.rails.crossings.iter().enumerate().filter(|(_,crossing)|!crossing.broken).map(|crossing|crossing.0).collect();
+    let crossing=self.freeplay.pick(&whole)?;
+    self.rails.crossings[crossing].broken=true;
+    let gates=self.rails.crossings[crossing].gates.clone();
+    self.usable(&gates,true);
+    things.push(gates[0]);
+   },
+   Kind::Window=>{
+    let ready:Vec<(u64,u64)>=self.things().filter(|thing|thing.hidden&&thing.is_named("person_suicide_window")&&!thing.dead).filter_map(|thing|Some((thing.id,thing.house?))).collect();
+    let (who,house)=self.freeplay.pick(&ready)?;
+    self.cushion_place(house)?;
+    self.freeplay.cushions.retain(|&laid|laid!=house);
+    self.thing_mut(house)?.flags.insert(TALKABLE,true);
+    let person=self.thing_mut(who)?;
+    (person.hidden,person.behaviour)=(false,PANIC);
+    self.changes.push(Change::Hidden(who));
+    let next=self.seconds+self.freeplay.fact("EFPEventSuicideWindow.WaitingTime",180.0);
+    self.freeplay.culprits.push(Culprit{who,deed:Deed::Jump,target:Some(house),next});
+    things.push(who);
+   },
+   Kind::Track=>{
+    let ways:Vec<usize>=self.paths.iter().enumerate().filter(|(_,path)|path.0.to_lowercase().starts_with("path_suicide_track")&&!path.1.is_empty()).map(|path|path.0).collect();
+    let path=self.freeplay.pick(&ways)?;
+    let near=self.passers();
+    let model=self.freeplay.pick(&near)?;
+    let model=self.thing(model)?.prototype.clone();
+    let who=self.appear(&model,PERSON,self.paths[path].1[0]);
+    self.follow(who,path,true,NEW_LIST)?;
+    let person=self.thing_mut(who)?;
+    person.behaviour=PANIC;
+    // What comes last takes him off the map, but he stays there.
+    person.actions.pop_back();
+    self.freeplay.culprits.push(Culprit{who,deed:Deed::Wait,target:None,next:self.seconds});
+    things.push(who);
+   },
    Kind::Murder=>{
     let about:Vec<(u64,[f64;3])>=self.passers().into_iter().filter_map(|id|Some((id,self.thing(id)?.position))).collect();
     let pairs:Vec<(u64,u64)>=about.iter().flat_map(|a|about.iter().filter(|b|a.0!=b.0&&distance(a.1,b.1)<VICTIM).map(|b|(a.0,b.0))).collect();
@@ -636,6 +773,8 @@ impl Stage {
    if self.freeplay.culprits.iter().any(|culprit|culprit.deed==Deed::Drive&&culprit.target==Some(id)&&self.thing(culprit.who).is_some_and(|thief|thief.inside==Some(id))){return Some((id,POLICE));}
    if self.freeplay.bombs.iter().any(|bomb|bomb.0==id){return Some((id,TECHNICAL));}
    if self.freeplay.culprits.iter().any(|culprit|culprit.deed==Deed::Drown&&culprit.who==id){return Some((id,RESCUE));}
+   if let Some(culprit)=self.freeplay.culprits.iter().find(|culprit|matches!(culprit.deed,Deed::Jump|Deed::Wait)&&culprit.who==id){return Some((id,if culprit.deed==Deed::Jump{FIRE_SERVICE|POLICE}else{POLICE}));}
+   if self.crossings.iter().any(|crossing|crossing.broken&&crossing.lights().contains(&id))||self.rails.crossings.iter().any(|crossing|crossing.broken&&crossing.gates.contains(&id)){return Some((id,TECHNICAL));}
    let mut needs=if thing.burning()||thing.smoking.is_some(){FIRE_SERVICE}else{0};
    if thing.kind==PERSON {
     if thing.inside.is_some()||thing.dead{return None;}
@@ -790,6 +929,30 @@ mod tests {
   assert_eq!(stage.freeplay.bombs.len(),1);
   pass(&mut stage,32);
   assert!(stage.freeplay.bombs.is_empty());
+ }
+ #[test] fn who_wants_to_jump_is_talked_round_or_falls_on_a_cushion(){
+  let place=|stage:&mut Stage|{
+   stage.prototypes.insert("house".into(),Prototype{cushion:Some([200.0,0.0,0.0]),..Default::default()});
+   stage.add(Thing::new(40,"","house",OPEN_HOUSE,[0.0;3]));
+   let mut person=Thing::new(41,"person_suicide_window","",PERSON,[0.0,0.0,300.0]);
+   (person.role,person.house,person.hidden)=(CIVILIAN,Some(40),true);
+   stage.add(person);
+   stage.happen(event("EFPEventSuicideWindow")).unwrap();
+  };
+  let ends=|does:&dyn Fn(&mut Stage)|{
+   let mut stage=crowded();
+   place(&mut stage);
+   assert_eq!((stage.freeplay.incidents[0].needs,stage.thing(41).unwrap().hidden,stage.thing(40).unwrap().flags.get(&TALKABLE)),(FIRE_SERVICE|POLICE,false,Some(&true)));
+   does(&mut stage);
+   for _ in 0..3{stage.act();}
+   stage.look_after();
+   let person=stage.thing(41).unwrap();
+   (person.hurt.is_some(),person.hidden,person.position[0],stage.freeplay.incidents.len())
+  };
+  assert_eq!(ends(&|_|{}),(false,false,0.0,1));
+  assert_eq!(ends(&|stage|stage.seconds+=181.0),(true,false,200.0,1));
+  assert_eq!(ends(&|stage|stage.lay_cushion(40)),(false,false,200.0,0));
+  assert_eq!(ends(&|stage|for _ in 0..200{stage.talked(40);}),(false,true,0.0,0));
  }
  #[test] fn a_thief_takes_a_car_that_somebody_stands_near(){
   let mut stage=crowded();

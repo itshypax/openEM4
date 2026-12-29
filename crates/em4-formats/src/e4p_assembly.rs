@@ -169,6 +169,13 @@ pub fn entrances(bytes:&[u8])->Vec<[f32;3]>{
  }
  found
 }
+/// Where a jump cushion goes in front of a house that can be entered, if it has a place for one.
+pub fn jump_target(bytes:&[u8])->Option<[f32;3]>{
+ let find=|from:usize,name:&str|{let key=key(name);bytes.get(from..)?.windows(key.len()).position(|window|window==key).map(|hit|from+hit+key.len())};
+ let at=find(0,"JumppadTarget")?;
+ if value_int(bytes,find(at,"IsUsed")?)!=Some(1){return None;}
+ Some([value_float(bytes,find(at,"PosX")?)?,value_float(bytes,find(at,"PosY")?)?,value_float(bytes,find(at,"PosZ")?)?])
+}
 /// What a person withstands of each kind of harm, in the order the game numbers the reasons for an injury:
 /// the second is fire, and a firefighter has 3000 of it where a civilian has none.
 pub fn resistances(bytes:&[u8])->Vec<f32>{

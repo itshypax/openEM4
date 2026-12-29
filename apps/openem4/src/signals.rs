@@ -17,7 +17,7 @@ const UNSAID:f32=4.0;
 
 #[derive(Default)]
 struct Phase {seconds:Option<f32>,lights:Vec<u64>,areas:Vec<u64>,shows:u32}
-pub struct Crossing {phases:Vec<Phase>,turn:usize,since:f32}
+pub struct Crossing {phases:Vec<Phase>,turn:usize,since:f32,/** Its lights are out, and nobody waits for them. */pub broken:bool}
 
 /// The numbers after `traffic_`. Lights with 0 for their crossing are off.
 fn numbers(name:&str)->Option<Vec<u32>>{
@@ -41,10 +41,11 @@ pub fn crossings(map:&Map)->Vec<Crossing>{
    if let Some(phases)=found.get_mut(crossing){phases.entry(*phase).or_default().areas.push(area.id.into());}
   }
  }
- found.into_values().map(|phases|Crossing{phases:phases.into_values().collect(),turn:0,since:0.0}).collect()
+ found.into_values().map(|phases|Crossing{phases:phases.into_values().collect(),turn:0,since:0.0,broken:false}).collect()
 }
 
 impl Crossing {
+ pub fn lights(&self)->Vec<u64>{self.phases.iter().flat_map(|phase|phase.lights.iter().copied()).collect()}
  /// Lets time pass. Gives the lights and the areas whose light changes, and what it shows now.
  pub fn step(&mut self,dt:f32)->Vec<(&[u64],&[u64],u32)>{
   self.since+=dt;
@@ -54,9 +55,9 @@ impl Crossing {
    green=self.phases[self.turn].seconds.unwrap_or(UNSAID);
   }
   let now=if self.since<green{GREEN}else if self.since<green+CLEARING[0]{YELLOW}else{RED};
-  let turn=self.turn;
+  let (turn,broken)=(self.turn,self.broken);
   self.phases.iter_mut().enumerate().filter_map(|(i,phase)|{
-   let shows=if i==turn{now}else{RED};
+   let shows=if broken{DARK}else if i==turn{now}else{RED};
    (std::mem::replace(&mut phase.shows,shows)!=shows).then_some((phase.lights.as_slice(),phase.areas.as_slice(),shows))
   }).collect()
  }
@@ -81,11 +82,15 @@ mod tests {
  }
  #[test] fn one_way_after_the_other_gets_green(){
   let phase=|seconds,id|Phase{seconds:Some(seconds),lights:vec![id],areas:vec![id+10],shows:DARK};
-  let mut crossing=Crossing{phases:vec![phase(5.0,1),phase(2.0,2)],turn:0,since:0.0};
+  let mut crossing=Crossing{phases:vec![phase(5.0,1),phase(2.0,2)],turn:0,since:0.0,broken:false};
   let mut told=Vec::new();
   for second in 0..15 {
    told.extend(crossing.step(if second==0{0.0}else{1.0}).into_iter().map(|(lights,areas,shows)|{assert_eq!(areas[0],lights[0]+10);(second,lights[0],shows)}));
   }
   assert_eq!(told,[(0,1,GREEN),(0,2,RED),(5,1,YELLOW),(7,1,RED),(8,2,GREEN),(10,2,YELLOW),(12,2,RED),(13,1,GREEN)]);
+  crossing.broken=true;
+  assert_eq!(crossing.step(1.0).into_iter().map(|told|told.2).collect::<Vec<_>>(),[DARK,DARK]);
+  crossing.broken=false;
+  assert_eq!(crossing.step(0.0).len(),2);
  }
 }

@@ -123,8 +123,14 @@ const ACCESSIBLE:i64=0x40;
 /// The tools that free somebody, as the numbers of what is held.
 const SHEARS:i64=0x8;
 const CHAINSAW:i64=0x40;
-const CARRIED:[(&str,i64);9]=[("OF_USABLE",USABLE),("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
+const CUSHION:i64=0x200;
+const CARRIED:[(&str,i64);10]=[("OF_USABLE",USABLE),("OF_USABLE_WITH_MEGAPHONE",TALKABLE),("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
  ("OF_HAS_JUMPPAD",0x100000),("OF_HAS_ROADBLOCK",0x200000),("OF_HAS_FLASHGRENADE",0x400000),("OF_HAS_FIREAXE",0x800000)];
+/// The flag of a house somebody inside can be talked to in. No map sets it, only the script of mission 3, so its bit is not known;
+/// this one lies above those of the maps.
+const TALKABLE:i64=1<<40;
+/// How civilians behave who are beside themselves. The number is this engine's own.
+const PANIC:i64=0x7180;
 /// Within which distance a person takes hold of another, for how many seconds it has to until that one is under arrest, and for
 /// how many if the other fights back.
 // shortcut: guesses, and the police always win; measure them in the game and let the weaker side lose once persons fight on their own.
@@ -1036,6 +1042,8 @@ struct Prototype {ladder:Option<Ladder>,
  made:Material,
  /// Where its doors that lead outside sit on it, and its floor: what a house that can be entered has.
  doors:Vec<[f32;3]>,
+ /// Where the jump cushion goes in front of it.
+ cushion:Option<[f32;3]>,
  /// The doors of a vehicle.
  hinged:Vec<Hinged>,
  floor:Option<Rc<Floor>>}
@@ -1138,11 +1146,11 @@ impl Stage {
     emitter::duration(&emitter::layers(&assets::read_text(&file).ok()?)).map(f64::from)
    });
    let made=e4p_assembly::material(&bytes).and_then(|name|self.materials.as_ref()?.get(&name.to_lowercase())).copied().unwrap_or_default();
-   let doors=e4p_assembly::entrances(&bytes);
+   let (doors,cushion)=(e4p_assembly::entrances(&bytes),e4p_assembly::jump_target(&bytes));
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    let [siren,gender,voice]=e4p_assembly::sounds(&bytes).map(i64::from);
    self.prototypes.insert(path.to_string(),Prototype{ladder,siren:voices::siren(siren),voice:voices::folder(gender,voice),name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,explosion:e4p_assembly::explosion(&bytes),resistance:e4p_assembly::resistances(&bytes),made,doors,hinged,floor});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,explosion:e4p_assembly::explosion(&bytes),resistance:e4p_assembly::resistances(&bytes),made,doors,cushion,hinged,floor});
   }
   &self.prototypes[path]
  }
@@ -2057,6 +2065,13 @@ impl Stage {
  }
  /// A place in front of the door of a house that leads outside, or behind it, so far from the door. Of several doors the
  /// first one counts.
+ /// Where on the ground the jump cushion goes in front of a house.
+ fn cushion_place(&mut self,house:u64)->Option<[f64;3]>{
+  let (prototype,place,turn)=self.thing(house).map(|house|(house.prototype.clone(),house.position,house.rotation))?;
+  let mut at=world(place,&turn,self.prototype(&prototype).cushion?);
+  at[2]=self.floor_height(at[0],at[1]).unwrap_or(at[2]);
+  Some(at)
+ }
  fn entrance(&mut self,house:u64,outside:bool,far:f64)->Option<[f64;3]>{
   let (prototype,place,turn)=self.thing(house).map(|house|(house.prototype.clone(),house.position,house.rotation))?;
   let built=self.prototype(&prototype);
@@ -2637,7 +2652,7 @@ impl Stage {
  fn signal(&mut self,dt:f32){
   let mut crossings=std::mem::take(&mut self.crossings);
   for (lights,areas,shows) in crossings.iter_mut().flat_map(|crossing|crossing.step(dt)) {
-   for area in self.areas.iter_mut().filter(|area|areas.contains(&area.id.into())){area.terrain=if shows==signals::GREEN{"Road"}else{signals::STOP}.into();}
+   for area in self.areas.iter_mut().filter(|area|areas.contains(&area.id.into())){area.terrain=if matches!(shows,signals::GREEN|signals::DARK){"Road"}else{signals::STOP}.into();}
    for &light in lights {
     if let Some(thing)=self.thing_mut(light){thing.signal=shows;self.changes.push(Change::Child(light));}
    }
@@ -3784,6 +3799,8 @@ impl Stage {
    "PushActionWaterOn"|"PushActionWaterOff"=>{self.push(id,order,Action::Pour(name=="PushActionWaterOn"));Value::Void},
    "IsWaterCannonActive"=>truth(thing.pours.is_some()),
    "PushActionRemoveEquipment"=>{self.push(id,order,Action::Equip(0));Value::Void},
+   "HasJumppadTarget"=>truth(self.cushion_place(id).is_some()),
+   "GetJumppadTarget"=>self.cushion_place(id).map_or(Value::Void,Value::vector),
    "PushActionUseEquipment"=>{if let Some(on)=other_arg{self.push(id,order,Action::Use(on,args.get(3).map_or(0.0,Value::float) as f32));}Value::Void},
    "PushActionPull"=>{if let Some(what)=other_arg{self.push(id,order,Action::Drag(Some(what)));}Value::Void},
    "PushActionStopPulling"=>{self.push(id,order,Action::Drag(None));Value::Void},
@@ -3930,7 +3947,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("BEHAVIOUR_CIVILIAN_PANIC",PANIC),("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -4667,7 +4684,7 @@ impl Scripts {
       if *left>0.0{break;}
       thing.actions.pop_front();
       let at=thing.position;
-      if name=="EActionUse"{stage.used(target);}
+      match name{"EActionUse"=>stage.used(target),"EActionNegotiate"=>stage.talked(target),_=>{}}
       if name!="EActionDive"{self.tell_done(id,target,name);continue;}
       // A diver finds who sits in the wreck below him. Whom a mission has hidden there it brings up itself.
       let area=stage.dive_area(at);
@@ -4867,6 +4884,7 @@ impl Scripts {
       let freed=stage.trapped(on).unwrap_or(0);
       match used {
        SHEARS=>stage.rescue(on),
+       CUSHION=>stage.lay_cushion(on),
        CHAINSAW if stage.marked(on,CUTTABLE)=>{
         stage.rescue(on);
         if let Some(cut)=stage.thing_mut(on){cut.flags.insert(CUTTABLE,false);cut.animation="slice".into();}
@@ -4875,6 +4893,8 @@ impl Scripts {
        _=>{},
       }
       self.tell_with(id,[on as f64,0.0,used as f64,freed as f64],"EActionUseEquipment");
+      // Missions look at what is held when they hear of it.
+      if used==CUSHION{if let Some(thing)=self.stage().thing_mut(id){thing.equip(0);}}
      },
      Some(&mut Action::Drag(what))=>{
       thing.actions.pop_front();

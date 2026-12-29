@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 /// Map units to a metre; paths give their speed in metres a second.
 const METRE:f64=40.0;
-/// Seconds from one train to the next, and before the first. Both are guesses.
-const PAUSE:[f64;2]=[120.0,20.0];
+/// Seconds from one train to the next where no `TrainCycle` says it, and before the first, which is a guess.
+const PAUSE:[f64;2]=[240.0,20.0];
 /// Seconds before a train is there at which its crossing turns yellow, and red with the gates going down. Guesses as well.
 const WARNING:[f64;2]=[14.0,10.0];
 /// How far from the middle of a crossing the middle of a vehicle is while some of it is on the road: these are 32 metres long.
@@ -20,9 +20,9 @@ struct Car {id:u64,behind:f64,beside:f64,height:f64,turn:f64}
 struct Train {line:Vec<[f64;2]>,speed:f64,cars:Vec<Car>,at:f64,wait:f64}
 /// A level crossing: its gates, its lights, the areas cars wait at, and what the lights show.
 #[derive(Debug,Clone,Default,PartialEq)]
-pub struct Crossing {pub gates:Vec<u64>,pub lights:Vec<u64>,pub areas:Vec<u64>,pub middle:[f64;2],pub shows:u32}
+pub struct Crossing {pub gates:Vec<u64>,pub lights:Vec<u64>,pub areas:Vec<u64>,pub middle:[f64;2],pub shows:u32,/** Its gates stay open and its lights dark. */pub broken:bool}
 #[derive(Default)]
-pub struct Rails {trains:Vec<Train>,crossings:Vec<Crossing>}
+pub struct Rails {trains:Vec<Train>,pub crossings:Vec<Crossing>,/** Seconds from one train to the next, if the game says so. */pub cycle:Option<f64>}
 
 /// What changed on the rails.
 #[derive(Debug,PartialEq)]
@@ -98,8 +98,10 @@ impl Rails {
    if let Some(line)=number(&area.name,"railgatearea_"){found.entry(line).or_default().0.areas.push(area.id.into());}
   }
   let crossings=found.into_values().filter(|(_,gates)|*gates>0).map(|(mut crossing,gates)|{crossing.middle=crossing.middle.map(|sum|sum/gates as f64);crossing}).collect();
-  Rails{trains,crossings}
+  Rails{trains,crossings,cycle:None}
  }
+ /// The vehicles of the trains.
+ pub fn cars(&self)->impl Iterator<Item=u64>+'_{self.trains.iter().flat_map(|train|train.cars.iter().map(|car|car.id))}
  /// The middles of the crossings that are closed.
  pub fn shut(&self)->impl Iterator<Item=[f64;2]>+'_{self.crossings.iter().filter(|crossing|crossing.shows==RED).map(|crossing|crossing.middle)}
  /// Lets the trains drive on and closes the crossings before them.
@@ -109,7 +111,7 @@ impl Rails {
    train.wait-=dt;
    if train.wait>0.0{continue;}
    train.at+=train.speed*dt;
-   if train.at-train.length()>length(&train.line)+AWAY{(train.at,train.wait)=(-AWAY,PAUSE[0]);}
+   if train.at-train.length()>length(&train.line)+AWAY{(train.at,train.wait)=(-AWAY,self.cycle.unwrap_or(PAUSE[0]));}
    for car in &train.cars {
     let ([x,y],angle)=along(&train.line,train.at-car.behind);
     events.push(Event::Moved(car.id,[x-angle.sin()*car.beside,y+angle.cos()*car.beside,car.height],angle+car.turn));
@@ -121,7 +123,7 @@ impl Rails {
     let comes=beside.abs()<REACH&&train.at-train.length()<at+REACH;
     comes.then(||train.wait.max(0.0)+(at-REACH-train.at)/train.speed)
    }).fold(f64::INFINITY,f64::min);
-   let shows=if soon<=WARNING[1]{RED}else if soon<=WARNING[0]{YELLOW}else{DARK};
+   let shows=if crossing.broken{DARK}else if soon<=WARNING[1]{RED}else if soon<=WARNING[0]{YELLOW}else{DARK};
    if std::mem::replace(&mut crossing.shows,shows)!=shows{events.push(Event::Crossing(crossing.clone()));}
   }
   events
@@ -149,7 +151,7 @@ mod tests {
  }
  #[test] fn a_crossing_is_closed_while_the_train_passes(){
   let car=|id,behind|Car{id,behind,beside:100.0,height:5.0,turn:0.0};
-  let mut rails=Rails{
+  let mut rails=Rails{cycle:None,
    trains:vec![Train{line:vec![[0.0,0.0],[-30000.0,0.0]],speed:1000.0,cars:vec![car(1,0.0),car(2,1200.0)],at:2000.0,wait:PAUSE[1]}],
    crossings:vec![Crossing{gates:vec![3],middle:[-10000.0,50.0],..Default::default()}],
   };
