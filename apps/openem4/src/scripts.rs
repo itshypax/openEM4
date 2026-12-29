@@ -2,7 +2,7 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
+use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,weather::Weather};
 
@@ -875,6 +875,8 @@ pub struct Stage {
  /// The time of day in seconds after midnight, noon as long as nothing sets it, and how many of them pass in one of the game.
  clock:Option<f64>,
  pace:f64,
+ /// The sounds of the surroundings and how loud each is, of 1.
+ pub ambience:Vec<(Ambience,f64)>,
  /// The samples that sound now, by the number scripts know each by.
  sounds:BTreeMap<i64,Sound>,
  last_sound:i64,
@@ -2554,6 +2556,10 @@ impl Stage {
    "Game::SetTime"=>{
     let [hours,minutes,seconds]=std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float));
     (self.clock,self.pace)=(Some((hours*3600.0+minutes*60.0+seconds).rem_euclid(86400.0)),0.0);Value::Void},
+   "Game::SetAmbientSoundVolumeByName"|"Game::StopAmbientSound"=>{
+    let (name,loud)=(text(0),args.get(1).map_or(0.0,Value::float).clamp(0.0,1.0));
+    for (_,strength) in self.ambience.iter_mut().filter(|(sound,_)|sound.name.eq_ignore_ascii_case(&name)){*strength=loud;}
+    Value::Void},
    "Game::SetTimeSpeed"=>{self.pace=args.first().map_or(0.0,Value::float);Value::Void},
    // shortcut: the ground is the floor, as nothing stands on a bridge or a platform yet; tell them apart once things do.
    "Game::GetFloorHeight"|"Game::GetGroundHeight"=>Value::Float(self.floor_height(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float)).unwrap_or(0.0)),
@@ -3775,6 +3781,7 @@ impl Scripts {
   stage.landings=map.landings.clone();
   (stage.film.cameras,stage.film.view)=(map.cameras.clone(),map.view.unwrap_or_default());
   stage.weather=Weather::new(&map.sky);
+  stage.ambience=map.ambience.iter().map(|sound|(sound.clone(),1.0)).collect();
   stage.spans=map.bridge_points.iter().map(|place|Span{place:place.clone(),by:None,side:1.0,laid:0.0,pieces:0}).collect();
   for area in &map.areas {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
@@ -5186,6 +5193,16 @@ mod tests {
   scripts.stage().paths=vec![("Way 1".into(),vec![[7.0,0.0,0.0]]),("road".into(),Vec::new())];
   assert_eq!(ask(&mut scripts,&format!("ActorList all(ACTOR_PATH); Path way(all.GetActor(0)); {put}(all.GetNumActors() * 100 + way.HasNamePrefix(\"way\") * 10 + way.GetStartPosition().x);")),217);
   assert_eq!(ask(&mut scripts,&format!("ActorList all(ACTOR_VIRTUAL); {put}(all.GetNumActors());")),3);
+ }
+ #[test] fn scripts_turn_the_sounds_of_the_surroundings_down_and_off(){
+  let mut stage=stage();
+  stage.ambience=["rain","Thunder","river"].map(|name|(Ambience{name:name.into(),file:String::new(),points:Vec::new()},1.0)).to_vec();
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Quiet : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    Game::SetAmbientSoundVolumeByName(\"thunder\", 0.25f); Game::StopAmbientSound(\"rain\"); } };").unwrap();
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Quiet".into(),target:5,child:0});
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().ambience.iter().map(|(sound,loud)|(sound.name.as_str(),*loud)).collect::<Vec<_>>(),[("rain",0.0),("Thunder",0.25),("river",1.0)]);
  }
  #[test] fn scripts_read_the_time_of_day_and_set_it(){
   let mut scripts=Scripts::new(stage());

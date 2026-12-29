@@ -75,6 +75,8 @@ pub struct Map {
  /// The cameras scenes fly to, by name.
  pub cameras:Vec<(String,View)>,
  pub sky:Sky,
+ /// Where which sound of the surroundings is heard.
+ pub ambience:Vec<Ambience>,
  /// The picture with the colours of the light through the day, or nothing where none was found.
  pub light:String,
  pub warnings:Vec<String>,
@@ -107,6 +109,26 @@ pub struct Trigger {
 }
 impl Area {
  pub fn contains(&self,p:[f32;3])->bool{(self.min[2]..=self.max[2]).contains(&p[2])&&encloses(&self.points,[p[0],p[1]])}
+}
+/// A sound that is heard over and over where the camera looks at this part of the map.
+#[derive(Debug,Clone,PartialEq,Serialize)]
+pub struct Ambience {
+ pub name:String,
+ /// The file under `Audio/Ambient`.
+ pub file:String,
+ pub points:Vec<[f32;3]>,
+}
+impl Ambience {
+ /// How far away a place is from the outline, and 0 within it.
+ pub fn distance(&self,p:[f32;2])->f32{
+  if encloses(&self.points,p){return 0.0;}
+  self.points.iter().zip(self.points.iter().cycle().skip(1)).map(|(a,b)|{
+   let along=[b[0]-a[0],b[1]-a[1]];
+   let length=along[0]*along[0]+along[1]*along[1];
+   let part=if length>0.0{(((p[0]-a[0])*along[0]+(p[1]-a[1])*along[1])/length).clamp(0.0,1.0)}else{0.0};
+   (a[0]+along[0]*part-p[0]).hypot(a[1]+along[1]*part-p[1])
+  }).fold(f32::INFINITY,f32::min)
+ }
 }
 /// The water of a river, a lake or the sea. All points lie at the level of the water.
 #[derive(Debug,Clone,PartialEq,Serialize)]
@@ -247,7 +269,7 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
  let (sky,light)=scan_sky(rest).unwrap_or_default();
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,view,cameras,sky,light,warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,view,cameras,sky,ambience:scan_ambience(rest),light,warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -345,6 +367,7 @@ const VIRTUAL:u32=64;
 const TRIGGER:u32=2048;
 const LIQUID:u32=32;
 const PATH:u32=256;
+const AMBIENCE:u32=0x20000;
 const SPAWN_POINT:u32=16384;
 const BRIDGE_POINT:u32=0x40000;
 const WAITING_POINT:u32=65536;
@@ -509,6 +532,12 @@ fn scan_sky(bytes:&[u8])->Option<(Sky,String)>{
  let [rain,fog,storm,snow,flash]=strength;
  Some((Sky{rain,fog,storm,snow,flash,fog_color},String::from_utf8_lossy(&bytes[start+4..end]).into_owned()))
 }
+fn scan_ambience(bytes:&[u8])->Vec<Ambience>{
+ records(bytes,AMBIENCE).into_iter().filter_map(|(name,_,_,body)|{
+  let (points,rest)=line(bytes,body+4)?;
+  Some(Ambience{name,file:text_at(bytes,rest)?.0,points})
+ }).collect()
+}
 fn scan_liquids(bytes:&[u8])->Vec<Liquid>{
  records(bytes,LIQUID).into_iter().filter_map(|(name,id,_,body)|{
   let (points,rest)=line(bytes,body+4)?;
@@ -566,6 +595,15 @@ mod tests {
    2u32.to_le_bytes().to_vec(),name("Civil"),vec![7;40]].concat();
   assert_eq!(scan_cameras(&bytes),Some((View{eye:[1.0,2.0,900.0],yaw:-90.0,pitch:47.0},vec![("cs1".to_string(),View{eye:[5.0,6.0,700.0],yaw:10.0,pitch:40.0})])));
   assert_eq!(scan_cameras(&bytes[..80]),None);
+ }
+ #[test] fn a_sound_of_the_surroundings_is_heard_within_its_outline(){
+  let wide=|text:&str|[(text.len() as u32).to_le_bytes().to_vec(),text.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat();
+  let corners=[[0.0f32,0.0,5.0],[100.0,0.0,5.0],[100.0,50.0,5.0],[0.0,50.0,5.0]];
+  let bytes=[vec![7;30],[RECORD,AMBIENCE,9].iter().flat_map(|v|v.to_le_bytes()).collect(),wide("rain"),vec![0;26],[0x101u32,0x102,4].iter().flat_map(|v|v.to_le_bytes()).collect(),
+   corners.iter().flatten().flat_map(|v|v.to_le_bytes()).collect(),vec![0;28],wide("Rain02.wav")].concat();
+  let [rain]=&scan_ambience(&bytes)[..] else{panic!("one sound")};
+  assert_eq!((rain.name.as_str(),rain.file.as_str(),rain.points.len()),("rain","Rain02.wav",4));
+  assert_eq!([[50.0,20.0],[50.0,80.0],[-30.0,-40.0],[-10.0,25.0]].map(|p|rain.distance(p)),[0.0,30.0,50.0,10.0]);
  }
  #[test] fn the_weather_is_read(){
   let numbers=[0.5f32,0.25,0.0,1.0,0.125].iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<u8>>();

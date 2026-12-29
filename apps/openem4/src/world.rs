@@ -1541,13 +1541,29 @@ fn loudness(distance:f32)->f32{
  NEAR/distance.max(NEAR)*(1.0-distance/FAR).max(0.0)
 }
 
-/// The voices of the samples scripts play; one that could not be read stays silent.
-struct Speaker {device:rodio::MixerDeviceSink,volume:f32,voices:HashMap<i64,Option<rodio::Player>>,jukebox:crate::music::Jukebox,music:f32}
+/// How loud the sound of the surroundings is this far outside its outline, of 1.
+// shortcut: the 30 m over which it fades are a guess; compare them with the game.
+fn nearby(distance:f32)->f32{(1.0-distance/1200.0).max(0.0)}
+
+/// The voices of the samples scripts play and of the surroundings; one that could not be read stays silent.
+struct Speaker {device:rodio::MixerDeviceSink,volume:f32,voices:HashMap<i64,Option<rodio::Player>>,around:HashMap<usize,Option<rodio::Player>>,jukebox:crate::music::Jukebox,music:f32}
 impl Speaker {
  /// Starts what scripts started, ends what they ended and sets each as loud as it is heard at `ear`.
  // shortcut: a sample is only louder or quieter, not left or right; pan it once the camera turns with the player.
- fn follow(&mut self,stage:&Stage,ear:[f32;3]){
-  let Speaker{device,volume,voices,..}=self;
+ /// The surroundings sound as they do at `place`, where the camera looks.
+ fn follow(&mut self,stage:&Stage,ear:[f32;3],place:[f32;2]){
+  let Speaker{device,volume,voices,around,..}=self;
+  for (i,(ambience,strength)) in stage.ambience.iter().enumerate() {
+   let loud=*strength as f32*nearby(ambience.distance(place));
+   if loud<=0.0{around.remove(&i);continue;}
+   let voice=around.entry(i).or_insert_with(||{
+    let file=fs::File::open(assets::resolve_game_ref(stage.root.as_deref()?,&format!("Audio/Ambient/{}",ambience.file))?).ok()?;
+    let voice=rodio::Player::connect_new(device.mixer());
+    voice.append(rodio::Decoder::new_looped(std::io::BufReader::new(file)).ok()?);
+    Some(voice)
+   });
+   if let Some(voice)=voice{voice.set_volume(*volume*loud);}
+  }
   for (id,sound,at) in stage.sounds() {
    let voice=voices.entry(id).or_insert_with(||{
     let file=fs::File::open(assets::resolve_game_ref(stage.root.as_deref()?,&sound.file)?).ok()?;
@@ -1576,7 +1592,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // The mission sets the map up before anything is shown: what it hides is never drawn.
  let mut scripts=options.scripts.then(||Scripts::load(&root,&map,&name));
  // Without a sound device the game runs silent.
- let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.volume,voices:HashMap::new(),jukebox:Default::default(),music:options.music}});
+ let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.music}});
  let mut unseen=HashSet::new();
  if let Some(scripts)=&mut scripts {
   scripts.start();
@@ -1841,7 +1857,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let wanted=scripts.stage().selected.last().copied();
       if wanted!=chosen{(selected,person)=wanted.map_or((None,None),|id|pick(&vehicles,id));}
       if let Some(speaker)=&mut speaker{
-       speaker.follow(scripts.stage(),camera.eye());
+       speaker.follow(scripts.stage(),camera.eye(),[camera.target[0],camera.target[1]]);
        let stage=scripts.stage();
        speaker.jukebox.follow(&mut stage.music,stage.root.as_deref(),speaker.device.mixer(),speaker.volume*speaker.music,dt);
       }
@@ -2213,7 +2229,7 @@ mod tests {
   let heights=(0..side*side).map(|i|if (12..=20).contains(&(i%side)){32512-1600}else{32512}).collect();
   let place=BridgePoint{id:9,half:[340.0,82.0,100.0],position:[0.0;3],rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]};
   let map=Map{version:0x123,width:side,height:side,heights,floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),
-   liquids:vec![river],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:vec![place],landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),light:String::new(),warnings:Vec::new()};
+   liquids:vec![river],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:vec![place],landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),ambience:Vec::new(),light:String::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let water=waterways(&map,&grid);
   block_slopes(&mut grid,&map);
@@ -2240,7 +2256,7 @@ mod tests {
  }
  #[test] fn terrain_covers_the_grid_with_upward_normals(){
   let map=Map{version:0x123,width:3,height:2,heights:vec![32512,32512,32512+1024,32512,32512,32512+1024],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),light:String::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),ambience:Vec::new(),light:String::new(),warnings:Vec::new()};
   let (vertices,indices)=terrain_mesh(&map);
   assert_eq!((vertices.len(),indices.len()),(6,12));
   assert_eq!(vertices[0].pos,[-64.0,32.0,0.0]);
@@ -2251,7 +2267,7 @@ mod tests {
  }
  #[test] fn rays_find_the_ground_inside_the_map_only(){
   let map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),light:String::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),ambience:Vec::new(),light:String::new(),warnings:Vec::new()};
   let ground=|x:f32,y:f32|map.ground_z(x,y);
   let hit=ground_hit(map.half_extent(),ground,[0.0,0.0,100.0],[0.3,0.4,-1.0]).unwrap();
   assert!((hit[0]-30.0).abs()<0.1&&(hit[1]-40.0).abs()<0.1&&hit[2].abs()<0.1);
@@ -2260,7 +2276,7 @@ mod tests {
  }
  #[test] fn a_bridge_deck_carries_vehicles_over_low_ground(){
   let map=Map{version:0x123,width:9,height:9,heights:vec![32512;81],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),light:String::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),ambience:Vec::new(),light:String::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,50.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
   let deck=[corner(-100.0,-40.0),corner(100.0,-40.0),corner(100.0,40.0),corner(-100.0,40.0)];
@@ -2303,7 +2319,7 @@ mod tests {
   let path=e4m::Path{name:"Lane".into(),id:7,points:vec![[0.0,0.0,0.0],[1000.0,0.0,0.0],[1000.0,900.0,0.0]],backwards:true,speed:6.0};
   let spawn=|position:[f32;3],vehicles:bool|e4m::SpawnPoint{name:String::new(),id:1,vehicles,interval:14.0,path:"lane".into(),position,prototypes:vec!["a".into()]};
   let mut map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),
-   liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),light:String::new(),warnings:Vec::new()};
+   liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),ambience:Vec::new(),light:String::new(),warnings:Vec::new()};
   let lanes=spawn_lanes(&map,true);
   // The path is driven from its last point; a car that appears past a point does not turn back to it. Persons have lanes of their own.
   assert_eq!((lanes.len(),spawn_lanes(&map,false).len()),(2,1));
@@ -2394,6 +2410,7 @@ mod tests {
  }
  #[test] fn a_sample_fades_with_its_distance_from_the_camera(){
   assert_eq!([0.0,4000.0,20000.0].map(loudness),[1.0,0.375,0.0]);
+  assert_eq!([0.0,600.0,5000.0].map(nearby),[1.0,0.5,0.0]);
  }
  #[test] fn a_vehicle_with_no_way_round_waits_and_then_drives_through(){
   // A lane between two walls, too narrow to pass the vehicle that stands in it.
@@ -2424,7 +2441,7 @@ mod tests {
   let low=|i:usize|(4..13).contains(&(i%17))&&(4..13).contains(&(i/17));
   let lake=Liquid{name:"lake".into(),id:1,points:[[-400.0,-400.0],[400.0,-400.0],[400.0,400.0],[-400.0,400.0]].map(|p|[p[0],p[1],-4.0]).to_vec(),half_width:None,material:"Liquid2".into()};
   let mut map=Map{version:0x123,width:17,height:17,heights:(0..289).map(|i|if low(i){32512-256}else{32512}).collect(),
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),light:String::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),sky:Default::default(),ambience:Vec::new(),light:String::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let mut x=-300.0;
   while x<=300.0{grid.raise([x,0.0],0.0);x+=16.0;}
