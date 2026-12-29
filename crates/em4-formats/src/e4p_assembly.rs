@@ -231,9 +231,9 @@ pub fn commands(bytes:&[u8])->Vec<String>{names(bytes,"command")}
 pub struct FireEffect {pub large:bool,pub name:String,pub position:[f32;3],pub turn:f32}
 /// A place on a prototype where its objects can burn: its name for scripts, the `ID` by which maps call it, where it sits on the
 /// model, the material that says how hot it gets, and what burning there looks like. `reach` is its
-/// `InnerRadius` and its `OuterRadius`, and `unlinked` whether its `Unlink` is set.
+/// `InnerRadius` and its `OuterRadius`, `unlinked` whether its `Unlink` is set and `inside` whether its `Inhouse` is.
 #[derive(Debug,Clone,PartialEq)]
-pub struct FireChild {pub name:String,pub id:u32,pub position:[f32;3],pub reach:[f32;2],pub unlinked:bool,pub material:String,pub effects:Vec<FireEffect>}
+pub struct FireChild {pub name:String,pub id:u32,pub position:[f32;3],pub reach:[f32;2],pub unlinked:bool,pub inside:bool,pub material:String,pub effects:Vec<FireEffect>}
 /// The places where the objects of a prototype can burn.
 pub fn fire_children(bytes:&[u8])->Vec<FireChild>{
  let find=|from:usize,name:&str|{let key=key(name);bytes.get(from..)?.windows(key.len()).position(|window|window==key).map(|hit|from+hit+key.len())};
@@ -242,6 +242,7 @@ pub fn fire_children(bytes:&[u8])->Vec<FireChild>{
   // The effects of the small and the large fire come first, each with a place of its own and no name.
   let Some(own)=find(child,"Name") else{break};
   let number=|from:usize,name:&str|find(from,name).and_then(|end|value_float(bytes,end)).unwrap_or(0.0);
+  let set=|name:&str|find(own,name).and_then(|end|value_int(bytes,end))==Some(1);
   let (mut effects,mut from)=(Vec::new(),child);
   while let Some((entry,large))=[find(from,"SmallFire").map(|entry|(entry,false)),find(from,"LargeFire").map(|entry|(entry,true))].into_iter().flatten().filter(|entry|entry.0<own).min() {
    // shortcut: a few effects are tilted too (`RotY`, `RotZ`); turn them fully once one is seen to point wrong.
@@ -250,7 +251,7 @@ pub fn fire_children(bytes:&[u8])->Vec<FireChild>{
    from=entry;
   }
   found.push(FireChild{name:value_string(bytes,own).unwrap_or_default(),id:find(own,"ID").and_then(|end|value_int(bytes,end)).unwrap_or(0) as u32,position:[number(own,"PosX"),number(own,"PosY"),number(own,"PosZ")],
-   reach:[number(own,"InnerRadius"),number(own,"OuterRadius")],unlinked:find(own,"Unlink").and_then(|end|value_int(bytes,end))==Some(1),
+   reach:[number(own,"InnerRadius"),number(own,"OuterRadius")],unlinked:set("Unlink"),inside:set("Inhouse"),
    material:find(own,"Material").and_then(|end|value_string(bytes,end)).unwrap_or_default(),effects});
   at=own;
  }
@@ -326,16 +327,17 @@ mod tests{
    floatfield("InnerRadius",75.0,&mut b);floatfield("OuterRadius",190.0,&mut b);
    strfield("Material","Car",&mut b);
    b.extend(key("ID"));b.extend([1u32,7].into_iter().flat_map(u32::to_le_bytes));
+   b.extend(key("Inhouse"));b.extend([1,u32::from(x>0.0)].into_iter().flat_map(u32::to_le_bytes));
    b.extend(key("Unlink"));b.extend([1,u32::from(x<0.0)].into_iter().flat_map(u32::to_le_bytes));
   }
   assert_eq!(fire_children(&b),vec![
-   FireChild{name:"engine".into(),id:7,position:[1.5,2.0,3.0],reach:[75.0,190.0],unlinked:false,material:"Car".into(),effects:effects(1.5)},
-   FireChild{name:"NoEffect".into(),id:7,position:[-2.0,2.0,3.0],reach:[75.0,190.0],unlinked:true,material:"Car".into(),effects:effects(-2.0)}]);
+   FireChild{name:"engine".into(),id:7,position:[1.5,2.0,3.0],reach:[75.0,190.0],unlinked:false,inside:true,material:"Car".into(),effects:effects(1.5)},
+   FireChild{name:"NoEffect".into(),id:7,position:[-2.0,2.0,3.0],reach:[75.0,190.0],unlinked:true,inside:false,material:"Car".into(),effects:effects(-2.0)}]);
   let mut bare=key("FireChild");
   strfield("Name","spark",&mut bare);
   strfield("HalfBurnedModelName","",&mut bare);strfield("FullBurnedModelName","mod:Models/ash.V3O",&mut bare);
   assert_eq!((burnt_model(&bare,false),burnt_model(&bare,true),burnt_model(&b,true)),(None,Some("mod:Models/ash.V3O".into()),None));
-  assert_eq!(fire_children(&bare),vec![FireChild{name:"spark".into(),id:0,position:[0.0;3],reach:[0.0;2],unlinked:false,material:String::new(),effects:Vec::new()}]);
+  assert_eq!(fire_children(&bare),vec![FireChild{name:"spark".into(),id:0,position:[0.0;3],reach:[0.0;2],unlinked:false,inside:false,material:String::new(),effects:Vec::new()}]);
   assert!(fire_children(b"no fire here").is_empty());
  }
  fn floatfield(key:&str,val:f32,b:&mut Vec<u8>){

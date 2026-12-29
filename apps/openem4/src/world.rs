@@ -423,7 +423,10 @@ impl Vehicle {
  /// Turns the water cannon to a place. Gives where the water leaves it.
  fn aim(&mut self,renderer:&mut WorldRenderer,to:[f32;3])->Option<[f32;3]>{
   let part=self.parts.iter().find(|p|p.is_cannon())?;
-  let from=transform_point(model_matrix(self.unit.position,&self.unit.rotation()),part.position);
+  // On a ladder it is up at the basket, which already points at the fire.
+  let raised=self.ladder.as_ref().and_then(|(ladder,pose)|ladder.part(part.position,*pose)).map(|(at,_)|at);
+  let from=transform_point(model_matrix(self.unit.position,&self.unit.rotation()),raised.unwrap_or(part.position));
+  if raised.is_some(){return Some([from[0],from[1],from[2]]);}
   self.cannon=((to[1]-from[1]).atan2(to[0]-from[0])-self.unit.heading).to_degrees();
   self.show(renderer);
   Some([from[0],from[1],from[2]])

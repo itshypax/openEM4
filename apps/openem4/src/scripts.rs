@@ -259,6 +259,10 @@ const PHYSICS:(f64,f64)=(1.0/30.0,392.0);
 /// the basket stops, and the seconds it takes to stand on its supports and to get the basket up.
 // shortcut: guesses from the length of the vehicle; measure them in the game.
 const LADDER:(f64,f64,f64,f32,f32)=(330.0,190.0,60.0,4.0,10.0);
+/// Where the basket of a ladder that stands in the open goes to fight a fire: how far ahead of the turntable and how high.
+/// Then how far its cannon carries and how fast the ladder turns to the next fire, in radians a second.
+// shortcut: guesses as well.
+const SPOUT:(f64,f64,f64,f64)=(350.0,400.0,1000.0,0.5);
 /// How a helicopter flies: how high above the ground and what it hovers over, how fast it goes at most, gains speed, gains
 /// height and turns, each in a second, and the seconds somebody is on its rope.
 // shortcut: guesses, and it goes straight through what is higher than it flies; measure them in the game.
@@ -277,6 +281,8 @@ const HIDDEN:i64=0x7003;
 const COUPLING:f32=35.0;
 /// A fire hose in a person's hands, one of `GEAR`.
 const HOSE:i64=0x10;
+/// What a command asks for that fights fires: a hose or an extinguisher.
+const QUENCHERS:i64=HOSE|0x80;
 const ROADBLOCK:i64=0x400;
 /// Marks what a road block can be taken from.
 const HAS_ROADBLOCK:i64=0x200000;
@@ -433,6 +439,8 @@ pub enum Action {
  Launch(u32),
  /// Has everybody aboard go ashore at the landing stage the boat lies at.
  Ashore,
+ /// Turns the ladder whose basket it stands in to this thing.
+ Swing(u64),
  /// Gets into the basket of this ladder.
  Mount(u64),
  /// Gets out of the basket, into the house or onto the ground, and goes there.
@@ -475,7 +483,9 @@ impl Span {
 
 /// How a turntable ladder stands.
 #[derive(Clone,Copy,Default,Debug,PartialEq)]
-struct Stand {house:Option<u64>,out:f32,up:f32}
+struct Stand {house:Option<u64>,out:f32,up:f32,
+ /// Where on the map it points while it stands in the open and fights a fire.
+ bearing:Option<f64>}
 /// A timer of the mission: when it started, when it is up, and after how long again if it goes on.
 struct Timer {name:String,started:f64,due:f64,every:Option<f64>}
 /// What the mission wants done, with the comments that are played when it is done and when it is open again.
@@ -919,7 +929,9 @@ struct Material {hottest:f64,charge:f64,combustion:f64,cooling:f64,resistance:f6
 /// A place where the objects of a prototype can burn: its name, where it sits on the model and its material. Its heat
 /// is whole within the first radius of `reach` and gone at the second, and those that are `linked` heat each other.
 #[derive(Clone,Default)]
-struct Place {name:String,id:u32,at:[f32;3],material:Material,reach:[f64;2],linked:bool}
+struct Place {name:String,id:u32,at:[f32;3],material:Material,reach:[f64;2],linked:bool,
+ /// Whether it burns behind the walls of a house.
+ inside:bool}
 /// What a prototype file says that scripts ask for: the type of a vehicle, the commands of its objects,
 /// its named parts with their place on it, and its seats. `other` is the second prototype of a stretcher
 /// team: the one with a patient on the stretcher is named like the empty one with `injured` at the end, as
@@ -1036,7 +1048,7 @@ impl Stage {
    }
    let (fires,effects)=e4p_assembly::fire_children(&bytes).into_iter().map(|fire|{
     let material=self.materials.as_ref().and_then(|materials|materials.get(&fire.material.to_lowercase())).copied().unwrap_or_default();
-    (Place{name:fire.name,id:fire.id,at:fire.position,material,reach:fire.reach.map(f64::from),linked:!fire.unlinked},
+    (Place{name:fire.name,id:fire.id,at:fire.position,material,reach:fire.reach.map(f64::from),linked:!fire.unlinked,inside:fire.inside},
      fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
    }).unzip();
    let particle=e4p_assembly::particle(&bytes);
@@ -1573,7 +1585,9 @@ impl Stage {
   let Some(thing)=self.thing(id) else{return false};
   if rules.callers.is_some_and(|kinds|kinds&thing.kind==0){return false;}
   let (person,holds,coupled)=(thing.kind==PERSON,thing.equipment,thing.hose.is_some());
-  if person&&(rules.equipment.is_some_and(|gear|if gear==0{holds!=0}else{gear&holds==0})||rules.hose==UNCOUPLED&&coupled||rules.hose==COUPLED&&holds==HOSE&&!coupled){return false;}
+  // Who stands at the cannon of a ladder needs nothing in hand to fight a fire.
+  let gear=rules.equipment.filter(|gear|gear&QUENCHERS!=QUENCHERS||!self.at_cannon(id));
+  if person&&(gear.is_some_and(|gear|if gear==0{holds!=0}else{gear&holds==0})||rules.hose==UNCOUPLED&&coupled||rules.hose==COUPLED&&holds==HOSE&&!coupled){return false;}
   if rules.source==0{return true;}
   let all:Vec<u64>=self.things().filter(|thing|thing.kind==VEHICLE&&thing.visible()).map(|thing|thing.id).collect();
   all.into_iter().any(|car|self.marked(car,rules.source))
@@ -1727,7 +1741,8 @@ impl Stage {
     Some(&Action::Cool(target))=>self.thing(target)?.position,
     _=>thing.pours.filter(|_|!thing.hidden)?,
    };
-   Some((thing.id,thing.position,to,thing.hose.is_some()||thing.kind==VEHICLE))
+   // The water from a basket comes out of the cannon of the ladder.
+   Some((thing.inside.filter(|_|thing.basket).unwrap_or(thing.id),thing.position,to,thing.hose.is_some()||thing.basket||thing.kind==VEHICLE))
   }).collect()
  }
  /// Takes a thing in, with the commands its prototype gives it.
@@ -1897,6 +1912,21 @@ impl Stage {
   if matches!(ladder.actions.front(),Some(Action::Basket(_)|Action::Deinstall)){return None;}
   if stand.up<=0.0{Some(None)}else if stand.up>=1.0{Some(Some(stand.house?))}else{None}
  }
+ /// The ladder in whose basket somebody stands, if its cannon can be used as it stands: up at a house, or anywhere in the open.
+ fn at_cannon(&self,person:u64)->bool{
+  let Some(ladder)=self.thing(person).filter(|person|person.basket).and_then(|person|self.thing(person.inside?)) else{return false};
+  ladder.ladder.is_some_and(|stand|stand.out>=1.0&&(stand.house.is_none()||stand.up>=1.0))&&!matches!(ladder.actions.front(),Some(Action::Basket(_)|Action::Deinstall))
+ }
+ /// Whether somebody fights a fire from the basket of a ladder.
+ fn sprays(&self,person:u64)->bool{
+  self.thing(person).is_some_and(|person|person.basket&&matches!(person.actions.front(),Some(Action::Extinguish{..}|Action::Cool(_)|Action::Swing(_))))
+ }
+ /// Has a ladder that is up in the open come down, so that who is in its basket can get out.
+ fn lower(&mut self,ladder:u64){
+  if self.thing(ladder).is_some_and(|ladder|ladder.ladder.is_some_and(|stand|stand.house.is_none()&&stand.up>0.0)&&!matches!(ladder.actions.front(),Some(Action::Basket(false)|Action::Deinstall))) {
+   self.push(ladder,NEW_LIST,Action::Basket(false));
+  }
+ }
  /// Has a person step out of the basket.
  fn dismount(&mut self,person:u64){
   let Some(ladder)=self.thing(person).and_then(|person|person.inside) else{return};
@@ -1917,7 +1947,10 @@ impl Stage {
  /// How the parts of a turntable ladder are to be drawn, if it is one.
  pub fn ladder(&mut self,id:u64)->Option<(&Ladder,ladder::Pose)>{
   let (prototype,place,turn,stand)=self.thing(id).map(|thing|(thing.prototype.clone(),thing.position,thing.rotation,thing.ladder))?;
-  let to=stand.filter(|stand|stand.up>0.0).and_then(|stand|Some((self.entrance(stand.house?,true,LADDER.2)?,stand.up)));
+  let to=stand.filter(|stand|stand.up>0.0).and_then(|stand|Some((match (stand.house,stand.bearing) {
+   (Some(house),_)=>self.entrance(house,true,LADDER.2)?,
+   (None,bearing)=>{let (sin,cos)=bearing?.sin_cos();[place[0]+cos*SPOUT.0,place[1]+sin*SPOUT.0,place[2]+SPOUT.1]},
+  },stand.up)));
   let ladder=self.prototype(&prototype).ladder.as_ref()?;
   let pose=to.map_or(ladder::Pose::default(),|(to,up)|{
    let from:[f64;3]=std::array::from_fn(|i|to[i]-place[i]);
@@ -2698,6 +2731,28 @@ impl Stage {
     return Some(Value::Int(house.map_or(-1,|house|house as i64)));
    },
    ("IsBasketEmpty",_)=>return Some(truth(self.in_basket(id).is_none())),
+   ("CanUseDLKCannon",_)=>return Some(truth(self.at_cannon(id))),
+   ("CanStopUseDLKCannon",_)=>{
+    let raised=self.at_cannon(id)&&self.thing(id)?.inside.and_then(|ladder|self.thing(ladder)?.ladder).is_some_and(|stand|stand.house.is_none()&&stand.up>0.0);
+    return Some(truth(raised||self.sprays(id)));
+   },
+   ("IsCannonInUse",_)=>return Some(truth(self.in_basket(id).is_some_and(|person|self.sprays(person)))),
+   // The house it stands at is in reach whatever its size.
+   ("CheckDLKExtinguishDistance",Some(target))=>{
+    let ladder=self.thing(self.thing(id)?.inside?)?;
+    return Some(truth(ladder.ladder?.house==Some(target)||distance(ladder.position,self.thing(target)?.position)<=SPOUT.2));
+   },
+   ("PushActionTurnBase",_)=>{self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Swing(id_of(args.get(1))?));return Some(Value::Void);},
+   ("PushActionCannonExtinguish",_)=>{
+    let target=id_of(args.get(1))?;
+    self.fight(id,args.first().map_or(NEW_LIST,Value::int),target,args.get(2).map_or(0.0,Value::float),args.get(3).is_some_and(Value::truth));
+    return Some(Value::Void);
+   },
+   ("PushActionStopUseCannon",_)=>{
+    self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Wait(0.0));
+    if let Some(ladder)=self.thing(id)?.inside{self.lower(ladder);}
+    return Some(Value::Void);
+   },
    ("CanLeaveDLK",_)=>return Some(truth(self.landing(id).is_some())),
    ("CanEnterHouseFromDLK",Some(house))=>return Some(truth(self.landing(id)==Some(Some(house)))),
    ("PushActionEnterHouse",_) if self.landing(id).flatten().is_some_and(|house|id_of(args.get(1))==Some(house))=>{self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Dismount(None));return Some(Value::Void);},
@@ -2798,7 +2853,7 @@ impl Stage {
     return Some(truth(self.seconds-since>=self.lengths[&key]));
    },
    ("IsDestroyed",_)=>return Some(truth(self.thing(id)?.burnt==BURNT)),
-   ("Burn"|"StopBurning"|"IsBurning"|"GetNumFireChilds"|"GetNumActiveFireChilds"|"GetFireChild",_)=>{
+   ("Burn"|"StopBurning"|"IsBurning"|"IsBurningInside"|"IsBurningOutside"|"GetNumFireChilds"|"GetNumActiveFireChilds"|"GetFireChild",_)=>{
     let places=self.fire_places(id);
     let now=self.seconds;
     let thing=self.thing_mut(id)?;
@@ -2807,6 +2862,7 @@ impl Stage {
      "Burn"=>{for (fire,place) in thing.fires.iter_mut().zip(&places){light(fire,&place.material);}Value::Void},
      "StopBurning"=>{for fire in &mut thing.fires{fire.0=false;}Value::Void},
      "IsBurning"=>truth(thing.burning()),
+     "IsBurningInside"|"IsBurningOutside"=>truth(thing.fires.iter().zip(&places).any(|(fire,place)|fire.0&&place.inside==(name=="IsBurningInside"))),
      // Scripts ask for a place by its name or by its number.
      "GetFireChild"=>match args.first() {
       Some(Value::Text(_))=>places.iter().position(|place|place.name.eq_ignore_ascii_case(&text(0))),
@@ -4146,6 +4202,26 @@ impl Scripts {
       if !there{break;}
       self.tell_done(id,house,if up{"EActionBasketUp"}else{"EActionBasketDown"});
      },
+     Some(&mut Action::Swing(target))=>{
+      let (ladder,to)=(thing.inside.filter(|_|thing.basket),stage.thing(target).map(|target|target.position));
+      let done=ladder.zip(to).and_then(|(ladder,to)|{
+       let vehicle=stage.thing_mut(ladder)?;
+       let wanted=(to[1]-vehicle.position[1]).atan2(to[0]-vehicle.position[0]);
+       let stand=vehicle.ladder.as_mut().filter(|stand|stand.out>=1.0&&stand.house.is_none())?;
+       // While it lies on the vehicle the way up brings the turn with it.
+       let now=stand.bearing.filter(|_|stand.up>0.0).unwrap_or(wanted);
+       use std::f64::consts::PI;
+       let off=(wanted-now+PI).rem_euclid(2.0*PI)-PI;
+       let step=SPOUT.3*f64::from(passed);
+       stand.bearing=Some(now+off.clamp(-step,step));
+       stand.up=(stand.up+passed/LADDER.4).min(1.0);
+       Some(stand.up>=1.0&&off.abs()<=step)
+      });
+      if let (Some(ladder),Some(_))=(ladder,done){stage.hoist_basket(ladder);}
+      if done==Some(false){break;}
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+      if done.is_some(){self.tell_done(id,target,"EActionTurnBase");}
+     },
      Some(Action::Deinstall)=>{
       let Some(stand)=thing.ladder.as_mut() else{thing.actions.pop_front();continue};
       if stand.up>0.0{thing.actions.push_front(Action::Basket(false));continue;}
@@ -4167,7 +4243,7 @@ impl Scripts {
      Some(&mut Action::Dismount(to))=>{
       let (basket,ladder)=(thing.basket,thing.inside.unwrap_or(0));
       let Some(landing)=stage.landing(id) else{
-       if basket{break;}
+       if basket{stage.lower(ladder);break;}
        if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
        continue;
       };
@@ -5734,6 +5810,54 @@ mod tests {
   assert!(matches!(stage.thing(60).unwrap().actions.front(),Some(Action::Move{going:true,..})));
   assert_eq!(stage.log,["EActionInstall","EActionEnterBasket","EActionBasketUp","before EActionBasketDown 60","EActionBasketDown","EActionEnterHouse",
    "EActionEnterBasket","EActionLinkPerson","EActionBasketDown","EActionDeinstall"]);
+ }
+ #[test] fn the_cannon_of_a_ladder_fights_a_fire_in_the_open(){
+  let mut stage=stage();
+  stage.ground=Some((65,65,vec![32512;65*65]));
+  stage.prototypes.insert("dlk.e4p".into(),Prototype{kind:6,..Prototype::default()});
+  stage.prototypes.insert("shed.e4p".into(),Prototype{fires:vec![Place{material:Material{hottest:200.0,..Material::default()},inside:true,..Place::default()},Place{material:Material{hottest:200.0,..Material::default()},..Place::default()}],..Prototype::default()});
+  stage.add(Thing::new(60,"dlk","dlk.e4p",VEHICLE,[0.0;3]));
+  stage.add(Thing::new(80,"man","",PERSON,[190.0,0.0,0.0]));
+  for (id,at) in [(41,[0.0,700.0,0.0]),(42,[0.0,-700.0,0.0]),(43,[1500.0,0.0,0.0])]{stage.add(Thing::new(id,"shed","shed.e4p",OBJECT,at));stage.method(id,"Burn",&[]);}
+  stage.thing_mut(42).unwrap().fires[0].0=false;
+  let mut scripts=Scripts::new(stage);
+  let pass=|scripts:&mut Scripts,seconds:f32|for _ in 0..(seconds*4.0) as usize{scripts.step(0.25);};
+  let ask=|scripts:&mut Scripts,id:u64,name:&str,args:&[Value]|scripts.stage().method(id,name,args).unwrap().truth();
+  let new=Value::Int(NEW_LIST);
+  assert_eq!([41,42].map(|id|["IsBurningInside","IsBurningOutside"].map(|name|ask(&mut scripts,id,name,&[]))),[[true,true],[false,true]]);
+  let rules=Rules{equipment:Some(QUENCHERS),..Rules::default()};
+  scripts.stage().method(60,"PushActionInstall",&[new.clone(),handle(60)]);
+  scripts.stage().method(80,"PushActionEnterBasket",&[new.clone(),handle(60)]);
+  assert!(!ask(&mut scripts,80,"CanUseDLKCannon",&[])&&!scripts.stage().able(80,&rules));
+  pass(&mut scripts,LADDER.3+1.0);
+  assert!(ask(&mut scripts,80,"CanUseDLKCannon",&[])&&!ask(&mut scripts,80,"CanStopUseDLKCannon",&[])&&scripts.stage().able(80,&rules));
+  assert_eq!([41,43].map(|id|ask(&mut scripts,80,"CheckDLKExtinguishDistance",&[handle(id)])),[true,false]);
+  let fight=|scripts:&mut Scripts,target:u64|{
+   scripts.stage().method(80,"PushActionTurnBase",&[Value::Int(NEW_LIST),handle(target)]);
+   scripts.stage().method(80,"PushActionCannonExtinguish",&[Value::Int(APPEND),handle(target),Value::Float(25.0),Value::Int(0)]);
+  };
+  fight(&mut scripts,41);
+  pass(&mut scripts,LADDER.4+0.5);
+  assert!(ask(&mut scripts,60,"IsCannonInUse",&[])&&ask(&mut scripts,60,"IsUplifted",&[])&&!ask(&mut scripts,80,"CanLeaveDLK",&[]));
+  // The water comes from the ladder, not from the man in its basket.
+  assert_eq!(scripts.stage().jets().iter().map(|jet|(jet.0,jet.3)).collect::<Vec<_>>(),[(60,true)]);
+  pass(&mut scripts,10.0);
+  assert!(!ask(&mut scripts,41,"IsBurning",&[])&&!ask(&mut scripts,60,"IsCannonInUse",&[])&&ask(&mut scripts,80,"CanStopUseDLKCannon",&[]));
+  // It turns to the next fire at the pace it has.
+  fight(&mut scripts,42);
+  pass(&mut scripts,1.0);
+  assert!(scripts.stage().jets().is_empty());
+  pass(&mut scripts,20.0);
+  assert!(!ask(&mut scripts,42,"IsBurning",&[]));
+  scripts.stage().method(80,"PushActionStopUseCannon",&[new]);
+  pass(&mut scripts,LADDER.4+0.5);
+  assert!(ask(&mut scripts,80,"CanLeaveDLK",&[])&&!ask(&mut scripts,60,"IsUplifted",&[]));
+  // Sent away while the ladder is up he has it brought down first.
+  fight(&mut scripts,43);
+  pass(&mut scripts,LADDER.4+1.0);
+  scripts.stage().send(80,[600.0,0.0,0.0]);
+  pass(&mut scripts,LADDER.4+1.0);
+  assert!(!scripts.stage().thing(80).unwrap().basket);
  }
  #[test] fn a_helicopter_takes_people_off_a_roof_and_brings_them_down(){
   let mut stage=stage();
