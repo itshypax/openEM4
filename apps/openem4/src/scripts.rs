@@ -4,7 +4,7 @@
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
-use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,signals::{self,Crossing},weather::Weather};
+use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},weather::Weather};
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -526,6 +526,8 @@ const ON_TRUCK:[&str;3]=["rl","rl1","rl2"];
 /// The boat on its truck, and as it slides off.
 const BOAT_ON_TRUCK:[&str;3]=["fmb","fmb1","fmb2"];
 const SIGNALS:[(&str,i64);4]=[("TLT_NONE",signals::DARK as i64),("TLT_GREEN",signals::GREEN as i64),("TLT_YELLOW",signals::YELLOW as i64),("TLT_RED",signals::RED as i64)];
+/// What a level crossing sounds like while its gates are down.
+const BELL:&str="mod:Audio/FX/misc/railcrossing01.wav";
 /// Which indicators blink, a bit for each side.
 const BLINKERS:[(&str,i64);4]=[("BLT_NONE",0),("BLT_LEFT",BLINKS_LEFT),("BLT_RIGHT",BLINKS_RIGHT),("BLT_BOTH",BLINKS_LEFT|BLINKS_RIGHT)];
 pub const BLINKS_LEFT:i64=1;
@@ -571,6 +573,8 @@ pub struct Thing {
  pub lights:Lights,
  /// What it shows as a traffic light, one of `signals`.
  pub signal:u32,
+ /// What it pulls, from front to back: how far each is behind the one before, and its turn against the way there.
+ waggons:Vec<(u64,f64,f64)>,
  /// Whether the player may select it.
  pub selectable:bool,
  /// Whether a script took it off the ground, so that it stays at the height the script gives it.
@@ -729,7 +733,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -917,6 +921,9 @@ pub struct Stage {
  pub weather:Weather,
  /// The crossings whose traffic lights the map switches.
  crossings:Vec<Crossing>,
+ rails:Rails,
+ /// The bell of each closed level crossing, by its first gate.
+ bells:HashMap<u64,i64>,
  /// Where the map lets boats land.
  landings:Vec<Landing>,
  /// Where the map lets a bridge be laid.
@@ -1675,7 +1682,11 @@ impl Stage {
    *fire=(true,place.material.hottest);
    thing.effect=Some(now);
   }
-  let Some(person)=&state.person else{return};
+  let Some(person)=&state.person else{
+   // A gate stands as the map has it. What else has an animation runs it over and over from the start.
+   if ["opened","closed","open","close"].iter().any(|gate|animation.eq_ignore_ascii_case(gate)){thing.animation=animation.to_string();self.changes.push(Change::Child(id));}
+   return;
+  };
   (thing.health,thing.life)=(f64::from(person.health),f64::from(person.life));
   let shown=!matches!(animation,""|"none"|"dead"|"BindPose");
   if person.state!=0{thing.fall(i64::from(person.reason));thing.dead=person.state==3;}
@@ -2470,6 +2481,56 @@ impl Stage {
   }
   self.crossings=crossings;
  }
+ /// Has the waggons of the trains scripts coupled keep up with their engine.
+ fn pull(&mut self){
+  let trains:Vec<_>=self.things().filter(|thing|!thing.waggons.is_empty()).map(|engine|(engine.position,engine.waggons.clone())).collect();
+  for (mut ahead,waggons) in trains {
+   for (id,gap,turn) in waggons {
+    let Some(waggon)=self.thing_mut(id) else{continue};
+    let way=[ahead[0]-waggon.position[0],ahead[1]-waggon.position[1]];
+    let far=way[0].hypot(way[1]);
+    if far>0.0&&(far-gap).abs()>0.01 {
+     for i in 0..2{waggon.position[i]=ahead[i]-way[i]/far*gap;}
+     let (sin,cos)=(way[1].atan2(way[0])+turn).sin_cos();
+     waggon.rotation=[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0];
+     ahead=waggon.position;
+     self.changes.push(Change::Moved(id));
+    }else{ahead=waggon.position;}
+   }
+  }
+ }
+ /// Has the trains of the map drive and closes the gates before them.
+ fn run_trains(&mut self,dt:f64){
+  for event in self.rails.step(dt) {
+   match event {
+    Event::Moved(id,at,turn)=>{
+     // One that scripts give something to do is theirs.
+     let Some(car)=self.thing_mut(id).filter(|car|car.actions.is_empty()&&car.path.is_none()) else{continue};
+     let (sin,cos)=turn.sin_cos();
+     (car.position,car.rotation)=(at,[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0]);
+     self.changes.push(Change::Moved(id));
+    },
+    Event::Crossing(crossing)=>{
+     let shut=crossing.shows==signals::RED;
+     for &light in &crossing.lights {
+      if let Some(light)=self.thing_mut(light){light.signal=crossing.shows;}
+      self.changes.push(Change::Child(light));
+     }
+     for area in self.areas.iter_mut().filter(|area|crossing.areas.contains(&area.id.into())){area.terrain=if crossing.shows==signals::DARK{"Road"}else{signals::STOP}.into();}
+     if crossing.shows==signals::YELLOW{continue;}
+     for &gate in &crossing.gates {
+      if let Some(gate)=self.thing_mut(gate){gate.animation=if shut{"close"}else{"open"}.into();}
+      self.changes.push(Change::Child(gate));
+     }
+     if shut {
+      let at=[crossing.middle[0],crossing.middle[1],self.thing(crossing.gates[0]).map_or(0.0,|gate|gate.position[2])];
+      let bell=self.play(BELL.into(),Some(at),true);
+      self.bells.insert(crossing.gates[0],bell);
+     }else if let Some(bell)=self.bells.remove(&crossing.gates[0]){self.sounds.remove(&bell);}
+    },
+   }
+  }
+ }
  fn push(&mut self,id:u64,order:i64,action:Action){
   let Some(thing)=self.thing_mut(id) else{return};
   // Nobody gets far on cut tyres.
@@ -3117,6 +3178,15 @@ impl Stage {
    let (thing,to)=(self.thing(id)?,self.thing(id_of(args.first()).or_else(||u64::try_from(args[0].int()).ok())?)?.position);
    let turn=(to[1]-thing.position[1]).atan2(to[0]-thing.position[0])-thing.rotation[3].atan2(thing.rotation[0]);
    return Some(truth(turn.sin().atan2(turn.cos()).abs().to_degrees()<=thing.sight.unwrap_or(SIGHT)/2.0));
+  }
+  if name=="AddTrainWaggon" {
+   let waggon=id_of(args.first())?;
+   let ahead=self.thing(id)?.waggons.last().map_or(id,|&(last,..)|last);
+   let (from,to)=(self.thing(waggon)?,self.thing(ahead)?.position);
+   let way=[to[0]-from.position[0],to[1]-from.position[1]];
+   let coupled=(waggon,way[0].hypot(way[1]),from.rotation[3].atan2(from.rotation[0])-way[1].atan2(way[0]));
+   self.thing_mut(id)?.waggons.push(coupled);
+   return Some(Value::Void);
   }
   if name=="SetEscapePath" {
    let path=self.paths.iter().position(|path|path.0.eq_ignore_ascii_case(&text(0)));
@@ -3815,6 +3885,7 @@ impl Scripts {
   (stage.film.cameras,stage.film.view)=(map.cameras.clone(),map.view.unwrap_or_default());
   stage.weather=Weather::new(&map.sky);
   stage.crossings=signals::crossings(map);
+  stage.rails=Rails::new(map);
   stage.ambience=map.ambience.iter().map(|sound|(sound.clone(),1.0)).collect();
   stage.spans=map.bridge_points.iter().map(|place|Span{place:place.clone(),by:None,side:1.0,laid:0.0,pieces:0}).collect();
   for area in &map.areas {
@@ -4069,6 +4140,8 @@ impl Scripts {
   self.interp.host.sound_doors();
   self.interp.host.weather.step(f64::from(dt));
   self.interp.host.signal(dt);
+  self.interp.host.run_trains(dt.into());
+  self.interp.host.pull();
   self.interp.host.clock=Some((self.interp.host.hour()+f64::from(dt)*self.interp.host.pace).rem_euclid(86400.0));
   self.attend(dt);
   // The mission hears what fire does to things, and may say no to an explosion.
@@ -4689,7 +4762,7 @@ impl Scripts {
       thing.gone=true;
       // Who sits or lies in a vehicle goes with it, and so does its load.
       let guard=thing.guard;
-      let inside:Vec<u64>=thing.passengers.iter().chain(&thing.transports).chain(&thing.cargo).copied().collect();
+      let inside:Vec<u64>=thing.passengers.iter().chain(&thing.transports).chain(&thing.cargo).copied().chain(thing.waggons.iter().map(|&(waggon,..)|waggon)).collect();
       for id in inside.into_iter().chain([id]){
        if let Some(thing)=stage.thing_mut(id){thing.gone=true;}
        stage.changes.push(Change::Deleted(id));
@@ -5039,6 +5112,31 @@ mod tests {
   assert!(scripts.problems.is_empty());
   let stage=scripts.stage();
   assert_eq!((stage.thing(11).unwrap().data,stage.thing(12).unwrap().prototype.as_str()),(111111,"mod:OEL2b.e4p"));
+ }
+ #[test] fn waggons_keep_up_with_their_engine_and_leave_with_it(){
+  let mut stage=stage();
+  for (id,name,kind,x) in [(60,"engine",VEHICLE,0.0),(61,"waggon",OBJECT,-100.0),(62,"waggon",OBJECT,-250.0)]{stage.add(Thing::new(id,name,"",kind,[x,0.0,0.0]));}
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Couple : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    GameObjectList e = Game::GetGameObjects(\"engine\"); GameObjectList l = Game::GetGameObjects(\"waggon\"); Vehicle engine(e.GetObject(0));
+    GameObject first = l.GetObject(0); engine.AddTrainWaggon(&first); engine.AddTrainWaggon(l.GetObject(1)); } };").unwrap();
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Couple".into(),target:5,child:0});
+  scripts.step(0.1);
+  scripts.stage().thing_mut(60).unwrap().position=[500.0,0.0,0.0];
+  scripts.step(0.1);
+  let at=|scripts:&mut Scripts,id|scripts.stage().thing(id).map(|thing|thing.position.map(f64::round));
+  assert_eq!([61,62].map(|id|at(&mut scripts,id)),[Some([400.0,0.0,0.0]),Some([250.0,0.0,0.0])]);
+  scripts.stage().push(60,NEW_LIST,Action::Delete);
+  scripts.step(0.1);
+  assert_eq!([60,61,62].map(|id|at(&mut scripts,id)),[None;3]);
+ }
+ #[test] fn a_gate_stands_as_the_map_has_it(){
+  let mut stage=stage();
+  stage.changes.clear();
+  stage.begin(5,"wind",&Condition::default());
+  assert_eq!((stage.thing(5).unwrap().animation(),stage.changes.len()),("",0));
+  stage.begin(5,"Opened",&Condition::default());
+  assert_eq!((stage.thing(5).unwrap().animation(),stage.changes.clone()),("Opened",vec![Change::Child(5)]));
  }
  #[test] fn a_gate_stays_in_the_animation_a_script_gave_it_and_the_world_hears_of_it(){
   let mut scripts=Scripts::new(stage());

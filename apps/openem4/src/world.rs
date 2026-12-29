@@ -852,6 +852,8 @@ fn add_objects(renderer:&mut WorldRenderer,sways:&mut Vec<Swaying>,(vertices,ind
  (0..drawn.len()).map(|n|(models[n%steps],(n/steps) as u32)).collect()
 }
 
+/// What flashes of a light on a map while it shows `kind`: a surface, or a glow of half that size.
+struct Blinker {thing:u64,kind:u32,model:ModelId,slot:u32,transform:Mat4,glow:Option<f32>,flash:[f32;2]}
 struct LoadReport {grid:Grid,
  /// Where each object of the map is drawn, by its id: the model, the instance and its place.
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
@@ -861,6 +863,7 @@ struct LoadReport {grid:Grid,
  shining:HashMap<u64,(ModelId,u32)>,
  /// What shines of a traffic light for each thing it can show, by the id of the object.
  signals:HashMap<u64,Vec<(u32,ModelId,u32)>>,
+ blinkers:Vec<Blinker>,
  /// Where incidents may turn up: the vehicles the map comes with.
  sites:Vec<[f32;2]>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
@@ -888,7 +891,7 @@ fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),shining:HashMap::new(),signals:HashMap::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -929,7 +932,22 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
     let (vertices,indices,batches)=loader.windows(renderer,lamps::signal(&lights,shows));
     if indices.is_empty(){continue;}
     let model=renderer.add_model(&vertices,&indices,batches,&vec![NOWHERE;placed.len()]);
-    for (slot,&i) in placed.iter().enumerate(){report.signals.entry(map.objects[i].id as u64).or_default().push((shows,model,slot as u32));}
+    // shortcut: a colour flashes as its first light does; give each light a model of its own once a prototype has two that differ.
+    let flash=lights.iter().find(|light|light.light_type==shows).map_or([0.0;2],|light|[light.flash_frequency,light.flash_offset]);
+    for (slot,&i) in placed.iter().enumerate() {
+     let thing=map.objects[i].id as u64;
+     if flash[0]>0.0{report.blinkers.push(Blinker{thing,kind:shows,model,slot:slot as u32,transform:transforms[slot],glow:None,flash});}
+     else{report.signals.entry(thing).or_default().push((shows,model,slot as u32));}
+    }
+    for light in lights.iter().filter(|light|light.light_type==shows&&light.corona) {
+     let Some(texture)=loader.corona(renderer,&light.corona_texture) else{continue};
+     let model=renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![NOWHERE;placed.len()]);
+     report.blinkers.extend(placed.iter().zip(&transforms).enumerate().map(|(slot,(&i,&at))|{
+      let mut transform=at;
+      transform[3]=transform_point(at,light.position);
+      Blinker{thing:map.objects[i].id as u64,kind:shows,model,slot:slot as u32,transform,glow:Some(light.corona_size/2.0),flash:[light.flash_frequency,light.flash_offset]}
+     }));
+    }
    }
    for light in lights.iter().filter(|light|light.radiates) {
     let picture=pictures.entry(light.lightmap.to_lowercase()).or_insert_with_key(|name|assets::resolve_game_ref(&loader.root,&format!("Textures/Lightmaps/{name}")).and_then(|file|assets::decode_image(&file).ok()));
@@ -1718,7 +1736,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
  let mut woken:HashSet<u64>=HashSet::new();
- let (mut grid,sites,mut placed,lids,shining,lights)=(report.grid,report.sites,report.placed,report.lids,report.shining,report.signals);
+ let (mut grid,sites,mut placed,lids,shining,lights,blinkers)=(report.grid,report.sites,report.placed,report.lids,report.shining,report.signals,report.blinkers);
  // The houses whose cover is off.
  let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
@@ -2151,6 +2169,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      renderer.spots=spots;
      if let Some(scripts)=&mut scripts {
       let ((right,up),eye,seconds)=(camera.screen_axes(),camera.eye(),started.elapsed().as_secs_f32());
+      for blinker in &blinkers {
+       let shows=scripts.stage().thing(blinker.thing).is_some_and(|thing|thing.visible()&&thing.signal==blinker.kind)&&e4p_lights::preview_flash_on(seconds,blinker.flash[0],blinker.flash[1]);
+       let [x,y,z,_]=blinker.transform[3];
+       renderer.set_instance(blinker.model,blinker.slot,if !shows{NOWHERE}else{blinker.glow.map_or(blinker.transform,|half|billboard([x,y,z],eye,right,up,half))});
+      }
       for (seed,effect,at,turn,since) in scripts.stage().effects() {
        let (at,turn)=(at.map(|v|v as f32),turn.map(|v|v as f32));
        for (layer,_,particles) in loader.emitter(&mut renderer,effect) {

@@ -7,6 +7,7 @@ pub mod ladder;
 pub mod lamps;
 pub mod music;
 pub mod nav;
+pub mod rails;
 pub mod scripts;
 pub mod signals;
 pub mod units;
