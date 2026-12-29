@@ -71,7 +71,7 @@ pub fn preview_layout_offsets(models:&[Mesh])->Vec<[f32;3]>{
 }
 pub fn combine_v3o(models:Vec<Mesh>)->Result<Mesh,String>{
  if models.is_empty()||models.len()>16{return Err("scene must contain 1..=16 models".into());}
- let mut out=Mesh{version:"1.43".into(),vertices:Vec::new(),triangles:Vec::new(),surfaces:Vec::new(),warnings:Vec::new()};
+ let mut out=Mesh{version:"1.43".into(),vertices:Vec::new(),triangles:Vec::new(),surfaces:Vec::new(),warnings:Vec::new(),sways:Vec::new()};
  // Place models in a row, adjusting for each model's bounds.
  let mut cursor=0.0f32;
  for model in models {
@@ -110,7 +110,7 @@ pub fn combine_v3o(models:Vec<Mesh>)->Result<Mesh,String>{
 mod tests {
  use super::*;
  #[test] fn merges_two_distinct_meshes_and_materials(){
-  let make=|name:&str|Mesh{version:"1.43".into(),vertices:vec![
+  let make=|name:&str|Mesh{version:"1.43".into(),sways:Vec::new(),vertices:vec![
    Vertex{position:[0.,0.,0.],normal:[0.,0.,1.],uv:[0.,0.]},
    Vertex{position:[1.,0.,0.],normal:[0.,0.,1.],uv:[1.,0.]},
    Vertex{position:[0.,1.,0.],normal:[0.,0.,1.],uv:[0.,1.]}],
@@ -124,7 +124,7 @@ mod tests {
   assert!(scene.vertices[3].position[0]>scene.vertices[0].position[0]);
  }
  #[test] fn repeats_geometry_without_duplication_of_materials(){
-  let m=Mesh{version:"1.43".into(),vertices:vec![
+  let m=Mesh{version:"1.43".into(),sways:Vec::new(),vertices:vec![
    Vertex{position:[0.,0.,0.],normal:[0.,0.,1.],uv:[0.,0.]},
    Vertex{position:[1.,0.,0.],normal:[0.,0.,1.],uv:[1.,0.]},
    Vertex{position:[0.,1.,0.],normal:[0.,0.,1.],uv:[0.,1.]}],

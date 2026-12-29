@@ -19,7 +19,9 @@ pub struct Surface {pub name:String,pub texture:String,pub shine:Shine,
 #[derive(Debug,Serialize)]
 pub struct Triangle {pub indices:[u32;3],pub surface_index:usize}
 #[derive(Debug,Serialize)]
-pub struct Mesh {pub version:String,pub vertices:Vec<Vertex>,pub triangles:Vec<Triangle>,pub surfaces:Vec<Surface>,pub warnings:Vec<String>}
+pub struct Mesh {pub version:String,pub vertices:Vec<Vertex>,pub triangles:Vec<Triangle>,pub surfaces:Vec<Surface>,pub warnings:Vec<String>,
+ /// How the wind moves it: the frames of each model it is made of that has some for that.
+ pub sways:Vec<Vec<Frame>>}
 fn number(s:&str)->io::Result<i32>{s.trim().parse().map_err(|_|bad("invalid V3O integer"))}
 fn count(s:&str,tag:&str)->Option<usize>{
  s.trim().strip_prefix(tag)?.strip_suffix(']')?.parse().ok()
@@ -80,11 +82,11 @@ pub fn parse(bytes:&[u8])->io::Result<Mesh>{
  if triangles.iter().any(|t|t.indices.iter().any(|&i|i as usize>=vertices.len())||t.surface_index>=surfaces.len()){
   return Err(bad("V3O face references invalid vertex or surface"));
  }
- Ok(Mesh{version,vertices,triangles,surfaces,warnings})
+ Ok(Mesh{version,vertices,triangles,surfaces,warnings,sways:Vec::new()})
 }
 /// One frame of an animation a model brings itself, as doors and gates do: the vertices it moves, each with how far
 /// from where the model has it and with the normal it has there. `lasts` is the seconds to the next frame.
-#[derive(Debug)]
+#[derive(Debug,Serialize)]
 pub struct Frame {pub name:String,pub lasts:f32,pub moved:Vec<(usize,[f32;3],[f32;3])>}
 /// The frames of a model in the order of its file. They are named after their animation and numbered: `open0`, `open1`, `opened0`.
 pub fn frames(bytes:&[u8])->io::Result<Vec<Frame>>{

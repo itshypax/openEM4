@@ -526,9 +526,9 @@ impl Loader {
   self.buffers(renderer,&mesh)
  }
  /// A prototype that does not move, and apart from it what covers a house that can be entered.
- fn covered(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<[Option<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>)>;2],String>{
+ fn covered(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<[Option<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>)>;2],String>{
   let (mesh,cover)=assets::load_covered(&self.root,prototype)?;
-  Ok([Some(self.buffers(renderer,&mesh)?),cover.and_then(|cover|self.buffers(renderer,&cover).ok())])
+  Ok([Some((self.buffers(renderer,&mesh)?,Sway::of(mesh))),cover.and_then(|cover|Some((self.buffers(renderer,&cover).ok()?,Sway::of(cover))))])
  }
  /// A prototype without the parts that stand in the world as objects of their own.
  fn bare(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
@@ -573,11 +573,27 @@ impl Loader {
  }
 }
 
+/// What the wind moves of a model: its vertices when it is calm, and the frames of each part with the seconds it has been in them.
+struct Sway {still:Vec<Vertex>,parts:Vec<(Vec<Frame>,f32)>}
+impl Sway {
+ fn of(mesh:Mesh)->Option<Self>{(!mesh.sways.is_empty()).then(||Sway{still:mesh.vertices,parts:mesh.sways.into_iter().map(|frames|(frames,0.0)).collect()})}
+ /// The vertices so many seconds later. The wind ends as it begins, so it starts over.
+ fn blow(&mut self,dt:f32)->Vec<Vertex>{
+  self.parts.iter_mut().fold(self.still.clone(),|vertices,(frames,at)|{
+   *at=(*at+dt)%v3o_mesh::duration(frames);
+   v3o_mesh::pose(&vertices,frames,*at)
+  })
+ }
+}
+
 struct LoadReport {grid:Grid,
  /// Where each object of the map is drawn, by its id: the model, the instance and its place.
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
  /// What covers each house that can be entered, by the id of the house: the model and the instance.
  lids:HashMap<u64,(ModelId,u32)>,
+ /// The models the wind moves.
+ // shortcut: all trees of a kind sway in step; give them models of their own in a few groups if that shows.
+ sways:Vec<(ModelId,Sway)>,
  /// Where incidents may turn up: the vehicles the map comes with.
  sites:Vec<[f32;2]>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
@@ -585,7 +601,7 @@ struct LoadReport {grid:Grid,
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),sways:Vec::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -598,7 +614,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  for key in &order {
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
-  let ((vertices,indices,batches),cover)=match loader.covered(renderer,prototype){
+  let (((vertices,indices,batches),sway),cover)=match loader.covered(renderer,prototype){
    Ok([Some(model),cover])=>(model,cover),
    Ok(_)=>continue,
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
@@ -606,8 +622,10 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
   let drawn:Vec<Mat4>=placed.iter().zip(&transforms).map(|(i,&transform)|if seen(i){transform}else{NOWHERE}).collect();
   let model=renderer.add_model(&vertices,&indices,batches,&drawn);
   report.placed.extend(placed.iter().zip(&transforms).enumerate().map(|(n,(&i,&transform))|(map.objects[i].id as u64,(model,n as u32,transform))));
-  if let Some((vertices,indices,batches))=cover {
+  report.sways.extend(sway.map(|sway|(model,sway)));
+  if let Some(((vertices,indices,batches),sway))=cover {
    let lid=renderer.add_model(&vertices,&indices,batches,&drawn);
+   report.sways.extend(sway.map(|sway|(lid,sway)));
    report.lids.extend(placed.iter().enumerate().map(|(n,&i)|(map.objects[i].id as u64,(lid,n as u32))));
   }
   let (placed,transforms):(Vec<usize>,Vec<Mat4>)=placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(&i,&t)|(i,t)).unzip();
@@ -1236,7 +1254,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   for (prototype,count,error) in report.failed.iter().take(12){eprintln!("  {count}x {prototype}: {error}");}
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
- let (grid,sites,placed,lids)=(report.grid,report.sites,report.placed,report.lids);
+ let (grid,sites,placed,lids,mut sways)=(report.grid,report.sites,report.placed,report.lids,report.sways);
  // The houses whose cover is off.
  let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
@@ -1392,6 +1410,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
     },
     WindowEvent::RedrawRequested=>{
      let dt=last_frame.elapsed().as_secs_f32().min(0.1);last_frame=Instant::now();
+     for (model,sway) in &mut sways{renderer.set_vertices(*model,&model_vertices(&sway.blow(dt)));}
      let down=|keys:&[KeyCode]|keys.iter().any(|k|held.contains(k)) as i32 as f32;
      let ahead=down(&[KeyCode::KeyW,KeyCode::ArrowUp])-down(&[KeyCode::KeyS,KeyCode::ArrowDown]);
      let side=down(&[KeyCode::KeyD,KeyCode::ArrowRight])-down(&[KeyCode::KeyA,KeyCode::ArrowLeft]);
@@ -1941,10 +1960,18 @@ mod tests {
   assert_eq!(transform_point(m,[1.0,1.0,0.0]),[10.0,-10.0,60.0,1.0]);
   assert_eq!(transform_point(m,[-1.0,-1.0,0.0]),[-10.0,-10.0,40.0,1.0]);
  }
+ #[test] fn the_wind_starts_over_and_every_part_has_its_own_time(){
+  let frames=|vertex,lasts|vec![(lasts,0.0),(lasts,4.0),(0.001,0.0)].into_iter().map(|(lasts,by)|Frame{name:"wind".into(),lasts,moved:vec![(vertex,[by,0.0,0.0],[0.0;3])]}).collect::<Vec<_>>();
+  let still=vec![Vertex{position:[0.0;3],normal:[0.0;3],uv:[0.0;2]};2];
+  let mut sway=Sway{still,parts:vec![(frames(0,1.0),0.0),(frames(1,2.0),0.0)]};
+  let mut after=|dt|sway.blow(dt).iter().map(|vertex|vertex.position[0]).collect::<Vec<_>>();
+  assert_eq!(after(1.0),[4.0,2.0]);
+  assert_eq!(after(1.5),[2.0,3.0]);
+ }
  #[test] fn triangles_are_grouped_by_surface(){
   let v=|x:f32|Vertex{position:[x,0.0,0.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
   let s=|n:&str|Surface{name:n.into(),texture:format!("{n}.dds"),shine:Shine::None,see_through:true};
-  let mesh=Mesh{version:"1.43".into(),vertices:vec![v(0.0),v(1.0),v(2.0),v(3.0)],surfaces:vec![s("a"),s("b")],warnings:Vec::new(),
+  let mesh=Mesh{version:"1.43".into(),sways:Vec::new(),vertices:vec![v(0.0),v(1.0),v(2.0),v(3.0)],surfaces:vec![s("a"),s("b")],warnings:Vec::new(),
    triangles:vec![Triangle{indices:[0,1,2],surface_index:1},Triangle{indices:[1,2,3],surface_index:0},Triangle{indices:[0,2,3],surface_index:1}]};
   let (vertices,indices,runs)=model_buffers(&mesh);
   assert_eq!(vertices.len(),4);

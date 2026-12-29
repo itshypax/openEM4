@@ -86,24 +86,23 @@ pub fn append_model(target:&mut Mesh,source:Mesh,attachment:Option<&Attachment>,
  let vertex_start=target.vertices.len() as u32;
  let surface_start=target.surfaces.len();
  let mut verts=source.vertices;
+ let mut sways=source.sways;
+ for (vertex,..) in sways.iter_mut().flatten().flat_map(|frame|&mut frame.moved){*vertex+=vertex_start as usize;}
  if let Some(a)=attachment {
+  let r=&a.rotation;
+  let matrix=|row:usize,col:usize|if transpose_rotation{r[col*3+row]}else{r[row*3+col]};
+  let turn=|v:[f32;3]|[0,1,2].map(|row|matrix(row,0)*v[0]+matrix(row,1)*v[1]+matrix(row,2)*v[2]);
+  for (_,by,normal) in sways.iter_mut().flatten().flat_map(|frame|&mut frame.moved){(*by,*normal)=(turn(*by),turn(*normal));}
   for v in &mut verts {
-   let p=v.position;let r=&a.rotation;
-   let matrix=|row:usize,col:usize|if transpose_rotation{r[col*3+row]}else{r[row*3+col]};
    // V3O coordinates are already converted in v3o_mesh; E4P attachment
    // offsets are in the same working coordinate units and must not be divided again.
-   v.position=[
-    matrix(0,0)*p[0]+matrix(0,1)*p[1]+matrix(0,2)*p[2]+a.position[0],
-    matrix(1,0)*p[0]+matrix(1,1)*p[1]+matrix(1,2)*p[2]+a.position[1],
-    matrix(2,0)*p[0]+matrix(2,1)*p[1]+matrix(2,2)*p[2]+a.position[2],
-   ];
-   let n=v.normal;
-   v.normal=[matrix(0,0)*n[0]+matrix(0,1)*n[1]+matrix(0,2)*n[2],
-    matrix(1,0)*n[0]+matrix(1,1)*n[1]+matrix(1,2)*n[2],
-    matrix(2,0)*n[0]+matrix(2,1)*n[1]+matrix(2,2)*n[2]];
+   let p=turn(v.position);
+   v.position=[p[0]+a.position[0],p[1]+a.position[1],p[2]+a.position[2]];
+   v.normal=turn(v.normal);
   }
  }
  target.vertices.extend(verts);
+ target.sways.extend(sways);
  target.surfaces.extend(source.surfaces);
  for mut t in source.triangles{
   for i in &mut t.indices{*i+=vertex_start;}
@@ -143,7 +142,10 @@ fn find_textures(path:&Path,mesh:&mut Mesh,shine:Shine){
   surface.texture=found.map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
  }
 }
-/// A model with its textures found, of a prototype with that `shine`. A skeletal model stands as the first frame of `animation` has it.
+/// The default animation of what the wind moves.
+const WIND:&str="wind";
+/// A model with its textures found, of a prototype with that `shine`. A skeletal model stands as the first frame of `animation` has it,
+/// any other takes its frames along if that is the wind.
 fn load_part(root:&Path,model_ref:&str,animation:Option<&str>,shine:Shine)->Result<Mesh,String>{
  let (path,mut mesh,skeleton)=read_model(root,model_ref)?;
  if let Some(skeleton)=skeleton {
@@ -151,6 +153,10 @@ fn load_part(root:&Path,model_ref:&str,animation:Option<&str>,shine:Shine)->Resu
   let names:Vec<&str>=animation.into_iter().chain(["BindPose",""]).collect();
   mesh.vertices=animation_for(root,model_ref,&skeleton,&mesh,&names).and_then(|found|found.pose(0.0,&skeleton,&mesh.vertices))
    .ok_or_else(||format!("{}: no pose for the bones of the model",path.display()))?;
+ } else if animation.is_some_and(|name|name.eq_ignore_ascii_case(WIND)) {
+  let mut frames=v3o_mesh::animation(fs::read(&path).ok().and_then(|bytes|v3o_mesh::frames(&bytes).ok()).unwrap_or_default(),WIND);
+  for frame in &mut frames{frame.moved.retain(|&(vertex,..)|vertex<mesh.vertices.len());}
+  if v3o_mesh::duration(&frames)>0.0{mesh.sways.push(frames);}
  }
  find_textures(&path,&mut mesh,shine);
  Ok(mesh)
@@ -233,11 +239,13 @@ pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)
  let mut wheels=Vec::new();
  for child in assembly.attachments {
   // A missing or unreadable child must not cost the whole object.
-  let part=resolve_game_ref(root,&child.prototype).and_then(|p|e4p_assembly::parse_file(&p).ok())
-   .and_then(|d|{
+  let part=resolve_game_ref(root,&child.prototype).and_then(|p|fs::read(p).ok())
+   .and_then(|bytes|{
+    let d=e4p_assembly::parse(&bytes).ok()?;
+    let wind=e4p_assembly::default_animation(&bytes).filter(|name|name.eq_ignore_ascii_case(WIND));
     // The doors of nearly every car that shines say they do not, and nobody would have built cars with dull doors.
     let shine=if child.category=="door"&&d.shine==Shine::None&&assembly.shine==Shine::Full{Shine::Full}else{d.shine};
-    load_part(root,&d.body_model?,None,shine).ok()
+    load_part(root,&d.body_model?,wind.as_deref(),shine).ok()
    });
   let Some(mut part)=part else{continue};
   mesh.warnings.append(&mut part.warnings);
@@ -262,7 +270,7 @@ pub fn load_covered(root:&Path,prototype:&str)->Result<(Mesh,Option<Mesh>),Strin
  let (mut mesh,parts)=load_parts(root,prototype)?;
  let mut cover:Option<Mesh>=None;
  for (place,part) in parts {
-  let onto=if place.category=="ceiling"{cover.get_or_insert_with(||Mesh{version:String::new(),vertices:Vec::new(),triangles:Vec::new(),surfaces:Vec::new(),warnings:Vec::new()})}else{&mut mesh};
+  let onto=if place.category=="ceiling"{cover.get_or_insert_with(||Mesh{version:String::new(),vertices:Vec::new(),triangles:Vec::new(),surfaces:Vec::new(),warnings:Vec::new(),sways:Vec::new()})}else{&mut mesh};
   append_model(onto,part,Some(&place),false);
  }
  Ok((mesh,cover))
@@ -343,6 +351,28 @@ mod tests {
   let whole:Vec<_>=load_static(&data,"mod:whole.e4p").unwrap().surfaces.iter().step_by(2).map(|surface|surface.shine).collect();
   assert_eq!(whole,[Shine::Full,Shine::Full,Shine::None]);
   assert_eq!(found,[[(true,Shine::None);2],alpha,[(false,Shine::Full),(true,Shine::Full)],alpha]);
+  fs::remove_dir_all(base).unwrap();
+ }
+ #[test] fn the_wind_moves_a_model_and_what_is_attached_to_it(){
+  let base=tree("wind");
+  let data=base.join("Data");
+  let model="[VNUM=1.43]\nSRF, cloth, 0, 0, 0, car.dds, 517, 0, 0, 0, , 0, 0\nD,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,1024,0\nD,0,100,0,0,256,0,0,1024\nP,3,1,2,3,0,0,0,0,1\n";
+  // A vertex the model does not have must not become one of the next part.
+  let wind="M, wind0, 500\nM, wind1, 500\nA, 2, 300, 0, 0, 256, 0, 0\nA, 4, 300, 0, 0, 256, 0, 0\nM, wind2, 1\n";
+  fs::write(data.join("Models/Cars/flag.v3o"),[model,wind].concat()).unwrap();
+  let word=|text:&str|(text.len() as u32).to_le_bytes().into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>();
+  let text=|name:&str,value:&str|[word(name),4u32.to_le_bytes().to_vec(),word(value)].concat();
+  let place=["PosX","PosY","PosZ"].map(|axis|[word(axis),2u32.to_le_bytes().to_vec(),1f32.to_le_bytes().to_vec()].concat()).concat();
+  let flag=[text("ModelName","mod:Models/Cars/flag.v3o"),word("defanim"),vec![0;8],text("name","wind")].concat();
+  fs::write(data.join("flag.e4p"),&flag).unwrap();
+  fs::write(data.join("still.e4p"),text("ModelName","mod:Models/Cars/flag.v3o")).unwrap();
+  // A house with a flag on it that is turned by a quarter.
+  fs::write(data.join("house.e4p"),[text("Filename","mod:flag.e4p"),place,text("Rotation","0 -1 0 1 0 0 0 0 1"),text("ModelName","mod:Models/Cars/flag.v3o")].concat()).unwrap();
+  assert!(load_static(&data,"mod:still.e4p").unwrap().sways.is_empty());
+  assert_eq!(load_static(&data,"mod:flag.e4p").unwrap().sways[0][1].moved,[(1,[3.0,0.0,0.0],[1.0,0.0,0.0])]);
+  let house=load_static(&data,"mod:house.e4p").unwrap();
+  assert_eq!(house.sways.iter().map(|frames|frames[1].moved.clone()).collect::<Vec<_>>(),[[(4,[0.0,3.0,0.0],[0.0,1.0,0.0])]]);
+  assert_eq!(house.vertices[4].position,[1.0,2.0,1.0]);
   fs::remove_dir_all(base).unwrap();
  }
  #[test] fn units_come_from_the_mod_if_it_has_any(){
