@@ -119,8 +119,36 @@ const CRANE:(f64,f64,f64)=(700.0,150.0,80.0);
 const HIDDEN:i64=0x7003;
 /// How far outside a connector the person stands who couples a hose to it.
 const COUPLING:f32=35.0;
-/// A fire hose in a person's hands. The number is this engine's own: scripts only ever name it.
+/// A fire hose in a person's hands, one of `GEAR`.
 const HOSE:i64=0x10;
+/// What persons hold: the name scripts have for it, its number, its model and how one stands and walks with it. The
+/// numbers are this engine's own, each a bit, as scripts add up what somebody may hold.
+// shortcut: models and poses are matched by their names and by where the hands are in a pose; watch in the game which ones it takes.
+const GEAR:[(&str,i64,&str,&str,&str);20]=[
+ ("EQUIP_FIREHOSE",HOSE,"firehose01","idleequipped","walkequipped"),
+ ("EQUIP_PISTOL",0x1,"gun","idlegun","walkgun"),
+ ("EQUIP_RIFLE",0x2,"rifle","idlerifle","walkrifle"),
+ ("EQUIP_DUMMYRIFLE",0x4,"dummyrifle","idlerifle","walkrifle"),
+ ("EQUIP_SHEARS",0x8,"jawsoflife","idleequipped2","walkequipped2"),
+ ("EQUIP_JACKHAMMER",0x20,"jackhammer","idleequipped2","walkequipped2"),
+ ("EQUIP_CHAINSAW",0x40,"chainsaw","idleequipped2","walkequipped2"),
+ ("EQUIP_FIRE_EXTINGUISHER",0x80,"fireextinguisher","idleequipped2","walkequipped2"),
+ ("EQUIP_FIREAXE",0x100,"fireaxe","idleequipped3","walkequipped3"),
+ // It is as long as a man is broad, and no walk has the arms for that.
+ ("EQUIP_JUMPPAD",0x200,"jumppad01","holdobj2","runequipped4"),
+ ("EQUIP_ROADBLOCK",0x400,"roadblock","idleequipped","walkequipped"),
+ ("EQUIP_REDIRECTSIGN",0x800,"scoop","idleequipped","walkequipped"),
+ ("EQUIP_STARTERFLAG",0x1000,"starterflag","idleequipped","walkequipped"),
+ ("EQUIP_FLASHGRENADE",0x2000,"flashgrenade","idleequipped","walkequipped"),
+ ("EQUIP_BOTTLE",0x4000,"bottle","idleequipped","walkequipped"),
+ ("EQUIP_EMERGENCY_CASE",0x8000,"emcase","idleequipped","walkequipped"),
+ ("EQUIP_THW_CASE",0x10000,"thwbag","idleequipped","walkequipped"),
+ ("EQUIP_DEALERCASE",0x20000,"dealerbag","idleequipped","walkequipped"),
+ ("EQUIP_LAPTOP",0x40000,"scoutlaptop01","idleequipped","walkequipped"),
+ ("EQUIP_TVCAMERA",0x80000,"tvcamera","idlecam","walkequipped"),
+];
+/// Where the models are that scripts name without a folder of their own.
+const MODELS:&str="mod:Models/Objects/";
 // shortcut: one size for all vehicles and one for the rest, read the bounds of the model once parking has to fit.
 fn radius(kind:i64)->f64{if kind==VEHICLE{150.0}else{25.0}}
 /// A place where a thing burns is told by the id of the thing and its number among the thing's places, which are fewer than this.
@@ -286,6 +314,8 @@ pub struct Thing {
  role:i64,
  /// What a person holds, as the number scripts gave it: `EQUIP_NONE` is 0.
  equipment:i64,
+ /// The model a script put in its hand, in place of the one its equipment has. Empty for none.
+ held:String,
  /// The animation a script put a person in, and the one it stands in while it has none.
  animation:String,
  idle:String,
@@ -318,13 +348,29 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
  fn fall(&mut self,reason:i64){
   (self.hurt,self.health,self.acting)=(Some(reason),0.0,false);
   self.animation=LYING.into();
  }
+ /// Takes something else in its hands. Scripts may name the model for it before or after; with nothing left to hold it goes too.
+ fn equip(&mut self,what:i64){
+  self.equipment=what;
+  if what==0{self.held.clear();}
+ }
+ fn gear(&self)->Option<&'static (&'static str,i64,&'static str,&'static str,&'static str)>{GEAR.iter().find(|gear|gear.1==self.equipment)}
+ /// The model in its right hand. Whoever lies hurt or is led away has empty hands.
+ pub fn held(&self)->Option<String>{
+  if self.hurt.is_some()||self.arrested{return None;}
+  if !self.held.is_empty(){return Some(self.held.clone());}
+  // Once it is coupled one no longer carries the hose, but has its nozzle in hand.
+  let model=if self.hose.is_some(){"firehose02"}else{self.gear()?.2};
+  Some(format!("{MODELS}Equipment/{model}.v3o"))
+ }
+ /// The animations it stands and walks in for what it holds.
+ pub fn stance(&self)->Option<(&'static str,&'static str)>{self.gear().map(|gear|(gear.3,gear.4))}
  /// Whether it sits in a vehicle.
  pub fn seated(&self)->bool{self.inside.is_some()}
  /// What its hose is coupled to.
@@ -752,7 +798,7 @@ impl Stage {
   person.fall(reason);
   // Whoever falls lets go of everything: what it was about to do, its hose and the one on its shoulder.
   let walked=person.actions.drain(..).any(|action|matches!(action,Action::Move{going:true,..}));
-  if person.hose.take().is_some(){person.equipment=0;}
+  if person.hose.take().is_some(){person.equip(0);}
   if walked{self.changes.push(Change::Sent(id));}
   self.unload(id);
   self.changes.push(Change::Child(id));
@@ -1633,10 +1679,11 @@ impl Stage {
    "IsBlueLightEnabled"=>truth(thing.blue),
    // Scripts compare this with the number of a vehicle, which is never negative.
    "GetEnteredCarID"=>Value::Int(thing.inside.map_or(-1,|vehicle|vehicle as i64)),
-   // shortcut: what a person holds is not drawn, load the model in its hand once persons carry things.
    "GetEquipment"=>Value::Int(thing.equipment),
-   "SetEquipment"=>{thing.equipment=flag;Value::Void},
-   "RemoveEquipment"=>{thing.equipment=0;Value::Void},
+   "SetEquipment"=>{thing.equip(flag);Value::Void},
+   "RemoveEquipment"=>{thing.equip(0);Value::Void},
+   "PlaceObjectInRightHand"=>{let model=text(0);thing.held=if model.contains(':'){model}else{format!("{MODELS}{model}")};Value::Void},
+   "RemoveObjectInRightHand"=>{thing.held.clear();Value::Void},
    // Persons are looked at with every frame; anything else has to say that it shows differently now.
    "SetAnimation"=>{thing.animation=text(0);thing.acting=false;change=Some(Change::Child(id));Value::Void},
    // Without a name it ends the animation a script set: the person stands as it does when idle.
@@ -1713,7 +1760,7 @@ impl Stage {
    // A hose goes by the number of what it is coupled to, at both of its ends.
    "GetFirehoseID"=>Value::Int(thing.hose.or(used.then_some(id)).map_or(0,|to|to as i64)),
    "GetHydrant"=>handle(thing.hose.unwrap_or(0)),
-   // shortcut: the thing is in the hands at once; play the taking from the vehicle once equipment is drawn.
+   // shortcut: the thing is in the hands at once; play the taking from the vehicle once somebody misses it.
    "PushActionGetEquipment"=>{self.push(id,order,Action::Equip(args.get(2).map_or(0,Value::int)));Value::Void},
    "PushActionRemoveEquipment"=>{self.push(id,order,Action::Equip(0));Value::Void},
    // What using does depends on what is held; so far a hose is all that is used.
@@ -1795,7 +1842,8 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -2199,11 +2247,11 @@ impl Scripts {
       if let Some(crane)=stage.thing_mut(id){crane.cargo=None;crane.actions.pop_front();}
      },
      // shortcut: water never runs out and reaches from anywhere; ask for supply and range once hoses and vehicles fight fires.
-     Some(&mut Action::Equip(what))=>{thing.actions.pop_front();thing.equipment=what;},
+     Some(&mut Action::Equip(what))=>{thing.actions.pop_front();thing.equip(what);},
      Some(&mut Action::Hose(to))=>{
       thing.actions.pop_front();
       // A coupled hose comes off and is put away, one in the hands goes on.
-      if thing.hose.take().is_some(){thing.equipment=0;continue;}
+      if thing.hose.take().is_some(){thing.equip(0);continue;}
       if thing.equipment!=HOSE{continue;}
       let at=thing.position;
       let plug=stage.thing(to).and_then(|to|stage.connector(to,at));
@@ -2982,6 +3030,26 @@ mod tests {
   // Started again it runs from the beginning, and stopped it shows nothing.
   assert_eq!(told(&mut scripts,70,2,1.0),(0,Some(0.0)));
   assert_eq!(told(&mut scripts,71,1,1.0),(1,None));
+ }
+ #[test] fn a_person_holds_the_model_of_its_equipment_or_the_one_a_script_puts_in_its_hand(){
+  let mut stage=stage();
+  stage.add(Thing::new(53,"man","",PERSON,[0.0;3]));
+  let mut held=|method:&str,arg:&str|{
+   let value=stage.constant(arg).unwrap_or_else(||Value::text(arg));
+   stage.method(53,method,&[value]);
+   let man=stage.thing(53).unwrap();
+   (man.held().unwrap_or_default(),man.stance().map_or("",|stance|stance.0))
+  };
+  let base=|file:&str|format!("mod:Models/Objects/Equipment/{file}.v3o");
+  assert_eq!(held("SetEquipment","EQUIP_SHEARS"),(base("jawsoflife"),"idleequipped2"));
+  // Mods put their own tool in the hand before or after they say what it is held like.
+  assert_eq!(held("PlaceObjectInRightHand","Equipment/Glasmaster.v3o"),(base("Glasmaster"),"idleequipped2"));
+  assert_eq!(held("SetEquipment","EQUIP_BOTTLE"),(base("Glasmaster"),"idleequipped"));
+  assert_eq!(held("RemoveObjectInRightHand",""),(base("bottle"),"idleequipped"));
+  assert_eq!(held("PlaceObjectInRightHand","mod:Models/Vehicles/cutter.V3O").0,"mod:Models/Vehicles/cutter.V3O");
+  assert_eq!(held("SetEquipment","EQUIP_NONE"),(String::new(),""));
+  // The numbers are bits of their own, so that a script can add them up.
+  assert_eq!(GEAR.iter().fold(0,|sum,gear|sum|gear.1).count_ones() as usize,GEAR.len());
  }
  #[test] fn a_hose_is_taken_coupled_and_used(){
   let mut stage=stage();

@@ -176,8 +176,12 @@ fn load_part(root:&Path,model_ref:&str,animation:Option<&str>,shine:Shine)->Resu
 /// Poses an animation is drawn with for each second it lasts, and the most for one.
 const POSES_A_SECOND:f32=20.0;
 const MOST_POSES:usize=60;
-/// The body of a person's prototype, its vertices in the poses of an animation, evenly spread over one cycle, and the seconds a cycle takes.
-pub fn load_poses(root:&Path,prototype:&str,animation:&str)->Result<(Mesh,Vec<Vec<Vertex>>,f32),String>{
+/// The model of something a person holds, by the reference scripts give it.
+pub fn load_tool(root:&Path,model_ref:&str)->Result<Mesh,String>{load_part(root,model_ref,None,Shine::None)}
+/// A person in one pose: its vertices and where its right hand is, a matrix by rows, if its skeleton has one.
+pub type Pose=(Vec<Vertex>,Option<[f32;16]>);
+/// The body of a person's prototype, the poses of an animation, evenly spread over one cycle, and the seconds a cycle takes.
+pub fn load_poses(root:&Path,prototype:&str,animation:&str)->Result<(Mesh,Vec<Pose>,f32),String>{
  let (model_ref,shine)=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|Some((assembly.body_model?,assembly.shine)))
   .ok_or("prototype names no model")?;
  let (path,mut mesh,skeleton)=read_model(root,&model_ref)?;
@@ -186,7 +190,11 @@ pub fn load_poses(root:&Path,prototype:&str,animation:&str)->Result<(Mesh,Vec<Ve
  // A single pose lasts no time and is a cycle all the same, for those who divide by it.
  let cycle=(found.durations.iter().sum::<u32>() as f32/1000.0).max(0.001);
  let count=((cycle*POSES_A_SECOND).round() as usize).clamp(1,MOST_POSES);
- let poses=(0..count).filter_map(|i|found.pose(found.frame_at(cycle*i as f32/count as f32),&skeleton,&mesh.vertices)).collect();
+ let hand=skeleton.bones.iter().position(|bone|bone.name.eq_ignore_ascii_case("hand_r"));
+ let poses=(0..count).filter_map(|i|{
+  let frame=found.frame_at(cycle*i as f32/count as f32);
+  Some((found.pose(frame,&skeleton,&mesh.vertices)?,hand.and_then(|hand|found.places(frame,&skeleton)?.get(hand).copied())))
+ }).collect();
  find_textures(&path,&mut mesh,shine);
  Ok((mesh,poses,cycle))
 }

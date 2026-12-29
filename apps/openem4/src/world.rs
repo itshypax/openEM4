@@ -520,7 +520,9 @@ struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureI
  /// The pictures the workshop decoded for the prototype that is being built.
  pictures:HashMap<String,Picture>,
  /// The models built so far that move all the time.
- sways:Vec<Swaying>}
+ sways:Vec<Swaying>,
+ /// The things persons have held so far by the file of their model, with nothing for one that cannot be read.
+ tools:HashMap<String,Option<ModelId>>}
 
 impl Loader {
  fn new(renderer:&mut WorldRenderer,root:PathBuf)->Result<Self,String>{
@@ -531,7 +533,7 @@ impl Loader {
    renderer.add_texture(width,height,&pixels)
   };
   let skies=[sky("alpha_spec")?,sky("reflection_spec")?];
-  Ok(Loader{workshop:Workshop::new(root.clone()),pictures:HashMap::new(),sways:Vec::new(),skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
+  Ok(Loader{workshop:Workshop::new(root.clone()),pictures:HashMap::new(),sways:Vec::new(),tools:HashMap::new(),skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
  }
  /// Whether a prototype can be built without reading files. If not, it is read beside the game from now on.
  fn prepared(&mut self,prototype:&str)->bool{self.workshop.ready(prototype,||self.textures.keys().cloned().collect())}
@@ -602,6 +604,15 @@ impl Loader {
   self.buffers(renderer,&mesh)
  }
  /// The mesh as the renderer takes it, with its textures loaded.
+ /// The model of something persons hold, with room for all who hold one.
+ fn tool(&mut self,renderer:&mut WorldRenderer,path:&str)->Option<ModelId>{
+  if let Some(&known)=self.tools.get(path){return known;}
+  let built=assets::load_tool(&self.root,path).and_then(|mesh|self.buffers(renderer,&mesh))
+   .map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;PROPS]))
+   .map_err(|error|eprintln!("in the hand: {path}: {error}")).ok();
+  self.tools.insert(path.to_string(),built);
+  built
+ }
  fn buffers(&mut self,renderer:&mut WorldRenderer,mesh:&Mesh)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
   self.warnings.extend(mesh.warnings.iter().cloned());
   let (vertices,indices,runs)=model_buffers(mesh);
@@ -1000,21 +1011,23 @@ fn report_traffic(stage:&mut Stage,lanes:&[Lane],cars:&mut [Car])->Vec<usize>{
 
 /// Most persons of one prototype that walk at a time; each takes an instance of every pose of the walk.
 const WALKERS:usize=6;
-/// A person's model in every pose of an animation, and the seconds one cycle of them takes.
-struct Gait {poses:Vec<ModelId>,cycle:f32}
+/// A person's model in every pose of an animation, with the place of the right hand in it, and the seconds one cycle of them takes.
+struct Gait {poses:Vec<ModelId>,hands:Vec<Option<Mat4>>,cycle:f32}
 /// A person on a path. At its end it waits, drawn nowhere, until its prototype is due again.
 struct Walker {unit:Unit,gait:usize,slot:u32,drawn:usize}
 
 fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str,animation:&str,count:usize)->Result<Gait,String>{
  let (mut mesh,poses,cycle)=assets::load_poses(&loader.root,prototype,animation)?;
- let mut models=Vec::with_capacity(poses.len());
- for vertices in poses {
+ let (mut models,mut hands)=(Vec::with_capacity(poses.len()),Vec::with_capacity(poses.len()));
+ for (vertices,hand) in poses {
+  // The file has its matrices by rows.
+  hands.push(hand.map(|hand|std::array::from_fn(|column|std::array::from_fn(|row|hand[row*4+column]))));
   mesh.vertices=vertices;
   let (vertices,indices,batches)=loader.buffers(renderer,&mesh)?;
   models.push(renderer.add_model(&vertices,&indices,batches,&vec![NOWHERE;count]));
  }
  if models.is_empty(){return Err("the animation has no poses".into());}
- Ok(Gait{poses:models,cycle})
+ Ok(Gait{poses:models,hands,cycle})
 }
 /// Most persons of one prototype that scripts have standing in the world at a time.
 const FIGURES:usize=24;
@@ -1025,16 +1038,23 @@ const PERSON_BOUNDS:([f32;3],[f32;3])=([-25.0,-25.0,0.0],[25.0,25.0,80.0]);
 /// How the persons of one prototype look: standing, in the poses of their walk if they have one, and in those of the
 /// animations scripts asked for so far, each by its name and with nothing if the model has no poses for it.
 struct Look {prototype:String,still:Option<ModelId>,gait:Option<Gait>,moves:Vec<(String,Option<Gait>)>}
+impl Look {
+ /// Where the right hand is in the pose that one of its models shows.
+ fn hand(&self,model:ModelId)->Option<Mat4>{
+  self.gait.iter().chain(self.moves.iter().filter_map(|(_,gait)|gait.as_ref())).find_map(|gait|gait.hands[gait.poses.iter().position(|&pose|pose==model)?])
+ }
+}
 /// A person scripts created: which look shows it, which instance of that, and where it is. `sent` while it walks.
-/// `drawn` is the model that shows it now, `playing` the animation of its look it stands in and `since` the seconds it has.
-struct Figure {thing:u64,kind:usize,slot:u32,unit:Unit,sent:bool,drawn:Option<ModelId>,playing:Option<usize>,since:f32}
+/// `drawn` is the model that shows it now and `place` where, `held` the model in its hand and which instance of that, `playing` the animation of its look it stands in and `since` the seconds it has.
+struct Figure {thing:u64,kind:usize,slot:u32,unit:Unit,sent:bool,drawn:Option<ModelId>,place:Mat4,held:Option<(ModelId,u32)>,playing:Option<usize>,since:f32}
 impl Figure {
  /// Shows it as this model of its look, and takes it out of the one that showed it before.
  fn show(&mut self,renderer:&mut WorldRenderer,model:Option<ModelId>,place:Mat4){
   if let Some(old)=self.drawn.filter(|&old|Some(old)!=model){renderer.set_instance(old,self.slot,NOWHERE);}
-  if let Some(model)=model{renderer.set_instance(model,self.slot,place);}
-  self.drawn=model;
+  if let Some(model)=model{renderer.set_instance(model,self.slot,place);}else{self.let_go(renderer);}
+  (self.drawn,self.place)=(model,place);
  }
+ fn let_go(&mut self,renderer:&mut WorldRenderer){if let Some((model,slot))=self.held.take(){renderer.set_instance(model,slot,NOWHERE);}}
 }
 /// Draws a person of scripts where it stands, or takes it away: `thing` is `None` for one that is gone, hidden or in a vehicle.
 /// Returns whether that ended a walk, which scripts then have to hear of.
@@ -1070,7 +1090,7 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
   });
   looks[kind].still?;
   let slot=(0..FIGURES as u32).find(|slot|!figures.iter().any(|f|f.kind==kind&&f.slot==*slot))?;
-  figures.push(Figure{thing:id,kind,slot,unit:unit(),sent:false,drawn:None,playing:None,since:0.0});
+  figures.push(Figure{thing:id,kind,slot,unit:unit(),sent:false,drawn:None,place:NOWHERE,held:None,playing:None,since:0.0});
   Some(figures.len()-1)
  });
  let Some(f)=at.map(|at|&mut figures[at]) else{return false};
@@ -1228,7 +1248,8 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    let walking=f.unit.moving();
    stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));
    let burdened=bears.then(||animation(renderer,loader,look,"walkinjured"));
-   let gait=burdened.and_then(|at|look.moves[at].1.as_ref()).or(look.gait.as_ref());
+   let laden=burdened.or_else(||stage.thing(f.thing).and_then(Thing::stance).map(|(_,walk)|animation(renderer,loader,look,walk)));
+   let gait=laden.and_then(|at|look.moves[at].1.as_ref()).or(look.gait.as_ref());
    // The legs go as far as the person has come, as on the paths.
    let pose=gait.filter(|_|walking).map(|gait|pose(gait,f.unit.rolled/f.unit.top_speed));
    f.show(renderer,pose.or(look.still),place(f));
@@ -1236,7 +1257,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    if !walking{f.sent=false;stage.arrived(f.thing);}
    continue;
   }
-  let name=stage.thing(f.thing).map_or("",|thing|thing.animation());
+  let name=stage.thing(f.thing).map_or("",|thing|match thing.animation(){"" =>thing.stance().map_or("",|(stand,_)|stand),name=>name});
   let name=if bears{"idleinjured"}else{name};
   let playing=(!name.is_empty()).then(||animation(renderer,loader,look,name));
   if playing!=f.playing{f.playing=playing;f.since=0.0;}
@@ -1248,6 +1269,34 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    None=>look.still,
   };
   if model!=f.drawn{f.show(renderer,model,place(f));}
+ }
+ hold(renderer,loader,looks,figures,stage);
+}
+/// How something lies in the hand, by the file of its model. Most tools hang upright at their grip while the arm hangs
+/// down. Others are made to lie in it as they are, and some to reach over to the left hand.
+fn grip(model:&str)->Mat4{
+ const AS_IT_IS:[&str;11]=["gun","gun_big","rifle","dummyrifle","jumppad01","roadblock","scoop","starterflag","flashgrenade","bottle","tvcamera"];
+ const ACROSS:[&str;3]=["fireextinguisher","chainsaw","fireaxe"];
+ let file=model.rsplit(['/','\\']).next().unwrap_or_default().to_ascii_lowercase();
+ let is=|names:&[&str]|file.strip_suffix(".v3o").is_some_and(|stem|names.contains(&stem));
+ let end=[0.0,0.0,0.0,1.0];
+ if is(&AS_IT_IS){[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],end]}
+ else if is(&ACROSS){[[0.0,0.0,-1.0,0.0],[-1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],end]}
+ else{[[0.0,0.0,1.0,0.0],[0.0,1.0,0.0,0.0],[-1.0,0.0,0.0,0.0],end]}
+}
+/// Puts what persons hold in their hands as they are drawn now, and takes away what they no longer hold.
+fn hold(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&[Look],figures:&mut [Figure],stage:&Stage){
+ for at in 0..figures.len() {
+  let f=&figures[at];
+  let held=f.drawn.and_then(|model|Some((stage.thing(f.thing)?.held()?,looks[f.kind].hand(model)?)))
+   .and_then(|(path,hand)|Some((loader.tool(renderer,&path)?,mul(mul(f.place,hand),grip(&path)))));
+  let Some((model,place))=held else{figures[at].let_go(renderer);continue};
+  if figures[at].held.is_none_or(|(old,_)|old!=model) {
+   figures[at].let_go(renderer);
+   let free=(0..PROPS as u32).find(|&slot|!figures.iter().any(|f|f.held==Some((model,slot))));
+   figures[at].held=free.map(|slot|(model,slot));
+  }
+  if let Some((model,slot))=figures[at].held{renderer.set_instance(model,slot,place);}
  }
 }
 /// Lets persons appear at the spawn points for them and walk the paths these name.
@@ -2134,6 +2183,13 @@ mod tests {
   let mut after=|dt|{sway.pass(dt);sway.vertices().iter().map(|vertex|vertex.position[0]).collect::<Vec<_>>()};
   assert_eq!(after(1.0),[4.0,2.0]);
   assert_eq!(after(1.5),[2.0,3.0]);
+ }
+ #[test] fn a_case_hangs_from_a_lowered_hand_and_a_gun_points_along_it(){
+  // An arm that hangs down has the fingers, the x of the hand, down and its z ahead.
+  let lowered=[[0.0,0.0,-1.0,0.0],[0.0,1.0,0.0,0.0],[1.0,0.0,0.0,0.0],[5.0,-20.0,40.0,1.0]];
+  let at=|model:&str,p:[f32;3]|{let q=transform_point(mul(lowered,grip(model)),p);[q[0],q[1],q[2]]};
+  assert_eq!(at("mod:Models/Objects/Equipment/emcase.v3o",[3.0,0.0,-10.0]),[8.0,-20.0,30.0]);
+  assert_eq!(at("Equipment\\Gun.V3O",[10.0,0.0,0.0]),[5.0,-20.0,30.0]);
  }
  #[test] fn triangles_are_grouped_by_surface(){
   let v=|x:f32|Vertex{position:[x,0.0,0.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};

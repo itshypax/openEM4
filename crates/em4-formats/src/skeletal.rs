@@ -115,10 +115,10 @@ impl Animation {
   }
   0.0
  }
- /// The vertices of a skeletal model as a frame places them, or between two frames if `frame` has
- /// a part after the point. None if the animation is for other bones than the model has or has
- /// no such frame.
- pub fn pose(&self,frame:f32,skeleton:&Skeleton,vertices:&[Vertex])->Option<Vec<Vertex>>{
+ /// Where a frame puts the bones of a skeletal model, or between two frames if `frame` has a part
+ /// after the point: a matrix for each, 4x4 by rows. None if the animation is for other bones than
+ /// the model has or has no such frame.
+ pub fn places(&self,frame:f32,skeleton:&Skeleton)->Option<Vec<[f32;16]>>{
   let mut world:Vec<[f32;16]>=Vec::with_capacity(skeleton.bones.len());
   for bone in &skeleton.bones {
    let frames=&self.bones.iter().find(|(name,_)|name.eq_ignore_ascii_case(&bone.name))?.1;
@@ -128,6 +128,11 @@ impl Animation {
    let local:[f32;16]=std::array::from_fn(|i|from[i]+(to[i]-from[i])*frame.fract());
    world.push(match bone.parent{Some(parent)=>chain(&world[parent],&local),None=>local});
   }
+  Some(world)
+ }
+ /// The vertices of a skeletal model as a frame places them; None where `places` has nothing.
+ pub fn pose(&self,frame:f32,skeleton:&Skeleton,vertices:&[Vertex])->Option<Vec<Vertex>>{
+  let world=self.places(frame,skeleton)?;
   let blends:HashMap<(usize,usize),&Blend>=skeleton.blends.iter().map(|b|((b.vertex,b.bone),b)).collect();
   let mut sums=vec![([0.0f32;3],[0.0f32;3],0.0f32);vertices.len()];
   for (index,bone) in skeleton.bones.iter().enumerate() {
@@ -193,6 +198,9 @@ mod tests {
   // With the arm turned its half lands at 0, -8, 50.
   assert_eq!(wave.pose(1.0,&skeleton,&vertices).unwrap()[1].position,[1.0,-4.0,50.0]);
   assert!(wave.pose(2.0,&skeleton,&vertices).is_none());
+  // Something held in the arm goes along and turns with it.
+  let arm=|frame|wave.places(frame,&skeleton).map(|bones|placed(&bones[1],[1.0,0.0,0.0],1.0));
+  assert_eq!((arm(0.0),arm(1.0),arm(2.0)),(Some([11.0,0.0,50.0]),Some([0.0,1.0,50.0]),None));
   // The first frame lasts 100 ms, the second 200; then the animation starts over.
   assert_eq!([0.05,0.2,0.3,0.35].map(|seconds|wave.frame_at(seconds)),[0.5,1.5,0.0,0.5]);
   assert_eq!(wave.pose(0.5,&skeleton,&vertices).unwrap()[1].position,[1.5,-2.0,50.0]);
