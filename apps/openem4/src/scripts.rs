@@ -48,11 +48,13 @@ const NEW_LIST:i64=0;
 const SELF_EXECUTE:i64=1<<40;
 /// What the restrictions of a command ask of its target by the flags it has, each a bit above that one, and after those what
 /// they ask of its state. `FREE` are those that nothing here can answer yet, which stop no command.
-const MARKS:[(&str,i64);12]=[("RESTRICT_PULLABLE",PULLABLE),("RESTRICT_CUTABLE",CUTTABLE),("RESTRICT_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_RECOVERABLE",RECOVERABLE),
+const MARKS:[(&str,i64);13]=[("RESTRICT_PULLABLE",PULLABLE),("RESTRICT_CUTABLE",CUTTABLE),("RESTRICT_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_RECOVERABLE",RECOVERABLE),
  ("RESTRICT_HASFIREEXT",HAS_EXTINGUISHER),("RESTRICT_HASSHEARS",0x20000),("RESTRICT_HASCHAINSAW",0x40000),("RESTRICT_HASFIREHOSE",0x80000),
- ("RESTRICT_HASJUMPPAD",0x100000),("RESTRICT_HASROADBLOCK",0x200000),("RESTRICT_HASFLASHGRENADE",0x400000),("RESTRICT_HASFIREAXE",0x800000)];
+ ("RESTRICT_HASJUMPPAD",0x100000),("RESTRICT_HASROADBLOCK",0x200000),("RESTRICT_HASFLASHGRENADE",0x400000),("RESTRICT_HASFIREAXE",0x800000),
+ // Nothing in the data of the base game is marked for this, so its bit is not known and `Planate` has no target.
+ ("RESTRICT_BULLDOZABLE",0)];
 const STATES:[&str;7]=["RESTRICT_BURNING","RESTRICT_NOTBURNING","RESTRICT_NOTDESTROYED","RESTRICT_NOTINJURED","RESTRICT_NOTARRESTED","RESTRICT_NOTLINKED","RESTRICT_COOLABLE"];
-const FREE:[&str;5]=["RESTRICT_IDLE","RESTRICT_SHOOTABLE","RESTRICT_USABLE","RESTRICT_FLOTSAM","RESTRICT_BULLDOZABLE"];
+const FREE:[&str;4]=["RESTRICT_IDLE","RESTRICT_SHOOTABLE","RESTRICT_USABLE","RESTRICT_FLOTSAM"];
 fn restriction(name:&str)->Option<i64>{
  if name=="RESTRICT_SELFEXECUTE"{return Some(SELF_EXECUTE);}
  if FREE.contains(&name){return Some(0);}
@@ -105,6 +107,8 @@ const SMOULDER:f64=30.0;
 const CIVIL_CARS:[i64;3]=[0,25,26];
 /// What a crane may lift: cars, trucks, wrecks and rubble have it, read off the data as the others.
 const RECOVERABLE:i64=0x800;
+/// What fits in the shovel of a bulldozer: rubble, barrels, crates and garbage have it, read off the data as well.
+const SHOVELABLE:i64=0x8000;
 /// What a chainsaw or an axe may cut down. Bushes, hedges and trees have it, and AUBPlus gave it to the log its saw takes.
 const CUTTABLE:i64=0x200;
 /// What a person can drag away: barrels, chairs, bicycles and the smaller rubble have it. The highest bit is no prototype's: in
@@ -338,6 +342,8 @@ pub enum Action {
  Haul(u64),
  /// Lifts this off the ground with its crane.
  Hoist(u64),
+ /// Takes this into its shovel, or with nothing empties that, and how long it still needs.
+ Shovel(Option<u64>,f32),
  /// Swings what hangs on its crane over this place and lets it down there.
  Lower([f64;3]),
  /// Goes out of sight, or with `false` comes back.
@@ -432,12 +438,22 @@ pub const BOATS:[u32;2]=[10,12];
 /// The vehicle types that fly, and the sample of the rotor of each.
 const HELICOPTERS:[(i64,&str);4]=[(16,"sekrotor02"),(22,"Rotor02"),(29,"Rotor02"),(102,"ThwRotor02")];
 const BRIDGE_LAYER:i64=2;
-const VEHICLE_TYPES:[(&str,i64);33]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT_THW_FGRB_BLF",2),("VT_THW_FGRI_EKW",3),
+/// The bulldozer and the truck that brings it.
+pub const BULLDOZER:i64=100;
+pub const BULLDOZER_TRUCK:i64=101;
+/// How many seconds a bulldozer needs to fill its shovel or to empty it, and how far ahead of it that meets the ground:
+/// both read off the animations `pickup` and `laydown` of its model.
+const SHOVELING:f32=3.3;
+const SHOVEL_AHEAD:f32=200.0;
+/// The parts of the truck that show the bulldozer on its bed, half down the ramp and at the foot of it.
+// shortcut: only the first is ever shown, so it is off or on at once; run through the others once loading takes its time.
+const ON_TRUCK:[&str;3]=["rl","rl1","rl2"];
+const VEHICLE_TYPES:[(&str,i64);34]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT_THW_FGRB_BLF",2),("VT_THW_FGRI_EKW",3),
  ("VT_FIREFIGHTERS_ASF",4),("VT_FIREFIGHTERS_DEKONP",5),("VT_FIREFIGHTERS_DLK",6),("VT_FIREFIGHTERS_RW",7),("VT_FIREFIGHTERS_TLF",8),
  ("VT_FIREFIGHTERS_LF",9),("VT_FIREFIGHTERS_FLB",10),("VT_FIREFIGHTERS_LPF",11),("VT_FIREFIGHTERS_FMB",12),("VT_FIREFIGHTERS_TFMB",13),
  ("VT_POLICE_SW",14),("VT_POLICE_MTW",15),("VT_POLICE_PHC",16),("VT_POLICE_STW",17),("VT_POLICE_WAW",18),
  ("VT_AMBULANCE_ITW",20),("VT_AMBULANCE_NEF",21),("VT_AMBULANCE_RHC",22),("VT_AMBULANCE_RHF",23),("VT_AMBULANCE_RTW",24),
- ("VT_TAXI",25),("VT_BUS",26),("VT_DRIVERCAR",27),("VT_TV_HELI",29),("VT_THW_FGRR_RL",101),("VT_THW_FGRT_BH",102),
+ ("VT_TAXI",25),("VT_BUS",26),("VT_DRIVERCAR",27),("VT_TV_HELI",29),("VT_THW_FGRR_RL",BULLDOZER),("VT_THW_FGRR_TRL",BULLDOZER_TRUCK),("VT_THW_FGRT_BH",102),
  ("VT_FIREFIGHTERS_GTF",200),("VT_POLICE_GTW",300),("VT_AMBULANCE_TRANSEVAC",400)];
 
 /// A game object as scripts see it.
@@ -1432,7 +1448,8 @@ impl Stage {
  }
  /// Takes a thing in, with the commands its prototype gives it.
  pub fn add(&mut self,mut thing:Thing){
-  let (commands,role,flies)={let prototype=self.prototype(&thing.prototype);(prototype.commands.clone(),prototype.role,prototype.flies)};
+  let (commands,role,flies,kind)={let prototype=self.prototype(&thing.prototype);(prototype.commands.clone(),prototype.role,prototype.flies,prototype.kind)};
+  if kind==BULLDOZER_TRUCK{for part in ON_TRUCK{thing.children.entry(part.into()).or_insert(false);}}
   if thing.kind==PERSON&&thing.role==0{thing.role=role;}
   thing.free|=flies;
   thing.commands.extend(commands);
@@ -1900,6 +1917,24 @@ impl Stage {
   (thing.carrier,thing.shoulder,thing.path)=(Some(truck),false,None);
   self.changes.push(Change::Hidden(load));
   if let Some(truck)=self.thing_mut(truck){truck.cargo=Some(load);}
+  self.show_load(truck);
+ }
+ /// Shows the bulldozer on its truck, or the empty bed.
+ fn show_load(&mut self,truck:u64){
+  if self.vehicle_type(truck)!=BULLDOZER_TRUCK{return;}
+  let loaded=self.cargo(truck).is_some();
+  if let Some(truck)=self.thing_mut(truck){truck.children.insert(ON_TRUCK[0].into(),loaded);}
+  self.changes.push(Change::Child(truck));
+ }
+ /// The type of a vehicle, as its prototype has it.
+ fn vehicle_type(&mut self,id:u64)->i64{
+  let Some(prototype)=self.thing(id).filter(|thing|thing.kind==VEHICLE).map(|thing|thing.prototype.clone()) else{return 0};
+  self.prototype(&prototype).kind
+ }
+ /// Whether a vehicle of a type is there with nothing loaded.
+ fn empty_one(&mut self,kind:i64)->bool{
+  let free:Vec<u64>=self.things().filter(|thing|thing.kind==VEHICLE&&thing.visible()).map(|thing|thing.id).filter(|&id|self.cargo(id).is_none()).collect();
+  free.into_iter().any(|id|self.vehicle_type(id)==kind)
  }
  /// Where the load of a vehicle comes down: behind it, clear of both.
  fn unload_point(&self,id:u64)->Option<[f64;3]>{
@@ -2079,7 +2114,7 @@ impl Stage {
    "Game::DeactivateTrigger"=>{self.asleep.insert(text(0).to_lowercase());Value::Void},
    "Game::ActivateTrigger"=>{self.asleep.remove(&text(0).to_lowercase());Value::Void},
    "Game::IsInTrigger"=>truth(args.get(1).and_then(Value::as_vector).is_some_and(|at|self.within(&text(0),at))),
-   "Game::GetNumInjuredPersonNotOnTransport"=>Value::Int(self.things().filter(|thing|thing.kind==PERSON&&thing.hurt.is_some()&&!thing.dead&&thing.carrier.is_none()&&!thing.seated()).count() as i64),
+   "Game::GetNumInjuredPersonNotOnTransport"=>Value::Int(self.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&thing.role!=ANIMAL&&thing.hurt.is_some()&&!thing.dead&&thing.carrier.is_none()&&!thing.seated()).count() as i64),
    "Game::IsSquadInTrigger"|"Game::IsCivilianInTrigger"=>{
     let (role,kinds)=(if name=="Game::IsSquadInTrigger"{SQUAD}else{CIVILIAN},args.get(1).map_or(PERSON|VEHICLE,Value::int));
     truth(self.things().any(|thing|thing.kind&kinds!=0&&!thing.hidden&&!thing.seated()&&self.side(thing)==role&&self.within(&text(0),thing.position)))
@@ -2172,6 +2207,8 @@ impl Stage {
     let (flag,all)=(args.first().map_or(0,Value::int),self.things().map(|thing|thing.id).collect::<Vec<_>>());
     Value::Int(all.into_iter().filter(|&id|self.marked(id,flag)).count() as i64)
    },
+   "Game::ExistsEmptyFGRR_RL"=>truth(self.empty_one(BULLDOZER)),
+   "Game::ExistsEmptyFGRR_TRL"=>truth(self.empty_one(BULLDOZER_TRUCK)),
    "Game::ExistsCarWithEnclosedPerson"=>truth(self.things().filter(|thing|thing.kind==VEHICLE&&!thing.traps.is_empty()).any(|thing|self.trapped(thing.id).is_some())),
    "Game::FindFreePosition"=>{
     let spot=id_of(args.first()).zip(args.get(1).and_then(Value::as_vector)).and_then(|(person,at)|self.free_spot(person,at,args.get(2).map_or(0.0,Value::float)));
@@ -2354,6 +2391,16 @@ impl Stage {
     let (root,prototype)=(self.root.as_ref()?,&self.thing(id)?.prototype);
     return Some(truth(assets::load_animation(root,prototype,&args.first()?.to_text()).is_ok_and(|found|found.is_some())));
    },
+   ("IsCarryingObjects",_)=>return Some(truth(self.cargo(id).is_some())),
+   ("HasVehicleUploaded",_)=>return Some(truth(self.cargo(id).and_then(|load|self.thing(load)).is_some_and(|load|load.kind==VEHICLE))),
+   // The shovel goes down and up again within the animations that fill and empty it, so between actions it is always up.
+   ("IsBucketUp",_)=>return Some(truth(true)),
+   ("PushActionMoveBucket",_)=>return Some(Value::Void),
+   ("PushActionDrop",_)=>{self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Shovel(None,SHOVELING));return Some(Value::Void);},
+   ("PushActionPickUp",_) if self.vehicle_type(id)==BULLDOZER=>{
+    if let Some(what)=id_of(args.get(1)){self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Shovel(Some(what),SHOVELING));}
+    return Some(Value::Void);
+   },
    ("IsCarryingAnything",_) if self.cargo(id).is_some()=>return Some(truth(true)),
    ("IsCarryingAnything"|"IsCarryingPerson",_)=>{
     let thing=self.thing(id)?;
@@ -2459,7 +2506,7 @@ impl Stage {
    return Some(Value::Void);
   }
   // What a vehicle carries from the start is a flag of its prototype, until a script takes it away.
-  if name=="IsFlagSet"&&([TRANSPORTABLE,RECOVERABLE,CUTTABLE,PULLABLE,TRAPPED,ACCESSIBLE].contains(&flag)||CARRIED.iter().any(|carried|carried.1==flag)) {
+  if name=="IsFlagSet"&&([TRANSPORTABLE,RECOVERABLE,SHOVELABLE,CUTTABLE,PULLABLE,TRAPPED,ACCESSIBLE].contains(&flag)||CARRIED.iter().any(|carried|carried.1==flag)) {
    self.thing(id)?;
    return Some(truth(self.marked(id,flag)));
   }
@@ -3009,7 +3056,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -3285,6 +3332,11 @@ impl Scripts {
    rider.inside=Some(id);
    stage.add(rider);
    if let Some(vehicle)=stage.thing_mut(id){vehicle.passengers.push(person);}
+  }
+  if let Some(prototype)=&unit.load {
+   let load=stage.next_id;
+   stage.add(Thing::new(load,"Unnamed",prototype,VEHICLE,position));
+   stage.haul(id,load);
   }
   self.ask_mission("OnSquadVehicleArrived",vec![handle(id)]);
   for person in self.interp.host.riders(id){self.ask_mission("OnSquadArrived",vec![handle(person)]);}
@@ -3692,12 +3744,17 @@ impl Scripts {
       let Some(load)=stage.cargo(id) else{stage.unload(id);continue};
       let (Some(at),Some(turn))=(stage.unload_point(id),stage.thing(id).map(|truck|truck.rotation)) else{continue};
       if let Some(truck)=stage.thing_mut(id){truck.cargo=None;}
-      if let Some(load)=stage.thing_mut(load){(load.carrier,load.position,load.rotation)=(None,at,turn);}
+      stage.show_load(id);
+      // Loading it took it out of the hands of the player.
+      let drives=stage.vehicle_type(load)==BULLDOZER;
+      if let Some(load)=stage.thing_mut(load){(load.carrier,load.position,load.rotation)=(None,at,turn);load.commandable|=drives;}
       stage.changes.push(Change::Moved(load));
       self.tell_done(id,load,"EActionUnload");
      },
      Some(&mut Action::Haul(load))=>{
       thing.actions.pop_front();
+      // A bulldozer drives up onto its truck by itself.
+      let (id,load)=if stage.vehicle_type(id)==BULLDOZER{(load,id)}else{(id,load)};
       stage.rescue(load);
       stage.haul(id,load);
       self.tell_done(id,load,"EActionLoadUp");
@@ -3717,6 +3774,32 @@ impl Scripts {
       if let Some(crane)=stage.thing_mut(id){crane.actions.pop_front();}
       stage.rescue(load);
       self.tell_done(id,load,"EActionLiftWithCrane");
+     },
+     Some(&mut Action::Shovel(load,left))=>{
+      if left==SHOVELING {
+       let free=load.is_none_or(|load|stage.thing(load).is_some_and(|load|load.visible()));
+       if stage.cargo(id).is_none()!=load.is_some()||!free {
+        if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+        continue;
+       }
+       if let Some(thing)=stage.thing_mut(id){thing.animation=if load.is_some(){"pickup"}else{"laydown"}.into();}
+      }
+      let left=left-passed;
+      // Halfway through the shovel is on the ground, and from then on the model shows rubble in it or none.
+      if left<=SHOVELING/2.0 {
+       if let Some(load)=load{stage.rescue(load);stage.haul(id,load);}
+       else if let (Some(load),Some(at))=(stage.cargo(id),stage.thing(id).map(|thing|world(thing.position,&thing.rotation,[SHOVEL_AHEAD,0.0,0.0]))) {
+        let floor=stage.floor_height(at[0],at[1]).unwrap_or(at[2]);
+        if let Some(thing)=stage.thing_mut(id){thing.cargo=None;}
+        if let Some(load)=stage.thing_mut(load){(load.carrier,load.position)=(None,[at[0],at[1],floor]);}
+        stage.changes.push(Change::Moved(load));
+       }
+      }
+      let Some(thing)=stage.thing_mut(id) else{continue};
+      if left>0.0{thing.actions[0]=Action::Shovel(load,left);break;}
+      thing.actions.pop_front();
+      passed=-left;
+      self.tell_done(id,load.unwrap_or(0),if load.is_some(){"EActionPickUp"}else{"EActionDrop"});
      },
      Some(&mut Action::Lower(to))=>{
       let floor=stage.floor_height(to[0],to[1]).unwrap_or(to[2]);
@@ -4102,6 +4185,39 @@ mod tests {
   assert_eq!(run(&mut scripts,6,3,6),([200.0,800.0,0.0],true,11111));
   assert_eq!(run(&mut scripts,6,9,1).2,11100);
   assert_eq!(scripts.problems.len(),0);
+ }
+ #[test] fn a_bulldozer_comes_on_its_truck_and_carries_rubble_away(){
+  let mut stage=stage();
+  stage.prototypes.insert("dozer.e4p".into(),Prototype{kind:BULLDOZER,..Default::default()});
+  stage.prototypes.insert("truck.e4p".into(),Prototype{kind:BULLDOZER_TRUCK,..Default::default()});
+  stage.prototypes.insert("heap".into(),Prototype{flags:SHOVELABLE,..Default::default()});
+  stage.add(Thing::new(7,"heap","heap",OBJECT,[900.0,0.0,0.0]));
+  stage.add(Thing::new(8,"hurt","",PERSON,[900.0,0.0,0.0]));
+  stage.begin(7,"none",&Condition{traps:"hurt".into(),flags:SHOVELABLE as u32,..Condition::default()});
+  let mut scripts=Scripts::new(stage);
+  let unit=assets::UnitSpec{name:"TRL".into(),prototype:"truck.e4p".into(),load:Some("dozer.e4p".into()),..Default::default()};
+  let truck=scripts.enlist(&unit,[0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  let dozer=scripts.stage().cargo(truck).unwrap();
+  let says=|scripts:&mut Scripts,who:u64,what:&str|scripts.stage().method(who,what,&[]).unwrap().truth();
+  let shown=|scripts:&mut Scripts|scripts.stage().thing(truck).unwrap().children["rl"];
+  assert!(says(&mut scripts,truck,"HasVehicleUploaded")&&shown(&mut scripts)&&!scripts.stage().thing(dozer).unwrap().visible());
+  scripts.stage().method(truck,"PushActionUnload",&[Value::Int(NEW_LIST)]);
+  scripts.step(0.1);
+  assert!(!says(&mut scripts,truck,"HasVehicleUploaded")&&!shown(&mut scripts)&&scripts.stage().empty_one(BULLDOZER)&&scripts.stage().thing(dozer).unwrap().visible());
+  // What it takes in frees who lay under it, and it lies elsewhere afterwards.
+  scripts.stage().method(dozer,"PushActionPickUp",&[Value::Int(NEW_LIST),handle(7)]);
+  for _ in 0..40{scripts.step(0.1);}
+  assert!(says(&mut scripts,dozer,"IsCarryingObjects")&&!says(&mut scripts,7,"HasEnclosedPerson")&&!scripts.stage().thing(7).unwrap().visible());
+  assert_eq!(scripts.stage().thing(dozer).unwrap().animation(),"pickup");
+  scripts.stage().thing_mut(dozer).unwrap().position=[0.0,500.0,0.0];
+  scripts.stage().method(dozer,"PushActionDrop",&[Value::Int(NEW_LIST)]);
+  for _ in 0..40{scripts.step(0.1);}
+  let heap=scripts.stage().thing(7).unwrap();
+  assert_eq!((heap.position,heap.visible()),([200.0,500.0,0.0],true));
+  // It drives back onto the truck, whichever of the two is told to load.
+  scripts.stage().method(dozer,"PushActionLoadUp",&[Value::Int(NEW_LIST),handle(truck)]);
+  scripts.step(0.1);
+  assert_eq!((scripts.stage().cargo(truck),scripts.problems.len()),(Some(dozer),0));
  }
  #[test] fn a_key_that_is_held_changes_what_commands_mean(){
   let mut stage=stage();
@@ -4861,6 +4977,12 @@ mod tests {
   stage.begin(51,"none",&Condition{traps:"hurt".into(),flags:PULLABLE as u32,..Condition::default()});
   stage.begin(56,"none",&Condition{burning:vec![7],..Condition::default()});
   assert_eq!((stage.thing(52).unwrap().animation(),stage.count("Injured Persons"),stage.count("Burning Objects"),stage.thing(56).unwrap().fires.clone()),("layingwounded02",2,1,vec![(true,400.0),(false,0.0)]));
+  // A hurt sheep does not keep a mission from being won.
+  let left=|stage:&mut Stage|stage.call(None,"Game::GetNumInjuredPersonNotOnTransport",&[]).unwrap().int();
+  assert_eq!(left(&mut stage),2);
+  let role=std::mem::replace(&mut stage.thing_mut(53).unwrap().role,ANIMAL);
+  assert_eq!(left(&mut stage),1);
+  stage.thing_mut(53).unwrap().role=role;
   let mut scripts=Scripts::new(stage);
   let says=|scripts:&mut Scripts,id:u64,what:&str|scripts.stage().method(id,what,&[]).unwrap().truth();
   assert!(says(&mut scripts,50,"HasEnclosedPerson")&&says(&mut scripts,51,"HasBlockedPerson"));

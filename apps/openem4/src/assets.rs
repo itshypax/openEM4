@@ -247,7 +247,9 @@ pub struct UnitSpec {pub name:String,
  /// Who may ride in it: what the game calls them, and their prototype.
  pub choices:Vec<(String,String)>,
  /// How many it seats and how many it carries besides them. The prototypes of the base game leave this to the unit file.
- pub places:[i64;2]}
+ pub places:[i64;2],
+ /// The prototype of the vehicle that rides on it, which the player does not call by itself.
+ pub load:Option<String>}
 /// The vehicles under `Units/Vehicles/<group>/<unit>/unit.xml`, in the order of their folders.
 /// A mod that brings units of its own replaces the ones of the base game.
 pub fn units(root:&Path)->Vec<UnitSpec>{
@@ -279,8 +281,15 @@ pub fn units(root:&Path)->Vec<UnitSpec>{
      found.push(UnitSpec{name:name.to_string(),label:label(name),group:group.file_name().unwrap_or_default().to_string_lossy().into_owned(),prototype:prototype.to_string(),
       crew:usual.iter().filter_map(|id|persons.get(*id).cloned()).collect(),
       choices:all.iter().filter_map(|id|Some((label(id),persons.get(*id)?.clone()))).collect(),
-      places:["space","loadspace"].map(|tag|count(&text[freeplay..],tag))});
+      places:["space","loadspace"].map(|tag|count(&text[freeplay..],tag)),load:None});
     }
+   }
+  }
+  let kind=|unit:&UnitSpec|resolve_game_ref(root,&unit.prototype).and_then(|file|fs::read(file).ok()).and_then(|bytes|e4p_assembly::task_type(&bytes)).map(i64::from);
+  if let Some(dozer)=found.iter().position(|unit|kind(unit)==Some(crate::scripts::BULLDOZER)) {
+   if let Some(truck)=found.iter().position(|unit|kind(unit)==Some(crate::scripts::BULLDOZER_TRUCK)) {
+    found[truck].load=Some(found[dozer].prototype.clone());
+    found.remove(dozer);
    }
   }
   if !found.is_empty(){return found;}

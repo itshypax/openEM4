@@ -383,8 +383,21 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  /// Whether it flies, over whatever is on the ground.
  aloft:bool,
  /// Its turntable ladder and how that stands, once it has been moved.
- ladder:Option<(Ladder,Pose)>}
+ ladder:Option<(Ladder,Pose)>,
+ /// The animation of its body scripts last had it in, how many vertices the body has, and how far that is while it runs.
+ act:String,count:usize,acting:Option<(f32,Vec<Vertex>,Vec<Frame>)>}
 impl Vehicle {
+ /// Moves the body on for a frame in the animation a script has it in, and leaves it in the last one.
+ fn act(&mut self,renderer:&mut WorldRenderer,loader:&Loader,thing:&Thing,dt:f32){
+  if self.act!=thing.animation() {
+   self.act=thing.animation().into();
+   self.acting=assets::load_animation(&loader.root,&thing.prototype,&self.act).ok().flatten().map(|(mut still,frames)|{still.truncate(self.count);(0.0,still,frames)});
+  }
+  let Some((at,still,frames))=&mut self.acting else{return};
+  *at+=dt;
+  renderer.set_vertices(self.model,&model_vertices(&v3o_mesh::pose(still,frames,*at)));
+  if *at>=v3o_mesh::duration(frames){self.acting=None;}
+ }
  /// Where the vehicle is for the game: at its incident if it has one.
  fn post(&self)->[f32;2]{self.job.unwrap_or(self.unit.place())}
  /// The ground it takes up, which is far off for one in the air.
@@ -971,7 +984,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
- let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false,boat,aloft:false,ladder:None};
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false,boat,aloft:false,ladder:None,act:String::new(),count:vertices.len(),acting:None};
  vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
  renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
@@ -1878,6 +1891,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for vehicle in &mut vehicles {
        let Some(id)=vehicle.thing else{continue};
        let stage=scripts.stage();
+       if let Some(thing)=stage.thing(id){vehicle.act(&mut renderer,&loader,thing,dt);}
        vehicle.move_doors(&mut renderer,&loader,|name,purpose|stage.door_open(id,name,purpose),dt);
        if stage.stands(id)||vehicle.ladder.is_some() {
         let ladder=stage.ladder(id).map(|(ladder,pose)|(ladder.clone(),pose));
@@ -2146,7 +2160,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false,boat:false,aloft:false,ladder:None}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false,boat:false,aloft:false,ladder:None,act:String::new(),count:0,acting:None}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
