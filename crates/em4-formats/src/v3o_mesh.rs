@@ -26,22 +26,28 @@ fn number(s:&str)->io::Result<i32>{s.trim().parse().map_err(|_|bad("invalid V3O 
 fn count(s:&str,tag:&str)->Option<usize>{
  s.trim().strip_prefix(tag)?.strip_suffix(']')?.parse().ok()
 }
+/// Mod exporters write Latin-1 names; the records themselves are ASCII.
+pub(crate) fn text(unpacked:&[u8])->std::borrow::Cow<'_,str>{
+ match std::str::from_utf8(unpacked){Ok(s)=>s.into(),Err(_)=>unpacked.iter().map(|&b|b as char).collect::<String>().into()}
+}
 pub fn parse(bytes:&[u8])->io::Result<Mesh>{
  let unpacked=crate::v3o_packed::unpack(bytes)?;
- // Mod exporters write Latin-1 names; the records themselves are ASCII.
- let s:std::borrow::Cow<str>=match std::str::from_utf8(&unpacked){
-  Ok(s)=>s.into(),Err(_)=>unpacked.iter().map(|&b|b as char).collect::<String>().into()};
+ let s=text(&unpacked);
  let mut version=String::new();
  let (mut nv,mut np,mut ns)=(None,None,None);
  let (mut vertices,mut triangles,mut surfaces)=(Vec::new(),Vec::new(),Vec::new());
+ let mut parts:Vec<&str>=Vec::new();
  for line in s.lines() {
   let line=line.trim();
+  // The frames of animations are most of a large file and nothing to read here.
+  if !line.starts_with(['[','S','D','P']){continue;}
   if let Some(v)=line.strip_prefix("[VNUM=").and_then(|x|x.strip_suffix(']')){version=v.into();}
   if let Some(n)=count(line,"[NUMVERTICES="){nv=Some(n);}
   if let Some(n)=count(line,"[NUMPOLYGONS="){np=Some(n);}
   if let Some(n)=count(line,"[NUMSURFACES="){ns=Some(n);}
   if !matches!(line.split(',').next(),Some("D"|"P"|"SRF")){continue;}
-  let parts:Vec<_>=line.split(',').map(str::trim).collect();
+  parts.clear();
+  parts.extend(line.split(',').map(str::trim));
   match parts[0] {
    "SRF"=>{
     if parts.len()<6{return Err(bad("truncated V3O surface"));}
@@ -91,9 +97,10 @@ pub struct Frame {pub name:String,pub lasts:f32,pub moved:Vec<(usize,[f32;3],[f3
 /// The frames of a model in the order of its file. They are named after their animation and numbered: `open0`, `open1`, `opened0`.
 pub fn frames(bytes:&[u8])->io::Result<Vec<Frame>>{
  let unpacked=crate::v3o_packed::unpack(bytes)?;
- let s:String=unpacked.iter().map(|&b|b as char).collect();
+ let s=text(&unpacked);
  let mut frames:Vec<Frame>=Vec::new();
  for line in s.lines() {
+  if !line.trim_start().starts_with(['M','A']){continue;}
   let parts:Vec<_>=line.split(',').map(str::trim).collect();
   match parts[0] {
    "M" if parts.len()>=2=>frames.push(Frame{name:parts[1].into(),lasts:parts.get(2).and_then(|ms|ms.parse::<f32>().ok()).unwrap_or(0.0)/1000.0,moved:Vec::new()}),

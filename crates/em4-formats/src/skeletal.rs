@@ -23,9 +23,11 @@ pub struct Skeleton {pub bones:Vec<Bone>,pub blends:Vec<Blend>}
 /// The bones of a V3O; None for a model without any.
 pub fn skeleton(bytes:&[u8])->io::Result<Option<Skeleton>>{
  let unpacked=crate::v3o_packed::unpack(bytes)?;
- let text:String=unpacked.iter().map(|&b|b as char).collect();
+ let text=crate::v3o_mesh::text(&unpacked);
  let mut skeleton=Skeleton{bones:Vec::new(),blends:Vec::new()};
  for line in text.lines() {
+  // Most lines are vertices and frames, and most models have no bones at all.
+  if !line.trim_start().starts_with(['K','B']){continue;}
   let parts:Vec<&str>=line.split(',').map(str::trim).collect();
   let int=|i:usize|parts.get(i).and_then(|s|s.parse::<i32>().ok()).ok_or_else(||bad("invalid V3O bone record"));
   // Indices count from 1 in the file.

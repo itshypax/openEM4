@@ -1,7 +1,7 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
-use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::Arc,time::Instant};
-use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
+use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
+use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::Attachment,v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
@@ -460,12 +460,60 @@ fn ring_matrix(place:Option<([f32;3],f32)>)->Mat4{
  [[r,0.0,0.0,0.0],[0.0,r,0.0,0.0],[0.0,0.0,1.0,0.0],[p[0],p[1],p[2]+15.0,1.0]]
 }
 
+/// What a prototype is made of: its body and the parts that come apart from it.
+type Parts=(Mesh,Vec<(Attachment,Mesh)>);
+/// A decoded picture: its width, height and pixels.
+type Picture=Result<(u32,u32,Vec<u8>),String>;
+/// What the textures of a surface go by. The same file can be the glass of one prototype and the shine of another.
+fn texture_key(surface:&Surface)->String{
+ if surface.shine==Shine::None{surface.texture.clone()}else{format!("{}|{:?}|{}",surface.texture,surface.shine,surface.see_through)}
+}
+/// A prototype read from its files, with the pictures that were not known yet by their paths.
+struct Prepared {parts:Result<Parts,String>,pictures:HashMap<String,Picture>}
+/// Reads prototypes on a thread of its own, one after the other, so that the picture does not stand still meanwhile.
+struct Workshop {orders:Sender<(String,HashSet<String>)>,done:Receiver<(String,Prepared)>,asked:HashSet<String>,ready:HashMap<String,Prepared>}
+impl Workshop {
+ fn new(root:PathBuf)->Self{
+  let (orders,inbox)=mpsc::channel::<(String,HashSet<String>)>();
+  let (outbox,done)=mpsc::channel();
+  thread::spawn(move||{
+   let mut known=HashSet::new();
+   for (prototype,uploaded) in inbox {
+    known.extend(uploaded);
+    let parts=assets::load_parts(&root,&prototype);
+    let mut pictures=HashMap::new();
+    for surface in parts.iter().flat_map(|(body,parts)|[body].into_iter().chain(parts.iter().map(|(_,part)|part))).flat_map(|mesh|&mesh.surfaces) {
+     if !surface.texture.is_empty()&&known.insert(texture_key(surface)){pictures.entry(surface.texture.clone()).or_insert_with(||assets::decode_image(Path::new(&surface.texture)));}
+    }
+    if outbox.send((prototype,Prepared{parts,pictures})).is_err(){break;}
+   }
+  });
+  Workshop{orders,done,asked:HashSet::new(),ready:HashMap::new()}
+ }
+ /// Whether a prototype lies ready. One that does not is ordered; `uploaded` are the textures that need no reading.
+ fn ready(&mut self,prototype:&str,uploaded:impl FnOnce()->HashSet<String>)->bool{
+  loop {
+   match self.done.try_recv() {
+    Ok((name,prepared))=>{self.asked.remove(&name);self.ready.insert(name,prepared);},
+    Err(TryRecvError::Empty)=>break,
+    // Without the thread the caller reads the files itself.
+    Err(TryRecvError::Disconnected)=>return true,
+   }
+  }
+  if self.ready.contains_key(prototype){return true;}
+  if self.asked.insert(prototype.into()){let _=self.orders.send((prototype.into(),uploaded()));}
+  false
+ }
+}
 /// Turns prototypes into models for the renderer and remembers the textures already uploaded.
 struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureId,loaded:usize,missing:usize,warnings:BTreeSet<String>,
  /// What shows on surfaces that shine by their alpha, and on those that shine everywhere.
  skies:[TextureId;2],
  /// The effects read so far by name: each layer with the cloud it is drawn in and its particles of this frame.
- emitters:HashMap<String,Vec<(Layer,CloudId,Vec<Particle>)>>}
+ emitters:HashMap<String,Vec<(Layer,CloudId,Vec<Particle>)>>,
+ workshop:Workshop,
+ /// The pictures the workshop decoded for the prototype that is being built.
+ pictures:HashMap<String,Picture>}
 
 impl Loader {
  fn new(renderer:&mut WorldRenderer,root:PathBuf)->Result<Self,String>{
@@ -476,7 +524,14 @@ impl Loader {
    renderer.add_texture(width,height,&pixels)
   };
   let skies=[sky("alpha_spec")?,sky("reflection_spec")?];
-  Ok(Loader{skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
+  Ok(Loader{workshop:Workshop::new(root.clone()),pictures:HashMap::new(),skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
+ }
+ /// Whether a prototype can be built without reading files. If not, it is read beside the game from now on.
+ fn prepared(&mut self,prototype:&str)->bool{self.workshop.ready(prototype,||self.textures.keys().cloned().collect())}
+ fn parts(&mut self,prototype:&str)->Result<Parts,String>{
+  let Some(prepared)=self.workshop.ready.remove(prototype) else{return assets::load_parts(&self.root,prototype)};
+  self.pictures=prepared.pictures;
+  prepared.parts
  }
  /// A corona texture by its file name.
  fn corona(&mut self,renderer:&mut WorldRenderer,name:&str)->Option<TextureId>{self.glow(renderer,&format!("Textures/Coronas/{name}"))}
@@ -547,13 +602,12 @@ impl Loader {
   let mut batches=Vec::with_capacity(runs.len());
   for (range,surface) in runs {
    let &Surface{texture:ref path,see_through,shine,..}=&mesh.surfaces[surface];
-   // The same file can be the glass of one prototype and the shine of another.
-   let key=if shine==Shine::None{path.clone()}else{format!("{path}|{shine:?}|{see_through}")};
+   let key=texture_key(&mesh.surfaces[surface]);
    let texture=match self.textures.get(&key){
     Some(&id)=>id,
     None=>{
      let loaded=if path.is_empty(){None}else{
-      assets::decode_image(Path::new(path)).and_then(|(w,h,mut pixels)|match shine {
+      self.pictures.remove(path).unwrap_or_else(||assets::decode_image(Path::new(path))).and_then(|(w,h,mut pixels)|match shine {
         Shine::None=>renderer.add_texture(w,h,&pixels),
         Shine::Alpha=>renderer.add_shiny_texture(w,h,&pixels,self.skies[0],false),
         Shine::Full=>{
@@ -728,7 +782,7 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[Quad],dt:f32){
 }
 /// Puts a vehicle into the world: on free ground close to `near`, or with `exact` right there.
 fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],spec:&assets::UnitSpec,near:[f32;2],exact:bool)->Result<Vehicle,String>{
- let (body,parts)=assets::load_parts(&loader.root,&spec.prototype)?;
+ let (body,parts)=loader.parts(&spec.prototype)?;
  let (vertices,indices,batches)=loader.buffers(renderer,&body)?;
  let mut bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
   (std::array::from_fn(|i|low[i].min(v.pos[i])),std::array::from_fn(|i|high[i].max(v.pos[i]))));
@@ -778,6 +832,8 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  Ok(vehicle)
 }
 
+/// Once a frame has spent this long on what scripts changed, further vehicles come with the next one.
+const BUILD_TIME:Duration=Duration::from_millis(5);
 /// Most cars a spawn point keeps on its path, so that a jam does not fill the map with them.
 const LANE_CARS:usize=16;
 /// World units a second for each unit of speed a path gives: metres a second, at about 40 units a metre.
@@ -858,8 +914,11 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   lane.due=lane.interval;
   let mut car=cars.iter().position(|c|c.lane==index&&!c.vehicle.unit.moving());
   if car.is_none()&&cars.iter().filter(|c|c.lane==index).count()<LANE_CARS {
-   lane.pick=lane.pick.wrapping_mul(1664525).wrapping_add(1013904223);
-   let prototype=&lane.prototypes[(lane.pick>>16) as usize%lane.prototypes.len()];
+   let pick=lane.pick.wrapping_mul(1664525).wrapping_add(1013904223);
+   let prototype=&lane.prototypes[(pick>>16) as usize%lane.prototypes.len()];
+   // The car comes as soon as its files are read.
+   if !failed.contains(prototype)&&!loader.prepared(prototype){lane.due=0.0;continue;}
+   lane.pick=pick;
    // A prototype that cannot be built is tried once.
    if failed.contains(prototype){continue;}
    let spec=assets::UnitSpec{name:String::new(),group:String::new(),prototype:prototype.clone()};
@@ -1280,6 +1339,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut lanes,mut cars)=(spawn_lanes(&map,true),Vec::<Car>::new());
  let (mut walks,mut gaits,mut walkers)=(spawn_lanes(&map,false),Vec::new(),Vec::<Walker>::new());
  let (mut looks,mut figures)=(Vec::<Look>::new(),Vec::<Figure>::new());
+ // What is to be done about vehicles that are still being read.
+ let mut waiting:Vec<Change>=Vec::new();
  let (mut kinds,mut swings,mut props)=(Vec::new(),HashMap::new(),Vec::<Prop>::new());
  // The person of scripts the player has selected, in place of a vehicle.
  let mut person:Option<u64>=None;
@@ -1451,7 +1512,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for line in scripts.stage().log.drain(..){println!("script: {line}");}
       messages.extend(scripts.stage().messages.drain(..).map(|text|(text,0.0)));
       for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}
-      for change in std::mem::take(&mut scripts.stage().changes) {
+      let changes_since=Instant::now();
+      for change in std::mem::take(&mut waiting).into_iter().chain(std::mem::take(&mut scripts.stage().changes)) {
        let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id))=change;
        let seen=|thing:&&Thing|!thing.hidden&&!thing.seated()&&(!thing.carried()||thing.shouldered().is_some());
        // A person of the map stands there as scenery until scripts do something with it. From then on it is one of
@@ -1462,6 +1524,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if !figures.iter().any(|f|f.thing==id){stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,scripts.stage().thing(id).filter(seen),|x,y|surface_z(&map,&grid,x,y));}
        }
        if let Change::Sent(_)=change {
+        // It sets off once it is there.
+        if waiting.contains(&Change::Created(id)){
+         if !waiting.contains(&change){waiting.push(change);}
+         continue;
+        }
         let goal=scripts.stage().goal(id).map(|to|[to[0] as f32,to[1] as f32]);
         match (vehicles.iter().position(|v|v.thing==Some(id)),figures.iter_mut().find(|f|f.thing==id),goal) {
          (Some(i),_,Some(to))=>{order(&grid,&game.incidents,&mut vehicles,i,to);vehicles[i].sent=true;},
@@ -1525,6 +1592,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         (None,Some(thing))=>{
          // A prototype that cannot be built is tried once, not at every change.
          if reported.contains(&thing.prototype){continue;}
+         if !loader.prepared(&thing.prototype)||changes_since.elapsed()>BUILD_TIME {
+          let later=Change::Created(id);
+          if !waiting.contains(&later){waiting.push(later);}
+          continue;
+         }
          let spec=assets::UnitSpec{name:thing.name.clone(),group:String::new(),prototype:thing.prototype.clone()};
          match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&spec,[thing.position[0] as f32,thing.position[1] as f32],true) {
           Ok(mut vehicle)=>{
@@ -1959,6 +2031,30 @@ mod tests {
   let m=billboard([0.0,0.0,50.0],[0.0,-100.0,50.0],[1.0,0.0,0.0],[0.0,0.0,1.0],10.0);
   assert_eq!(transform_point(m,[1.0,1.0,0.0]),[10.0,-10.0,60.0,1.0]);
   assert_eq!(transform_point(m,[-1.0,-1.0,0.0]),[-10.0,-10.0,40.0,1.0]);
+ }
+ #[test] fn the_workshop_reads_a_prototype_once_and_decodes_only_unknown_pictures(){
+  let root=std::env::temp_dir().join(format!("openem4-workshop-{}",std::process::id())).join("Data");
+  fs::create_dir_all(&root).unwrap();
+  let surface=|picture:&str|format!("SRF, body, 0, 0, 0, {picture}, 517, 0, 0, 0, , 0, 0\n");
+  fs::write(root.join("car.v3o"),format!("[VNUM=1.43]\n{}{}D,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,1024,0\nD,0,100,0,0,256,0,0,1024\nP,3,1,2,3,0,0,0,0,1\n",surface("new.png"),surface("old.png"))).unwrap();
+  for name in ["new.png","old.png"]{image::save_buffer(root.join(name),&[9;4],1,1,image::ColorType::Rgba8).unwrap();}
+  let word=|text:&str|(text.len() as u32).to_le_bytes().into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>();
+  fs::write(root.join("car.e4p"),[word("ModelName"),4u32.to_le_bytes().to_vec(),word("mod:car.v3o")].concat()).unwrap();
+  let old=assets::load_static(&root,"mod:car.e4p").unwrap().surfaces[1].texture.clone();
+  let mut workshop=Workshop::new(root.clone());
+  let wait=|workshop:&mut Workshop,prototype:&str|{
+   let since=Instant::now();
+   while !workshop.ready(prototype,||HashSet::from([old.clone()])){assert!(since.elapsed()<Duration::from_secs(10));thread::sleep(Duration::from_millis(1));}
+   workshop.ready.remove(prototype).unwrap()
+  };
+  assert!(!workshop.ready("mod:car.e4p",||HashSet::from([old.clone()])));
+  let car=wait(&mut workshop,"mod:car.e4p");
+  assert_eq!(car.parts.unwrap().0.vertices.len(),3);
+  assert_eq!(car.pictures.iter().map(|(path,picture)|(path.ends_with("new.png"),picture.clone().unwrap())).collect::<Vec<_>>(),[(true,(1,1,vec![9;4]))]);
+  // What was handed out is ordered anew, its pictures are known by then. A broken one is ready as well.
+  assert!(wait(&mut workshop,"mod:car.e4p").pictures.is_empty());
+  assert!(wait(&mut workshop,"mod:none.e4p").parts.is_err());
+  fs::remove_dir_all(root.parent().unwrap()).unwrap();
  }
  #[test] fn the_wind_starts_over_and_every_part_has_its_own_time(){
   let frames=|vertex,lasts|vec![(lasts,0.0),(lasts,4.0),(0.001,0.0)].into_iter().map(|(lasts,by)|Frame{name:"wind".into(),lasts,moved:vec![(vertex,[by,0.0,0.0],[0.0;3])]}).collect::<Vec<_>>();

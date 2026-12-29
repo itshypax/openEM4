@@ -66,10 +66,16 @@ fn sampler_entry(binding:u32)->wgpu::BindGroupLayoutEntry{
 fn half_image(w:u32,h:u32,pixels:&[u8])->(u32,u32,Vec<u8>){
  let (nw,nh)=((w/2).max(1),(h/2).max(1));
  let mut out=Vec::with_capacity((nw*nh*4) as usize);
- for y in 0..nh{for x in 0..nw{for c in 0..4{
-  let at=|dx:u32,dy:u32|pixels[(((y*2+dy).min(h-1)*w+(x*2+dx).min(w-1))*4+c) as usize] as u32;
-  out.push(((at(0,0)+at(1,0)+at(0,1)+at(1,1)+2)/4) as u8);
- }}}
+ let row=|y:u32|&pixels[(y.min(h-1)*w*4) as usize..][..(w*4) as usize];
+ for y in 0..nh {
+  let (upper,lower)=(row(y*2),row(y*2+1));
+  // A picture one pixel wide has no second one to mix in.
+  let next=if w>1{4}else{0};
+  for x in (0..nw as usize).map(|x|x*8) {
+   let (a,b,c,d)=(&upper[x..x+4],&upper[x+next..x+next+4],&lower[x..x+4],&lower[x+next..x+next+4]);
+   out.extend_from_slice(&[0,1,2,3].map(|i|((a[i] as u32+b[i] as u32+c[i] as u32+d[i] as u32+2)/4) as u8));
+  }
+ }
  (nw,nh,out)
 }
 
@@ -331,5 +337,6 @@ mod tests {
   assert_eq!((w,h,p),(1,1,vec![50,100,0,255]));
   let (w,h,p)=half_image(3,1,&[10,10,10,10, 30,30,30,30, 90,90,90,90]);
   assert_eq!((w,h,p.len()),(1,1,4));
+  assert_eq!(half_image(1,2,&[10,10,10,10, 30,30,30,30]),(1,1,vec![20;4]));
  }
 }

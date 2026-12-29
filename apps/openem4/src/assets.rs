@@ -1,6 +1,6 @@
 //! Locating and loading game assets below `Data/` or `Mods/<name>/`. Never writes.
 use std::{fs,path::{Path,PathBuf}};
-use em4_formats::{e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Frame,Mesh,Shine,Vertex}};
+use em4_formats::{e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Frame,Mesh,Shine,Vertex},v3o_packed};
 
 fn is_mod_root(root:&Path)->bool{
  root.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods"))
@@ -125,7 +125,8 @@ fn animation_for(root:&Path,model_ref:&str,skeleton:&skeletal::Skeleton,mesh:&Me
 /// The model a reference names with its bones, if it has any. Its vertices and textures are as the file has them.
 fn read_model(root:&Path,model_ref:&str)->Result<(PathBuf,Mesh,Option<skeletal::Skeleton>),String>{
  let path=resolve_game_ref(root,model_ref).ok_or_else(||format!("model not found: {model_ref}"))?;
- let bytes=fs::read(&path).map_err(|e|format!("{}: {e}",path.display()))?;
+ // Unpacked here, so that it happens once for the mesh and the bones.
+ let bytes=fs::read(&path).and_then(|bytes|v3o_packed::unpack(&bytes)).map_err(|e|format!("{}: {e}",path.display()))?;
  let mesh=v3o_mesh::parse(&bytes).map_err(|e|format!("{}: {e}",path.display()))?;
  let skeleton=skeletal::skeleton(&bytes).map_err(|e|format!("{}: {e}",path.display()))?;
  Ok((path,mesh,skeleton))
