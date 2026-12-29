@@ -2,7 +2,7 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Liquid,Map,Trigger},e4p_assembly,emitter};
+use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{assets,ladder::{self,Ladder}};
 
@@ -245,6 +245,10 @@ const MEGAPHONE:i64=0x7008;
 const HEARD:f64=400.0;
 /// Where a thing is in range of the weapon somebody holds.
 const IN_RANGE:i64=0x7009;
+/// On the bank at a landing stage, where the truck lets its boat into the water. The stage is given by its number.
+const SLIP:i64=0x700a;
+/// How far from the middle of a landing stage the truck and the boat are, and where people get off, as shares of its radius.
+const BERTH:(f64,f64)=(0.7,0.4);
 /// The piece of the bridge, half its length, the seconds each takes, how far beside the bridge a click still means it and
 /// how far from its end the vehicle stands meanwhile.
 // shortcut: the pieces lie end to end and a little into each other, and all but the first number is a guess; watch the game lay one.
@@ -410,6 +414,10 @@ pub enum Action {
  Throw{what:usize,to:[f64;3],power:f64,at:Option<u64>,left:Option<f32>},
  /// Lays the bridge at this place of the map.
  Bridge(u32),
+ /// Lets the boat it carries into the water at this landing stage.
+ Launch(u32),
+ /// Has everybody aboard go ashore at the landing stage the boat lies at.
+ Ashore,
  /// Gets into the basket of this ladder.
  Mount(u64),
  /// Gets out of the basket, into the house or onto the ground, and goes there.
@@ -476,6 +484,12 @@ const BRIDGE_LAYER:i64=2;
 /// The bulldozer and the truck that brings it.
 pub const BULLDOZER:i64=100;
 pub const BULLDOZER_TRUCK:i64=101;
+/// How far above the water something has to be to be a bridge.
+const DECK:f64=30.0;
+const BOAT:i64=12;
+const BOAT_TRUCK:i64=13;
+/// The vehicles that come on another one.
+pub const RIDES:[(i64,i64);2]=[(BULLDOZER,BULLDOZER_TRUCK),(BOAT,BOAT_TRUCK)];
 /// How many seconds a bulldozer needs to fill its shovel or to empty it, and how far ahead of it that meets the ground:
 /// both read off the animations `pickup` and `laydown` of its model.
 const SHOVELING:f32=3.3;
@@ -483,6 +497,8 @@ const SHOVEL_AHEAD:f32=200.0;
 /// The parts of the truck that show the bulldozer on its bed, half down the ramp and at the foot of it.
 // shortcut: only the first is ever shown, so it is off or on at once; run through the others once loading takes its time.
 const ON_TRUCK:[&str;3]=["rl","rl1","rl2"];
+/// The boat on its truck, and as it slides off.
+const BOAT_ON_TRUCK:[&str;3]=["fmb","fmb1","fmb2"];
 const VEHICLE_TYPES:[(&str,i64);35]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT_THW_FGRB_BLF",2),("VT_THW_FGRI_EKW",3),
  ("VT_FIREFIGHTERS_ASF",4),("VT_FIREFIGHTERS_DEKONP",5),("VT_FIREFIGHTERS_DLK",6),("VT_FIREFIGHTERS_RW",7),("VT_FIREFIGHTERS_TLF",8),
  ("VT_FIREFIGHTERS_LF",9),("VT_FIREFIGHTERS_FLB",10),("VT_FIREFIGHTERS_LPF",11),("VT_FIREFIGHTERS_FMB",12),("VT_FIREFIGHTERS_TFMB",13),
@@ -841,6 +857,8 @@ pub struct Stage {
  /// When the countdown the mission shows is up.
  countdown:Option<f64>,
  transition:Option<(String,f64)>,
+ /// Where the map lets boats land.
+ landings:Vec<Landing>,
  /// Where the map lets a bridge be laid.
  pub spans:Vec<Span>,
  /// Whom the mission wants to hear of again, and when.
@@ -860,6 +878,8 @@ fn truth(yes:bool)->Value{Value::Int(yes as i64)}
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
 /// Whether an area lies above or below a place. Wrecks lie under the water those who dive for them swim on.
 /// Whether nobody can drive through an area.
+/// Whether an area is under water, where only boats go.
+pub fn floods(area:&Area)->bool{area.terrain.eq_ignore_ascii_case("Deep Water")}
 pub fn bars(area:&Area)->bool{area.terrain.eq_ignore_ascii_case("Barricade")}
 fn spans(area:&Area,at:[f64;3])->bool{area.contains([at[0] as f32,at[1] as f32,area.min[2]])}
 fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_,id)=>Some(id),_=>None}}
@@ -1621,7 +1641,7 @@ impl Stage {
   let (commands,role,flies,kind,rifle)={let prototype=self.prototype(&thing.prototype);(prototype.commands.clone(),prototype.role,prototype.flies,prototype.kind,prototype.rifle)};
   // Marksmen come with the rifle in hand: they have no command to draw one, and aiming asks for it.
   if thing.kind==PERSON&&rifle{thing.equip(RIFLE);}
-  if kind==BULLDOZER_TRUCK{for part in ON_TRUCK{thing.children.entry(part.into()).or_insert(false);}}
+  for part in match kind{BULLDOZER_TRUCK=>&ON_TRUCK[..],BOAT_TRUCK=>&BOAT_ON_TRUCK,_=>&[]}{thing.children.entry((*part).into()).or_insert(false);}
   if thing.kind==PERSON&&thing.role==0{thing.role=role;}
   thing.free|=flies;
   thing.commands.extend(commands);
@@ -2093,11 +2113,11 @@ impl Stage {
   if let Some(truck)=self.thing_mut(truck){truck.cargo=Some(load);}
   self.show_load(truck);
  }
- /// Shows the bulldozer on its truck, or the empty bed.
+ /// Shows what comes on its truck there, or the empty bed.
  fn show_load(&mut self,truck:u64){
-  if self.vehicle_type(truck)!=BULLDOZER_TRUCK{return;}
+  let part=match self.vehicle_type(truck){BULLDOZER_TRUCK=>ON_TRUCK[0],BOAT_TRUCK=>BOAT_ON_TRUCK[0],_=>return};
   let loaded=self.cargo(truck).is_some();
-  if let Some(truck)=self.thing_mut(truck){truck.children.insert(ON_TRUCK[0].into(),loaded);}
+  if let Some(truck)=self.thing_mut(truck){truck.children.insert(part.into(),loaded);}
   self.changes.push(Change::Child(truck));
  }
  /// The type of a vehicle, as its prototype has it.
@@ -2109,6 +2129,49 @@ impl Stage {
  fn empty_one(&mut self,kind:i64)->bool{
   let free:Vec<u64>=self.things().filter(|thing|thing.kind==VEHICLE&&thing.visible()).map(|thing|thing.id).filter(|&id|self.cargo(id).is_none()).collect();
   free.into_iter().any(|id|self.vehicle_type(id)==kind)
+ }
+ /// The landing stage round a place, and the point there that lies this share of its radius towards the water.
+ fn landing_stage(&self,at:[f64;3],truck:Option<bool>,share:f64)->Option<(u32,[f64;3])>{
+  let far=|landing:&&Landing|(f64::from(landing.position[0])-at[0]).hypot(f64::from(landing.position[1])-at[1]);
+  let landing=self.landings.iter().filter(|landing|truck.is_none_or(|truck|landing.truck==truck)&&far(landing)<=f64::from(landing.radius)).min_by(|a,b|far(a).total_cmp(&far(b)))?;
+  Some((landing.id,self.off_landing(landing,share)))
+ }
+ /// Whether a place is on what stands over the water at a landing stage.
+ pub fn quay(&self,at:[f64;3])->bool{
+  self.water_level(at).is_some_and(|level|at[2]>level+DECK)&&self.landing_stage(at,None,0.0).is_some()
+ }
+ fn off_landing(&self,landing:&Landing,share:f64)->[f64;3]{
+  let [x,y,z]:[f64;3]=std::array::from_fn(|i|f64::from(landing.position[i])+f64::from(landing.towards[i]*landing.radius)*share);
+  // On the side of the land a quay may stand over the water; only the stage itself knows how high it is.
+  let height=match self.water_level([x,y,z]).filter(|&level|self.floor_height(x,y).is_none_or(|floor|floor<level)) {
+   Some(_) if share<0.0=>z,
+   Some(level)=>level,
+   None=>self.floor_height(x,y).unwrap_or(z),
+  };
+  [x,y,height]
+ }
+ /// Puts the boat a truck carries into the water at a landing stage, away from the bank. Gives its number.
+ fn launch(&mut self,truck:u64,stage:u32)->Option<u64>{
+  let load=self.cargo(truck)?;
+  let landing=self.landings.iter().find(|landing|landing.id==stage)?.clone();
+  let (at,out)=(self.off_landing(&landing,BERTH.0),self.off_landing(&landing,2.0));
+  self.thing_mut(truck)?.cargo=None;
+  self.show_load(truck);
+  let boat=self.thing_mut(load)?;
+  (boat.carrier,boat.position,boat.commandable)=(None,at,true);
+  self.face(load,out);
+  Some(load)
+ }
+ /// Lets everybody aboard off at the landing stage a boat lies at, the hurt as well.
+ fn ashore(&mut self,boat:u64)->Vec<u64>{
+  let Some((_,bank))=self.thing(boat).and_then(|boat|self.landing_stage(boat.position,None,-BERTH.1)) else{return Vec::new()};
+  let aboard:Vec<u64>=self.thing(boat).map_or(Vec::new(),|boat|boat.passengers.iter().chain(&boat.transports).copied().collect());
+  for &person in &aboard {
+   self.board(person,boat,false);
+   let spot=self.free_spot(person,bank,6.0*APART).unwrap_or(bank);
+   if let Some(person)=self.thing_mut(person){person.position=spot;}
+  }
+  aboard
  }
  /// Where the load of a vehicle comes down: behind it, clear of both.
  fn unload_point(&self,id:u64)->Option<[f64;3]>{
@@ -2336,7 +2399,17 @@ impl Stage {
    "Game::GetRealTime"=>Value::Float(self.seconds),
    "Game::GetCommandPos"=>Value::vector(self.command_pos),
    "Commands::IsEnterCarPossible"=>truth(id_of(args.first()).and_then(|id|self.thing(id)).is_some_and(|thing|thing.kind==PERSON&&!thing.seated())),
-   "Commands::CheckMoveConditions"=>Value::Native(Rc::from("MoveResult"),id_of(args.get(1)).unwrap_or(0)),
+   "Commands::CheckMoveConditions"=>{
+    let mut to=id_of(args.get(1)).unwrap_or(0);
+    // Boats keep to the water and everything on wheels off it, but for bridges.
+    if let Some((id,at))=id_of(args.first()).zip(self.thing(to).filter(|to|matches!(to.kind,FLOOR|STREET)).map(|to|to.position)) {
+     let kind=self.vehicle_type(id);
+     let wet=self.is_water(at)&&self.water_level(at).is_some_and(|level|at[2]<level+DECK);
+     let boat=BOATS.iter().any(|&boat|i64::from(boat)==kind);
+     if self.thing(id).is_some_and(|thing|thing.kind==VEHICLE)&&self.flies(id).is_none()&&boat!=wet{to=0;}
+    }
+    Value::Native(Rc::from("MoveResult"),to)
+   },
    "Game::HasNamePrefix"=>Value::Int(text(0).starts_with(&text(1)) as i64),
    // A key without a text stands for itself, as the game shows it.
    "Game::GetGameString"|"Lang::GetGameString"=>{
@@ -2382,6 +2455,10 @@ impl Stage {
     Value::Int(all.into_iter().filter(|&id|self.marked(id,flag)).count() as i64)
    },
    "Game::ExistsEmptyFGRR_RL"=>truth(self.empty_one(BULLDOZER)),
+   "Game::ExistsFreeFMB"=>truth(self.empty_one(BOAT)),
+   "Game::ExistsFreeTFMB"=>truth(self.empty_one(BOAT_TRUCK)),
+   // shortcut: a stage counts as free whoever stands at it; look for that once two trucks want the same one.
+   "Game::ExistsFreeLandingStage"=>{let truck=args.first().is_some_and(Value::truth);truth(self.landings.iter().any(|landing|landing.truck==truck))},
    "Game::ExistsEmptyFGRR_TRL"=>truth(self.empty_one(BULLDOZER_TRUCK)),
    "Game::ExistsCarWithEnclosedPerson"=>truth(self.things().filter(|thing|thing.kind==VEHICLE&&!thing.traps.is_empty()).any(|thing|self.trapped(thing.id).is_some())),
    "Game::FindFreePosition"=>{
@@ -2415,13 +2492,13 @@ impl Stage {
     Value::Void
    },
    // The point comes as a vector or as three numbers. The game's own scripts look at the height themselves to tell a bridge
-   // from the water under it, so the height does not count here.
+   // from the water under it, so the height does not count here. At a landing stage it does: a quay is built over the water.
    // The switch behind a vector is taken to ask for the height after all: with `false` the helicopter of mission 8 lifts
    // people off roofs in the flood.
    "Game::IsWater"|"Game::IsSubmergible"=>{
     let at=args.first().and_then(Value::as_vector).unwrap_or_else(||std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)));
     let above=args.first().and_then(Value::as_vector).is_some()&&args.get(1).is_some_and(|switch|!switch.truth())&&self.liquids.iter().any(|water|water.covers([at[0] as f32,at[1] as f32])&&water.points.first().is_some_and(|p|at[2]>f64::from(p[2])+STEP/2.0));
-    truth(if name=="Game::IsWater"{self.is_water(at)&&!above}else{self.dive_area(at).is_some()})
+    truth(if name=="Game::IsWater"{self.is_water(at)&&!above&&!self.quay(at)}else{self.dive_area(at).is_some()})
    },
    "Game::ExistsDiveArea"=>truth(self.areas.iter().any(|area|area.terrain==DIVING)),
    "Game::ExistsDrowningPerson"=>truth(self.count("drowning")>0),
@@ -2533,6 +2610,15 @@ impl Stage {
     return Some(Value::Int(self.spans.iter().filter(|span|!span.done()).find(near).map_or(-1,|span|i64::from(span.place.id))));
    },
    ("IsFGRBEmpty",_)=>return Some(truth(self.laid_by(id))),
+   ("PushActionMove",_) if args.get(2).map(Value::int)==Some(SLIP)=>{
+    let stage=args.get(1)?.int();
+    let landing=self.landings.iter().find(|landing|i64::from(landing.id)==stage)?;
+    let (to,inland)=(self.off_landing(landing,-BERTH.0),self.off_landing(landing,-3.0));
+    self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Move{to,going:false});
+    // It backs up to the water.
+    self.push(id,APPEND,Action::Turn(inland,0));
+    return Some(Value::Void);
+   },
    ("PushActionMove",_) if args.get(2).map(Value::int)==Some(BANK)=>{
     let (at,place)=(self.thing(id)?.position,args.get(1)?.int());
     let span=self.spans.iter().find(|span|i64::from(span.place.id)==place)?;
@@ -2700,8 +2786,20 @@ impl Stage {
   if name=="HasEnclosedPerson"||name=="HasBlockedPerson"{return Some(truth(self.trapped(id).is_some()));}
   match name {
    "HasEngineerOnBoard"=>return Some(truth(self.engineer(id).is_some())),
-   // shortcut: no boat ever lies at a landing stage, one gets aboard from the water; read the stages of the map once boats are to bring people ashore.
-   "IsInLandingStage"=>return Some(Value::Int(-1)),
+   // The stage a vehicle is at, or the one somebody clicked on. The place on it is handed back.
+   "IsInLandingStage"|"FindLandingStage"=>{
+    let at=if name=="IsInLandingStage"{self.thing(id)?.position}else{args.get(1).and_then(Value::as_vector)?};
+    let Some((stage,place))=self.landing_stage(at,Some(args.first().is_some_and(Value::truth)),args.get(2).map_or(0.0,Value::float)) else{return Some(Value::Int(-1))};
+    self.handed=Some(vec![Value::Void,Value::vector(place)]);
+    return Some(Value::Int(stage.into()));
+   },
+   "FindLandingStageFMB"=>{
+    let found=self.landing_stage(args.first().and_then(Value::as_vector)?,None,args.get(1).map_or(0.0,Value::float));
+    if let Some((_,place))=found{self.handed=Some(vec![Value::vector(place)]);}
+    return Some(truth(found.is_some()));
+   },
+   "HasBoatUploaded"=>return Some(truth(self.cargo(id).is_some_and(|load|self.vehicle_type(load)==BOAT))),
+   "PushActionEmptyBoat"=>{self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Ashore);return Some(Value::Void);},
    "HasTransportOnStretcher"=>return Some(truth(self.stretched(id).is_some())),
    "GetFollowTarget"=>return Some(match self.thing(id)?.actions.front(){Some(&Action::Fly{after:Some(target),..})=>handle(target),_=>Value::Void}),
    "IsValidEngineerDropPosition"=>return Some(truth(args.get(1).and_then(Value::as_vector).is_some_and(|at|!self.is_water(at)))),
@@ -3112,6 +3210,7 @@ impl Stage {
     Value::Void
    },
    "PushActionDropWithCrane"=>{if let Some(to)=goal{self.push(id,order,Action::Lower(to));}Value::Void},
+   "PushActionUnload" if args.len()>1=>{self.push(id,order,Action::Launch(args[1].int() as u32));Value::Void},
    "PushActionUnloadPerson"|"PushActionUnload"=>{self.push(id,order,Action::Unload);Value::Void},
    "PushActionExtinguish"|"PushActionCool"=>{
     if let Some(target)=id_of(args.get(1)){self.fight(id,order,target,args.get(2).map_or(0.0,Value::float),name=="PushActionCool");}
@@ -3302,7 +3401,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -3443,6 +3542,7 @@ impl Scripts {
   stage.ground=Some((map.width,map.height,map.heights.clone()));
   stage.paths=map.paths.iter().map(|path|(path.name.clone(),path.points.iter().map(|point|point.map(f64::from)).collect())).collect();
   (stage.areas,stage.triggers,stage.liquids)=(map.areas.clone(),map.triggers.clone(),map.liquids.clone());
+  stage.landings=map.landings.clone();
   stage.spans=map.bridge_points.iter().map(|place|Span{place:place.clone(),by:None,side:1.0,laid:0.0,pieces:0}).collect();
   for area in &map.areas {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
@@ -3588,9 +3688,11 @@ impl Scripts {
    stage.add(rider);
    if let Some(vehicle)=stage.thing_mut(id){vehicle.passengers.push(person);}
   }
-  if let Some(prototype)=&unit.load {
+  if let Some((prototype,places))=&unit.load {
    let load=stage.next_id;
-   stage.add(Thing::new(load,"Unnamed",prototype,VEHICLE,position));
+   let mut riding=Thing::new(load,"Unnamed",prototype,VEHICLE,position);
+   riding.places=places.map(|count|(count>0).then_some(count));
+   stage.add(riding);
    stage.haul(id,load);
   }
   self.ask_mission("OnSquadVehicleArrived",vec![handle(id)]);
@@ -3891,6 +3993,14 @@ impl Scripts {
        if let Some(flight)=stage.thing_mut(flying).and_then(|missile|missile.flight.as_mut()){flight.tells=tells;}
       } else if over{thing.actions.pop_front();}
       if !over{break;}
+     },
+     Some(&mut Action::Launch(landing))=>{
+      thing.actions.pop_front();
+      if let Some(boat)=stage.launch(id,landing){self.tell_done(id,boat,"EActionUnload");}
+     },
+     Some(Action::Ashore)=>{
+      thing.actions.pop_front();
+      for who in stage.ashore(id){self.tell_done(who,id,"EActionLeaveCar");}
      },
      Some(&mut Action::Bridge(place))=>{
       if !stage.lay(id,place,passed){break;}
@@ -4531,7 +4641,7 @@ mod tests {
   stage.add(Thing::new(8,"hurt","",PERSON,[900.0,0.0,0.0]));
   stage.begin(7,"none",&Condition{traps:"hurt".into(),flags:SHOVELABLE as u32,..Condition::default()});
   let mut scripts=Scripts::new(stage);
-  let unit=assets::UnitSpec{name:"TRL".into(),prototype:"truck.e4p".into(),load:Some("dozer.e4p".into()),..Default::default()};
+  let unit=assets::UnitSpec{name:"TRL".into(),prototype:"truck.e4p".into(),load:Some(("dozer.e4p".into(),[0,0])),..Default::default()};
   let truck=scripts.enlist(&unit,[0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
   let dozer=scripts.stage().cargo(truck).unwrap();
   let says=|scripts:&mut Scripts,who:u64,what:&str|scripts.stage().method(who,what,&[]).unwrap().truth();
@@ -5100,6 +5210,61 @@ mod tests {
   assert!(now(&mut scripts).1<50.0);
   for _ in 0..6{scripts.step(0.5);}
   assert_eq!((now(&mut scripts),scripts.stage().log.clone()),((1600.0,100.0),vec!["EActionMoveToPoint 10".to_string(),"EActionMoveToPoint 2".to_string()]));
+ }
+ #[test] fn a_boat_is_let_into_the_water_and_brings_people_ashore(){
+  let mut stage=stage();
+  stage.prototypes.insert("tfmb.e4p".into(),Prototype{kind:BOAT_TRUCK,..Prototype::default()});
+  stage.prototypes.insert("fmb.e4p".into(),Prototype{kind:BOAT,..Prototype::default()});
+  // The bank runs along x at 0, the water is where y is above it.
+  stage.landings=vec![Landing{id:900,truck:true,towards:[0.0,1.0,0.0],position:[1000.0,0.0,0.0],radius:300.0}];
+  let unit=assets::UnitSpec{name:"TFMB".into(),prototype:"tfmb.e4p".into(),load:Some(("fmb.e4p".into(),[4,4])),..Default::default()};
+  let mut scripts=Scripts::new(stage);
+  let truck=scripts.enlist(&unit,[0.0,-500.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  let stage=scripts.stage();
+  let ask=|stage:&mut Stage,id:u64,name:&str,args:&[Value]|stage.method(id,name,args).unwrap();
+  assert!(ask(stage,truck,"HasBoatUploaded",&[]).truth());
+  let shown=|stage:&Stage|["fmb","fmb1","fmb2"].map(|part|stage.thing(truck).unwrap().children[part]);
+  assert_eq!(shown(stage),[true,false,false]);
+  assert_eq!(ask(stage,truck,"FindLandingStage",&[Value::Int(1),Value::vector([1000.0,200.0,0.0]),Value::Float(-0.7)]).int(),900);
+  assert_eq!(ask(stage,truck,"FindLandingStage",&[Value::Int(0),Value::vector([1000.0,200.0,0.0]),Value::Float(-0.7)]).int(),-1);
+  let slip=stage.constant("TARGET_UNLOAD_TFMB").unwrap();
+  stage.method(truck,"PushActionMove",&[Value::Int(NEW_LIST),Value::Int(900),slip]);
+  stage.method(truck,"PushActionUnload",&[Value::Int(APPEND),Value::Int(900)]);
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  let to=stage.goal(truck).unwrap();
+  assert_eq!(to.map(f64::round),[1000.0,-210.0,0.0]);
+  stage.place(truck,to,[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  assert!(stage.arrived(truck));
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  let boat=stage.things().find(|thing|thing.prototype=="fmb.e4p").map(|thing|(thing.id,thing.position.map(f64::round),thing.visible(),thing.rotation[3].round())).unwrap();
+  assert_eq!((boat.1,boat.2,boat.3,ask(stage,truck,"HasBoatUploaded",&[]).truth()),([1000.0,210.0,0.0],true,1.0,false));
+  assert_eq!(shown(stage),[false;3]);
+  // It does not go where the land is, nor does its truck go where the water is.
+  stage.liquids=vec![Liquid{name:String::new(),id:1,points:vec![[0.0,0.0,0.0],[2000.0,0.0,0.0],[2000.0,2000.0,0.0],[0.0,2000.0,0.0]],half_width:None,material:String::new()}];
+  stage.ground=Some((3,3,vec![32512-160;9]));
+  for (at,may) in [([1000.0,900.0,0.0],[true,false]),([1000.0,-900.0,0.0],[false,true])] {
+   let ground=stage.ground(at);
+   let goes=[boat.0,truck].map(|id|{let result=stage.global("Commands::CheckMoveConditions",&[handle(id),handle(ground)]).unwrap();stage.field(&result,"Mode").unwrap().truth()});
+   assert_eq!(goes,may);
+  }
+  // Where a quay stands over the water a click on it means the land, beside the stage the water under a bridge.
+  let wet=|stage:&mut Stage,at:[f64;3]|stage.global("Game::IsWater",&[Value::vector(at)]).unwrap().truth();
+  assert!(!wet(stage,[1000.0,100.0,150.0])&&wet(stage,[1000.0,100.0,0.0])&&wet(stage,[1000.0,900.0,150.0]));
+  (stage.ground,stage.liquids)=(None,Vec::new());
+  // Whom it picked up goes ashore on the bank.
+  let boat=boat.0;
+  stage.add(Thing::new(80,"swimmer","",PERSON,[1000.0,900.0,0.0]));
+  stage.transport(80,Some(boat));
+  stage.method(boat,"PushActionEmptyBoat",&[Value::Int(NEW_LIST)]);
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  assert!(!stage.thing(80).unwrap().seated()&&stage.thing(80).unwrap().position[1]<0.0);
+  // The truck takes it up again.
+  stage.method(truck,"PushActionLoadUp",&[Value::Int(NEW_LIST),handle(boat)]);
+  scripts.step(0.1);
+  assert!(scripts.stage().method(truck,"HasBoatUploaded",&[]).unwrap().truth());
  }
  #[test] fn civilians_run_from_who_shows_a_weapon(){
   let mut stage=stage();
