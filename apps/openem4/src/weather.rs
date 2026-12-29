@@ -1,4 +1,5 @@
 //! The weather of a map: how strong rain, fog, storm, snow and lightning are, and what falls where.
+use serde::{Deserialize,Serialize};
 use crate::assets::attribute;
 use em4_formats::e4m::Sky;
 use em4_render::world::{Weather as Drawn,FALL};
@@ -21,10 +22,11 @@ const KINDS:[&str;5]=["rain","fog","storm","snow","flash"];
 
 /// A weather the free play can have: how long it takes to come and stays, what it is like, the sounds it makes and which
 /// may follow it, each with its weight.
-#[derive(Clone,Debug,Default,PartialEq)]
+#[derive(Clone,Debug,Default,PartialEq,Serialize,Deserialize)]
 struct Kind {name:String,comes:f64,stays:[f64;2],strength:[f64;5],color:[u8;3],sounds:Vec<String>,next:Vec<(String,f64)>}
 /// The weathers of the free play and where it is in them: the one that rules, what was before it, and for how many seconds
 /// it has been there and will be.
+#[derive(Serialize,Deserialize)]
 pub struct Climate {kinds:Vec<Kind>,now:usize,before:([f64;5],[u8;3],Vec<String>),gone:f64,ends:f64}
 /// Reads the `climate` of a parameter file of the free play. The comments must be out of it.
 fn climate(text:&str)->Option<(Vec<Kind>,usize)>{
@@ -44,6 +46,7 @@ fn climate(text:&str)->Option<(Vec<Kind>,usize)>{
  let first=kinds.iter().position(|kind|Some(kind.name.as_str())==first).unwrap_or(0);
  (!kinds.is_empty()).then_some((kinds,first))
 }
+#[derive(Serialize,Deserialize)]
 pub struct Weather {
  strength:[f64;5],visible:[bool;5],color:[u8;3],
  rain_at:[f64;3],snow_at:[f64;3],

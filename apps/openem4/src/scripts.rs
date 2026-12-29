@@ -1,12 +1,14 @@
 //! Runs the scripts of the game and of a mod against the things on the map.
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
+use serde::{Deserialize,Serialize};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Landing,Liquid,Map,Scoring,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
-use crate::funds::Funds;
+use crate::{funds::Funds,game::{word,Word}};
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
 mod freeplay;
+mod saved;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -389,7 +391,7 @@ fn sample(name:&str)->String{
  if file.to_lowercase().ends_with(".wav"){file}else{file+".wav"}
 }
 
-#[derive(Debug,Clone,PartialEq)]
+#[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub enum Action {
  Wait(f32),
  /// Shows an effect where the thing stands: its emitter, the seconds that are left of it and those it takes in all.
@@ -402,7 +404,7 @@ pub enum Action {
  /// Turns to face this place, where this thing stands, or 0 for none.
  Turn([f64;3],u64),
  /// Works on this thing for this many seconds. The name is the one the game has for the action.
- Work{name:&'static str,target:u64,left:f32},
+ Work{#[serde(deserialize_with="word")] name:Word,target:u64,left:f32},
  /// Takes this out of the water, as a boat does.
  Fish(u64),
  /// Goes in a straight line to where this thing is and turns as it is turned.
@@ -452,7 +454,7 @@ pub enum Action {
  Cool(u64),
  /// Asks the mission before the action behind it starts, by the name the game has for that action and with
  /// what scripts read as its parameters: its target and its energy.
- Announce{name:&'static str,target:u64,energy:f64},
+ Announce{#[serde(deserialize_with="word")] name:Word,target:u64,energy:f64},
 /// Stands on its supports, to reach this house or none, as a turntable ladder does.
  Install(Option<u64>),
  /// Takes the basket down and the supports in.
@@ -499,7 +501,7 @@ pub enum Action {
 }
 
 /// A place for a bridge and how far it is done.
-#[derive(Clone,Debug,PartialEq)]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Span {
  pub place:BridgePoint,
  /// The last vehicle that laid on, and the end the first one started from.
@@ -521,20 +523,22 @@ impl Span {
 }
 
 /// How a turntable ladder stands.
-#[derive(Clone,Copy,Default,Debug,PartialEq)]
+#[derive(Clone,Copy,Default,Debug,PartialEq,Serialize,Deserialize)]
 struct Stand {house:Option<u64>,out:f32,up:f32,
  /// Where on the map it points while it stands in the open and fights a fire.
  bearing:Option<f64>}
 /// A timer of the mission: when it started, when it is up, and after how long again if it goes on.
+#[derive(Serialize,Deserialize)]
 struct Timer {name:String,started:f64,due:f64,every:Option<f64>}
 /// What the mission wants done, with the comments that are played when it is done and when it is open again.
+#[derive(Serialize,Deserialize)]
 pub struct Objective {name:String,pub text:String,pub done:bool,reopened:String,accomplished:String}
 /// How a mission ended, why it was lost or what is said to the win, and how well it was won.
-#[derive(Debug,Clone,PartialEq)]
+#[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct Outcome {pub won:bool,pub reason:String,pub score:Option<Score>}
 /// How well a mission was won, from 0 to 1: on the whole, by what became of persons, of things, by the time and by the
 /// money. Then the seconds and the money themselves.
-#[derive(Debug,Clone,Copy,PartialEq)]
+#[derive(Debug,Clone,Copy,PartialEq,Serialize,Deserialize)]
 pub struct Score {pub efficiency:f64,pub persons:f64,pub things:f64,pub time:f64,pub budget:f64,pub seconds:f64,pub spent:i64}
 impl Score {pub fn percent(&self)->u32{(self.efficiency*100.0+1e-6) as u32}}
 /// How often it is looked at who is in a trigger, and how often the mission is asked whether it is over, in seconds.
@@ -578,7 +582,7 @@ const BLINKERS:[(&str,i64);4]=[("BLT_NONE",0),("BLT_LEFT",BLINKS_LEFT),("BLT_RIG
 pub const BLINKS_LEFT:i64=1;
 pub const BLINKS_RIGHT:i64=2;
 /// What scripts have on of a vehicle, besides what it switches on by itself as it drives.
-#[derive(Clone,Copy,Default,PartialEq,Debug)]
+#[derive(Clone,Copy,Default,PartialEq,Debug,Serialize,Deserialize)]
 pub struct Lights {pub head:bool,pub special:bool,pub brake:bool,pub blinker:i64}
 const VEHICLE_TYPES:[(&str,i64);35]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT_THW_FGRB_BLF",2),("VT_THW_FGRI_EKW",3),
  ("VT_FIREFIGHTERS_ASF",4),("VT_FIREFIGHTERS_DEKONP",5),("VT_FIREFIGHTERS_DLK",6),("VT_FIREFIGHTERS_RW",7),("VT_FIREFIGHTERS_TLF",8),
@@ -592,6 +596,7 @@ const VEHICLE_TYPES:[(&str,i64);35]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT
 fn serves(kind:i64)->bool{!matches!(kind,0|19|25..=29)}
 
 /// A game object as scripts see it.
+#[derive(Serialize,Deserialize)]
 pub struct Thing {
  pub id:u64,
  pub name:String,
@@ -605,6 +610,7 @@ pub struct Thing {
  /// The parts a script switched on or off, by name in small letters: AUBPlus writes both `Ast` and `AST`.
  pub children:HashMap<String,bool>,
  /// The doors of it that are open or were until just now.
+ #[serde(skip)]
  ajar:HashMap<Doors,Ajar>,
  pub hidden:bool,
  /// Deleted things keep their place, so that the others keep theirs.
@@ -684,7 +690,7 @@ pub struct Thing {
  /// Whether a vehicle stands parked, which scripts ask before they have it towed away.
  parking:bool,
  /// Where a script first put it.
- home:Option<[f64;3]>,
+ pub home:Option<[f64;3]>,
  /// Commands it has that are switched off, in small letters.
  disabled:BTreeSet<String>,
  /// The flags scripts set on it or took from it, each as the number its name stands for.
@@ -786,7 +792,7 @@ pub struct Thing {
  given:Vec<String>,
 }
 /// What was thrown: which of `MISSILES`, by whom, from where to where, since when, with what power, and whether the mission hears what it hits.
-#[derive(Clone)]
+#[derive(Clone,Serialize,Deserialize)]
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
@@ -877,7 +883,7 @@ impl Thing {
 pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64),Sent(u64),Ground(u64)}
 
 /// A sample a script plays. The world gives it a voice; the stage knows until when it sounds.
-#[derive(Debug,Clone,PartialEq)]
+#[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct Sound {
  /// The file as the script names it, `mod:Audio/...`.
  pub file:String,
@@ -893,24 +899,34 @@ pub struct Sound {
 }
 
 /// The game as scripts see it.
-#[derive(Default)]
+#[derive(Default,Serialize,Deserialize)]
+#[serde(default)]
 pub struct Stage {
  things:Vec<Thing>,
  by_id:HashMap<u64,usize>,
  /// The texts of the game by their keys, which `Game::GetGameString` hands out.
+ #[serde(skip)]
  pub strings:HashMap<String,String>,
  /// Script objects with the name their constructor gave to `CommandScript`.
+ #[serde(skip)]
  named:Vec<(Value,String)>,
  /// Commands whose constructor set an icon, those it made run at once, and the priorities it gave.
+ #[serde(skip)]
  icons:Vec<(Value,String)>,
+ #[serde(skip)]
  rules:Vec<(Value,Rules)>,
+ #[serde(skip)]
  priorities:Vec<(Value,i64)>,
  /// The kinds of things a command said it takes as its target.
+ #[serde(skip)]
  targets:Vec<(Value,i64)>,
+ #[serde(skip)]
  pub changes:Vec<Change>,
  /// The calls that ask for a key, `Input::LCtrlPressed`, whose key is down.
+ #[serde(skip)]
  pub keys:Vec<&'static str>,
  /// What scripts wrote with `System::Log`.
+ #[serde(skip)]
  pub log:Vec<String>,
  /// What scripts told the player with `Game::ShowHelpTextWindow`.
  pub messages:Vec<String>,
@@ -923,30 +939,41 @@ pub struct Stage {
  to_say:VecDeque<String>,
  next_id:u64,
  /// Where the prototypes of the map are found: the folder of the mod or of the game.
+ #[serde(skip)]
  pub root:Option<PathBuf>,
  /// What the prototype files read so far say: the type of a vehicle, the commands of its objects and the names of its parts.
+ #[serde(skip)]
  prototypes:HashMap<String,Prototype>,
  /// How many seconds an animation of a prototype takes, by both their names.
+ #[serde(skip)]
  lengths:HashMap<(String,String),f64>,
  /// What each material does in a fire, once the file that says it was read.
+ #[serde(skip)]
  materials:Option<HashMap<String,Material>>,
  /// The heat that places which do not burn have taken up from the fires near them, by thing and number of the place.
  heated:HashMap<(u64,usize),f64>,
  /// The ground vehicles of a prototype cover, as far as somebody asked: the least and the greatest x and y.
+ #[serde(skip)]
  extents:HashMap<String,Option<[f64;4]>>,
  /// How far below its origin the model of each prototype begins that has fallen, see `assets::lowest`.
+ #[serde(skip)]
  lows:HashMap<String,f64>,
  /// The houses that can be entered with the floor of each, once somebody was looked for in them.
+ #[serde(skip)]
  floors:Option<Vec<(u64,Rc<Floor>)>>,
  /// The ground of the map: its size in points and the height at each.
+ #[serde(skip)]
  pub ground:Option<(usize,usize,Vec<u16>)>,
  /// The virtual objects with their outlines, and the waters of the map.
  pub areas:Vec<Area>,
  /// The cars of the traffic that are on the road.
  traffic:BTreeSet<u64>,
+ #[serde(skip)]
  triggers:Vec<Trigger>,
+ #[serde(skip)]
  liquids:Vec<Liquid>,
  /// The lines of the map that persons and vehicles follow, with their names.
+ #[serde(skip)]
  pub paths:Vec<(String,Vec<[f64;3]>)>,
  /// The things the player has selected; a script may select one too.
  pub selected:Vec<u64>,
@@ -963,6 +990,7 @@ pub struct Stage {
  sounds:BTreeMap<i64,Sound>,
  last_sound:i64,
  /// The samples of `audioscreams.xml` and `audiocommands.xml`, once read, and the number of what was last answered.
+ #[serde(skip)]
  lines:Option<[HashMap<String,Vec<String>>;2]>,
  answer:i64,
  pub music:Option<Music>,
@@ -971,10 +999,13 @@ pub struct Stage {
  command_pos:[f64;3],
  floor:Option<u64>,
  /// What the last method answers through its arguments.
+ #[serde(skip)]
  handed:Option<Vec<Value>>,
  /// The action the mission is asked about: whose it is and what scripts read as its parameters.
+ #[serde(skip)]
  asked:Option<(u64,[f64;4])>,
  /// The places a script asked for to write to, by the number of the parameter.
+ #[serde(skip)]
  written:RefCell<HashMap<u64,Value>>,
  /// Who went into a house or came out of one, for the mission to hear of.
  crossed:Vec<(u64,u64,bool)>,
@@ -996,6 +1027,7 @@ pub struct Stage {
  /// The bell of each closed level crossing, by its first gate.
  bells:HashMap<u64,i64>,
  /// Where the map lets boats land.
+ #[serde(skip)]
  landings:Vec<Landing>,
  /// Where the map lets a bridge be laid.
  pub spans:Vec<Span>,
@@ -1107,7 +1139,7 @@ fn distance(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f
 fn arriving(from:[f64;3],at:[f64;3],reach:[f64;2])->f64{((reach[1]-distance(from,at))/(reach[1]-reach[0]).max(1e-3)).clamp(0.0,1.0)}
 /// The way of a thing to another: the speed it ends with, how long it turns on the spot, and once it is under way where
 /// it began, how it was turned, how fast it was and for how long it has been going.
-#[derive(Clone,Debug,PartialEq)]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Glide {aim:u64,end:f64,turning:f64,from:Option<([f64;3],[f64;9],f64)>,gone:f64}
 /// The way a thing is turned that is this share between two others.
 fn between(a:&[f64;9],b:&[f64;9],share:f64)->[f64;9]{
@@ -2823,8 +2855,9 @@ impl Stage {
   let Some(thing)=self.thing_mut(id) else{return};
   // Nobody gets far on cut tyres.
   let action=if thing.flat&&matches!(action,Action::Move{..}){Action::Wait(0.0)}else{action};
-  // A move the world is carrying out ends with the list it stood in.
-  let dropped=order==NEW_LIST&&thing.actions.iter().any(|action|matches!(action,Action::Move{going:true,..}));
+  // A move the world is carrying out ends with the list it stood in, and what is put before one has it begin anew after that.
+  let held=match thing.actions.front_mut(){Some(Action::Move{going,..}) if order==INSERT=>std::mem::take(going),_=>false};
+  let dropped=held||order==NEW_LIST&&thing.actions.iter().any(|action|matches!(action,Action::Move{going:true,..}));
   let roped=match thing.actions.front(){Some(&Action::Winch{person,..}) if order==NEW_LIST=>Some(person),_=>None};
   if order==NEW_LIST{thing.actions.clear();}
   if order==INSERT{thing.actions.push_front(action);}else{thing.actions.push_back(action);}
@@ -7554,6 +7587,22 @@ mod tests {
   let moans=(0..60).filter(|_|{scripts.step(1.0);scripts.stage().sounds().count()>0}).count();
   assert!((2..=5).contains(&moans),"{moans}");
   fs::remove_dir_all(root).unwrap();
+ }
+ #[test] fn what_is_put_before_a_walk_holds_it_up_and_no_more(){
+  let mut stage=stage();
+  stage.add(Thing::new(90,"walker","walker",PERSON,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  let sent=|scripts:&mut Scripts|std::mem::take(&mut scripts.stage().changes).contains(&Change::Sent(90));
+  scripts.stage().push(90,NEW_LIST,Action::Move{to:[500.0,0.0,0.0],going:false});
+  scripts.step(0.1);
+  assert!(sent(&mut scripts)&&scripts.stage().goal(90).is_some());
+  scripts.stage().push(90,INSERT,Action::Wait(1.0));
+  // The world hears that it stops, and may well say in the meantime that it is there.
+  assert!(sent(&mut scripts)&&scripts.stage().goal(90).is_none()&&!scripts.stage().arrived(90));
+  scripts.step(0.5);
+  assert!(!sent(&mut scripts));
+  for _ in 0..3{scripts.step(0.3);}
+  assert!(sent(&mut scripts)&&scripts.stage().goal(90).is_some()&&scripts.stage().arrived(90));
  }
  #[test] fn a_script_plays_samples_and_knows_while_they_sound(){
   // One second of silence as a wave file, in a folder that stands for the game.

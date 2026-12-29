@@ -1,8 +1,9 @@
 //! The money for vehicles, and the points and the vehicles the player owns in the free play.
+use serde::{Deserialize,Serialize};
 use std::collections::HashMap;
 use crate::assets::{self,UnitSpec};
 
-#[derive(Clone,Default)]
+#[derive(Clone,Default,Serialize,Deserialize)]
 pub struct Funds {pub budget:i64,pub points:i64,
  /// The most money there can be, and what comes in each midnight.
  most:i64,

@@ -70,7 +70,7 @@ enum Kind {
  Fireworks,
 }
 /// What a culprit does.
-#[derive(Clone,Copy,Debug,PartialEq)]
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 enum Deed {
  /// Sets one thing after the other on fire.
  Arson,
@@ -96,6 +96,7 @@ enum Deed {
  Snipe,
 }
 /// Somebody at his deed: what he has picked for it and when he turns to the next.
+#[derive(Serialize,Deserialize)]
 struct Culprit {who:u64,deed:Deed,target:Option<u64>,next:f64}
 /// The events by the names of the file, with what the list of incidents calls them.
 // shortcut: how fast the ill get worse is a guess, the file has no number for it.
@@ -211,9 +212,10 @@ fn month_and_day(days:u64)->(u32,u32){
  ((if month<10{month+3}else{month-9}) as u32,(day-(153*month+2)/5+1) as u32)
 }
 /// Something that needs to be repaired: what shows it, how near people get hurt by it, and the area it closes, with what that was.
+#[derive(Serialize,Deserialize)]
 struct Broken {id:u64,shown:u64,reach:f64,area:Option<(usize,String)>}
 
-#[derive(Default)]
+#[derive(Default,Serialize,Deserialize)]
 pub struct FreePlay {
  /// The events that happen here: which, how many come in ten minutes, and the key of what the player is told.
  rates:Vec<(usize,f64,String)>,

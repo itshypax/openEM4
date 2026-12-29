@@ -5,6 +5,9 @@
 use std::{cell::RefCell,collections::{BTreeSet,HashMap},rc::Rc};
 use crate::{ast::*,Script};
 
+mod saved;
+pub use saved::Saved;
+
 pub type Shared<T>=Rc<RefCell<T>>;
 fn shared<T>(value:T)->Shared<T>{Rc::new(RefCell::new(value))}
 
@@ -27,7 +30,7 @@ pub type Cell=Shared<Var>;
 #[derive(Debug,Clone)]
 pub struct Var {kind:Kind,pub value:Value}
 /// What a variable turns the values assigned to it into.
-#[derive(Debug,Clone,Copy,PartialEq)]
+#[derive(Debug,Clone,Copy,PartialEq,serde::Serialize,serde::Deserialize)]
 enum Kind {
  Int,
  Float,
@@ -117,6 +120,8 @@ pub struct Interp<H:Host> {
  pub unknown:BTreeSet<String>,
  /// What went wrong while scripts were loaded.
  pub errors:Vec<String>,
+ /// The scripts that were loaded, in their order.
+ modules:Vec<Module>,
  steps:u64,
  depth:u32,
  random:u64,
@@ -218,7 +223,7 @@ pub fn format(pattern:&str,args:&[Value])->String{
 
 impl<H:Host> Interp<H> {
  pub fn new(host:H)->Self{
-  Interp{host,instances:Vec::new(),unknown:BTreeSet::new(),errors:Vec::new(),steps:0,depth:0,random:0x2545F4914F6CDD1D}
+  Interp{host,instances:Vec::new(),unknown:BTreeSet::new(),errors:Vec::new(),modules:Vec::new(),steps:0,depth:0,random:0x2545F4914F6CDD1D}
  }
 
  /// Takes a script in: declares what it defines, creates its objects and runs the statements that
@@ -227,6 +232,7 @@ impl<H:Host> Interp<H> {
   self.steps=0;
   let root=Rc::new(Scope::default());
   self.declare(&script.items,&root);
+  self.modules.push(Module(root.clone()));
   Module(root)
  }
 

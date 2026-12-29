@@ -1,7 +1,7 @@
 //! Read-only `.e4m` map reader: header, heightmap, floor texture reference and object placements.
 //! Layout learned from the map files of the game and of mods, checked against all of them.
 use std::io::{self,ErrorKind};
-use serde::Serialize;
+use serde::{Deserialize,Serialize};
 
 /// World units between two heightmap samples.
 pub const CELL:f32=64.0;
@@ -85,15 +85,15 @@ pub struct Map {
 }
 /// For the persons hurt, the dead, the burnt houses, vehicles and other objects, the minutes and the money, in this order:
 /// how much is still as good as it gets, how much is as bad as it gets, and what share it has in percent.
-#[derive(Debug,Clone,Copy,PartialEq,Serialize)]
+#[derive(Debug,Clone,Copy,PartialEq,Serialize,Deserialize)]
 pub struct Scoring {pub rows:[[u32;3];7]}
 /// A place for the camera and how it looks, in degrees: turned from +x towards +y, and down.
-#[derive(Debug,Clone,Copy,Default,PartialEq,Serialize)]
+#[derive(Debug,Clone,Copy,Default,PartialEq,Serialize,Deserialize)]
 pub struct View {pub eye:[f32;3],pub yaw:f32,pub pitch:f32}
 /// The weather when the map starts, each from 0 to 1, and the colour of the fog.
-#[derive(Debug,Clone,Copy,Default,PartialEq,Serialize)]
+#[derive(Debug,Clone,Copy,Default,PartialEq,Serialize,Deserialize)]
 pub struct Sky {pub rain:f32,pub fog:f32,pub storm:f32,pub snow:f32,pub flash:f32,pub fog_color:[u8;3]}
-#[derive(Debug,Clone,PartialEq,Serialize)]
+#[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct Area {
  pub name:String,
  pub id:u32,
@@ -117,7 +117,7 @@ impl Area {
  pub fn contains(&self,p:[f32;3])->bool{(self.min[2]..=self.max[2]).contains(&p[2])&&encloses(&self.points,[p[0],p[1]])}
 }
 /// A sound that is heard over and over where the camera looks at this part of the map.
-#[derive(Debug,Clone,PartialEq,Serialize)]
+#[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct Ambience {
  pub name:String,
  /// The file under `Audio/Ambient`.
@@ -197,7 +197,7 @@ pub struct SpawnPoint {
  pub prototypes:Vec<String>,
 }
 /// A place where the bridge layer can put its bridge: a box from one bank to the other.
-#[derive(Debug,Clone,PartialEq,Serialize)]
+#[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct BridgePoint {
  pub id:u32,
  /// Half the length of the bridge, half its width and half the height of the box.

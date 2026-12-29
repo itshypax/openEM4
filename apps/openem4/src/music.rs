@@ -1,4 +1,5 @@
 //! The music of the missions: the table `Audio/Soundtracks/soundtracks.xml` and what plays of it.
+use serde::{Deserialize,Serialize};
 use crate::assets;
 use std::{fs,path::Path,time::Duration};
 
@@ -6,13 +7,13 @@ use std::{fs,path::Path,time::Duration};
 // shortcut: guessed, the table only names the two ways; measure them in the game.
 const FADES:[f32;2]=[1.0,3.0];
 
-#[derive(Clone,Debug,Default,PartialEq)]
+#[derive(Clone,Debug,Default,PartialEq,Serialize,Deserialize)]
 struct Piece {id:String,file:String,level:f64,
  /// The id of what follows once it has run out, `prev` or `stop`.
  next:String,
  ways:Vec<Way>}
 /// The change to another level that a piece allows.
-#[derive(Clone,Debug,PartialEq)]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 struct Way {to:f64,in_step:bool,
  /// The level that follows the piece this leads to, in place of what the table has next for that one.
  back:Option<f64>}
@@ -37,7 +38,7 @@ fn read(text:&str,name:&str)->Option<Vec<Piece>>{
 }
 
 /// The soundtrack a mission has put on.
-#[derive(Clone,Debug,PartialEq)]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Music {pieces:Vec<Piece>,now:Option<usize>,
  /// What `prev` leads to: the last piece that does not lead back itself.
  before:Option<usize>,

@@ -1,5 +1,6 @@
 //! The trains a map runs by itself and the level crossings in their way. The vehicles that have the name of a path are a train on
 //! it. The gates, lights and stop lines of crossing 2 are called `railgate_a2_1`, `railgatelight_a2_1` and `railgatearea_a2_1`.
+use serde::{Deserialize,Serialize};
 use crate::signals::{DARK,RED,YELLOW};
 use em4_formats::e4m::Map;
 use std::collections::BTreeMap;
@@ -16,12 +17,14 @@ const REACH:f64=1000.0;
 const AWAY:f64=1000.0;
 
 /// A vehicle of a train: how far it is behind the first and beside the path, and its turn against the path.
+#[derive(Serialize,Deserialize)]
 struct Car {id:u64,behind:f64,beside:f64,height:f64,turn:f64}
+#[derive(Serialize,Deserialize)]
 struct Train {line:Vec<[f64;2]>,speed:f64,cars:Vec<Car>,at:f64,wait:f64}
 /// A level crossing: its gates, its lights, the areas cars wait at, and what the lights show.
-#[derive(Debug,Clone,Default,PartialEq)]
+#[derive(Debug,Clone,Default,PartialEq,Serialize,Deserialize)]
 pub struct Crossing {pub gates:Vec<u64>,pub lights:Vec<u64>,pub areas:Vec<u64>,pub middle:[f64;2],pub shows:u32,/** Its gates stay open and its lights dark. */pub broken:bool}
-#[derive(Default)]
+#[derive(Default,Serialize,Deserialize)]
 pub struct Rails {trains:Vec<Train>,pub crossings:Vec<Crossing>,/** Seconds from one train to the next, if the game says so. */pub cycle:Option<f64>}
 
 /// What changed on the rails.

@@ -1,4 +1,5 @@
 //! What persons say and cry, by the tables `Specs/audiocommands.xml` and `Specs/audioscreams.xml`, and the sirens.
+use serde::{Deserialize,Serialize};
 use std::collections::HashMap;
 
 /// The samples of each entry of such a table, by its name in small letters.
@@ -22,7 +23,7 @@ pub fn folder(gender:i64,voice:i64)->Option<String>{
 pub fn siren(sound:i64)->Option<String>{(sound>=0).then(||format!("mod:Audio/FX/sirens/Emsiren{:02}.wav",sound+1))}
 
 /// How a person is, as far as one can hear it.
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 pub enum State {Well,Fleeing,Tainted,Hurt,Shot,Treated,Carried,Dead}
 impl State {
  fn down(self)->bool{!matches!(self,State::Well|State::Fleeing|State::Tainted)}

@@ -1,4 +1,5 @@
 //! The camera while a mission shows a scene: flights to the cameras of the map, going along with a thing, and the black bars.
+use serde::{Deserialize,Serialize};
 use em4_formats::e4m::View;
 
 /// How long the camera takes back to the player where the mission does not say, how long the bars take where it does not
@@ -13,11 +14,13 @@ const PATIENCE:f64=30.0;
 /// The share of half the picture a bar covers in a scene.
 const BAR:f64=0.25;
 
+#[derive(Serialize,Deserialize)]
 struct Flight{from:View,to:View,since:f64,lasts:f64,back:bool}
+#[derive(Serialize,Deserialize)]
 struct Chase{who:u64,off:[f64;3],spin:f64,aims:bool}
-#[derive(Default)]
+#[derive(Default,Serialize,Deserialize)]
 struct Bars{from:f64,to:f64,since:f64,lasts:f64,holds:Option<f64>}
-#[derive(Default)]
+#[derive(Default,Serialize,Deserialize)]
 pub struct Film {
  pub cameras:Vec<(String,View)>,
  /// Where the camera stands. The world tells while the player moves it, and is told while a scene does.

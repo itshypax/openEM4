@@ -41,6 +41,20 @@ fn mark(map:&Path)->Option<String>{
  let root=assets::data_root(map).ok()?;
  Some(format!("{}/{}",root.file_name()?.to_string_lossy(),map.file_stem()?.to_string_lossy()).to_lowercase())
 }
+/// The file with the saved game of a map.
+// shortcut: one for each map, which the next one replaces; the game keeps as many as the player names, give them names once somebody misses that.
+fn game_file(map:&Path)->Option<PathBuf>{Some(state_dir()?.join("saves").join(mark(map)?+".save"))}
+/// Whether there is a saved game of a map.
+pub fn has_game(map:&Path)->bool{game_file(map).is_some_and(|file|file.is_file())}
+pub fn read_game(map:&Path)->std::io::Result<Vec<u8>>{fs::read(game_file(map).ok_or(std::io::ErrorKind::NotFound)?)}
+/// Keeps a saved game. The one before is there until this one is written whole.
+pub fn keep_game(map:&Path,game:&[u8])->std::io::Result<()>{
+ let file=game_file(map).ok_or(std::io::ErrorKind::NotFound)?;
+ if let Some(folder)=file.parent(){fs::create_dir_all(folder)?;}
+ let new=file.with_extension("new");
+ fs::write(&new,game)?;
+ fs::rename(new,file)
+}
 /// The missions that were won, each with how well in percent, 0 where nobody knows.
 type Won=HashMap<String,u32>;
 fn read_won(text:&str)->Won{
@@ -111,19 +125,20 @@ fn sources(game:&Path)->Vec<Source>{
 }
 
 /// The arguments for a map or, without one, for the menu: those openEM4 was started with, less what belonged to the map before.
-fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>)->Vec<String>{
+fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,load:bool)->Vec<String>{
  let mut out=Vec::new();
  let mut given=given;
  while let Some(argument)=given.next() {
-  if ["--map","--camera","--call","--nav-image"].contains(&argument.as_str()){given.next();}else{out.push(argument);}
+  if ["--map","--camera","--call","--nav-image"].contains(&argument.as_str()){given.next();}else if argument!="--load"{out.push(argument);}
  }
  if let Some(map)=map{out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]);}
+ if load{out.push("--load".into());}
  out
 }
-/// Starts openEM4 anew with a map, or with the menu.
+/// Starts openEM4 anew with a map, there with its saved game if `load` is set, or with the menu.
 // shortcut: a program of its own for each map, because a map is loaded before the window opens; keep the window once it shows how far loading is.
-pub fn open(map:Option<&Path>)->std::io::Result<()>{
- Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map)).spawn().map(|_|())
+pub fn open(map:Option<&Path>,load:bool)->std::io::Result<()>{
+ Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map,load)).spawn().map(|_|())
 }
 
 struct Menu{game:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,settings:Settings,problem:Option<String>}
@@ -131,8 +146,8 @@ impl Menu {
  fn new(game:Option<PathBuf>)->Self{
   Menu{sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings:Settings::load(),problem:None,game}
  }
- /// The map the player clicked.
- fn draw(&mut self,ctx:&egui::Context)->Option<PathBuf>{
+ /// The map the player clicked, and whether to take up its saved game.
+ fn draw(&mut self,ctx:&egui::Context)->Option<(PathBuf,bool)>{
   let mut picked=None;
   if self.game.is_none() {
    egui::CentralPanel::default().show(ctx,|ui|{
@@ -185,7 +200,8 @@ impl Menu {
       let done=mark(&entry.map).filter(|_|mission).and_then(|mark|self.won.get(&mark));
       let label=if mission{format!("{}. {}",i+1,entry.label)}else{entry.label.clone()};
       ui.horizontal(|ui|{
-       if ui.allocate_ui_with_layout(egui::vec2(420.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|ui.button(label)).inner.clicked(){picked=Some(entry.map.clone());}
+       if ui.allocate_ui_with_layout(egui::vec2(420.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|ui.button(label)).inner.clicked(){picked=Some((entry.map.clone(),false));}
+       if has_game(&entry.map)&&ui.button("Fortsetzen").on_hover_text("Spielstand laden").clicked(){picked=Some((entry.map.clone(),true));}
        if let Some(percent)=done{ui.colored_label(Color32::from_rgb(110,200,120),if *percent>0{format!("☑ Erfüllt, {percent} %")}else{"☑ Erfüllt".into()});}
       });
      }
@@ -215,8 +231,8 @@ pub fn run(game:Option<PathBuf>,background:bool)->Result<(),Box<dyn Error>>{
    WindowEvent::RedrawRequested=>{
     let mut picked=None;
     let drawn=overlay.lay_out(&window,|ctx|picked=menu.draw(ctx).or(picked.take()));
-    if let Some(map)=picked {
-     match open(Some(&map)){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
+    if let Some((map,load))=picked {
+     match open(Some(&map),load){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
     }
     let size=renderer.size();
     match renderer.render(|device,queue,encoder,frame|overlay.paint(&drawn,size,device,queue,encoder,frame)) {
@@ -269,8 +285,9 @@ mod tests {
  }
  #[test] fn the_arguments_of_the_map_before_are_left_out(){
   let given=||["--volume","0.5","--map","a.e4m","--call","rtw","--background"].into_iter().map(str::to_string);
-  assert_eq!(arguments(given(),None),["--volume","0.5","--background"]);
-  assert_eq!(arguments(given(),Some(Path::new("b.e4m"))),["--volume","0.5","--background","--map","b.e4m"]);
+  assert_eq!(arguments(given(),None,false),["--volume","0.5","--background"]);
+  assert_eq!(arguments(given(),Some(Path::new("b.e4m")),false),["--volume","0.5","--background","--map","b.e4m"]);
+  assert_eq!(arguments(given().chain(["--load".to_string()]),Some(Path::new("b.e4m")),true),["--volume","0.5","--background","--map","b.e4m","--load"]);
  }
  #[test] fn steam_tells_its_libraries(){
   assert_eq!(libraries("\"0\"\n{\n\t\"path\"\t\t\"G:\\\\SteamLibrary\"\n\t\"label\"\t\t\"\"\n}"),[PathBuf::from("G:\\SteamLibrary")]);

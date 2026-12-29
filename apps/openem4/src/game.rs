@@ -1,4 +1,10 @@
 //! The incidents of the free play as the window lists them, and the services that vehicles belong to.
+use serde::{Deserialize,Serialize};
+
+/// A word of the program itself, such as the name of an action or of an incident.
+pub type Word=&'static str;
+/// Reads such a word from a saved game. There are few of them and a game is loaded once, so each may stay for good.
+pub fn word<'de,D:serde::Deserializer<'de>>(from:D)->Result<Word,D::Error>{String::deserialize(from).map(|word|&*word.leak())}
 
 /// How close a vehicle has to stand to an incident to be there, about nine metres.
 pub const WORK_RADIUS:f32=350.0;
@@ -22,8 +28,8 @@ pub fn services(name:&str)->u8{
  }).fold(0,|all,service|all|service)
 }
 
-#[derive(Clone,Default)]
-pub struct Incident {pub kind:&'static str,
+#[derive(Clone,Default,Serialize,Deserialize)]
+pub struct Incident {#[serde(deserialize_with="word")] pub kind:Word,
  /// Where it began, and where what is still to be dealt with is now.
  pub position:[f32;2],pub at:[f32;2],
  /// The share of it that is dealt with, from 0 to 1.

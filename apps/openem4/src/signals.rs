@@ -1,5 +1,6 @@
 //! The traffic lights a map switches by itself. Their names tell how: `traffic_2_3_5` is a light of crossing 2 that is green in its
 //! third phase, for 5 seconds, and the area `traffic_2_3` is where cars wait for it.
+use serde::{Deserialize,Serialize};
 use em4_formats::e4m::{Area,Map};
 use std::collections::BTreeMap;
 
@@ -15,8 +16,9 @@ const CLEARING:[f32;2]=[2.0,1.0];
 /// Seconds of green for an area without a light, of which mission 5 has one.
 const UNSAID:f32=4.0;
 
-#[derive(Default)]
+#[derive(Default,Serialize,Deserialize)]
 struct Phase {seconds:Option<f32>,lights:Vec<u64>,areas:Vec<u64>,shows:u32}
+#[derive(Serialize,Deserialize)]
 pub struct Crossing {phases:Vec<Phase>,turn:usize,since:f32,/** Its lights are out, and nobody waits for them. */pub broken:bool}
 
 /// The numbers after `traffic_`. Lights with 0 for their crossing are off.

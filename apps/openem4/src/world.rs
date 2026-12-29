@@ -25,6 +25,8 @@ pub struct Options {
  /// Runs the scripts of the game and of the mod on the map.
  pub scripts:bool,
  pub settings:Settings,
+ /// Takes up the saved game of the map.
+ pub load:bool,
  /// Opens the window without taking the keyboard from the window in use, for tests that run beside other work.
  pub background:bool,
 }
@@ -1746,6 +1748,17 @@ fn resume(paused:&mut bool,fresh:&mut bool,scripts:&mut Option<Scripts>){
  *paused=!*paused;
  if std::mem::take(fresh){if let Some(scripts)=scripts{scripts.stage().hush();}}
 }
+/// Saves the game and gives what the player is told about it.
+fn keep(map:&Path,scripts:&Option<Scripts>,vehicles:&[Vehicle],saved:&mut bool)->String{
+ let Some(scripts)=scripts else{return "Ohne Skripte gibt es nichts zu speichern.".into()};
+ if scripts.outcome.is_some(){return "Der Einsatz ist vorbei und lässt sich nicht mehr speichern.".into();}
+ // Those that drive for an action of theirs have their goal with it.
+ let driving=vehicles.iter().filter(|v|!v.sent).filter_map(|v|{let to=v.unit.destination()?;Some((v.thing?,[to[0],to[1],v.unit.position[2]].map(f64::from)))}).collect();
+ match scripts.save(driving).and_then(|game|menu::keep_game(map,&game).map_err(|error|error.to_string())) {
+  Ok(())=>{*saved=true;"Spielstand gespeichert.".into()},
+  Err(error)=>format!("Der Spielstand lässt sich nicht speichern ({error})."),
+ }
+}
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let started=Instant::now();
  let root=assets::data_root(map_path)?;
@@ -1762,8 +1775,21 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // Without a sound device the game runs silent.
  let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.settings.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.settings.music}});
  let mut unseen=HashSet::new();
+ // What the player is told once the window is there.
+ let mut told=None;
+ let mut taken_up=false;
+ if let Some(playing)=scripts.as_mut().filter(|_|options.load) {
+  match menu::read_game(map_path).map_err(|error|error.to_string()).and_then(|game|playing.restore(&game)) {
+   Ok(())=>taken_up=true,
+   Err(error)=>{
+    eprintln!("the saved game cannot be loaded: {error}");
+    told=Some("Der Spielstand lässt sich nicht laden, die Karte beginnt von vorn.".to_string());
+    *playing=Scripts::load(&root,&map,&name);
+   },
+  }
+ }
  if let Some(scripts)=&mut scripts {
-  scripts.start();
+  if !taken_up{scripts.start();}
   unseen=scripts.stage().things().filter(|thing|thing.hidden).map(|thing|thing.id).collect();
   println!("{} commands of scripts, the mission hides {} objects",scripts.commands(),unseen.len());
  }
@@ -1835,7 +1861,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  println!("{} lanes of traffic, {} of persons",lanes.len(),walks.len());
  let mut problem:Option<String>=None;
  // What scripts told the player, each with its age in seconds.
- let mut messages:Vec<(String,f32)>=Vec::new();
+ let mut messages:Vec<(String,f32)>=told.into_iter().map(|text|(text,0.0)).collect();
+ let mut saved=menu::has_game(map_path);
  // What scripts offer the selected vehicle, asked anew twice a second.
  let (mut offers,mut offered,mut offer_age)=(Vec::<(String,bool)>::new(),None::<u64>,0.0f32);
  // The pictures of the commands seen so far, by the name of the command; `None` where there is no file to read.
@@ -1845,14 +1872,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut right_press:Option<(f64,f64)>=None;
 
  let mut bridges:Vec<u32>=Vec::new();
- let mut camera=match (options.camera,&map.view) {
+ let kept_view=scripts.as_mut().filter(|_|taken_up).map(|scripts|scripts.stage().film.view);
+ let mut camera=match (options.camera,&kept_view.or(map.view)) {
   (None,Some(view))=>orbit(&map,&grid,view),
   (own,_)=>{
    let c=own.unwrap_or([0.0,0.0,2500.0,-90.0,50.0]);
    OrbitCamera{target:sight(&map,&grid,[c[0],c[1]]),distance:c[2],yaw:c[3].to_radians(),pitch:c[4].to_radians()}
   },
  };
- if let Some(scripts)=&mut scripts{scripts.stage().film.open(viewed(&camera));}
+ if let Some(scripts)=scripts.as_mut().filter(|_|!taken_up){scripts.stage().film.open(viewed(&camera));}
  for wanted in &options.call {
   let named=|exact:bool|catalog.iter().find(|spec|{
    let name=spec.name.to_lowercase();
@@ -1872,10 +1900,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut rotating,mut cursor)=(false,(0.0f64,0.0f64));
  let (started,mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),Instant::now(),0u32);
  // The player reads what the mission is about before it begins.
- let mut fresh=!options.background&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
+ let mut fresh=!options.background&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
  let (mut paused,mut noted,mut awards)=(fresh,false,Vec::new());
  let mut settings=options.settings;
- if !fresh{if let Some(scripts)=&mut scripts{scripts.stage().hush();}}
+ if !fresh&&!taken_up{if let Some(scripts)=&mut scripts{scripts.stage().hush();}}
  let map_path=map_path.to_path_buf();
  event_loop.set_control_flow(ControlFlow::Poll);
  event_loop.run(move |event,target|match event {
@@ -1890,6 +1918,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if event.state==ElementState::Pressed{if !is_synthetic&&!used{held.insert(code);}}else{held.remove(&code);}
      let pressed=event.state==ElementState::Pressed&&!is_synthetic&&!used;
      if pressed&&code==KeyCode::Escape{resume(&mut paused,&mut fresh,&mut scripts);}
+     // The keys the game has for it.
+     if pressed&&code==KeyCode::F5{messages.push((keep(&map_path,&scripts,&vehicles,&mut saved),0.0));}
+     if pressed&&code==KeyCode::F9&&saved{match menu::open(Some(&map_path),true){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let grouped=DIGITS.iter().position(|&key|key==code).filter(|_|pressed).and_then(|key|scripts.as_mut()?.stage().group(key as i64));
      if let Some(id)=grouped{(selected,person)=pick(&vehicles,id);}
@@ -2168,15 +2199,19 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
           if !waiting.contains(&later){waiting.push(later);}
           continue;
          }
-         let title=scripts.stage().title(id);
+         let mut title=scripts.stage().title(id);
          let Some(thing)=scripts.stage().thing(id) else{continue};
+         // One the player had called before the game was saved comes back as what he called.
+         let called=catalog.iter().find(|unit|taken_up&&unit.name==thing.name&&unit.prototype.eq_ignore_ascii_case(&thing.prototype));
+         if let Some(unit)=called{title=unit.name.clone();}
          let spec=assets::UnitSpec{name:title.clone(),group:String::new(),prototype:thing.prototype.clone(),..Default::default()};
          match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&spec,[thing.position[0] as f32,thing.position[1] as f32],true) {
           Ok(mut vehicle)=>{
            vehicle.thing=Some(id);
            // Vehicles of one name are told apart by a number, such as the four dispatch desks of AUBPlus.
            let same=vehicles.iter().filter(|v|v.thing.is_some()&&(v.name==title||v.name.starts_with(&format!("{title} (")))).count();
-           if same>0{vehicle.name=format!("{title} ({})",same+1);}
+           if let Some(home)=thing.home.filter(|_|called.is_some()){vehicle.home=[home[0] as f32,home[1] as f32];}
+           else if same>0{vehicle.name=format!("{title} ({})",same+1);}
            let ground=grid.under(vehicle.boat);
            vehicle.follow(thing,true,|x,y|surface_z(&map,ground,x,y));
            vehicle.show(&mut renderer);
@@ -2297,7 +2332,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let first=messages.len().saturating_sub(MESSAGES);
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|(thing.name.clone(),thing.kind==scripts::PERSON)));
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
-     let view=hud::View{paused,fresh,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+     let view=hud::View{paused,fresh,saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
@@ -2319,7 +2354,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         settings=new;
         if let Err(error)=settings.save(){problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
        },
-       hud::Action::Menu=>match menu::open(None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
+       hud::Action::Menu=>match menu::open(None,false){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
+       hud::Action::Save=>messages.push((keep(&map_path,&scripts,&vehicles,&mut saved),0.0)),
+       hud::Action::Load=>match menu::open(Some(&map_path),true){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
        hud::Action::Select(i)=>(selected,person)=(Some(i),None),
        hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some((command,direct)))=(&mut scripts,offered,offers.get(c)) {
         // A second click on a command that waits for its target takes it back.
