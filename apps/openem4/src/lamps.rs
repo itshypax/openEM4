@@ -1,12 +1,20 @@
 //! What lights up at night: the windows of the houses, and what the lamps of a map throw on what is below them.
 use em4_formats::e4p_lights::Light;
-use em4_render::{camera::{transform_point,Mat4},world::LOWEST};
+pub use em4_formats::e4p_lights::BEACON;
+use em4_render::{camera::{transform_point,Mat4},world::{Spot,LOWEST}};
 
-/// Lights with a purpose of their own, such as a beacon or the green of a traffic light, are not of this type.
-const PLAIN:u32=0;
+/// What a light is for. The colours and places of the lights of 1400 vehicles tell; 5 to 7 are the colours of a traffic light.
+pub const PLAIN:u32=0;
+pub const BRAKE:u32=1;
+pub const DRIVING:u32=3;
+pub const SPECIAL:u32=4;
+pub const LEFT:u32=8;
+pub const RIGHT:u32=9;
+/// Where the corners of an outline are in the picture of the light. The beams of headlights start at the car this way.
+const CORNERS:[[f32;2];4]=[[1.0,0.0],[0.0,0.0],[0.0,1.0],[1.0,1.0]];
 /// When a light of a prototype shows: always, at night, or at night in some of the houses.
 // shortcut: what the numbers mean is told by which lights have them; compare with the game at night.
-const ALWAYS:u32=0;
+pub const ALWAYS:u32=0;
 const SOMETIMES:u32=2;
 
 /// How much the lamps are on so many seconds after midnight. AUBPlus has its vehicles switch theirs on from 20 to 6 o'clock.
@@ -21,6 +29,16 @@ pub fn windows(lights:&[Light],kind:usize)->impl Iterator<Item=(&[[f32;3]],u32,b
  lights.iter().enumerate().filter(move |(n,light)|light.light_type==PLAIN&&(light.visibility!=SOMETIMES||(n+kind)%4<2))
   .flat_map(|(_,light)|light.windows.iter().map(|(outline,colour)|(outline.as_slice(),*colour,light.visibility==ALWAYS)))
 }
+
+/// What a light of a thing that stands at `place` throws down right now.
+pub fn spot(light:&Light,place:Mat4)->Option<Spot>{
+ let quad=<[[f32;3];4]>::try_from(light.points.as_slice()).ok().filter(|_|light.radiates)?.map(|p|{let [x,y,z,_]=transform_point(place,p);[x,y,z]});
+ let [right,origin,below,_]=quad;
+ Some(Spot{origin,along:[right[0]-origin[0],right[1]-origin[1]],across:[below[0]-origin[0],below[1]-origin[1]],
+  colour:std::array::from_fn(|i|((light.color>>(16-8*i)&255) as f32/255.0).powf(2.2)),beam:light.lightmap.eq_ignore_ascii_case(BEAM)})
+}
+/// The picture of a pair of headlights.
+pub const BEAM:&str="headlight.tga";
 
 /// The light of all lamps as seen from above: its colour, and as the alpha how high its lamp hangs, as nothing above that is lit.
 pub struct Lamps {half:[f32;2],pub pixels:Vec<u8>}
@@ -37,7 +55,6 @@ impl Lamps {
   let top=corners.iter().fold(f32::MIN,|top,p|top.max(p[2]));
   let height_of=((top+LOWEST)/(2.0*LOWEST)*255.0).clamp(1.0,255.0).ceil() as u8;
   let at=corners.map(|p|[(p[0]+self.half[0])/(2.0*self.half[0])*side,(self.half[1]-p[1])/(2.0*self.half[1])*side]);
-  let uv=[[0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0f32]];
   for corners in [[0,1,2],[0,2,3]] {
    let [p,q,r]=corners.map(|i:usize|at[i]);
    let area=(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
@@ -53,7 +70,7 @@ impl Lamps {
      let w=((q[0]-p[0])*(s[1]-p[1])-(q[1]-p[1])*(s[0]-p[0]))/area;
      // A pixel on the line between the two halves belongs to the first.
      if v<0.0||w<0.0||v+w>1.0||corners[1]==2&&w==0.0{continue;}
-     let spot:[f32;2]=std::array::from_fn(|i|uv[corners[0]][i]*(1.0-v-w)+uv[corners[1]][i]*v+uv[corners[2]][i]*w);
+     let spot:[f32;2]=std::array::from_fn(|i|CORNERS[corners[0]][i]*(1.0-v-w)+CORNERS[corners[1]][i]*v+CORNERS[corners[2]][i]*w);
      let texel=sample(width as usize,height as usize,picture,spot);
      if texel==[0.0;3]{continue;}
      let pixel=&mut self.pixels[(y*Self::SIDE+x)*4..][..4];
@@ -103,6 +120,14 @@ mod tests {
   assert!((200.0..=217.0).contains(&height),"{height}");
   // Where the two halves of the outline meet it is no brighter.
   assert!(lamps.pixels.chunks_exact(4).all(|p|p[0]==0||p[0]==128));
+ }
+ #[test]
+ fn a_beam_starts_at_the_car(){
+  // As the outline of a real one: the first corner is near the car, the second ahead of it.
+  let light=Light{points:vec![[80.0,-200.0,36.0],[880.0,-200.0,36.0],[880.0,200.0,36.0],[80.0,200.0,36.0]],lightmap:"Headlight.tga".into(),radiates:true,color:0xffffffff,..Default::default()};
+  let place=[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[1000.0,0.0,0.0,1.0]];
+  let spot=spot(&light,place).unwrap();
+  assert_eq!((spot.origin,spot.along,spot.across,spot.beam),([1880.0,-200.0,36.0],[-800.0,0.0],[0.0,400.0],true));
  }
  #[test]
  fn some_windows_are_dark(){

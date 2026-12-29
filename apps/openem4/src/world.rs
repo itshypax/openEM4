@@ -2,7 +2,7 @@
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},rc::Rc,sync::{mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
 use em4_formats::{e4m::{self,Area,BridgePoint,Liquid,Map,View},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
-use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
+use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,Spot,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
  event_loop::{ControlFlow,EventLoop},
@@ -293,8 +293,8 @@ const BANKS:usize=4;
 const MESSAGE_SECONDS:f32=8.0;
 const MESSAGES:usize=4;
 
-/// One of the lights a vehicle flashes on a job: an instance of a corona model.
-struct Beacon {model:ModelId,index:u32,position:[f32;3],size:f32,frequency:f32,offset:f32}
+/// The glow of one of the lights of a vehicle: an instance of a corona model.
+struct Beacon {model:ModelId,index:u32,light:usize,position:[f32;3]}
 
 /// A square of side 2 in the ground plane, textured once.
 fn quad()->[ModelVertex;4]{
@@ -378,11 +378,13 @@ fn pick(vehicles:&[Vehicle],id:u64)->(Option<usize>,Option<u64>){
 
 /// A unit and the model instances that show it.
 struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacons:Vec<Beacon>,
+ /// Its lights as the prototype has them, and what of its body shines with those of a kind.
+ lights:Vec<e4p_lights::Light>,panes:Vec<(u32,ModelId)>,
  /// The object scripts know the vehicle as, if they created it.
  thing:Option<u64>,
  /// Whether the player selects and commands it; the car of an accident is only there.
  own:bool,
- /// Whether the beacons were shown in the last frame.
+ /// Whether any of its lights were shown in the last frame.
  lit:bool,name:String,
  /// The services it belongs to, as the bits of `game`.
  services:u8,
@@ -399,6 +401,8 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  line:Option<usize>,
  /// Whether scripts have its blue lights on.
  blue:bool,
+ /// What else they have on.
+ switched:scripts::Lights,
  /// Whether it goes on water, and there only.
  boat:bool,
  /// Whether it flies, over whatever is on the ground.
@@ -492,7 +496,7 @@ impl Vehicle {
  fn keel(&self)->f32{if self.boat{0.0}else{self.unit.bounds.0[2]}}
  fn follow(&mut self,thing:&Thing,placed:bool,ground:impl Fn(f32,f32)->f32){
   for p in &mut self.parts{p.shown=thing.children.get(&p.name.to_lowercase()).copied().unwrap_or(true);}
-  (self.blue,self.aloft)=(thing.blue,thing.aloft());
+  (self.blue,self.switched,self.aloft)=(thing.blue,thing.lights,thing.aloft());
   if !placed{return;}
   let (x,y)=(thing.position[0] as f32,thing.position[1] as f32);
   let heading=(thing.rotation[3] as f32).atan2(thing.rotation[0] as f32);
@@ -508,19 +512,40 @@ impl Vehicle {
   let models=[self.model].into_iter().chain(self.wheels.iter().map(|w|w.model)).chain(self.parts.iter().map(|p|p.model));
   for model in models{renderer.set_instance(model,0,NOWHERE);}
   for b in &self.beacons{renderer.set_instance(b.model,b.index,NOWHERE);}
+  for &(_,model) in &self.panes{renderer.set_instance(model,0,NOWHERE);}
  }
- /// Flashes the beacons while the vehicle is on a job or a script switched them on.
- fn flash(&mut self,renderer:&mut WorldRenderer,camera:&OrbitCamera,seconds:f32){
-  let on=self.job.is_some()||self.blue;
-  if !on&&!self.lit{return;}
-  self.lit=on;
+ /// Whether its lights of a kind are on, apart from their flashing.
+ fn on(&self,kind:u32)->bool{
+  match kind {
+   lamps::BEACON=>self.job.is_some()||self.blue,
+   lamps::DRIVING=>self.unit.moving()||self.switched.head,
+   lamps::BRAKE=>self.unit.braking||self.switched.brake,
+   lamps::SPECIAL=>self.switched.special,
+   lamps::LEFT=>self.unit.turning>0.0||self.switched.blinker&scripts::BLINKS_LEFT!=0,
+   lamps::RIGHT=>self.unit.turning<0.0||self.switched.blinker&scripts::BLINKS_RIGHT!=0,
+   _=>false,
+  }
+ }
+ /// Shows the lights that are on. Gives what they throw on the ground.
+ fn flash(&mut self,renderer:&mut WorldRenderer,camera:&OrbitCamera,seconds:f32)->Vec<Spot>{
+  let on:Vec<bool>=self.lights.iter().map(|light|self.on(light.light_type)).collect();
+  let any=on.contains(&true);
+  if !any&&!self.lit{return Vec::new();}
+  self.lit=any;
+  let night=renderer.night>0.0;
+  let shown:Vec<bool>=self.lights.iter().zip(on).map(|(light,on)|on&&(night||light.visibility==lamps::ALWAYS)&&e4p_lights::preview_flash_on(seconds,light.flash_frequency,light.flash_offset)).collect();
   let body=model_matrix(self.unit.position,&self.unit.rotation());
   let ((right,up),eye)=(camera.screen_axes(),camera.eye());
   for b in &self.beacons {
-   let shown=on&&e4p_lights::preview_flash_on(seconds,b.frequency,b.offset);
    let p=transform_point(body,b.position);
-   renderer.set_instance(b.model,b.index,if shown{billboard([p[0],p[1],p[2]],eye,right,up,b.size/2.0)}else{NOWHERE});
+   renderer.set_instance(b.model,b.index,if shown[b.light]{billboard([p[0],p[1],p[2]],eye,right,up,self.lights[b.light].corona_size/2.0)}else{NOWHERE});
   }
+  for &(kind,model) in &self.panes {
+   let shines=self.lights.iter().zip(&shown).any(|(light,shown)|*shown&&light.light_type==kind);
+   renderer.set_instance(model,0,if shines{body}else{NOWHERE});
+  }
+  if !night{return Vec::new();}
+  self.lights.iter().zip(shown).filter(|(_,shown)|*shown).filter_map(|(light,_)|lamps::spot(light,body)).collect()
  }
 }
 
@@ -666,10 +691,10 @@ impl Loader {
   self.textures.insert(key,id);
   Some(id)
  }
- /// What shines of a prototype in a house of each kind.
- fn windows(&mut self,renderer:&mut WorldRenderer,lights:&[e4p_lights::Light],kind:usize)->(Vec<ModelVertex>,Vec<u32>,Vec<Batch>){
+ /// Surfaces that shine: their outlines, colours and whether by day too.
+ fn windows<'a>(&mut self,renderer:&mut WorldRenderer,windows:impl Iterator<Item=(&'a [[f32;3]],u32,bool)>)->(Vec<ModelVertex>,Vec<u32>,Vec<Batch>){
   let (mut vertices,mut indices,mut batches)=(Vec::new(),Vec::new(),Vec::<Batch>::new());
-  for (outline,colour,always) in lamps::windows(lights,kind) {
+  for (outline,colour,always) in windows {
    let key=format!("lamp:{colour:x}:{always}");
    let texture=match self.textures.get(&key){Some(&id)=>id,None=>{
     let Ok(id)=renderer.add_lamp_texture(colour,always) else{continue};
@@ -893,7 +918,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
   if !key.contains("/persons/")&&!key.contains("/vehicles/") {
    let lights=assets::resolve_game_ref(&loader.root,prototype).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_lights::parse(&bytes)).unwrap_or_default();
    for kind in 0..STEPS.min(drawn.len()) {
-    let (vertices,indices,batches)=loader.windows(renderer,&lights,kind);
+    let (vertices,indices,batches)=loader.windows(renderer,lamps::windows(&lights,kind));
     if indices.is_empty(){continue;}
     let model=renderer.add_model(&vertices,&indices,batches,&drawn.iter().skip(kind).step_by(STEPS).copied().collect::<Vec<_>>());
     report.shining.extend(placed.iter().skip(kind).step_by(STEPS).enumerate().map(|(slot,&i)|(map.objects[i].id as u64,(model,slot as u32))));
@@ -1066,14 +1091,19 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  let boat=e4p_assembly::task_type(&bytes).is_some_and(|kind|scripts::BOATS.contains(&kind));
  let grid=grid.under(boat);
  let lights=e4p_lights::parse(&bytes);
- let mut coronas:HashMap<String,Vec<&e4p_lights::Light>>=HashMap::new();
- for light in lights.iter().filter(|l|l.light_type==e4p_lights::BEACON&&l.corona){coronas.entry(light.corona_texture.to_lowercase()).or_default().push(light);}
+ let mut coronas:HashMap<String,Vec<usize>>=HashMap::new();
+ for (n,light) in lights.iter().enumerate().filter(|(_,light)|light.corona&&light.light_type!=lamps::PLAIN){coronas.entry(light.corona_texture.to_lowercase()).or_default().push(n);}
  let mut beacons=Vec::new();
- for (name,lights) in coronas {
+ for (name,those) in coronas {
   let Some(texture)=loader.corona(renderer,&name) else{continue};
-  let model=renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![[[0.0;4];4];lights.len()]);
-  beacons.extend(lights.iter().enumerate().map(|(i,l)|
-   Beacon{model,index:i as u32,position:l.position,size:l.corona_size,frequency:l.flash_frequency,offset:l.flash_offset}));
+  let model=renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![NOWHERE;those.len()]);
+  beacons.extend(those.iter().enumerate().map(|(i,&light)|Beacon{model,index:i as u32,light,position:lights[light].position}));
+ }
+ let mut panes=Vec::new();
+ for kind in [lamps::BRAKE,lamps::BEACON,lamps::DRIVING,lamps::SPECIAL,lamps::LEFT,lamps::RIGHT] {
+  let windows=lights.iter().filter(|light|light.light_type==kind).flat_map(|light|light.windows.iter().map(|(outline,colour)|(outline.as_slice(),*colour,light.visibility==lamps::ALWAYS)));
+  let (vertices,indices,batches)=loader.windows(renderer,windows);
+  if !indices.is_empty(){panes.push((kind,renderer.add_model(&vertices,&indices,batches,&[NOWHERE])));}
  }
  // Many mod vehicles mark no wheel as steered; then the front axle steers.
  if !wheels.iter().any(|w|w.steering) {
@@ -1085,7 +1115,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
- let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,boat,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:vertices.len(),acting:None};
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,lights,panes,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:vertices.len(),acting:None};
  vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
  renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
@@ -1650,6 +1680,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (vertices,indices)=terrain_mesh(&map);
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
+ if let Some((width,height,pixels))=assets::resolve_game_ref(&root,&format!("Textures/Lightmaps/{}",lamps::BEAM)).and_then(|file|assets::decode_image(&file).ok()){renderer.set_beam(width,height,&pixels);}
  let catalog=assets::units(&root);
  let mut loader=Loader::new(&mut renderer,root)?;
  // shortcut: a hose is a straight grey band on the ground; lay it around corners once it matters where it lies.
@@ -2092,10 +2123,16 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      walk_paths(&mut renderer,&mut loader,&map,&grid,&mut walks,&mut gaits,&mut walkers,dt);
      let parked:Vec<([f32;2],u8)>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|(v.post(),v.services)).collect();
      if !scripts.as_ref().is_some_and(|scripts|scripts.campaign){game.step(dt,&sites,&parked);}
+     // Those nearest to what the camera looks at come first, as there is only room for some.
+     let mut spots=Vec::new();
+     for car in cars.iter_mut().filter(|car|car.vehicle.unit.moving()){spots.extend(car.vehicle.flash(&mut renderer,&camera,started.elapsed().as_secs_f32()));}
      for v in vehicles.iter_mut() {
       if v.job.is_some_and(|job|game.incidents.iter().all(|i|i.position!=job)){v.job=None;}
-      v.flash(&mut renderer,&camera,started.elapsed().as_secs_f32());
+      spots.extend(v.flash(&mut renderer,&camera,started.elapsed().as_secs_f32()));
      }
+     let away=|spot:&Spot|(spot.origin[0]-camera.target[0]).hypot(spot.origin[1]-camera.target[1]);
+     spots.sort_by(|a,b|away(a).total_cmp(&away(b)));
+     renderer.spots=spots;
      if let Some(scripts)=&mut scripts {
       let ((right,up),eye,seconds)=(camera.screen_axes(),camera.eye(),started.elapsed().as_secs_f32());
       for (seed,effect,at,turn,since) in scripts.stage().effects() {
@@ -2346,7 +2383,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,boat:false,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:0,acting:None}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),lights:Vec::new(),panes:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat:false,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:0,acting:None}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{

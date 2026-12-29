@@ -31,6 +31,25 @@ pub struct FloorTiles<'a> {pub tiles_x:u32,pub tiles_y:u32,pub tile_size:u32,pub
 pub const STEPS:usize=17;
 /// How far below 0 the ground of a map can reach, and above it. Lamps hang between.
 pub const LOWEST:f32=2048.0;
+/// How many lights that move about are shown at a time.
+pub const SPOTS:usize=32;
+/// How far above its outline a light still falls. Half of those of AUBPlus lie on the ground itself, where any slope would cut them.
+const CLEARANCE:f32=40.0;
+
+/// The light something that moves throws on what is below it: the corner 0, 0 of its picture, and from there the two edges.
+#[derive(Clone,Copy)]
+pub struct Spot {pub origin:[f32;3],pub along:[f32;2],pub across:[f32;2],pub colour:[f32;3],
+ /// Whether it is the beam of headlights; else it is a circle.
+ pub beam:bool}
+impl Spot {
+ /// The numbers that turn a place into one on the picture, 0 to 1 along and across, then its height and kind.
+ fn numbers(&self)->Option<[[f32;4];3]>{
+  let ([x,y,z],[a,b],[c,d])=(self.origin,self.along,self.across);
+  let area=a*d-b*c;
+  let ([r,g,blue],kind)=(self.colour,if self.beam{2.0}else{1.0});
+  area.is_normal().then(||[[d/area,-c/area,(c*y-d*x)/area,z+CLEARANCE],[-b/area,a/area,(b*x-a*y)/area,0.0],[r,g,blue,kind]])
+ }
+}
 /// Rain and snow fill a cube with this side in front of the camera, and repeat beyond it.
 pub const FALL:f32=2400.0;
 /// How many drops and flakes are in that cube when they fall at their heaviest.
@@ -58,7 +77,7 @@ struct CameraUniform {view_proj:Mat4,terrain:[f32;4],
  /// The eye and the side of the cube, the middle of the cube and how many drops, how far they are and how much the
  /// lamps are on, how far the flakes are and `LOWEST`, and the way the rain falls and the flash.
  eye:[f32;4],middle:[f32;4],rain:[f32;4],snow:[f32;4],lean:[f32;4],
- light:[[f32;4];STEPS]}
+ light:[[f32;4];STEPS],spots:[[[f32;4];3];SPOTS]}
 /// How a texture's surfaces are drawn: opaque, opaque with the sky on them, blended with the sky on them, blended over what is behind them, or added to it as light, always or at night.
 #[derive(Clone,Copy,PartialEq)]
 enum Surface {Solid,Shiny,Glass,Blended,Glow,Lamp}
@@ -73,7 +92,7 @@ const DEPTH:wgpu::TextureFormat=wgpu::TextureFormat::Depth32Float;
 
 pub struct WorldRenderer {
  gpu:crate::Gpu,depth:wgpu::TextureView,
- camera_buffer:wgpu::Buffer,camera_layout:wgpu::BindGroupLayout,camera_bind:wgpu::BindGroup,terrain_params:[f32;4],
+ camera_buffer:wgpu::Buffer,camera_layout:wgpu::BindGroupLayout,camera_bind:wgpu::BindGroup,lamps:wgpu::TextureView,beam:wgpu::TextureView,terrain_params:[f32;4],
  texture_layout:wgpu::BindGroupLayout,shiny_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
  solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,glass:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
  smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,fall:wgpu::RenderPipeline,
@@ -82,17 +101,22 @@ pub struct WorldRenderer {
  pub light:[[f32;4];STEPS],
  /// How much the lamps are on, from 0 to 1.
  pub night:f32,
+ /// The lights that move about, those that count most first.
+ pub spots:Vec<Spot>,
  textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,terrain:Option<Terrain>,
 }
 
-fn camera_group(gpu:&crate::Gpu,layout:&wgpu::BindGroupLayout,camera:&wgpu::Buffer,side:u32,lamps:&[u8])->wgpu::BindGroup{
- let texture=gpu.device.create_texture_with_data(&gpu.queue,&wgpu::TextureDescriptor{label:Some("lamps"),size:wgpu::Extent3d{width:side,height:side,depth_or_array_layers:1},
+fn light_view(gpu:&crate::Gpu,width:u32,height:u32,pixels:&[u8])->wgpu::TextureView{
+ gpu.device.create_texture_with_data(&gpu.queue,&wgpu::TextureDescriptor{label:Some("light"),size:wgpu::Extent3d{width,height,depth_or_array_layers:1},
   mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]},
-  wgpu::util::TextureDataOrder::LayerMajor,lamps);
+  wgpu::util::TextureDataOrder::LayerMajor,pixels).create_view(&Default::default())
+}
+fn camera_group(gpu:&crate::Gpu,layout:&wgpu::BindGroupLayout,camera:&wgpu::Buffer,lamps:&wgpu::TextureView,beam:&wgpu::TextureView)->wgpu::BindGroup{
  let sampler=gpu.device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
  gpu.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("camera"),layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()},
-  wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&texture.create_view(&Default::default()))},
-  wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&sampler)}]})
+  wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(lamps)},
+  wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&sampler)},
+  wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(beam)}]})
 }
 fn depth_view(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration)->wgpu::TextureView{
  device.create_texture(&wgpu::TextureDescriptor{label:Some("depth"),
@@ -133,7 +157,7 @@ impl WorldRenderer {
    source:wgpu::ShaderSource::Wgsl(include_str!("world.wgsl").into())});
   let camera_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("camera"),
    entries:&[wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,count:None,
-    ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None}},texture_entry(1,wgpu::TextureViewDimension::D2),sampler_entry(2)]});
+    ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None}},texture_entry(1,wgpu::TextureViewDimension::D2),sampler_entry(2),texture_entry(3,wgpu::TextureViewDimension::D2)]});
   let texture_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("model texture"),
    entries:&[texture_entry(0,wgpu::TextureViewDimension::D2),sampler_entry(1)]});
   let shiny_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shiny texture"),
@@ -142,7 +166,8 @@ impl WorldRenderer {
    entries:&[texture_entry(2,wgpu::TextureViewDimension::D2Array),sampler_entry(3)]});
   let camera_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:std::mem::size_of::<CameraUniform>() as u64,
    usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-  let camera_bind=camera_group(&gpu,&camera_layout,&camera_buffer,1,&[0;4]);
+  let (lamps,beam)=(light_view(&gpu,1,1,&[0;4]),light_view(&gpu,1,1,&[0;4]));
+  let camera_bind=camera_group(&gpu,&camera_layout,&camera_buffer,&lamps,&beam);
   let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,
    mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,
    anisotropy_clamp:8,..Default::default()});
@@ -188,8 +213,8 @@ impl WorldRenderer {
   let fire=pipeline("glowing particles",&texture_layout,"vs_particle","fs_flame",&particle_buffers,light(true),false);
   let fall=pipeline("rain and snow",&texture_layout,"vs_fall","fs_fall",&[],wgpu::BlendState::ALPHA_BLENDING,false);
   let depth=depth_view(device,&gpu.config);
-  Ok(Self{gpu,depth,camera_buffer,camera_layout,camera_bind,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   solid,shiny,glass,blended,glow,lamp,night:0.0,terrain_pipeline,smoke,fire,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
+  Ok(Self{gpu,depth,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
+   solid,shiny,glass,blended,glow,lamp,night:0.0,spots:Vec::new(),terrain_pipeline,smoke,fire,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -283,7 +308,15 @@ impl WorldRenderer {
   Ok(id)
  }
  /// What the lamps light, seen from above with north at the top: the colour, and as the alpha how high the lamp hangs, from -`LOWEST` to `LOWEST`.
- pub fn set_lamps(&mut self,side:u32,pixels:&[u8]){self.camera_bind=camera_group(&self.gpu,&self.camera_layout,&self.camera_buffer,side,pixels);}
+ pub fn set_lamps(&mut self,side:u32,pixels:&[u8]){
+  self.lamps=light_view(&self.gpu,side,side,pixels);
+  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,&self.camera_buffer,&self.lamps,&self.beam);
+ }
+ /// The picture of the beam of headlights, RGBA.
+ pub fn set_beam(&mut self,width:u32,height:u32,pixels:&[u8]){
+  self.beam=light_view(&self.gpu,width,height,pixels);
+  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,&self.camera_buffer,&self.lamps,&self.beam);
+ }
 
  /// One mesh drawn once per instance transform.
  pub fn add_model(&mut self,vertices:&[ModelVertex],indices:&[u32],batches:Vec<Batch>,instances:&[Mat4])->ModelId{
@@ -342,9 +375,11 @@ impl WorldRenderer {
   let with=|[x,y,z]:[f32;3],last:f32|[x,y,z,last];
   let color=w.fog_color.map(|part|(f32::from(part)/255.0).powf(2.2));
   let (drops,flakes)=((w.rain*DROPS) as u32,(w.snow*FLAKES) as u32);
+  let mut spots=[[[0.0;4];3];SPOTS];
+  for (room,spot) in spots.iter_mut().zip(self.spots.iter().filter_map(Spot::numbers)){*room=spot;}
   self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&CameraUniform{view_proj,terrain:self.terrain_params,
    fog:with(color,w.fog/SIGHT),eye:with(eye,FALL),middle:with(std::array::from_fn(|i|eye[i]+ahead[i]*FALL*0.5),drops as f32),
-   rain:with(w.rain_at,self.night),snow:with(w.snow_at,LOWEST),lean:with(w.lean,w.flash),light:self.light}));
+   rain:with(w.rain_at,self.night),snow:with(w.snow_at,LOWEST),lean:with(w.lean,w.flash),light:self.light,spots}));
   // Where nothing is, the fog is thick.
   let lit=self.light[STEPS-1];
   let sky=[0.32,0.45,0.62].iter().zip(lit).map(|(part,lit)|part*lit.min(1.0)*(1.0+w.flash)).collect::<Vec<f32>>();
@@ -370,7 +405,8 @@ impl WorldRenderer {
     if wanted==Surface::Lamp&&self.night<=0.0{continue;}
     pass.set_pipeline(pipeline);
     for m in &self.models {
-     if m.places.is_empty()||!m.batches.iter().any(|b|self.textures[b.texture.0].surface==wanted){continue;}
+     // Most of what is hidden is a model of its own, which need not be drawn at all.
+     if m.places.iter().all(|place|place[3]==0.0)||!m.batches.iter().any(|b|self.textures[b.texture.0].surface==wanted){continue;}
      pass.set_vertex_buffer(0,m.vertices.slice(..));
      pass.set_vertex_buffer(1,m.instances.slice(..));
      pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);
@@ -409,6 +445,14 @@ mod tests {
  #[test] fn the_shader_is_valid(){
   let module=wgpu::naga::front::wgsl::parse_str(include_str!("world.wgsl")).unwrap_or_else(|e|panic!("{}",e.emit_to_string(include_str!("world.wgsl"))));
   wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(),wgpu::naga::valid::Capabilities::empty()).validate(&module).unwrap();
+ }
+ #[test] fn a_spot_knows_where_on_its_picture_a_place_is(){
+  let spot=Spot{origin:[10.0,20.0,5.0],along:[-4.0,0.0],across:[1.0,2.0],colour:[1.0;3],beam:true};
+  let [u,v,colour]=spot.numbers().unwrap();
+  let at=|x:f32,y:f32|[u,v].map(|row|row[0]*x+row[1]*y+row[2]);
+  assert_eq!([at(10.0,20.0),at(6.0,20.0),at(11.0,22.0)],[[0.0,0.0],[1.0,0.0],[0.0,1.0]]);
+  assert_eq!((u[3],colour[3]),(5.0+CLEARANCE,2.0));
+  assert!(Spot{across:[-8.0,0.0],..spot}.numbers().is_none());
  }
  #[test] fn half_image_averages_and_handles_odd_sizes(){
   let (w,h,p)=half_image(2,2,&[0,0,0,255, 100,0,0,255, 0,200,0,255, 100,200,0,255]);

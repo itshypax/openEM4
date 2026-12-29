@@ -29,6 +29,11 @@ pub fn overlap(a:&Quad,b:&Quad)->bool{
  }))
 }
 
+/// How far before a bend a vehicle signals, and how sharp the bend has to be: 15 metres and 35 degrees.
+// shortcut: a sharp bend in the road counts as a corner too; tell them apart once the lanes of a map say where roads meet.
+const SIGNAL_DISTANCE:f32=600.0;
+const SIGNAL_ANGLE:f32=0.6;
+
 pub struct Unit {
  pub position:[f32;3],
  /// Direction of the model's +x axis on the ground; vehicle models face that way.
@@ -38,6 +43,9 @@ pub struct Unit {
  pub top_speed:f32,
  /// Set while something is in the way ahead: the unit brakes to a stop but keeps its route.
  pub hold:bool,
+ /// Whether it slows down, and which way the road ahead turns: above 0 to the left, below to the right.
+ pub braking:bool,
+ pub turning:f32,
  /// Angle of the steered wheels against the body, to the left if positive.
  pub steer:f32,
  /// Distance driven, which is what the wheels have rolled.
@@ -74,7 +82,7 @@ impl Unit {
  /// `rotation` is row-major as in the map file, `ground_z` the terrain height below `position`.
  pub fn new(position:[f32;3],rotation:[f32;9],ground_z:f32,bounds:([f32;3],[f32;3]))->Self{
   let heading=rotation[3].atan2(rotation[0]);
-  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,hold:false,steer:0.0,rolled:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
+  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,hold:false,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
  }
  /// The placed orientation turned about the vertical axis to the current heading.
  pub fn rotation(&self)->[f32;9]{
@@ -121,6 +129,20 @@ impl Unit {
  /// Where the unit is on the map, without its height.
  pub fn place(&self)->[f32;2]{[self.position[0],self.position[1]]}
  pub fn destination(&self)->Option<[f32;2]>{self.route.first().copied()}
+ /// The direction in which the way runs so far ahead.
+ fn bearing(&self,distance:f32)->f32{
+  let (mut from,mut left)=(self.place(),distance);
+  let mut bearing=self.heading;
+  for to in self.route.iter().rev() {
+   let (dx,dy)=(to[0]-from[0],to[1]-from[1]);
+   let length=dx.hypot(dy);
+   if length>0.0{bearing=dy.atan2(dx);}
+   left-=length;
+   if left<=0.0{break;}
+   from=*to;
+  }
+  bearing
+ }
  /// Drives along the route; returns whether the unit moved.
  // shortcut: the unit turns on the spot when it stands and the wheels only show the steering, tie the turn to the speed once vehicles can reverse.
  pub fn step(&mut self,dt:f32,ground:impl Fn(f32,f32)->f32)->bool{
@@ -130,7 +152,7 @@ impl Unit {
    if dx.hypot(dy)>=if self.route.len()==1{ARRIVAL_RADIUS}else{PASSING_RADIUS}{break;}
    self.route.pop();
   }
-  let Some(&next)=self.route.last() else{self.speed=0.0;return false};
+  let Some(&next)=self.route.last() else{(self.speed,self.braking,self.turning)=(0.0,false,0.0);return false};
   let (dx,dy)=ahead(next,&self.position);
   let distance=dx.hypot(dy);
   let error=wrap(dy.atan2(dx)-self.heading);
@@ -143,6 +165,9 @@ impl Unit {
   };
   // Crawling through sharp turns keeps the turning circle smaller than the radius a point is reached at.
   let wanted=if self.hold{0.0}else{1.0}*self.top_speed*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
+  self.braking=self.hold||wanted+1.0<self.speed;
+  let bend=wrap(self.bearing(SIGNAL_DISTANCE)-self.heading);
+  self.turning=if bend.abs()>SIGNAL_ANGLE{bend}else{0.0};
   self.speed+=(wanted-self.speed).clamp(-BRAKING*dt,ACCELERATION*dt);
   self.rolled+=self.speed*dt;
   self.position[0]+=self.heading.cos()*self.speed*dt;
@@ -187,6 +212,20 @@ mod tests {
   }
   // Steering left points the front of the wheel to the left.
   assert!(close(apply(wheel_rotation(&IDENTITY,PI/2.0,0.0),[1.0,0.0,0.0]),[0.0,1.0,0.0]));
+ }
+ #[test] fn a_vehicle_signals_before_a_corner_and_brakes_into_it(){
+  let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
+  unit.send(vec![[2000.0,0.0],[2000.0,-2000.0]]);
+  let (mut signalled,mut braked)=(None,false);
+  for _ in 0..3600 {
+   unit.step(1.0/60.0,|_,_|0.0);
+   if unit.turning!=0.0&&signalled.is_none(){signalled=Some((unit.position[0],unit.turning<0.0));}
+   braked|=unit.braking&&unit.position[0]<2000.0&&unit.position[1]>-500.0;
+   if unit.position[1]< -1000.0{assert_eq!(unit.turning,0.0);}
+  }
+  let (at,right)=signalled.unwrap();
+  assert!(right&&(1350.0..1500.0).contains(&at),"{at}");
+  assert!(braked&&!unit.braking&&!unit.moving());
  }
  #[test] fn doors_open_outwards_about_axes_of_their_own_frame(){
   let apply=|r:[f32;9],p:[f32;3]|->[f32;3]{std::array::from_fn(|i|r[i*3]*p[0]+r[i*3+1]*p[1]+r[i*3+2]*p[2])};

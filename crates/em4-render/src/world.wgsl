@@ -1,11 +1,14 @@
+struct Spot { along: vec4<f32>, across: vec4<f32>, color: vec4<f32> };
 struct Camera {
  view_proj: mat4x4<f32>, terrain: vec4<f32>, fog: vec4<f32>,
  eye: vec4<f32>, middle: vec4<f32>, rain: vec4<f32>, snow: vec4<f32>, lean: vec4<f32>,
  light: array<vec4<f32>, 17>,
+ spots: array<Spot, 32>,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var lamp_texture: texture_2d<f32>;
 @group(0) @binding(2) var lamp_sampler: sampler;
+@group(0) @binding(3) var beam_texture: texture_2d<f32>;
 @group(1) @binding(0) var color_texture: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var floor_texture: texture_2d_array<f32>;
@@ -23,10 +26,22 @@ fn shade(normal: vec3<f32>) -> vec3<f32> {
 fn day() -> vec3<f32> { return min(camera.light[16].rgb, vec3<f32>(1.0)); }
 // What the lamps of the map throw here. Their picture is the map from above, its alpha how high they hang: what is above them stays dark.
 fn lamps(world: vec3<f32>) -> vec3<f32> {
+ if (camera.rain.w <= 0.0) { return vec3<f32>(0.0); }
  let uv = vec2<f32>(world.x + camera.terrain.x, camera.terrain.y - world.y) / (2.0 * camera.terrain.xy);
  let lamp = textureSampleLevel(lamp_texture, lamp_sampler, uv, 0.0);
  let below = step(world.z, (lamp.a * 2.0 - 1.0) * camera.snow.w);
- return lamp.rgb * below * camera.rain.w * 4.0;
+ var light = lamp.rgb * below;
+ let place = vec3<f32>(world.xy, 1.0);
+ for (var i = 0; i < 32; i++) {
+  let spot = camera.spots[i];
+  if (spot.color.a == 0.0) { break; }
+  let at = vec2<f32>(dot(spot.along.xyz, place), dot(spot.across.xyz, place));
+  if (any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(1.0)) || world.z > spot.along.w) { continue; }
+  let away = (at - 0.5) * 2.0;
+  let circle = vec3<f32>(pow(max(1.0 - dot(away, away), 0.0), 2.0));
+  light += spot.color.rgb * select(circle, textureSampleLevel(beam_texture, lamp_sampler, at, 0.0).rgb, spot.color.a > 1.5);
+ }
+ return light * camera.rain.w * 4.0;
 }
 // How much of what is seen here the fog leaves. The fourth number of a position on the screen is one over its distance.
 fn left(position: vec4<f32>) -> f32 { return exp(-camera.fog.w / position.w); }
