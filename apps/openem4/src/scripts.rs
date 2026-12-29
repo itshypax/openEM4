@@ -2499,6 +2499,11 @@ impl Stage {
    }
   }
  }
+ /// The ground of the level crossings that are closed.
+ pub fn shut_crossings(&self)->Vec<[[f32;2];4]>{
+  let rails=|area:&&Area,at:[f64;2]|area.terrain.eq_ignore_ascii_case("RailCrossing")&&spans(area,[at[0],at[1],0.0]);
+  self.rails.shut().filter_map(|at|self.areas.iter().find(|area|rails(area,at))).map(signals::ground).collect()
+ }
  /// Has the trains of the map drive and closes the gates before them.
  fn run_trains(&mut self,dt:f64){
   for event in self.rails.step(dt) {

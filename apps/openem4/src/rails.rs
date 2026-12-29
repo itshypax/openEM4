@@ -100,6 +100,8 @@ impl Rails {
   let crossings=found.into_values().filter(|(_,gates)|*gates>0).map(|(mut crossing,gates)|{crossing.middle=crossing.middle.map(|sum|sum/gates as f64);crossing}).collect();
   Rails{trains,crossings}
  }
+ /// The middles of the crossings that are closed.
+ pub fn shut(&self)->impl Iterator<Item=[f64;2]>+'_{self.crossings.iter().filter(|crossing|crossing.shows==RED).map(|crossing|crossing.middle)}
  /// Lets the trains drive on and closes the crossings before them.
  pub fn step(&mut self,dt:f64)->Vec<Event>{
   let mut events=Vec::new();

@@ -63,11 +63,12 @@ impl Crossing {
 }
 
 /// The ground of an area cars wait at, if it is closed for them now.
-pub fn closed(area:&Area)->Option<[[f32;2];4]>{
- area.terrain.eq_ignore_ascii_case(STOP).then(||match area.points.as_slice() {
+pub fn closed(area:&Area)->Option<[[f32;2];4]>{area.terrain.eq_ignore_ascii_case(STOP).then(||ground(area))}
+pub fn ground(area:&Area)->[[f32;2];4]{
+ match area.points.as_slice() {
   &[a,b,c,d]=>[a,b,c,d].map(|[x,y,_]|[x,y]),
   _=>{let ([left,low,_],[right,high,_])=(area.min,area.max);[[left,low],[right,low],[right,high],[left,high]]}
- })
+ }
 }
 
 #[cfg(test)]

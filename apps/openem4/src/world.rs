@@ -1026,10 +1026,10 @@ fn length(from:[f32;2],path:&[[f32;2]])->f32{
 }
 /// The way to `goal` round the vehicles that stand. Where that is a long way round or there is none, the
 /// direct way: on it the vehicle waits behind them and in the end drives through.
-fn route(grid:&Grid,vehicles:&[Vehicle],index:usize,goal:[f32;2])->Option<Vec<[f32;2]>>{
+fn route(grid:&Grid,vehicles:&[Vehicle],traffic:&[&Unit],index:usize,goal:[f32;2])->Option<Vec<[f32;2]>>{
  let unit=&vehicles[index].unit;
  let direct=grid.path(unit.place(),goal)?;
- let standing:Vec<&Unit>=vehicles.iter().enumerate().filter(|(i,v)|*i!=index&&!v.aloft&&v.unit.speed<=STANDING_SPEED).map(|(_,v)|&v.unit).collect();
+ let standing:Vec<&Unit>=vehicles.iter().enumerate().filter(|(i,v)|*i!=index&&!v.aloft).map(|(_,v)|&v.unit).chain(traffic.iter().copied()).filter(|other|other.speed<=STANDING_SPEED).collect();
  if standing.is_empty(){return Some(direct);}
  let mut around=grid.clone();
  for other in standing {for p in fill(&other.body(unit.side()+PASSING_GAP)){around.block(p);}}
@@ -1055,28 +1055,32 @@ fn order(grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:us
  let grid=grid.under(vehicles[index].boat);
  let unit=&vehicles[index].unit;
  let (from,nose,radius)=(unit.place(),unit.bounds.1[0],unit.radius());
- let route=parking(grid,vehicles,Some(index),goal,radius).and_then(|spot|route(grid,vehicles,index,spot));
+ let route=parking(grid,vehicles,Some(index),goal,radius).and_then(|spot|route(grid,vehicles,&[],index,spot));
  let Some(mut route)=route else{return};
  stop_short(grid,&mut route,from,nose);
  vehicles[index].unit.send(route);
  vehicles[index].job=incidents.iter().map(|i|i.position).find(|p|(p[0]-goal[0]).hypot(p[1]-goal[1])<=game::WORK_RADIUS);
 }
 /// Holds every vehicle that has another one, or a car of the traffic, in the lane ahead of it.
-fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[Quad],dt:f32){
+fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[&Unit],rails:&[Quad],dt:f32){
  let bodies:Vec<Quad>=vehicles.iter().map(Vehicle::body).collect();
  for i in 0..vehicles.len() {
   let lane=vehicles[i].unit.lane();
   let ahead:Vec<usize>=if vehicles[i].unit.moving(){(0..bodies.len()).filter(|&j|j!=i&&overlap(&lane,&bodies[j])).collect()}else{Vec::new()};
-  let blocked=!ahead.is_empty()||vehicles[i].unit.moving()&&traffic.iter().any(|car|overlap(&lane,car));
+  let mut in_traffic=traffic.iter().filter(|car|vehicles[i].unit.moving()&&overlap(&lane,&car.body(0.0))).peekable();
+  let blocked=!ahead.is_empty()||in_traffic.peek().is_some();
+  let jam=in_traffic.any(|car|car.speed<=STANDING_SPEED);
   let waited=vehicles[i].wait;
   vehicles[i].wait=if blocked{waited+dt}else{0.0};
   // Those on one line of the map stay behind each other, as the trucks of a convoy do however long the first one stands.
   let queued=vehicles[i].line.is_some()&&ahead.iter().any(|&j|vehicles[j].line==vehicles[i].line);
-  vehicles[i].unit.hold=blocked&&(queued||vehicles[i].wait<PATIENCE);
+  let gate=!vehicles[i].aloft&&!vehicles[i].boat&&vehicles[i].unit.at_gate(rails);
+  vehicles[i].unit.hold=blocked&&(queued||vehicles[i].wait<PATIENCE)||gate;
   // Of two vehicles on their way that hold each other up only the later one goes round, or both would swerve to the same side.
-  let turn_out=!queued&&ahead.iter().any(|&j|j<i||!vehicles[j].unit.moving());
-  if turn_out&&waited<DETOUR_AFTER&&vehicles[i].wait>=DETOUR_AFTER {
-   let way=vehicles[i].unit.destination().and_then(|goal|route(grid.under(vehicles[i].boat),vehicles,i,goal));
+  let turn_out=!queued&&(jam||ahead.iter().any(|&j|j<i||!vehicles[j].unit.moving()));
+  // Again and again, since what stands in the way may only just have come to a stop.
+  if turn_out&&(waited/DETOUR_AFTER).floor()<(vehicles[i].wait/DETOUR_AFTER).floor() {
+   let way=vehicles[i].unit.destination().and_then(|goal|route(grid.under(vehicles[i].boat),vehicles,traffic,i,goal));
    if let Some(way)=way{vehicles[i].unit.send(way);}
   }
  }
@@ -1224,10 +1228,46 @@ fn stopped(unit:&Unit,closed:&[Quad])->bool{
  let (lane,body)=(unit.lane(),unit.body(0.0));
  closed.iter().any(|line|overlap(&lane,line)&&!overlap(&body,line))
 }
+/// How far ahead of a vehicle with its blue lights on the cars make way for it, and how far to each side of its way.
+const ALARM:(f32,f32)=(1600.0,240.0);
+/// How far to the side a car moves over at most, and the room it leaves between itself and who passes.
+const ASIDE:(f32,f32)=(110.0,25.0);
+/// Where a line comes closest to a point, and the direction it runs in there.
+fn nearest(line:&[[f32;2]],p:[f32;2])->Option<([f32;2],[f32;2])>{
+ let gap=|at:[f32;2]|(at[0]-p[0]).hypot(at[1]-p[1]);
+ line.windows(2).map(|leg|{
+  let (way,from)=([leg[1][0]-leg[0][0],leg[1][1]-leg[0][1]],[p[0]-leg[0][0],p[1]-leg[0][1]]);
+  let long=way[0].hypot(way[1]).max(1.0);
+  let part=((way[0]*from[0]+way[1]*from[1])/(long*long)).clamp(0.0,1.0);
+  ([leg[0][0]+way[0]*part,leg[0][1]+way[1]*part],[way[0]/long,way[1]/long])
+ }).min_by(|a,b|gap(a.0).total_cmp(&gap(b.0)))
+}
+/// How far a car can move over to the right where it is, or to the left below 0, when it wants to go so far.
+fn room(grid:&Grid,unit:&Unit,wanted:f32)->f32{
+ let ([x,y],(s,c))=(unit.place(),unit.heading.sin_cos());
+ (0..=4).rev().map(|quarter|wanted*quarter as f32/4.0).find(|over|grid.is_free([x+s*(over-unit.shifted),y-c*(over-unit.shifted)])).unwrap_or(0.0)
+}
+/// How far a car moves over for a vehicle of half that width on its way with blue lights on, before it stops for it.
+/// Nothing where the two do not meet.
+// shortcut: how the original makes way was not seen; compare once a recording of it is at hand.
+fn make_way(grid:&Grid,unit:&Unit,way:&[[f32;2]],half:f32)->Option<f32>{
+ let ([x,y],(s,c))=(unit.place(),unit.heading.sin_cos());
+ // From the middle of its own way, or the side it goes to would change as it goes.
+ let middle=[x-s*unit.shifted,y+c*unit.shifted];
+ let (at,along)=nearest(way,middle)?;
+ let to=[at[0]-middle[0],at[1]-middle[1]];
+ if to[0].hypot(to[1])>ALARM.1{return None;}
+ let (ahead,right)=(to[0]*c+to[1]*s,to[0]*s-to[1]*c);
+ // Where the ways cross it stops short of the other one, and clears it when it is on it already.
+ if (along[0]*c+along[1]*s).abs()<0.7{return (ahead>unit.bounds.1[0]+half).then_some(unit.aside);}
+ let need=(half+unit.side()+ASIDE.1-right.abs()).clamp(0.0,ASIDE.0);
+ // To the right as a rule, but not into the way of who comes along there.
+ Some(room(grid,unit,if right>ASIDE.1{-need}else{need}))
+}
 /// Runs the traffic for a frame: sends cars down the lanes, stops those with something ahead and takes
 /// those that reached the end of their path off the road.
 #[allow(clippy::too_many_arguments)]
-fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],cars:&mut Vec<Car>,units:&[Quad],closed:&[Quad],failed:&mut HashSet<String>,dt:f32){
+fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],cars:&mut Vec<Car>,units:&[Quad],closed:&[Quad],calls:&[(Vec<[f32;2]>,f32)],failed:&mut HashSet<String>,dt:f32){
  let ground=|x:f32,y:f32|float_z(map,grid,x,y);
  for (index,lane) in lanes.iter_mut().enumerate() {
   lane.due-=dt;
@@ -1254,7 +1294,7 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   let (unit,first)=(&mut cars[car].vehicle.unit,lane.route[0]);
   unit.position=[lane.start[0],lane.start[1],ground(lane.start[0],lane.start[1])];
   unit.heading=(first[1]-lane.start[1]).atan2(first[0]-lane.start[0]);
-  (unit.speed,unit.top_speed)=(0.0,lane.speed);
+  (unit.speed,unit.top_speed,unit.aside,unit.shifted)=(0.0,lane.speed,0.0,0.0);
   unit.send(lane.route.clone());
  }
  let held=held_up(cars,lanes,units);
@@ -1264,6 +1304,9 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   // Two paths that block each other where they cross must not stand for good.
   v.wait=if crossed{v.wait+dt}else{0.0};
   v.unit.hold=queued||crossed&&v.wait<PATIENCE||stopped(&v.unit,closed);
+  let yielding=calls.iter().find_map(|(way,half)|make_way(grid,&v.unit,way,*half));
+  v.unit.aside=yielding.unwrap_or(0.0);
+  v.unit.hold|=yielding.is_some()&&(v.unit.aside-v.unit.shifted).abs()<1.0;
   v.unit.step(dt,ground);
   if v.unit.moving(){v.show(renderer);}else{v.remove(renderer);}
  }
@@ -2143,8 +2186,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       }
       open=entered;
      }
-     let on_road:Vec<Quad>=cars.iter().filter(|c|c.vehicle.unit.moving()).map(|c|c.vehicle.unit.body(0.0)).collect();
-     give_way(&grid,&mut vehicles,&on_road,dt);
+     let on_road:Vec<&Unit>=cars.iter().filter(|c|c.vehicle.unit.moving()).map(|c|&c.vehicle.unit).collect();
+     let rails=scripts.as_mut().map(|scripts|scripts.stage().shut_crossings()).unwrap_or_default();
+     give_way(&grid,&mut vehicles,&on_road,&rails,dt);
      for v in vehicles.iter_mut() {
       let ground=grid.under(v.boat);
       if v.unit.step(dt,|x,y|surface_z(&map,ground,x,y)){v.show(&mut renderer);}
@@ -2152,7 +2196,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      let units:Vec<Quad>=vehicles.iter().map(Vehicle::body).collect();
      let closed:Vec<Quad>=scripts.as_mut().map(|scripts|scripts.stage().areas.iter().filter_map(signals::closed).collect()).unwrap_or_default();
-     drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&closed,&mut reported,dt);
+     let calls:Vec<(Vec<[f32;2]>,f32)>=vehicles.iter().filter(|v|v.unit.moving()&&!v.aloft&&!v.boat&&v.on(lamps::BEACON)).map(|v|(v.unit.ahead(ALARM.0),v.unit.side())).collect();
+     drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&closed,&calls,&mut reported,dt);
      if let Some(scripts)=&mut scripts {
       for car in report_traffic(scripts.stage(),&lanes,&mut cars){cars[car].vehicle.unit.send(Vec::new());cars[car].vehicle.remove(&mut renderer);}
      }
@@ -2435,7 +2480,7 @@ mod tests {
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
   let mut touched=false;
   for _ in 0..(seconds*60.0) as usize {
-   give_way(grid,vehicles,&[],1.0/60.0);
+   give_way(grid,vehicles,&[],&[],1.0/60.0);
    for v in vehicles.iter_mut(){v.unit.step(1.0/60.0,|_,_|0.0);}
    touched|=overlap(&vehicles[0].unit.body(0.0),&vehicles[1].unit.body(0.0));
   }
@@ -2475,6 +2520,43 @@ mod tests {
   stage.drive_out(second);
   assert_eq!(report_traffic(&mut stage,&lanes,&mut cars),[1]);
   assert_eq!((stage.thing(first).is_none(),cars[0].thing,cars[1].thing),(true,None,None));
+ }
+ #[test] fn a_car_makes_way_for_blue_lights(){
+  let grid=Grid::new([16384.0;2]);
+  let mut unit=truck([1000.0,0.0]).unit;
+  unit.send(vec![[3000.0,0.0]]);
+  let need=2.0*unit.side()+ASIDE.1;
+  assert_eq!(unit.ahead(ALARM.0),[[1000.0,0.0],[2600.0,0.0]]);
+  // From behind it goes to the right, for who comes along on its right to the left.
+  let half=unit.side();
+  let aside=|unit:&Unit,way:[[f32;2];2]|make_way(&grid,unit,&way,half);
+  assert_eq!(aside(&unit,[[0.0,0.0],[1600.0,0.0]]),Some(need.min(ASIDE.0)));
+  assert_eq!(aside(&unit,[[2000.0,-60.0],[400.0,-60.0]]),Some((60.0-need).max(-ASIDE.0)));
+  assert_eq!(aside(&unit,[[0.0,ALARM.1+1.0],[1600.0,ALARM.1+1.0]]),None);
+  assert_eq!(aside(&unit,[[500.0,0.0],[-900.0,0.0]]),None);
+  // It waits in front of a way that crosses its own, but not on it.
+  assert_eq!(aside(&unit,[[1230.0,-800.0],[1230.0,800.0]]),Some(0.0));
+  assert_eq!(aside(&unit,[[1000.0,-800.0],[1000.0,800.0]]),None);
+  // What stands beside it leaves it less room, however far over it is already.
+  let mut narrow=grid.clone();
+  narrow.block([1000.0,-70.0]);
+  let less=room(&narrow,&unit,70.0);
+  assert!(less<70.0);
+  (unit.shifted,unit.position[1])=(less,-less);
+  assert_eq!(room(&narrow,&unit,70.0),less);
+ }
+ #[test] fn a_jam_is_driven_round(){
+  let grid=Grid::new([16384.0;2]);
+  let mut vehicles=vec![truck([0.0,0.0])];
+  vehicles[0].unit.send(vec![[3000.0,0.0]]);
+  let jam=[truck([1000.0,0.0]).unit,truck([1400.0,0.0]).unit];
+  let mut touched=false;
+  for _ in 0..1200 {
+   give_way(&grid,&mut vehicles,&[&jam[0],&jam[1]],&[],1.0/60.0);
+   vehicles[0].unit.step(1.0/60.0,|_,_|0.0);
+   touched|=jam.iter().any(|car|overlap(&car.body(0.0),&vehicles[0].unit.body(0.0)));
+  }
+  assert!(!touched&&!vehicles[0].unit.moving());
  }
  #[test] fn a_car_waits_at_a_red_light_but_not_on_the_line(){
   let mut car=truck([0.0,0.0]).unit;

@@ -14,6 +14,10 @@ const MAX_STEER:f32=0.6;
 const STEER_RATE:f32=2.0;
 /// Room a vehicle keeps to whatever stands ahead of it.
 const LANE_GAP:f32=40.0;
+/// How far before the ground of a level crossing its gates stand at most, with some room.
+const GATE:f32=300.0;
+/// How fast a vehicle moves over: this much of its speed, and at least so many units a second.
+const SIDEWAYS:(f32,f32)=(0.3,30.0);
 
 /// The corners of a rectangle on the ground, in order round it.
 pub type Quad=[[f32;2];4];
@@ -43,6 +47,9 @@ pub struct Unit {
  pub top_speed:f32,
  /// Set while something is in the way ahead: the unit brakes to a stop but keeps its route.
  pub hold:bool,
+ /// How far to the right of its way it is to drive, and how far it does.
+ pub aside:f32,
+ pub shifted:f32,
  /// Whether it slows down, and which way the road ahead turns: above 0 to the left, below to the right.
  pub braking:bool,
  pub turning:f32,
@@ -82,7 +89,7 @@ impl Unit {
  /// `rotation` is row-major as in the map file, `ground_z` the terrain height below `position`.
  pub fn new(position:[f32;3],rotation:[f32;9],ground_z:f32,bounds:([f32;3],[f32;3]))->Self{
   let heading=rotation[3].atan2(rotation[0]);
-  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,hold:false,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
+  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,hold:false,aside:0.0,shifted:0.0,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
  }
  /// The placed orientation turned about the vertical axis to the current heading.
  pub fn rotation(&self)->[f32;9]{
@@ -110,6 +117,18 @@ impl Unit {
   let nose=self.bounds.1[0];
   self.quad(nose,nose+LANE_GAP+self.speed*self.speed/BRAKING,self.side())
  }
+ /// Whether its way leads over a closed level crossing it is not on yet, near enough that it has to stop.
+ pub fn at_gate(&self,rails:&[Quad])->bool{
+  if rails.is_empty()||!self.moving(){return false;}
+  let (body,side)=(self.body(0.0),self.side());
+  let way=self.ahead(self.bounds.1[0]+GATE+self.speed*self.speed/BRAKING);
+  rails.iter().any(|crossing|!overlap(&body,crossing)&&way.windows(2).any(|leg|{
+   let (dx,dy)=(leg[1][0]-leg[0][0],leg[1][1]-leg[0][1]);
+   let length=dx.hypot(dy).max(1.0);
+   let (x,y)=(-dy/length*side,dx/length*side);
+   overlap(&[[leg[0][0]-x,leg[0][1]-y],[leg[1][0]-x,leg[1][1]-y],[leg[1][0]+x,leg[1][1]+y],[leg[0][0]+x,leg[0][1]+y]],crossing)
+  }))
+ }
  /// How far `p` is from the ground the unit covers once it has arrived, 0 inside that.
  pub fn clearance(&self,p:[f32;2])->f32{
   // It will stand at the end of its route and face the way the last leg runs.
@@ -129,6 +148,19 @@ impl Unit {
  /// Where the unit is on the map, without its height.
  pub fn place(&self)->[f32;2]{[self.position[0],self.position[1]]}
  pub fn destination(&self)->Option<[f32;2]>{self.route.first().copied()}
+ /// The corners of its way for so far ahead, from where it is.
+ pub fn ahead(&self,distance:f32)->Vec<[f32;2]>{
+  let (mut way,mut left)=(vec![self.place()],distance);
+  for &to in self.route.iter().rev() {
+   let from=way[way.len()-1];
+   let (dx,dy)=(to[0]-from[0],to[1]-from[1]);
+   let part=(left/dx.hypot(dy).max(1.0)).min(1.0);
+   way.push([from[0]+dx*part,from[1]+dy*part]);
+   left-=dx.hypot(dy);
+   if left<=0.0{break;}
+  }
+  way
+ }
  /// The direction in which the way runs so far ahead.
  fn bearing(&self,distance:f32)->f32{
   let (mut from,mut left)=(self.place(),distance);
@@ -147,13 +179,24 @@ impl Unit {
  // shortcut: the unit turns on the spot when it stands and the wheels only show the steering, tie the turn to the speed once vehicles can reverse.
  pub fn step(&mut self,dt:f32,ground:impl Fn(f32,f32)->f32)->bool{
   let ahead=|p:[f32;2],at:&[f32;3]|(p[0]-at[0],p[1]-at[1]);
+  if self.moving() {
+   // shortcut: it slides over, in a queue even while it stands; have it steer there once vehicles turn by their speed.
+   let pace=(self.speed*SIDEWAYS.0).max(SIDEWAYS.1)*dt;
+   let change=(self.aside-self.shifted).clamp(-pace,pace);
+   self.shifted+=change;
+   self.position[0]+=self.heading.sin()*change;
+   self.position[1]-=self.heading.cos()*change;
+  }
+  let (s,c)=self.heading.sin_cos();
+  let shifted=self.shifted;
+  let beside=|p:[f32;2]|[p[0]+s*shifted,p[1]-c*shifted];
   while let Some(&next)=self.route.last() {
-   let (dx,dy)=ahead(next,&self.position);
+   let (dx,dy)=ahead(beside(next),&self.position);
    if dx.hypot(dy)>=if self.route.len()==1{ARRIVAL_RADIUS}else{PASSING_RADIUS}{break;}
    self.route.pop();
   }
   let Some(&next)=self.route.last() else{(self.speed,self.braking,self.turning)=(0.0,false,0.0);return false};
-  let (dx,dy)=ahead(next,&self.position);
+  let (dx,dy)=ahead(beside(next),&self.position);
   let distance=dx.hypot(dy);
   let error=wrap(dy.atan2(dx)-self.heading);
   self.heading=wrap(self.heading+error.clamp(-TURN_RATE*dt,TURN_RATE*dt));
@@ -266,6 +309,30 @@ mod tests {
    drive(&mut unit,40.0);
    assert!(!unit.moving(),"never arrived at {goal:?}");
   }
+ }
+ #[test] fn waits_at_a_closed_level_crossing_its_way_leads_over(){
+  let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
+  let rails=[[[2000.0,-300.0],[2400.0,-300.0],[2400.0,300.0],[2000.0,300.0]]];
+  unit.send(vec![[4000.0,0.0]]);
+  for _ in 0..600 {unit.hold=unit.at_gate(&rails);unit.step(1.0/60.0,|_,_|0.0);}
+  let nose=unit.position[0]+unit.bounds.1[0];
+  assert!((1500.0..=2000.0-GATE+1.0).contains(&nose),"{nose}");
+  // Who is on it already leaves it, and who turns off before it drives on.
+  unit.position[0]=2100.0;
+  assert!(!unit.at_gate(&rails));
+  unit.position[0]=1700.0;
+  unit.send(vec![[1700.0,3000.0]]);
+  assert!(!unit.at_gate(&rails));
+ }
+ #[test] fn moves_over_to_the_right_and_back(){
+  let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
+  unit.send(vec![[6000.0,0.0]]);
+  unit.aside=60.0;
+  drive(&mut unit,3.0);
+  assert!((unit.position[1]+60.0).abs()<1.0&&unit.heading.abs()<0.01,"{:?}",unit.position);
+  unit.aside=0.0;
+  drive(&mut unit,3.0);
+  assert!(unit.position[1].abs()<1.0&&unit.moving());
  }
  #[test] fn follows_a_route_round_a_corner(){
   let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
