@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
+use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -24,10 +24,7 @@ pub struct Options {
  pub call:Vec<String>,
  /// Runs the scripts of the game and of the mod on the map.
  pub scripts:bool,
- /// How loud the samples of scripts are, of 1.
- pub volume:f32,
- /// How loud the music is beside them, of 1.
- pub music:f32,
+ pub settings:Settings,
  /// Opens the window without taking the keyboard from the window in use, for tests that run beside other work.
  pub background:bool,
 }
@@ -1763,7 +1760,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // The mission sets the map up before anything is shown: what it hides is never drawn.
  let mut scripts=options.scripts.then(||Scripts::load(&root,&map,&name));
  // Without a sound device the game runs silent.
- let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.music}});
+ let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.settings.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.settings.music}});
  let mut unseen=HashSet::new();
  if let Some(scripts)=&mut scripts {
   scripts.start();
@@ -1775,7 +1772,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
 
  let event_loop=EventLoop::new()?;
  let window=Arc::new(WindowBuilder::new().with_title(format!("openEM4 - {name}"))
-  .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background).build(&event_loop)?);
+  .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background)
+  .with_fullscreen((options.settings.fullscreen&&!options.background).then_some(winit::window::Fullscreen::Borderless(None))).build(&event_loop)?);
  let mut renderer=pollster::block_on(WorldRenderer::new(window.clone()))?;
  let daylight=Daylight::load(&root,&map.light);
  let (vertices,indices)=terrain_mesh(&map);
@@ -1876,6 +1874,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // The player reads what the mission is about before it begins.
  let mut fresh=!options.background&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
  let (mut paused,mut noted,mut awards)=(fresh,false,Vec::new());
+ let mut settings=options.settings;
  if !fresh{if let Some(scripts)=&mut scripts{scripts.stage().hush();}}
  let map_path=map_path.to_path_buf();
  event_loop.set_control_flow(ControlFlow::Poll);
@@ -2298,7 +2297,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let first=messages.len().saturating_sub(MESSAGES);
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|(thing.name.clone(),thing.kind==scripts::PERSON)));
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
-     let view=hud::View{paused,fresh,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+     let view=hud::View{paused,fresh,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
@@ -2314,6 +2313,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for action in actions {
       match action {
        hud::Action::Pause=>resume(&mut paused,&mut fresh,&mut scripts),
+       hud::Action::Set(new)=>{
+        if let Some(speaker)=&mut speaker{(speaker.volume,speaker.music)=(new.volume,new.music);}
+        if new.fullscreen!=settings.fullscreen{window.set_fullscreen(new.fullscreen.then_some(winit::window::Fullscreen::Borderless(None)));}
+        settings=new;
+        if let Err(error)=settings.save(){problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
+       },
        hud::Action::Menu=>match menu::open(None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
        hud::Action::Select(i)=>(selected,person)=(Some(i),None),
        hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some((command,direct)))=(&mut scripts,offered,offers.get(c)) {

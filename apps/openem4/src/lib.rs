@@ -12,6 +12,7 @@ pub mod nav;
 pub mod overlay;
 pub mod rails;
 pub mod scripts;
+pub mod settings;
 pub mod signals;
 pub mod units;
 pub mod voices;

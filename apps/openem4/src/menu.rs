@@ -2,7 +2,7 @@
 use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,sync::Arc};
 use egui::{Color32,RichText};
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
-use crate::{assets,overlay::Overlay,scripts};
+use crate::{assets,overlay::Overlay,scripts,settings::Settings};
 
 /// A map to play, with the name the player reads.
 #[derive(Clone,Debug,PartialEq)]
@@ -14,7 +14,7 @@ struct Source{name:String,awards:Vec<String>,missions:Vec<Entry>,maps:Vec<Entry>
 const LEFT_OUT:[&str;4]=["multiplayer","autosave","campaign","tutorial"];
 
 /// The folder that keeps what openEM4 remembers of the player.
-fn state_dir()->Option<PathBuf>{
+pub(crate) fn state_dir()->Option<PathBuf>{
  #[cfg(windows)]
  let base=env::var_os("LOCALAPPDATA").map(PathBuf::from);
  #[cfg(not(windows))]
@@ -126,10 +126,10 @@ pub fn open(map:Option<&Path>)->std::io::Result<()>{
  Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map)).spawn().map(|_|())
 }
 
-struct Menu{game:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,problem:Option<String>}
+struct Menu{game:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,settings:Settings,problem:Option<String>}
 impl Menu {
  fn new(game:Option<PathBuf>)->Self{
-  Menu{sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),problem:None,game}
+  Menu{sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings:Settings::load(),problem:None,game}
  }
  /// The map the player clicked.
  fn draw(&mut self,ctx:&egui::Context)->Option<PathBuf>{
@@ -158,6 +158,12 @@ impl Menu {
    ui.add_space(16.0);
    ui.heading("openEM4");
    ui.add_space(8.0);
+   egui::TopBottomPanel::bottom("settings").show_separator_line(false).show_inside(ui,|ui|{
+    ui.add_space(8.0);
+    ui.weak("Einstellungen");
+    if self.settings.show(ui){if let Err(error)=self.settings.save(){self.problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}}
+    ui.add_space(12.0);
+   });
    egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (i,source) in self.sources.iter().enumerate() {
     if i==1{ui.add_space(8.0);ui.weak("Mods");}
     if ui.selectable_label(self.chosen==i,&source.name).clicked(){self.chosen=i;}

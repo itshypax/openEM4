@@ -23,8 +23,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(text) => text.parse::<f32>().ok().filter(|v| (0.0..=1.0).contains(v)).ok_or(format!("{flag} needs a number from 0 to 1")),
             None => Ok(usual),
         };
-        let (volume, music) = (share("--volume", 1.0)?, share("--music", 0.5)?);
-        return openem4::world::run(&PathBuf::from(map), openem4::world::Options { camera, nav_image, call, scripts, volume, music, background: args.iter().any(|a| a == "--background") });
+        let kept = openem4::settings::Settings::load();
+        let settings = openem4::settings::Settings { volume: share("--volume", kept.volume)?, music: share("--music", kept.music)?, ..kept };
+        return openem4::world::run(&PathBuf::from(map), openem4::world::Options { camera, nav_image, call, scripts, settings, background: args.iter().any(|a| a == "--background") });
     }
     if let Some(index) = args.iter().position(|a| a == "--scan") {
         let path = args.get(index + 1).ok_or("--scan requires a directory argument")?;
