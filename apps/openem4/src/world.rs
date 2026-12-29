@@ -1,7 +1,7 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
-use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
-use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
+use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},rc::Rc,sync::{mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
+use em4_formats::{e4m::{self,BridgePoint,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
@@ -181,6 +181,22 @@ fn block_water(grid:&mut Grid,map:&Map){
   for p in wet{grid.block(p);}
  }
 }
+/// The cells vehicles cross a laid bridge on, with the banks on both sides, which are steep.
+fn crossing(place:&BridgePoint)->Vec<[f32;2]>{
+ let (half,turn)=(place.half[0]+RAMP,&place.rotation);
+ let steps=(half/nav::CELL*2.0).ceil() as i32;
+ (-steps..=steps).flat_map(|i|(-2..=2).map(move |j|[i as f32/steps as f32*half,j as f32*nav::CELL/2.0]))
+  .map(|[x,y]|[place.position[0]+turn[0]*x+turn[1]*y,place.position[1]+turn[3]*x+turn[4]*y]).collect()
+}
+/// Opens the way over a bridge that is laid, and closes it to boats.
+fn open_bridge(grid:&mut Grid,map:&Map,place:&BridgePoint){
+ let level=map.liquids.iter().filter(|liquid|liquid.covers([place.position[0],place.position[1]])).filter_map(|liquid|liquid.points.first()).map(|p|p[2]).fold(f32::MIN,f32::max);
+ for p in crossing(place) {
+  grid.open(p);
+  if map.ground_z(p[0],p[1])<level+PONTOON_TOP{grid.raise(p,level+PONTOON_TOP);}
+  if let Some(water)=&mut grid.water{Rc::make_mut(water).block(p);}
+ }
+}
 /// Where boats go: on the water, clear of the things that stand in it. Its surface is what they float on.
 fn waterways(map:&Map,things:&Grid)->Grid{
  let mut water=Grid::new(map.half_extent());
@@ -249,6 +265,11 @@ struct Door {purpose:i64,axis:[f32;3],angle:f32,at:f32,
 
 /// A matrix of zeros draws nothing.
 const NOWHERE:Mat4=[[0.0;4];4];
+/// How far onto the banks the way over a bridge reaches, and how high the bridge stands out of the water.
+const RAMP:f32=160.0;
+const PONTOON_TOP:f32=34.0;
+/// The most ends of bridges that are marked at a time; no map of the game has more than one bridge.
+const BANKS:usize=4;
 /// How long what a script told the player stays on screen, and how many lines at most.
 const MESSAGE_SECONDS:f32=8.0;
 const MESSAGES:usize=4;
@@ -809,7 +830,11 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  block_water(&mut report.grid,map);
  // Two cells are about the half width of a truck.
  report.grid.inflate(2);
+ // What a bridge can still be laid to is no closed off corner.
+ let shut:Vec<[f32;2]>=map.bridge_points.iter().flat_map(crossing).filter(|&p|!report.grid.is_free(p)).collect();
+ for &p in &shut{report.grid.open(p);}
  report.grid.keep_largest_region();
+ for p in shut{report.grid.block(p);}
  report.grid.water=Some(water.into());
  // An incident nobody can park next to could never be worked off.
  let LoadReport{grid,sites,..}=&mut report;
@@ -1512,7 +1537,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   for (prototype,count,error) in report.failed.iter().take(12){eprintln!("  {count}x {prototype}: {error}");}
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
- let (grid,sites,placed,lids)=(report.grid,report.sites,report.placed,report.lids);
+ let (mut grid,sites,placed,lids)=(report.grid,report.sites,report.placed,report.lids);
  // The houses whose cover is off.
  let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
@@ -1525,6 +1550,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let green=renderer.add_texture(64,64,&ring_pixels([90,255,120],0.8))?;
  let red=renderer.add_texture(64,64,&ring_pixels([255,70,50],0.9))?;
  let selection_ring=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None)]);
+ let bank_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None);BANKS]);
  let incident_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:red}],&[ring_matrix(None);game::MAX_INCIDENTS]);
 
  let interface=egui::Context::default();
@@ -1556,6 +1582,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut right_press:Option<(f64,f64)>=None;
 
  let c=options.camera.unwrap_or([0.0,0.0,2500.0,-90.0,50.0]);
+ let mut bridges:Vec<u32>=Vec::new();
  let mut camera=OrbitCamera{target:sight(&map,&grid,[c[0],c[1]]),distance:c[2],yaw:c[3].to_radians(),pitch:c[4].to_radians()};
  for wanted in &options.call {
   let named=|exact:bool|catalog.iter().find(|spec|{
@@ -1703,6 +1730,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       scripts.stage().keys=KEYS.iter().filter(|(_,key)|held.contains(key)).map(|&(call,_)|call).collect();
       scripts.update();
       scripts.step(dt);
+      for span in scripts.stage().spans.iter().filter(|span|span.done()) {
+       if !bridges.contains(&span.place.id){bridges.push(span.place.id);open_bridge(&mut grid,&map,&span.place);}
+      }
       // Scripts select and deselect too: AUBPlus selects the object that starts the shift.
       let wanted=scripts.stage().selected.last().copied();
       if wanted!=chosen{(selected,person)=wanted.map_or((None,None),|id|pick(&vehicles,id));}
@@ -1946,6 +1976,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let ringed=selected.map(|i|(vehicles[i].unit.position,vehicles[i].unit.radius()*1.15))
       .or_else(||figures.iter().find(|f|Some(f.thing)==person).map(|f|(f.unit.position,PERSON_BOUNDS.1[0]*1.5)));
      renderer.set_instance(selection_ring,0,ring_matrix(ringed));
+     // The banks where the selected bridge layer can still lay its bridge.
+     if let Some(scripts)=&mut scripts {
+      let lays=selected.and_then(|i|vehicles[i].thing).is_some_and(|id|scripts.stage().can_bridge(id));
+      for (slot,(span,side)) in scripts.stage().spans.iter().flat_map(|span|[(span,1.0),(span,-1.0)]).take(BANKS).enumerate() {
+       let at=span.spot(side*f64::from(span.place.half[0]));
+       let place=(lays&&!span.done()).then(||([at[0] as f32,at[1] as f32,surface_z(&map,&grid,at[0] as f32,at[1] as f32)+PONTOON_TOP],span.place.half[1]*2.0));
+       renderer.set_instance(bank_rings,slot as u32,ring_matrix(place));
+      }
+     }
      for slot in 0..game::MAX_INCIDENTS {
       let place=game.incidents.get(slot).map(|i|([i.position[0],i.position[1],surface_z(&map,&grid,i.position[0],i.position[1])],game::WORK_RADIUS));
       renderer.set_instance(incident_rings,slot as u32,ring_matrix(place));
@@ -2032,9 +2071,30 @@ mod tests {
   assert_eq!(on_foot(vec![[0.0,100.0],[100.0,100.0],to],from,to),vec![to]);
   assert_eq!(on_foot(Vec::new(),from,to),vec![to]);
  }
+ #[test] fn a_laid_bridge_carries_vehicles_and_stops_boats(){
+  let rim=|x:f32,y:f32|[x,y,-60.0];
+  let river=Liquid{name:"river".into(),id:0,points:vec![rim(-300.0,-1000.0),rim(300.0,-1000.0),rim(300.0,1000.0),rim(-300.0,1000.0)],half_width:None,material:String::new()};
+  let side=33;
+  // A trench across the whole map between two banks.
+  let heights=(0..side*side).map(|i|if (12..=20).contains(&(i%side)){32512-1600}else{32512}).collect();
+  let place=BridgePoint{id:9,half:[340.0,82.0,100.0],position:[0.0;3],rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]};
+  let map=Map{version:0x123,width:side,height:side,heights,floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),
+   liquids:vec![river],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:vec![place],warnings:Vec::new()};
+  let mut grid=Grid::new(map.half_extent());
+  let water=waterways(&map,&grid);
+  block_slopes(&mut grid,&map);
+  block_water(&mut grid,&map);
+  grid.water=Some(water.into());
+  let (from,to,up,down)=([-700.0,0.0],[700.0,0.0],[0.0,-600.0],[0.0,600.0]);
+  let crosses=|grid:&Grid|(grid.path(from,to).is_some(),grid.under(true).path(up,down).is_some());
+  assert_eq!(crosses(&grid),(false,true));
+  open_bridge(&mut grid,&map,&map.bridge_points[0]);
+  assert_eq!(crosses(&grid),(true,false));
+  assert_eq!(surface_z(&map,&grid,0.0,0.0),PONTOON_TOP-60.0);
+ }
  #[test] fn terrain_covers_the_grid_with_upward_normals(){
   let map=Map{version:0x123,width:3,height:2,heights:vec![32512,32512,32512+1024,32512,32512,32512+1024],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
   let (vertices,indices)=terrain_mesh(&map);
   assert_eq!((vertices.len(),indices.len()),(6,12));
   assert_eq!(vertices[0].pos,[-64.0,32.0,0.0]);
@@ -2045,7 +2105,7 @@ mod tests {
  }
  #[test] fn rays_find_the_ground_inside_the_map_only(){
   let map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
   let ground=|x:f32,y:f32|map.ground_z(x,y);
   let hit=ground_hit(map.half_extent(),ground,[0.0,0.0,100.0],[0.3,0.4,-1.0]).unwrap();
   assert!((hit[0]-30.0).abs()<0.1&&(hit[1]-40.0).abs()<0.1&&hit[2].abs()<0.1);
@@ -2054,7 +2114,7 @@ mod tests {
  }
  #[test] fn a_bridge_deck_carries_vehicles_over_low_ground(){
   let map=Map{version:0x123,width:9,height:9,heights:vec![32512;81],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,50.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
   let deck=[corner(-100.0,-40.0),corner(100.0,-40.0),corner(100.0,40.0),corner(-100.0,40.0)];
@@ -2097,7 +2157,7 @@ mod tests {
   let path=e4m::Path{name:"Lane".into(),id:7,points:vec![[0.0,0.0,0.0],[1000.0,0.0,0.0],[1000.0,900.0,0.0]],backwards:true,speed:6.0};
   let spawn=|position:[f32;3],vehicles:bool|e4m::SpawnPoint{name:String::new(),id:1,vehicles,interval:14.0,path:"lane".into(),position,prototypes:vec!["a".into()]};
   let mut map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),
-   liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],warnings:Vec::new()};
+   liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],bridge_points:Vec::new(),warnings:Vec::new()};
   let lanes=spawn_lanes(&map,true);
   // The path is driven from its last point; a car that appears past a point does not turn back to it. Persons have lanes of their own.
   assert_eq!((lanes.len(),spawn_lanes(&map,false).len()),(2,1));
@@ -2218,7 +2278,7 @@ mod tests {
   let low=|i:usize|(4..13).contains(&(i%17))&&(4..13).contains(&(i/17));
   let lake=Liquid{name:"lake".into(),id:1,points:[[-400.0,-400.0],[400.0,-400.0],[400.0,400.0],[-400.0,400.0]].map(|p|[p[0],p[1],-4.0]).to_vec(),half_width:None,material:"Liquid2".into()};
   let mut map=Map{version:0x123,width:17,height:17,heights:(0..289).map(|i|if low(i){32512-256}else{32512}).collect(),
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let mut x=-300.0;
   while x<=300.0{grid.raise([x,0.0],0.0);x+=16.0;}

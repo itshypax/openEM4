@@ -67,6 +67,7 @@ pub struct Map {
  pub liquids:Vec<Liquid>,
  pub paths:Vec<Path>,
  pub spawn_points:Vec<SpawnPoint>,
+ pub bridge_points:Vec<BridgePoint>,
  pub warnings:Vec<String>,
 }
 #[derive(Debug,Clone,PartialEq,Serialize)]
@@ -143,6 +144,15 @@ pub struct SpawnPoint {
  /// What can appear, one of these each time.
  pub prototypes:Vec<String>,
 }
+/// A place where the bridge layer can put its bridge: a box from one bank to the other.
+#[derive(Debug,Clone,PartialEq,Serialize)]
+pub struct BridgePoint {
+ pub id:u32,
+ /// Half the length of the bridge, half its width and half the height of the box.
+ pub half:[f32;3],
+ pub position:[f32;3],
+ pub rotation:[f32;9],
+}
 pub fn height_to_z(h:u16)->f32{(h as f32-32512.0)/16.0}
 
 impl Map {
@@ -194,11 +204,11 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let objects=scan_placements(&bytes[r.at.min(bytes.len())..]);
  let areas=scan_areas(&bytes[r.at.min(bytes.len())..]);
  let rest=&bytes[r.at.min(bytes.len())..];
- let (liquids,paths,spawn_points)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest));
+ let (liquids,paths,spawn_points,bridge_points)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest));
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,liquids,paths,spawn_points,warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,liquids,paths,spawn_points,bridge_points,warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -296,6 +306,7 @@ const VIRTUAL:u32=64;
 const LIQUID:u32=32;
 const PATH:u32=256;
 const SPAWN_POINT:u32=16384;
+const BRIDGE_POINT:u32=0x40000;
 fn u32_at(bytes:&[u8],at:usize)->Option<u32>{Some(u32::from_le_bytes(bytes.get(at..at+4)?.try_into().ok()?))}
 fn f32_at(bytes:&[u8],at:usize)->Option<f32>{u32_at(bytes,at).map(f32::from_bits)}
 fn wide_text(bytes:&[u8])->Option<String>{
@@ -392,6 +403,15 @@ fn scan_spawn_points(bytes:&[u8])->Vec<SpawnPoint>{
    at=end+6;
   }
   Some(SpawnPoint{name,id,vehicles,interval,path,position,prototypes})
+ }).collect()
+}
+fn scan_bridge_points(bytes:&[u8])->Vec<BridgePoint>{
+ records(bytes,BRIDGE_POINT).into_iter().filter_map(|(_,id,_,body)|{
+  let mut at=[0f32;15];
+  for (i,v) in at.iter_mut().enumerate(){*v=f32_at(bytes,body+i*4).filter(|v|v.is_finite())?;}
+  let [half,position]=[0,3].map(|from|[at[from],at[from+1],at[from+2]]);
+  let rotation=std::array::from_fn(|i|at[6+i]);
+  (half[0]>0.0&&half[1]>0.0).then_some(BridgePoint{id,half,position,rotation})
  }).collect()
 }
 fn scan_liquids(bytes:&[u8])->Vec<Liquid>{
@@ -534,7 +554,11 @@ mod tests {
    for c in prototype.encode_utf16(){bytes.extend_from_slice(&c.to_le_bytes());}
    bytes.extend_from_slice(&[0,0]);bytes.extend_from_slice(&1.0f32.to_le_bytes());
   }
+  for v in [RECORD,BRIDGE_POINT,7]{bytes.extend_from_slice(&v.to_le_bytes());}
+  wide("Unnamed",&mut bytes);bytes.extend_from_slice(&[0;24]);
+  for v in [300.0f32,82.0,100.0, 5.0,6.0,7.0, 0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]{bytes.extend_from_slice(&v.to_le_bytes());}
   let map=parse(&bytes).unwrap();
+  assert_eq!(map.bridge_points,[BridgePoint{id:7,half:[300.0,82.0,100.0],position:[5.0,6.0,7.0],rotation:[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]}]);
   assert_eq!(map.paths,[Path{name:"lane".into(),id:5,points:vec![[0.0,0.0,1.0],[50.0,0.0,1.0],[50.0,80.0,1.0]],backwards:true,speed:6.0}]);
   assert_eq!(map.spawn_points,[SpawnPoint{name:"cars".into(),id:6,vehicles:true,interval:14.0,path:"lane".into(),position:[48.0,90.0,1.0],
    prototypes:vec!["mod:a.e4p".into(),"mod:bus.e4p".into()]}]);

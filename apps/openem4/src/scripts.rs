@@ -2,7 +2,7 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use std::{collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Area,Condition,Liquid,Map},e4p_assembly,emitter};
+use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Liquid,Map},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{assets,ladder::{self,Ladder}};
 
@@ -175,6 +175,14 @@ const BASKET_BASE:i64=0x7003;
 const WINDOW_PARKING:i64=0x7004;
 /// Behind a vehicle, where the hurt go in.
 const REAR_DOOR:i64=0x7006;
+/// The bank from which the bridge layer puts its bridge over the water.
+const BANK:i64=0x7007;
+/// The piece of the bridge, half its length, the seconds each takes, how far beside the bridge a click still means it and
+/// how far from its end the vehicle stands meanwhile.
+// shortcut: the pieces lie end to end and a little into each other, and all but the first number is a guess; watch the game lay one.
+const PONTOON:(&str,f32,f32,f64,f64)=("mod:Prototypes/Vehicles/TEC/fgrb_ponton_super.e4p",112.6,1.0,120.0,260.0);
+/// The seconds of a step of the physics, as mission 8 counts them, and how much faster what falls gets each second.
+const PHYSICS:(f64,f64)=(1.0/30.0,392.0);
 /// How far from the wall the ladder parks and how far in front of it one gets into the basket, how far from the window
 /// the basket stops, and the seconds it takes to stand on its supports and to get the basket up.
 // shortcut: guesses from the length of the vehicle; measure them in the game.
@@ -323,6 +331,8 @@ pub enum Action {
  Deinstall,
  /// Brings the basket up to the window, or with `false` down.
  Basket(bool),
+ /// Lays the bridge at this place of the map.
+ Bridge(u32),
  /// Gets into the basket of this ladder.
  Mount(u64),
  /// Gets out of the basket, into the house or onto the ground, and goes there.
@@ -339,6 +349,28 @@ pub enum Action {
  Delete,
  /// Has come to the end of this path of the map.
  Finish(usize),
+}
+
+/// A place for a bridge and how far it is done.
+#[derive(Clone,Debug,PartialEq)]
+pub struct Span {
+ pub place:BridgePoint,
+ /// The last vehicle that laid on, and the end the first one started from.
+ by:Option<u64>,
+ side:f64,
+ laid:f32,
+ pieces:usize,
+}
+impl Span {
+ fn all(&self)->usize{(self.place.half[0]/PONTOON.1).ceil() as usize}
+ pub fn done(&self)->bool{self.pieces>=self.all()}
+ /// How far a point is from the middle of it, along the bridge and across.
+ fn offset(&self,at:[f64;3])->[f64;2]{
+  let (d,turn)=([at[0]-f64::from(self.place.position[0]),at[1]-f64::from(self.place.position[1])],self.place.rotation.map(f64::from));
+  [d[0]*turn[0]+d[1]*turn[3],d[0]*turn[1]+d[1]*turn[4]]
+ }
+ /// A point on its line, `along` from the middle.
+ pub fn spot(&self,along:f64)->[f64;3]{world(self.place.position.map(f64::from),&self.place.rotation.map(f64::from),[along as f32,0.0,0.0])}
 }
 
 /// How a turntable ladder stands.
@@ -363,6 +395,7 @@ const TRANSITION:f64=3.0;
 pub const BOATS:[u32;2]=[10,12];
 /// The vehicle types that fly, and the sample of the rotor of each.
 const HELICOPTERS:[(i64,&str);4]=[(16,"sekrotor02"),(22,"Rotor02"),(29,"Rotor02"),(102,"ThwRotor02")];
+const BRIDGE_LAYER:i64=2;
 const VEHICLE_TYPES:[(&str,i64);33]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT_THW_FGRB_BLF",2),("VT_THW_FGRI_EKW",3),
  ("VT_FIREFIGHTERS_ASF",4),("VT_FIREFIGHTERS_DEKONP",5),("VT_FIREFIGHTERS_DLK",6),("VT_FIREFIGHTERS_RW",7),("VT_FIREFIGHTERS_TLF",8),
  ("VT_FIREFIGHTERS_LF",9),("VT_FIREFIGHTERS_FLB",10),("VT_FIREFIGHTERS_LPF",11),("VT_FIREFIGHTERS_FMB",12),("VT_FIREFIGHTERS_TFMB",13),
@@ -491,6 +524,9 @@ pub struct Thing {
  hum:i64,
  /// Whom a helicopter has on its stretcher.
  stretcher:Option<u64>,
+ /// How fast it falls, and whether water carries it.
+ falling:Option<f64>,
+ floats:bool,
  /// Who went into it to be decontaminated, and the seconds left.
  washing:Vec<(u64,f32)>,
  /// When the effect it shows started: when it came into the world or caught fire, or when a script started it.
@@ -504,7 +540,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
@@ -663,6 +699,10 @@ pub struct Stage {
  /// When the countdown the mission shows is up.
  countdown:Option<f64>,
  transition:Option<(String,f64)>,
+ /// Where the map lets a bridge be laid.
+ pub spans:Vec<Span>,
+ /// Whom the mission wants to hear of again, and when.
+ watched:Vec<(u64,f64)>,
  /// Persons that were ever hurt or killed, with their role, whether they are still there or not.
  injured:HashMap<u64,i64>,
  killed:HashMap<u64,i64>,
@@ -867,6 +907,58 @@ impl Stage {
  fn is_water(&self,at:[f64;3])->bool{
   let ground=self.floor_height(at[0],at[1]).unwrap_or(f64::MIN);
   self.liquids.iter().any(|water|water.points.first().is_some_and(|p|ground<f64::from(p[2]))&&water.covers([at[0] as f32,at[1] as f32]))
+ }
+ /// The level of the water over a point.
+ fn water_level(&self,at:[f64;3])->Option<f64>{
+  self.liquids.iter().filter(|water|water.covers([at[0] as f32,at[1] as f32])).filter_map(|water|water.points.first()).map(|p|f64::from(p[2])).reduce(f64::max)
+ }
+ /// Whether a vehicle has a bridge to lay and the map a place for it.
+ pub fn can_bridge(&mut self,vehicle:u64)->bool{
+  let Some(prototype)=self.thing(vehicle).map(|v|v.prototype.clone()) else{return false};
+  self.prototype(&prototype).kind==BRIDGE_LAYER&&self.spans.iter().any(|span|!span.done())&&!self.laid_by(vehicle)
+ }
+ fn laid_by(&self,vehicle:u64)->bool{self.spans.iter().any(|span|span.done()&&span.by==Some(vehicle))}
+ /// Lays on at a bridge for `passed` seconds and says whether it is done.
+ fn lay(&mut self,vehicle:u64,place:u32,passed:f32)->bool{
+  let Some(index)=self.spans.iter().position(|span|span.place.id==place&&!span.done()) else{return true};
+  let from=self.thing(vehicle).map_or([0.0;3],|vehicle|vehicle.position);
+  let span=&mut self.spans[index];
+  if span.by.replace(vehicle).is_none(){span.side=if span.offset(from)[0]<0.0{-1.0}else{1.0};}
+  span.laid+=passed/PONTOON.2;
+  let (all,half)=(span.all(),f64::from(span.place.half[0]));
+  let mut fresh=Vec::new();
+  while span.pieces<all&&span.laid>=span.pieces as f32+1.0 {
+   // The first piece lies at the bank of the vehicle.
+   fresh.push(span.spot(span.side*half*(1.0-(2*span.pieces+1) as f64/all as f64)));
+   span.pieces+=1;
+  }
+  let (done,turn,middle)=(span.done(),span.place.rotation.map(f64::from),span.place.position.map(f64::from));
+  let level=self.water_level(middle).unwrap_or(middle[2]);
+  for [x,y,_] in fresh {
+   let id=self.next_id;
+   let mut piece=Thing::new(id,"","",OBJECT,[x,y,level]);
+   piece.prototype=PONTOON.0.into();
+   piece.rotation=turn;
+   self.add(piece);
+   self.changes.push(Change::Created(id));
+  }
+  if let Some(vehicle)=self.thing_mut(vehicle){vehicle.children.insert("boat".into(),false);}
+  self.changes.push(Change::Child(vehicle));
+  done
+ }
+ /// Lets things fall whose physics a script switched on, to the ground or, what is buoyant, onto the water.
+ // shortcut: they fall straight down by their origin and neither turn nor push each other; simulate bodies once a scene depends on it.
+ fn fall(&mut self,dt:f64){
+  let falling:Vec<(u64,[f64;3],bool)>=self.things.iter().filter(|t|t.falling.is_some()&&!t.gone).map(|t|(t.id,t.position,t.floats)).collect();
+  for (id,at,floats) in falling {
+   let ground=self.floor_height(at[0],at[1]).unwrap_or(at[2]);
+   let rest=if floats{self.water_level(at).map_or(ground,|level|level.max(ground))}else{ground};
+   let Some(thing)=self.thing_mut(id) else{continue};
+   let speed=thing.falling.unwrap_or(0.0)+PHYSICS.1*dt;
+   thing.position[2]=(at[2]-speed*dt).max(rest.min(at[2]));
+   thing.falling=(thing.position[2]>rest).then_some(speed);
+   if thing.position!=at{self.changes.push(Change::Moved(id));}
+  }
  }
  /// The animations a diver swims on the spot and on in, if he is in the water and not on a bridge over it.
  pub fn swims(&self,id:u64)->Option<(&'static str,&'static str)>{
@@ -1876,6 +1968,7 @@ impl Stage {
    "Mission::IsDefaultLogicPositive"=>truth(["Burning Objects","Burning Houses","Injured Persons"].iter().all(|what|self.count(what)==0)),
    "Mission::IsDefaultLogicNegative"=>truth(false),
    "Mission::StartCutScene"|"Mission::EndCutScene"=>{self.scene=name=="Mission::StartCutScene";Value::Void},
+   "Game::ExistsFreeBridgeInstallPoint"=>truth(self.spans.iter().any(|span|!span.done())),
    "Mission::IsCutSceneRunning"=>truth(self.scene),
    "Camera::StartTransition"=>{
     let speed=args.get(1).map_or(1.0,Value::float).max(0.1);
@@ -2023,7 +2116,8 @@ impl Stage {
    "Game::CollectObstaclesOnVirtualObject"|"Game::CollectObstaclesOnTrigger"=>{
     if let Some(Value::List(out))=args.get(1) {
      let kinds=args.get(2).map_or(!0,Value::int);
-     let found:Vec<Value>=self.things().filter(|t|t.kind&kinds!=0&&t.kind!=VIRTUAL&&t.kind!=FLOOR&&self.within(&text(0),t.position)).map(|t|handle(t.id)).collect();
+     // What is hidden stands in nobody's way: mission 13 keeps replacements in the area it lets fall.
+     let found:Vec<Value>=self.things().filter(|t|!t.hidden&&t.kind&kinds!=0&&t.kind!=VIRTUAL&&t.kind!=FLOOR&&self.within(&text(0),t.position)).map(|t|handle(t.id)).collect();
      out.borrow_mut().extend(found);
     }
     Value::Void
@@ -2106,7 +2200,32 @@ impl Stage {
    ("CanLeaveDLK",_)=>return Some(truth(self.landing(id).is_some())),
    ("CanEnterHouseFromDLK",Some(house))=>return Some(truth(self.landing(id)==Some(Some(house)))),
    ("PushActionEnterHouse",_) if self.landing(id).flatten().is_some_and(|house|id_of(args.get(1))==Some(house))=>{self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Dismount(None));return Some(Value::Void);},
+   ("GetBridgeInstallPoint",_)=>{
+    let at:Vec<f64>=args.iter().take(3).map(Value::float).collect();
+    let &[x,y,z]=at.as_slice() else{return None};
+    let near=|span:&&Span|{let [along,across]=span.offset([x,y,z]);along.abs()<=f64::from(span.place.half[0])+PONTOON.3&&across.abs()<=f64::from(span.place.half[1])+PONTOON.3};
+    return Some(Value::Int(self.spans.iter().filter(|span|!span.done()).find(near).map_or(-1,|span|i64::from(span.place.id))));
+   },
+   ("IsFGRBEmpty",_)=>return Some(truth(self.laid_by(id))),
+   ("PushActionMove",_) if args.get(2).map(Value::int)==Some(BANK)=>{
+    let (at,place)=(self.thing(id)?.position,args.get(1)?.int());
+    let span=self.spans.iter().find(|span|i64::from(span.place.id)==place)?;
+    let end=(f64::from(span.place.half[0])+PONTOON.4).copysign(span.offset(at)[0]);
+    let to=span.spot(end);
+    self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Move{to,going:false});
+    return Some(Value::Void);
+   },
+   ("StartPhysicsEvent",_)=>{
+    self.watched.push((id,self.seconds+args.first().map_or(0.0,Value::float)*PHYSICS.0));
+    return Some(Value::Void);
+   },
    ("PushActionInstall",_)=>{
+    let place=args.get(1).map_or(-1,Value::int);
+    if let Some(span)=self.spans.iter().find(|span|i64::from(span.place.id)==place) {
+     let place=span.place.id;
+     self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Bridge(place));
+     return Some(Value::Void);
+    }
     let house=id_of(args.get(1)).filter(|&house|self.thing(house).is_some_and(|house|house.kind==OPEN_HOUSE));
     self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Install(house));
     return Some(Value::Void);
@@ -2418,6 +2537,10 @@ impl Stage {
    "EnableAutoTarget"=>{thing.auto=args.first().is_some_and(Value::truth);Value::Void},
    "SetCommandable"=>{thing.commandable=args.first().is_some_and(Value::truth);Value::Void},
    "SetPlacementNone"=>{thing.free=true;Value::Void},
+   // shortcut: persons and vehicles stay where they are; let them fall once a scene shows it.
+   "EnablePhysicsSimulation" if thing.kind==OBJECT=>{thing.falling=Some(0.0);Value::Void},
+   "DisablePhysicsSimulation"|"FreezePhysics"=>{thing.falling=None;Value::Void},
+   "SetFloatage"=>{thing.floats=args.first().is_some_and(|much|much.float()>1.0);Value::Void},
    "SetSelectable"=>{thing.selectable=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
    "GetUserData"=>Value::Int(thing.data),
    "SetUserData"=>{thing.data=args.first().map_or(0,Value::int);Value::Void},
@@ -2732,7 +2855,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -2864,6 +2987,7 @@ impl Scripts {
   stage.ground=Some((map.width,map.height,map.heights.clone()));
   stage.paths=map.paths.iter().map(|path|(path.name.clone(),path.points.iter().map(|point|point.map(f64::from)).collect())).collect();
   (stage.areas,stage.liquids)=(map.areas.clone(),map.liquids.clone());
+  stage.spans=map.bridge_points.iter().map(|place|Span{place:place.clone(),by:None,side:1.0,laid:0.0,pieces:0}).collect();
   for area in &map.areas {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
    stage.add(Thing::new(area.id as u64,&area.name,"",VIRTUAL,centre));
@@ -2914,6 +3038,9 @@ impl Scripts {
    self.interp.host.transition=None;
    self.tell_mission("OnCameraTransitionFinished");
   }
+  let mut up=Vec::new();
+  self.interp.host.watched.retain(|&(id,due)|{if due<=now{up.push(id);}due>now});
+  for id in up{self.ask_mission("OnPhysicsEvent",vec![handle(id)]);}
   if self.interp.host.countdown.is_some_and(|due|due<=now) {
    self.interp.host.countdown=None;
    self.tell_mission("OnCountDownEnded");
@@ -3076,6 +3203,7 @@ impl Scripts {
    for ((fire,spent),_) in thing.fires.iter_mut().zip(&mut thing.spent).zip(&places).filter(|(_,place)|place.material.explodes){(*fire,*spent)=((false,0.0),0.0);}
   }
   self.interp.host.rinse(dt);
+  self.interp.host.fall(f64::from(dt));
   for fallen in self.interp.host.sicken(f64::from(dt)){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}
   // A hurt person gets worse while nobody treats it.
   // shortcut: nobody dies of waiting, life stops at nothing; let them die once the dead can be dealt with.
@@ -3183,6 +3311,11 @@ impl Scripts {
       if stand.out<1.0{break;}
       thing.actions.pop_front();
       self.tell_done(id,house.unwrap_or(0),"EActionInstall");
+     },
+     Some(&mut Action::Bridge(place))=>{
+      if !stage.lay(id,place,passed){break;}
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+      self.tell_done(id,u64::from(place),"EActionInstall");
      },
      Some(&mut Action::Basket(up))=>{
       let Some(stand)=thing.ladder.as_mut().filter(|stand|stand.out>=1.0&&(!up||stand.house.is_some())) else{thing.actions.pop_front();continue};
@@ -3979,6 +4112,9 @@ mod tests {
   stage.areas=vec![Area{name:"Festplatz".into(),id:70,min:[0.0,0.0,-50.0],max:[100.0,100.0,50.0],terrain:String::new(),points:square(0.0,100.0,0.0)}];
   stage.liquids=[(0.0,-5.0),(300.0,-20.0)].map(|(from,level)|Liquid{name:String::new(),id:1,points:square(from,from+50.0,level),half_width:None,material:String::new()}).to_vec();
   for (id,name,kind,x,z) in [(50,"Baum",OBJECT,50.0,0.0),(51,"baum",OPEN_HOUSE,50.0,90.0),(52,"Mann",PERSON,60.0,0.0),(70,"Festplatz",VIRTUAL,50.0,0.0)]{stage.add(Thing::new(id,name,"",kind,[x,50.0,z]));}
+  let mut spare=Thing::new(53,"Ersatz","",PERSON,[60.0,60.0,0.0]);
+  spare.hidden=true;
+  stage.add(spare);
   let mut scripts=Scripts::new(stage);
   let ask=|scripts:&mut Scripts,code:&str|{
    scripts.mission=Some(scripts.add(&format!("int Result; bool OnLoad() {{ {code} return true; }}")).unwrap());
@@ -3989,7 +4125,7 @@ mod tests {
   let put="GameObjectList put(\"baum\"); put.GetObject(0)->SetUserData";
   // Both things of the name are found, whatever its letters; a list of open houses has only the house.
   assert_eq!(ask(&mut scripts,&format!("GameObjectList all(\"BAUM\"); OpenHouseList o(\"BAUM\"); {put}(all.GetNumObjects() * 10 + o.GetNumOpenHouses());")),21);
-  // The tree, the man and the thing every test stage has near the origin are in the area; the house is above it.
+  // The tree, the man and the thing every test stage has near the origin are in the area; the house is above it and the replacement hidden.
   assert_eq!(ask(&mut scripts,&format!("GameObjectList a; GameObjectList b; Game::CollectObstaclesOnVirtualObject(\"festplatz\", a); Game::CollectObstaclesOnVirtualObject(\"Festplatz\", b, ACTOR_PERSON); {put}(a.GetNumObjects() * 10 + b.GetNumObjects());")),31);
   assert_eq!(ask(&mut scripts,&format!("ActorList v(\"Festplatz\"); Vector in(10, 10, 0); Vector out(110, 10, 0); {put}(v.GetActor(0)->IsInsideVirtualObject(in) * 10 + v.GetActor(0)->IsInsideVirtualObject(out));")),10);
   // The ground is at -10: the first water lies over it, the second under it.
@@ -4555,6 +4691,49 @@ mod tests {
   assert_eq!((stage.thing(63).unwrap().seated(),stage.thing(64).unwrap().seated(),stage.thing(64).unwrap().tainted.len(),stage.thing(63).unwrap().carries),(false,false,0,Some(64)));
   assert_eq!(stage.thing(63).unwrap().position,[1800.0-APART,0.0,0.0]);
   assert!(!stage.method(63,"CanEnterDekonP",&[]).unwrap().truth());
+ }
+ #[test] fn a_bridge_layer_puts_pontoons_from_bank_to_bank(){
+  let mut scripts=Scripts::new(stage());
+  let stage=scripts.stage();
+  stage.prototypes.insert("fgrb.e4p".into(),Prototype{kind:BRIDGE_LAYER,..Prototype::default()});
+  stage.spans=vec![Span{place:BridgePoint{id:900,half:[300.0,82.0,100.0],position:[1000.0,0.0,-20.0],rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]},by:None,side:1.0,laid:0.0,pieces:0}];
+  stage.add(Thing::new(80,"bridge","fgrb.e4p",VEHICLE,[0.0;3]));
+  let mut ask=|name:&str,args:&[Value]|stage.method(80,name,args).unwrap();
+  let point=|x:f64,y:f64|[x,y,0.0].map(Value::Float);
+  assert_eq!((ask("GetBridgeInstallPoint",&point(1000.0,500.0)).int(),ask("GetBridgeInstallPoint",&point(1300.0,0.0)).int()),(-1,900));
+  ask("PushActionMove",&[Value::Int(NEW_LIST),Value::Int(900),Value::Int(BANK)]);
+  assert_eq!(stage.goal(80).map(|to|to[0]),Some(700.0-PONTOON.4));
+  assert!(stage.can_bridge(80));
+  stage.method(80,"PushActionInstall",&[Value::Int(NEW_LIST),Value::Int(900)]);
+  let known=stage.things().count();
+  scripts.step(1.0);
+  // Called away, it goes on where it stopped, whatever side it comes back from.
+  let stage=scripts.stage();
+  stage.thing_mut(80).unwrap().actions.clear();
+  stage.thing_mut(80).unwrap().position=[2000.0,0.0,0.0];
+  assert!(stage.can_bridge(80));
+  stage.method(80,"PushActionInstall",&[Value::Int(NEW_LIST),Value::Int(900)]);
+  for _ in 0..3{scripts.step(1.0);}
+  let stage=scripts.stage();
+  let laid:Vec<f64>=stage.things().skip(known).map(|piece|piece.position[0]).collect();
+  assert_eq!(laid,[800.0,1000.0,1200.0]);
+  assert!(stage.spans[0].done()&&!stage.can_bridge(80)&&stage.method(80,"IsFGRBEmpty",&[]).unwrap().truth());
+  assert_eq!(stage.method(80,"GetBridgeInstallPoint",&point(1300.0,0.0)).unwrap().int(),-1);
+ }
+ #[test] fn what_is_let_go_falls_to_the_ground_or_onto_the_water(){
+  let mut scripts=Scripts::new(stage());
+  let stage=scripts.stage();
+  let rim=|x:f32,y:f32|[x,y,-50.0];
+  stage.liquids=vec![Liquid{name:"river".into(),id:0,points:vec![rim(0.0,0.0),rim(100.0,0.0),rim(100.0,100.0),rim(0.0,100.0)],half_width:None,material:String::new()}];
+  stage.ground=Some((2,2,vec![32512-1600;4]));
+  for (id,z) in [(81,300.0),(82,300.0),(83,-200.0)] {
+   stage.add(Thing::new(id,"piece","",OBJECT,[20.0,20.0,z]));
+   stage.method(id,"EnablePhysicsSimulation",&[]);
+  }
+  stage.method(82,"SetFloatage",&[Value::Float(100.0)]);
+  for _ in 0..60{scripts.step(0.1);}
+  let stage=scripts.stage();
+  assert_eq!([81,82,83].map(|id|stage.thing(id).unwrap().position[2]),[-100.0,-50.0,-200.0]);
  }
  #[test] fn heat_hurts_those_who_bear_less_and_they_drop_what_they_do(){
   let mut scripts=danger();

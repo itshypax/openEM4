@@ -35,6 +35,7 @@ impl Grid {
  }
  pub fn centres(&self)->impl Iterator<Item=[f32;2]>+'_{(0..self.blocked.len()).map(|c|self.centre(c))}
  pub fn block(&mut self,p:[f32;2]){if let Some(c)=self.cell(p){self.blocked[c]=true;}}
+ pub fn open(&mut self,p:[f32;2]){if let Some(c)=self.cell(p){self.blocked[c]=false;}}
  pub fn block_disc(&mut self,p:[f32;2],radius:f32){
   let steps=(radius/CELL).ceil() as i32;
   for dy in -steps..=steps {for dx in -steps..=steps {
