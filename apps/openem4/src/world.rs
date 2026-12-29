@@ -1811,6 +1811,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let x=(camera.target[0]+(forward[0]*ahead+right[0]*side)*speed).clamp(-half[0],half[0]);
      let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(-half[1],half[1]);
      camera.target=sight(&map,&grid,[x,y]);
+     // Slow motion is for the world and not for the player: the missions reckon their timers in it.
+     let dt=scripts.as_mut().map_or(dt,|scripts|dt*scripts.stage().film.pace() as f32);
      if let Some(scripts)=&mut scripts {
       for v in &mut vehicles {
        let Some(id)=v.thing else{continue};

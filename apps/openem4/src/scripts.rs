@@ -2501,6 +2501,7 @@ impl Stage {
    "Mission::IsDefaultLogicPositive"=>truth(["Burning Objects","Burning Houses","Injured Persons"].iter().all(|what|self.count(what)==0)),
    "Mission::IsDefaultLogicNegative"=>truth(false),
    "Mission::StartCutScene"=>{self.film.begin(self.seconds);Value::Void},
+   "Game::SetGameSpeed"=>{if let Some(pace)=args.first(){self.film.slow(pace.float());}Value::Void},
    "Mission::EndCutScene"=>{self.film.end(args.first().is_none_or(Value::truth),args.get(1).map(Value::float),self.seconds);Value::Void},
    "Mission::ShowBlackBars"=>{self.film.draw_bars(None,args.first().map(Value::float),None,self.seconds);Value::Void},
    "Mission::HideBlackBars"=>{self.film.draw_bars(Some(0.0),args.first().map(Value::float),None,self.seconds);Value::Void},

@@ -23,6 +23,8 @@ pub struct Film {
  /// Where the camera stands. The world tells while the player moves it, and is told while a scene does.
  pub view:View,
  running:bool,
+ /// How fast time goes by, if the scene says so.
+ pace:Option<f64>,
  /// When the scene last did something with the camera, `None` once it was given back to the player.
  busy:Option<f64>,
  home:Option<View>,
@@ -50,6 +52,9 @@ impl Film {
   if let Some(flight)=&mut self.flight{flight.from=view;}
  }
  pub fn running(&self)->bool{self.running}
+ pub fn slow(&mut self,pace:f64){self.pace=Some(pace.clamp(0.05,4.0));}
+ /// How many seconds pass in a second. No mission sets it back after a scene, so it ends with it.
+ pub fn pace(&self)->f64{self.pace.filter(|_|self.running).unwrap_or(1.0)}
  /// Whether a scene moves the camera, not the player.
  pub fn steers(&self)->bool{self.running&&self.busy.is_some()||self.flight.is_some()}
  pub fn begin(&mut self,now:f64){
@@ -62,7 +67,7 @@ impl Film {
  pub fn end(&mut self,back:bool,seconds:Option<f64>,now:f64){
   // Some missions end a scene twice.
   if !self.running{return;}
-  self.running=false;
+  (self.running,self.pace)=(false,None);
   self.release(back,seconds,now);
  }
  fn release(&mut self,back:bool,seconds:Option<f64>,now:f64){
@@ -151,9 +156,12 @@ mod tests {
   film.begin(0.0);film.draw_bars(None,None,None,0.0);
   film.fly(View{eye:[100.0,0.0,0.0],yaw:0.0,pitch:45.0},10.0,0.0);
   film.step(10.0,10.0,None);film.step(39.0,29.0,None);
-  assert!(film.steers());
+  film.slow(0.4);
+  assert!(film.steers()&&film.pace()==0.4);
   film.step(41.0,2.0,None);film.step(44.0,3.0,None);
   assert!(!film.steers()&&film.running()&&film.view==View::default()&&film.bars(44.0)==0.0);
+  film.end(true,None,44.0);film.begin(50.0);
+  assert_eq!(film.pace(),1.0);
  }
  #[test] fn a_place_is_looked_at_from_above(){
   let view=above([100.0,50.0,-800.0],200.0,90.0,45.0);
