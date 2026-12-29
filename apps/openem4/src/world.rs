@@ -9,7 +9,10 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,daylight::{Daylight,NOON},game::{self,Game},hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
+use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
+
+/// How many incidents are ringed on the ground at once.
+const RINGS:usize=16;
 
 #[derive(Default)]
 pub struct Options {
@@ -872,8 +875,6 @@ struct LoadReport {grid:Grid,
  /// What shines of a traffic light for each thing it can show, by the id of the object.
  signals:HashMap<u64,Vec<(u32,ModelId,u32)>>,
  blinkers:Vec<Blinker>,
- /// Where incidents may turn up: the vehicles the map comes with.
- sites:Vec<[f32;2]>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
 
 /// Bars or opens the ground of an area whose terrain a script has changed.
@@ -901,7 +902,7 @@ fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -963,7 +964,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
    }
   }
   let (vertices,indices,_)=buffers;
-  let (placed,transforms):(Vec<usize>,Vec<Mat4>)=placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(&i,&t)|(i,t)).unzip();
+  let transforms:Vec<Mat4>=placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(_,&t)|t).collect();
   if is_deck(key) {
    for &transform in &transforms {upward(&vertices,&indices,transform,|p,z|report.grid.raise(p,z));}
   }
@@ -987,7 +988,6 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
     for p in points{report.grid.block(p);}
    }
    // The vehicles a map comes with are scenery: they stand in the way and incidents happen at them.
-   if key.contains("/vehicles/")&&!key.contains("/water craft/"){report.sites.extend(placed.iter().map(|&i|[map.objects[i].position[0],map.objects[i].position[1]]));}
   }
   report.models+=1;report.objects+=transforms.len();
  }
@@ -1006,9 +1006,6 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  report.grid.keep_largest_region();
  for p in shut.into_iter().chain(barred){report.grid.block(p);}
  report.grid.water=Some(water.into());
- // An incident nobody can park next to could never be worked off.
- let LoadReport{grid,sites,..}=&mut report;
- sites.retain(|&site|grid.free_near(site,|_|true).is_some_and(|spot|(spot[0]-site[0]).hypot(spot[1]-site[1])<game::WORK_RADIUS/2.0));
  Ok(report)
 }
 
@@ -1792,7 +1789,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
  let mut woken:HashSet<u64>=HashSet::new();
- let (mut grid,sites,mut placed,lids,shining,lights,blinkers)=(report.grid,report.sites,report.placed,report.lids,report.shining,report.signals,report.blinkers);
+ let (mut grid,mut placed,lids,shining,lights,blinkers)=(report.grid,report.placed,report.lids,report.shining,report.signals,report.blinkers);
  // The houses whose cover is off.
  let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
@@ -1800,17 +1797,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   let pixels:Vec<u8>=cells.chunks(width).rev().flatten().map(|&blocked|if blocked{0}else{255}).collect();
   image::save_buffer(path,&pixels,width as u32,(cells.len()/width) as u32,image::ColorType::L8)?;
  }
- println!("{} places for incidents, {} vehicles to call",sites.len(),catalog.len());
+ println!("{} vehicles to call",catalog.len());
  let quad=quad();
  let green=renderer.add_texture(64,64,&ring_pixels([90,255,120],0.8))?;
  let red=renderer.add_texture(64,64,&ring_pixels([255,70,50],0.9))?;
  let selection_ring=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None)]);
  let bank_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None);BANKS]);
- let incident_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:red}],&[ring_matrix(None);game::MAX_INCIDENTS]);
+ let incident_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:red}],&[ring_matrix(None);RINGS]);
 
  let mut overlay=Overlay::new(&window,renderer.device(),renderer.format());
  let mut hud=Hud::new(options.call.is_empty()&&scripts.is_none());
- let mut game=Game::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|d|d.as_nanos() as u64));
+ let (mut incidents,mut finished)=(Vec::new(),0);
  let mut vehicles:Vec<Vehicle>=Vec::new();
  let (mut lanes,mut cars)=(spawn_lanes(&map,true),Vec::<Car>::new());
  let (mut walks,mut gaits,mut walkers)=(spawn_lanes(&map,false),Vec::new(),Vec::<Walker>::new());
@@ -1883,8 +1880,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      else if let (Some(unit),true)=(selected,pressed) {
       // The number keys alarm the selected vehicle to the incident of that number, H sends it home, space shows it.
       let incident=[KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3].iter().position(|&key|key==code);
-      if let Some(incident)=incident.and_then(|n|game.incidents.get(n)){order(&grid,&game.incidents,&mut vehicles,unit,incident.position);}
-      else if code==KeyCode::KeyH{let home=vehicles[unit].home;order(&grid,&game.incidents,&mut vehicles,unit,home);}
+      if let Some(incident)=incident.and_then(|n|incidents.get(n)){order(&grid,&incidents,&mut vehicles,unit,incident.position);}
+      else if code==KeyCode::KeyH{let home=vehicles[unit].home;order(&grid,&incidents,&mut vehicles,unit,home);}
       else if code==KeyCode::Space{camera.target=sight(&map,&grid,vehicles[unit].unit.place());}
      }
     },
@@ -1953,12 +1950,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            match (but,hit(None)) {
             // A ladder is taken in before it drives, which the script side sees to.
             (Some(_),_) if scripts.stage().stands(id)||scripts.stage().flies(id).is_some()=>scripts.stage().send(id,p.map(f64::from)),
-            (Some(i),_)=>order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]),
+            (Some(i),_)=>order(&grid,&incidents,&mut vehicles,i,[p[0],p[1]]),
             (None,Some(vehicle))=>scripts.stage().enter(id,vehicle),
             (None,None)=>scripts.stage().send(id,p.map(f64::from)),
            }
           },
-          _=>if let Some(i)=selected{order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]);},
+          _=>if let Some(i)=selected{order(&grid,&incidents,&mut vehicles,i,[p[0],p[1]]);},
          }
         }
        }
@@ -2073,7 +2070,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          (Some(i),_,Some(to))=>{
           // The lines of a map are drawn to be driven as they are.
           let line=scripts.stage().thing(id).filter(|thing|thing.line().is_some()).map(Thing::way);
-          if let Some(line)=line{vehicles[i].unit.send(line);}else{order(&grid,&game.incidents,&mut vehicles,i,to);}
+          if let Some(line)=line{vehicles[i].unit.send(line);}else{order(&grid,&incidents,&mut vehicles,i,to);}
           vehicles[i].sent=true;
          },
          (Some(i),_,None)=>vehicles[i].unit.send(Vec::new()),
@@ -2217,12 +2214,16 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      walk_paths(&mut renderer,&mut loader,&map,&grid,&mut walks,&mut gaits,&mut walkers,dt);
      let parked:Vec<([f32;2],u8)>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|(v.post(),v.services)).collect();
-     if !scripts.as_ref().is_some_and(|scripts|scripts.campaign){game.step(dt,&sites,&parked);}
+     if let Some(scripts)=&mut scripts {
+      let play=&scripts.stage().freeplay;
+      (incidents,finished)=(play.incidents.clone(),play.finished);
+     }
+     game::attend(&mut incidents,&parked);
      // Those nearest to what the camera looks at come first, as there is only room for some.
      let mut spots=Vec::new();
      for car in cars.iter_mut().filter(|car|car.vehicle.unit.moving()){spots.extend(car.vehicle.flash(&mut renderer,&camera,started.elapsed().as_secs_f32()));}
      for v in vehicles.iter_mut() {
-      if v.job.is_some_and(|job|game.incidents.iter().all(|i|i.position!=job)){v.job=None;}
+      if v.job.is_some_and(|job|incidents.iter().all(|i|i.position!=job)){v.job=None;}
       spots.extend(v.flash(&mut renderer,&camera,started.elapsed().as_secs_f32()));
      }
      let away=|spot:&Spot|(spot.origin[0]-camera.target[0]).hypot(spot.origin[1]-camera.target[1]);
@@ -2274,13 +2275,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let first=messages.len().saturating_sub(MESSAGES);
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|(thing.name.clone(),thing.kind==scripts::PERSON)));
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
-     let view=hud::View{paused,fresh,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&game.incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+     let view=hud::View{paused,fresh,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref().map(|outcome|(outcome.won,outcome.reason.as_str())),
-      finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
+      finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).chain(mission.and_then(|stage|stage.instruction.as_deref()).filter(|shown|messages[first..].iter().all(|(text,_)|text!=shown))).collect(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,own:v.own,
-       status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&game.incidents)}).collect()};
+       status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&incidents)}).collect()};
      let mut actions=Vec::new();
      let drawn=overlay.lay_out(&window,|ctx|actions=hud.draw(ctx,&view));
      if !noted&&outcome.as_ref().is_some_and(|outcome|outcome.won) {
@@ -2297,9 +2298,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if *direct{scripts.order(id,command);armed=None;}else{armed=(armed.as_deref()!=Some(command.as_str())).then(||command.clone());}
        },
        hud::Action::ShowUnit(i)=>{camera.target=sight(&map,&grid,vehicles[i].unit.place());},
-       hud::Action::ShowIncident(i)=>{let p=game.incidents[i].position;camera.target=sight(&map,&grid,[p[0],p[1]]);},
-       hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&game.incidents,&mut vehicles,i,home);},
-       hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&game.incidents,&mut vehicles,unit,game.incidents[i].position);},
+       hud::Action::ShowIncident(i)=>{let p=incidents[i].at;camera.target=sight(&map,&grid,[p[0],p[1]]);},
+       hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&incidents,&mut vehicles,i,home);},
+       hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&incidents,&mut vehicles,unit,incidents[i].position);},
        hud::Action::Spawn(i,crew)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false){
         Ok(mut vehicle)=>{enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){scripts.stage().answer(id,"Spawn");}vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
         Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",catalog[i].label)),
@@ -2318,8 +2319,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        renderer.set_instance(bank_rings,slot as u32,ring_matrix(place));
       }
      }
-     for slot in 0..game::MAX_INCIDENTS {
-      let place=game.incidents.get(slot).map(|i|([i.position[0],i.position[1],surface_z(&map,&grid,i.position[0],i.position[1])],game::WORK_RADIUS));
+     for slot in 0..RINGS {
+      let place=incidents.get(slot).map(|i|([i.at[0],i.at[1],surface_z(&map,&grid,i.at[0],i.at[1])],game::WORK_RADIUS));
       renderer.set_instance(incident_rings,slot as u32,ring_matrix(place));
      }
 
@@ -2606,7 +2607,7 @@ mod tests {
   let grid=Grid::new([2048.0,2048.0]);
   // One stands right on the straight way of the other.
   let mut vehicles=vec![truck([-1000.0,0.0]),truck([0.0,0.0])];
-  let incidents=[game::Incident{kind:"Test",position:[1000.0,0.0],progress:0.0,needs:0,missing:0}];
+  let incidents=[game::Incident{position:[1000.0,0.0],..Default::default()}];
   order(&grid,&incidents,&mut vehicles,0,[1000.0,0.0]);
   assert!(!drive(&grid,&mut vehicles,30.0));
   assert!(!vehicles[0].unit.moving()&&vehicles[0].unit.place()[0]>950.0);

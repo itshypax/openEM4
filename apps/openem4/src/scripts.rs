@@ -5,6 +5,7 @@ use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,pat
 use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
+mod freeplay;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -141,6 +142,13 @@ const NORMAL:i64=0;
 // shortcut: a guess. Mission 9 sets a bank on fire opposite five bystanders and is lost if they fall before anybody can
 // drive there; that rules out five times as much. Measure it in the game.
 const SCORCHING:f64=0.01;
+/// How many seconds of smoke a second of cooling makes up for.
+const UNSMOKING:f64=10.0;
+/// How many seconds what an explosion throws up can be seen: longer than any effect of one lasts.
+const EXPLOSION:f64=15.0;
+/// What an explosion sounds like: one of six samples.
+// shortcut: no data names them, so which one belongs to what is a guess; listen for it in the game.
+const BOOM:&str="mod:Audio/FX/destruction/explosion0";
 /// How steeply the force of an explosion falls off over its radius: at the edge a twentieth of it is left.
 // shortcut: the manual only says that it falls off exponentially, measure the slope in the game.
 const FALLOFF:f64=3.0;
@@ -732,6 +740,8 @@ pub struct Thing {
  /// When the effect it shows started: when it came into the world or caught fire, or when a script started it.
  /// An object of particles whose effect a script stopped has none.
  effect:Option<f64>,
+ /// When it blew up.
+ blew:Option<f64>,
  /// Since when it smokes, and how many seconds later it burns.
  smoking:Option<f64>,
  smoulder:f64,
@@ -743,7 +753,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -916,6 +926,7 @@ pub struct Stage {
  lines:Option<[HashMap<String,Vec<String>>;2]>,
  answer:i64,
  pub music:Option<Music>,
+ pub freeplay:freeplay::FreePlay,
  /// Where the player clicked to give the last command, and the thing that stands for the ground there.
  command_pos:[f64;3],
  floor:Option<u64>,
@@ -1006,6 +1017,8 @@ struct Prototype {ladder:Option<Ladder>,
  /// The emitter its objects show, when it is one of particles, and how long that shows if it ends.
  particle:Option<String>,
  lasts:Option<f64>,
+ /// The emitter a vehicle of it shows when it blows up.
+ explosion:Option<String>,
  /// What a person of it withstands, by the number of the reason for an injury.
  resistance:Vec<f32>,
  /// What persons and vehicles of it are made of: the heat a person bears unharmed, the blast of a vehicle.
@@ -1118,7 +1131,7 @@ impl Stage {
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    let [siren,gender,voice]=e4p_assembly::sounds(&bytes).map(i64::from);
    self.prototypes.insert(path.to_string(),Prototype{ladder,siren:voices::siren(siren),voice:voices::folder(gender,voice),name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),made,doors,hinged,floor});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,explosion:e4p_assembly::explosion(&bytes),resistance:e4p_assembly::resistances(&bytes),made,doors,hinged,floor});
   }
   &self.prototypes[path]
  }
@@ -1626,9 +1639,15 @@ impl Stage {
   let (mut sources,mut told)=(Vec::new(),Vec::new());
   let now=self.seconds;
   for thing in self.things.iter_mut().filter(|thing|!thing.gone&&!thing.hidden) {
+   // Water takes back ten times as fast what has built up, until it smokes no more.
+   // shortcut: the pace is a guess, measure it in the game.
+   if cooled.contains(&thing.id){thing.smoking=thing.smoking.map(|since|since+UNSMOKING*dt).filter(|&since|since<now);}
    // shortcut: that a car which smokes burns in the end follows from the scripts, which have firefighters cut the battery
    // off to prevent it. That it takes the length of one level of smoke is a guess.
-   if thing.smoking.is_some_and(|since|now-since>=thing.smoulder)&&!thing.fires.is_empty() {
+   // One without a place that burns blows up as a whole.
+   let flares=thing.smoking.is_some_and(|since|now-since>=thing.smoulder);
+   if flares&&thing.fires.is_empty(){(thing.smoking,thing.blast)=(None,true);}
+   if flares&&!thing.fires.is_empty() {
     if !thing.burning(){thing.effect=Some(now);told.push(("OnStartBurning",thing.id));}
     thing.smoking=None;
     let places=self.prototypes.get(&thing.prototype).map_or(&[][..],|prototype|&prototype.fires[..]);
@@ -1835,8 +1854,9 @@ impl Stage {
  // shortcut: the blast moves and breaks no things; let it once their physics are there.
  fn explode(&mut self,id:u64)->Vec<u64>{
   let mut places=self.fire_places(id);
+  let now=Some(self.seconds);
   let Some(thing)=self.thing_mut(id) else{return Vec::new()};
-  thing.burnt=BURNT;
+  (thing.burnt,thing.blew)=(BURNT,now);
   let (position,rotation)=(thing.position,thing.rotation);
   self.changes.push(Change::Child(id));
   // A vehicle without a place that burns blows up as what it is made of.
@@ -1844,6 +1864,7 @@ impl Stage {
   // One thing is one explosion, as strong as the strongest of its places.
   let Some(place)=places.iter().max_by(|a,b|(a.material.explodes,a.material.force).partial_cmp(&(b.material.explodes,b.material.force)).unwrap_or(std::cmp::Ordering::Equal)) else{return Vec::new()};
   let (centre,Material{force,radius,..})=(world(position,&rotation,place.at),place.material);
+  self.play(format!("{BOOM}{}.wav",id%6+1),Some(centre),false);
   let hit:Vec<(u64,f64)>=self.standing().map(|person|(person.id,distance(centre,person.position))).filter(|&(_,far)|far<radius).collect();
   hit.into_iter().filter(|&(id,far)|self.harm(id,BLAST,force*(-FALLOFF*far/radius).exp(),1.0)).map(|(id,_)|id).collect()
  }
@@ -1859,9 +1880,11 @@ impl Stage {
  // which nobody has watched the game do; set the mark by what the game shows.
  pub fn effects(&self)->Vec<(u64,&str,[f64;3],[f64;9],f64)>{
   let mut found=Vec::new();
-  for thing in self.things().filter(|thing|!thing.hidden&&thing.burning()) {
+  let blew=|thing:&Thing|thing.blew.map(|since|self.seconds-since).filter(|&since|since<EXPLOSION);
+  for thing in self.things().filter(|thing|!thing.hidden&&(thing.burning()||blew(thing).is_some())) {
    let Some(prototype)=self.prototypes.get(&thing.prototype) else{continue};
-   for (place,((fire,spot),effects)) in thing.fires.iter().zip(&prototype.fires).zip(&prototype.effects).enumerate().filter(|(_,((fire,_),_))|fire.0) {
+   // What exploded has burnt out before its effect is over.
+   for (place,((fire,spot),effects)) in thing.fires.iter().zip(&prototype.fires).zip(&prototype.effects).enumerate().filter(|(_,((fire,spot),_))|fire.0||spot.material.explodes&&blew(thing).is_some()) {
     let large=fire.1>spot.material.hottest/2.0;
     // A place that has nothing for the fire it is at shows what it has for the other.
     let large=large==effects.iter().any(|effect|effect.0==large);
@@ -1875,6 +1898,10 @@ impl Stage {
   }
   found.extend(self.things().filter(|thing|!thing.hidden).filter_map(|thing|
    Some((thing.id<<16,self.prototypes.get(&thing.prototype)?.particle.as_deref()?,thing.position,thing.rotation,self.seconds-thing.effect?))));
+  found.extend(self.things().filter(|thing|!thing.hidden).filter_map(|thing|{
+   let prototype=self.prototypes.get(&thing.prototype).filter(|prototype|!prototype.fires.iter().any(|place|place.material.explodes))?;
+   Some((thing.id<<16|0xfffb,prototype.explosion.as_deref()?,thing.position,thing.rotation,blew(thing)?))
+  }));
   // shortcut: the smoke sits where a car of common length has its bonnet, take the place from the model once a bus is seen to smoke from its middle.
   found.extend(self.things().filter(|thing|!thing.hidden&&thing.kind==VEHICLE).filter_map(|thing|
    Some((thing.id<<16|0xfffe,CAR_SMOKE.0,world(thing.position,&thing.rotation,CAR_SMOKE.1),thing.rotation,self.seconds-thing.smoking?))));
@@ -4070,6 +4097,7 @@ impl Scripts {
   (scripts.interp.host.clock,scripts.interp.host.pace)=(Some(clock),pace);
   // No script of the free play puts music on, while the table has some under these two names.
   if !scripts.campaign{
+   scripts.interp.host.freeplay(map_name);
    let name=if map_name.eq_ignore_ascii_case("dfreeplay"){"freeplay_d"}else{"freeplay"};
    scripts.interp.host.music=Music::load(root,name,0.0);
   }
@@ -4302,6 +4330,7 @@ impl Scripts {
   self.interp.host.wail();
   self.interp.host.cry();
   self.interp.host.weather.step(f64::from(dt));
+  self.interp.host.events(f64::from(dt));
   self.interp.host.signal(dt);
   self.interp.host.run_trains(dt.into());
   self.interp.host.pull();
@@ -6780,6 +6809,28 @@ mod tests {
   stage.seconds=5.0;
   stage.method(82,"SetSmoking",&[Value::Int(0)]);
   assert!(stage.spread(1.0).is_empty()&&stage.method(81,"IsSmoking",&[]).unwrap().truth());
+  // Water stops it as well: a second makes up for ten.
+  stage.add(Thing::new(85,"car","car.e4p",VEHICLE,[0.0;3]));
+  stage.add(Thing::new(86,"fireman","",PERSON,[0.0;3]));
+  let car=stage.thing_mut(85).unwrap();
+  (car.smoking,car.smoulder)=(Some(0.0),10.0);
+  stage.thing_mut(86).unwrap().actions.push_back(Action::Cool(85));
+  stage.spread(0.1);
+  assert_eq!(stage.thing(85).unwrap().smoking,Some(1.0));
+  stage.spread(0.5);
+  assert_eq!(stage.thing(85).unwrap().smoking,None);
+  // Without a place that burns it blows up, and shows that for a while.
+  stage.prototypes.insert("whole.e4p".into(),Prototype{explosion:Some("bang".into()),..Prototype::default()});
+  let mut whole=Thing::new(87,"car","whole.e4p",VEHICLE,[7.0,0.0,0.0]);
+  (whole.smoking,whole.smoulder)=(Some(0.0),1.0);
+  stage.add(whole);
+  assert!(stage.spread(0.1).contains(&("OnExplode",87)));
+  stage.explode(87);
+  let bangs=|stage:&Stage|stage.effects().iter().filter(|effect|effect.1=="bang").map(|effect|effect.2).collect::<Vec<_>>();
+  assert_eq!((stage.thing(87).unwrap().burnt,bangs(&stage)),(BURNT,vec![[7.0,0.0,0.0]]));
+  stage.seconds+=EXPLOSION;
+  assert!(bangs(&stage).is_empty());
+  stage.seconds-=EXPLOSION;
   stage.seconds=10.0;
   assert_eq!(stage.spread(1.0),vec![("OnStartBurning",81)]);
   assert_eq!([81,82].map(|id|(stage.thing(id).unwrap().burning(),stage.thing(id).unwrap().smoking)),[(true,None),(false,None)]);

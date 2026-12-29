@@ -234,7 +234,7 @@ impl Hud {
 mod tests {
  use super::*;
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
-  let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
+  let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into()),("Taucher".into(),"diver.e4p".into())],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let view=View{paused:false,fresh:false,briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some((false,"Zu viele Opfer!")),messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);

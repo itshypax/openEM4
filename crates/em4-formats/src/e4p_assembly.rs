@@ -208,6 +208,13 @@ pub fn particle(bytes:&[u8])->Option<String>{
  let at=bytes.windows(key.len()).rposition(|window|window==key).filter(|_|number(bytes,"isparticle")==Some(1))?;
  value_string(bytes,at+key.len())
 }
+/// The emitter a vehicle shows when it blows up. It is named by a folder the game does not have, `Emitter`.
+pub fn explosion(bytes:&[u8])->Option<String>{
+ let find=|from:usize,name:&str|{let key=key(name);bytes.get(from..)?.windows(key.len()).position(|window|window==key).map(|hit|from+hit+key.len())};
+ let file=value_string(bytes,find(find(0,"Explosion")?,"Emitter")?)?;
+ let name=file.rsplit(['/','\\']).next()?;
+ Some(name.strip_suffix(".xml").unwrap_or(name).to_string()).filter(|name|!name.is_empty())
+}
 fn number(bytes:&[u8],name:&str)->Option<u32>{
  let key=key(name);
  // Children are files of their own, so such a field stands once, near the end.
@@ -292,6 +299,12 @@ mod tests{
   strfield("Name","r1",&mut b);strfield("ModelName","x.v3o",&mut b);strfield("Name","Garage 02 a",&mut b);floatfield("isparticle",0.0,&mut b);
   assert_eq!(name(&b).as_deref(),Some("Garage 02 a"));
   assert_eq!(name(b"nothing"),None);
+ }
+ #[test] fn a_vehicle_names_what_shows_when_it_blows_up(){
+  let mut b=key("Explosion");
+  assert_eq!(explosion(&b),None);
+  strfield("Emitter","mod:/Emitter/explosioncar01.xml",&mut b);
+  assert_eq!(explosion(&b).as_deref(),Some("explosioncar01"));
  }
  #[test] fn a_prototype_of_particles_names_its_emitter(){
   let mut b=Vec::new();

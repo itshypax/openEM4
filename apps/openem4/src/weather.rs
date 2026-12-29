@@ -56,6 +56,8 @@ impl Weather {
   let chance=(self.seed>>33) as f64/f64::from(1u32<<31);
   if self.dark>FLASH&&chance<self.shown(4)*dt/FLASHES{self.dark=0.0;}
  }
+ /// How much lightning there is, of 1.
+ pub fn lightning(&self)->f64{self.shown(4)}
  /// How bright the last flash still is, of 1. It flickers once, as lightning does.
  fn glare(&self)->f64{
   let part=self.dark/FLASH;
