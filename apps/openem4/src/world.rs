@@ -873,11 +873,13 @@ struct LoadReport {grid:Grid,
 fn reshape(grid:&mut Grid,area:&Area){
  let flooded=scripts::floods(area);
  for p in ground_of(grid,area) {
-  if flooded||scripts::bars(area){grid.block(p);}else{grid.open(p);}
+  if !bridged(grid,area,p){if flooded||scripts::bars(area){grid.block(p);}else{grid.open(p);}}
   // What the water took no longer stands in the way of boats.
   if let Some(water)=grid.water.as_mut().filter(|_|flooded){Rc::make_mut(water).open(p);}
  }
 }
+/// Whether a bridge leads over an area here. The maps bar the river under theirs, and the traffic drives across.
+fn bridged(grid:&Grid,area:&Area,p:[f32;2])->bool{grid.deck(p).is_some_and(|z|z>area.max[2])}
 /// The cells an area covers, with those its outline only cuts.
 fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
  let outline=area.points.iter().zip(area.points.iter().cycle().skip(1)).flat_map(|(a,b)|{
@@ -991,7 +993,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  // Two cells are about the half width of a truck.
  report.grid.inflate(2);
  // Scripts open some of the barred places, so what lies behind one is no closed off corner either.
- let barred:Vec<[f32;2]>=map.areas.iter().filter(|area|scripts::bars(area)).flat_map(|area|ground_of(&report.grid,area)).collect();
+ let barred:Vec<[f32;2]>=map.areas.iter().filter(|area|scripts::bars(area)).flat_map(|area|ground_of(&report.grid,area).into_iter().filter(|&p|!bridged(&report.grid,area,p))).collect();
  for &p in &barred{report.grid.open(p);}
  // What a bridge can still be laid to is no closed off corner.
  let shut:Vec<[f32;2]>=map.bridge_points.iter().flat_map(crossing).filter(|&p|!report.grid.is_free(p)).collect();
@@ -2372,6 +2374,11 @@ mod tests {
   area.terrain="Freely accessible".into();
   reshape(&mut grid,&area);
   assert!(grid.is_free([50.0,50.0]));
+  // A bridge that leads over the area stays open, one that lies in it does not.
+  area.terrain="Barricade".into();
+  (grid.raise([50.0,50.0],100.0),grid.raise([150.0,50.0],5.0));
+  reshape(&mut grid,&area);
+  assert!(grid.is_free([50.0,50.0])&&!grid.is_free([150.0,50.0]));
  }
  #[test] fn terrain_covers_the_grid_with_upward_normals(){
   let map=Map{version:0x123,width:3,height:2,heights:vec![32512,32512,32512+1024,32512,32512,32512+1024],
