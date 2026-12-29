@@ -173,6 +173,8 @@ const UNLOAD_POINT:i64=0x7002;
 /// Where one gets into the basket of a turntable ladder, and where the ladder parks to reach the window of a house.
 const BASKET_BASE:i64=0x7003;
 const WINDOW_PARKING:i64=0x7004;
+/// Behind a vehicle, where the hurt go in.
+const REAR_DOOR:i64=0x7006;
 /// How far from the wall the ladder parks and how far in front of it one gets into the basket, how far from the window
 /// the basket stops, and the seconds it takes to stand on its supports and to get the basket up.
 // shortcut: guesses from the length of the vehicle; measure them in the game.
@@ -181,6 +183,9 @@ const LADDER:(f64,f64,f64,f32,f32)=(330.0,190.0,60.0,4.0,10.0);
 /// height and turns, each in a second, and the seconds somebody is on its rope.
 // shortcut: guesses, and it goes straight through what is higher than it flies; measure them in the game.
 const FLIGHT:(f64,f64,f64,f64,f64,f32)=(500.0,600.0,200.0,150.0,1.2,8.0);
+/// How many seconds the vehicle for it takes to decontaminate whom it takes in at a time.
+// shortcut: a guess, and nothing shows the time that is left; measure it in the game.
+const WASHING:f32=10.0;
 /// How far from a helicopter that lands no vehicle and no house may stand.
 const LANDING:f64=350.0;
 /// How far a crane reaches, how high it lifts a load and how fast it moves one, in units and in units a second.
@@ -486,6 +491,8 @@ pub struct Thing {
  hum:i64,
  /// Whom a helicopter has on its stretcher.
  stretcher:Option<u64>,
+ /// Who went into it to be decontaminated, and the seconds left.
+ washing:Vec<(u64,f32)>,
  /// When the effect it shows started: when it came into the world or caught fire, or when a script started it.
  /// An object of particles whose effect a script stopped has none.
  effect:Option<f64>,
@@ -497,7 +504,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
@@ -1564,7 +1571,7 @@ impl Stage {
  /// is still on its way open. A vehicle with no such door lets everybody in at once.
  fn at_door(&mut self,person:u64,vehicle:u64)->bool{
   let now=self.seconds;
-  let carrying=self.thing(person).is_some_and(|p|p.carries.is_some());
+  let carrying=self.thing(person).is_some_and(|p|p.carries.is_some())||self.washes(person,vehicle);
   let Some(prototype)=self.thing(vehicle).map(|v|v.prototype.clone()) else{return false};
   let hinged=&self.prototype(&prototype).hinged;
   let Some(purpose)=[DAT_SPECIAL,DAT_PERSON].into_iter().skip(usize::from(!carrying)).find(|&purpose|hinged.iter().any(|door|door.purpose==purpose)) else{return false};
@@ -1607,6 +1614,48 @@ impl Stage {
   if enter{rider.inside=Some(vehicle);}else{rider.position=spot;rider.rotation=turn;}
   self.changes.push(Change::Moved(person));
   if enter{if let Some(vehicle)=self.thing_mut(vehicle){vehicle.passengers.push(person);}}
+ }
+ /// A person and whom it carries or leads.
+ fn with_burden(&self,person:u64)->Vec<u64>{
+  let held=self.thing(person).and_then(|p|p.carries.or(p.leads));
+  [Some(person),held].into_iter().flatten().collect()
+ }
+ /// Where one stands at the rear door of a vehicle.
+ fn behind(&mut self,vehicle:u64)->Option<[f64;3]>{
+  let (at,turn,prototype)=self.thing(vehicle).filter(|v|v.kind==VEHICLE).map(|v|(v.position,v.rotation,v.prototype.clone()))?;
+  let [rear,left,_,right]=self.extent(&prototype)?;
+  Some(world(at,&turn,[(rear-APART) as f32,((left+right)/2.0) as f32,0.0]))
+ }
+ /// Whether a vehicle would decontaminate a person or whom it has with it.
+ fn washes(&mut self,person:u64,vehicle:u64)->bool{
+  let Some(prototype)=self.thing(vehicle).map(|v|v.prototype.clone()) else{return false};
+  self.constant("VT_FIREFIGHTERS_DEKONP").map(|kind|kind.int())==Some(self.prototype(&prototype).kind)
+   &&self.with_burden(person).iter().any(|&one|self.thing(one).is_some_and(|p|!p.tainted.is_empty()))
+ }
+ /// Takes a person and whom it has with it into the vehicle that decontaminates, if one of them needs that. It does not
+ /// let go of him, and both come out again on their own.
+ fn wash(&mut self,person:u64,vehicle:u64)->bool{
+  if !self.washes(person,vehicle){return false;}
+  for one in self.with_burden(person){self.transport(one,Some(vehicle));}
+  if let Some(vehicle)=self.thing_mut(vehicle){vehicle.washing.push((person,WASHING));}
+  true
+ }
+ /// Lets those out who are clean.
+ fn rinse(&mut self,dt:f32){
+  let mut clean=Vec::new();
+  for vehicle in self.things.iter_mut().filter(|thing|!thing.washing.is_empty()) {
+   let id=vehicle.id;
+   vehicle.washing.retain_mut(|(person,left)|{*left-=dt;if *left<=0.0{clean.push((*person,id));}*left>0.0});
+  }
+  for (person,vehicle) in clean {
+   for one in self.with_burden(person) {
+    if let Some(one)=self.thing_mut(one){one.tainted.clear();}
+    self.transport(one,None);
+   }
+   self.board(person,vehicle,false);
+   if let Some(spot)=self.behind(vehicle){if let Some(person)=self.thing_mut(person){person.position=spot;}}
+   self.lead(person);
+  }
  }
  /// Whom a person carries or leads comes into the vehicle, and it says who that was.
  fn put_in(&mut self,person:u64,vehicle:u64)->Option<u64>{
@@ -2167,6 +2216,8 @@ impl Stage {
    return Some(Value::Void);
   }
   if name=="ExposeContamination"{self.expose(id,flag);return Some(Value::Void);}
+  // Who has nobody with him rides there like anywhere else.
+  if name=="CanEnterDekonP"{let both=self.with_burden(id);return Some(truth(both.len()==1||both.iter().any(|&one|self.thing(one).is_some_and(|p|!p.tainted.is_empty()))));}
   if let Some(held)=match name{"IsCarryingContaminatedPerson"=>Some(self.thing(id)?.carries),"IsLinkedWithContaminatedPerson"=>Some(self.thing(id)?.leads),_=>None} {
    return Some(truth(held.and_then(|held|self.thing(held)).is_some_and(|held|!held.tainted.is_empty())));
   }
@@ -2305,7 +2356,9 @@ impl Stage {
   let wet=name=="IsDrowning"&&self.thing(id).is_some_and(|thing|self.is_water(thing.position));
   let beside=if name=="PushActionMove"&&args.len()>2{other_arg.and_then(|other|self.reach(other))}else{None};
   // A hose is coupled at a connector of the vehicle and from just outside it, where the prototype says where they are.
-  let coupling=if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(CONNECTOR) {
+  let coupling=if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(REAR_DOOR) {
+   other_arg.and_then(|other|self.behind(other))
+  }else if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(CONNECTOR) {
    other_arg.and_then(|other|self.thing(other)).zip(self.thing(id)).and_then(|(other,thing)|{
     let at=self.connector(other,thing.position)?;
     Some(world(other.position,&other.rotation,[at[0],at[1]+COUPLING.copysign(at[1]),0.0]))
@@ -2679,7 +2732,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -3022,6 +3075,7 @@ impl Scripts {
    let Some(thing)=stage.thing_mut(id) else{continue};
    for ((fire,spent),_) in thing.fires.iter_mut().zip(&mut thing.spent).zip(&places).filter(|(_,place)|place.material.explodes){(*fire,*spent)=((false,0.0),0.0);}
   }
+  self.interp.host.rinse(dt);
   for fallen in self.interp.host.sicken(f64::from(dt)){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}
   // A hurt person gets worse while nobody treats it.
   // shortcut: nobody dies of waiting, life stops at nothing; let them die once the dead can be dealt with.
@@ -3181,7 +3235,7 @@ impl Scripts {
      Some(&mut Action::Board(vehicle,enter))=>{
       if stage.at_door(id,vehicle){break;}
       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
-      stage.board(id,vehicle,enter);
+      if !(enter&&stage.wash(id,vehicle)){stage.board(id,vehicle,enter);}
       self.tell_done(id,vehicle,if enter{"EActionEnterCar"}else{"EActionLeaveCar"});
      },
      Some(&mut Action::Turn(to,target))=>{
@@ -4483,6 +4537,24 @@ mod tests {
   assert_eq!((person.hurt.map(Value::Int).map(|reason|reason.int()),person.data),(Some(chemical.int()),1));
   assert_eq!(sick(&mut scripts,&[]),[true,false,false,false,false]);
   assert_eq!(scripts.stage().method(60,"GetClosestObjectInRange",&[Value::Float(500.0),Value::Int(PERSON)]).and_then(|found|id_of(Some(&found))),Some(63));
+  // In the vehicle for it both get clean, and come out as they went in.
+  let stage=scripts.stage();
+  stage.prototypes.insert("dekonp.e4p".into(),Prototype{kind:5,..Prototype::default()});
+  stage.extents.insert("dekonp.e4p".into(),Some([-200.0,-40.0,200.0,40.0]));
+  stage.add(Thing::new(67,"dekon","dekonp.e4p",VEHICLE,[2000.0,0.0,0.0]));
+  stage.thing_mut(67).unwrap().places=[Some(3),Some(2)];
+  stage.method(64,"Contaminate",std::slice::from_ref(&chemical));
+  stage.lift(63,64);
+  assert!(stage.method(63,"CanEnterDekonP",&[]).unwrap().truth());
+  stage.push(63,NEW_LIST,Action::Board(67,true));
+  for _ in 0..2{scripts.step(1.0);}
+  let stage=scripts.stage();
+  assert_eq!((stage.thing(63).unwrap().seated(),stage.thing(64).unwrap().seated(),stage.method(67,"GetFreeTransports",&[]).unwrap().int()),(true,true,0));
+  for _ in 0..WASHING as usize{scripts.step(1.0);}
+  let stage=scripts.stage();
+  assert_eq!((stage.thing(63).unwrap().seated(),stage.thing(64).unwrap().seated(),stage.thing(64).unwrap().tainted.len(),stage.thing(63).unwrap().carries),(false,false,0,Some(64)));
+  assert_eq!(stage.thing(63).unwrap().position,[1800.0-APART,0.0,0.0]);
+  assert!(!stage.method(63,"CanEnterDekonP",&[]).unwrap().truth());
  }
  #[test] fn heat_hurts_those_who_bear_less_and_they_drop_what_they_do(){
   let mut scripts=danger();
