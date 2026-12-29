@@ -852,8 +852,14 @@ fn add_objects(renderer:&mut WorldRenderer,sways:&mut Vec<Swaying>,(vertices,ind
  (0..drawn.len()).map(|n|(models[n%steps],(n/steps) as u32)).collect()
 }
 
-/// What flashes of a light on a map while it shows `kind`: a surface, or a glow of half that size.
-struct Blinker {thing:u64,kind:u32,model:ModelId,slot:u32,transform:Mat4,glow:Option<f32>,flash:[f32;2]}
+/// What flashes or glows of a light on a map while it shows `kind`: a surface, or a glow of half that size at a place on it.
+struct Blinker {thing:u64,kind:u32,by_day:bool,model:ModelId,slot:u32,glow:Option<([f32;3],f32)>,flash:[f32;2]}
+impl Blinker {
+ /// Whether the light is on: some are always, some at night, a warning light when a script says so.
+ fn on(&self,thing:&Thing,night:f32)->bool{
+  thing.visible()&&match self.kind{lamps::PLAIN=>self.by_day||night>0.0,lamps::SPECIAL=>thing.lights.special,kind=>thing.signal==kind}
+ }
+}
 struct LoadReport {grid:Grid,
  /// Where each object of the map is drawn, by its id: the model, the instance and its place.
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
@@ -921,7 +927,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
    let slots=add_objects(renderer,&mut loader.sways,&buffers,sway,&drawn);
    report.lids.extend(placed.iter().zip(slots).map(|(&i,slot)|(map.objects[i].id as u64,slot)));
   }
-  // shortcut: what stands on a map has its lights on at night, but no headlights and no coronas; add them with the vehicles that drive at night.
+  // shortcut: a car the map has standing about is dark; give it lights once one is seen to have them on in the game.
   if !key.contains("/persons/")&&!key.contains("/vehicles/") {
    let lights=assets::resolve_game_ref(&loader.root,prototype).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_lights::parse(&bytes)).unwrap_or_default();
    for kind in 0..STEPS.min(drawn.len()) {
@@ -938,18 +944,15 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
     let flash=lights.iter().find(|light|light.light_type==shows).map_or([0.0;2],|light|[light.flash_frequency,light.flash_offset]);
     for (slot,&i) in placed.iter().enumerate() {
      let thing=map.objects[i].id as u64;
-     if flash[0]>0.0{report.blinkers.push(Blinker{thing,kind:shows,model,slot:slot as u32,transform:transforms[slot],glow:None,flash});}
+     if flash[0]>0.0{report.blinkers.push(Blinker{thing,kind:shows,by_day:true,model,slot:slot as u32,glow:None,flash});}
      else{report.signals.entry(thing).or_default().push((shows,model,slot as u32));}
     }
-    for light in lights.iter().filter(|light|light.light_type==shows&&light.corona) {
-     let Some(texture)=loader.corona(renderer,&light.corona_texture) else{continue};
-     let model=renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![NOWHERE;placed.len()]);
-     report.blinkers.extend(placed.iter().zip(&transforms).enumerate().map(|(slot,(&i,&at))|{
-      let mut transform=at;
-      transform[3]=transform_point(at,light.position);
-      Blinker{thing:map.objects[i].id as u64,kind:shows,model,slot:slot as u32,transform,glow:Some(light.corona_size/2.0),flash:[light.flash_frequency,light.flash_offset]}
-     }));
-    }
+   }
+   for light in lights.iter().filter(|light|light.corona&&[lamps::PLAIN,lamps::SPECIAL,signals::GREEN,signals::YELLOW,signals::RED].contains(&light.light_type)) {
+    let Some(texture)=loader.corona(renderer,&light.corona_texture) else{continue};
+    let model=renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![NOWHERE;placed.len()]);
+    report.blinkers.extend(placed.iter().enumerate().map(|(slot,&i)|Blinker{thing:map.objects[i].id as u64,kind:light.light_type,by_day:light.visibility==lamps::ALWAYS,model,slot:slot as u32,
+     glow:Some((light.position,light.corona_size/2.0)),flash:[light.flash_frequency,light.flash_offset]}));
    }
    for light in lights.iter().filter(|light|light.radiates) {
     let picture=pictures.entry(light.lightmap.to_lowercase()).or_insert_with_key(|name|assets::resolve_game_ref(&loader.root,&format!("Textures/Lightmaps/{name}")).and_then(|file|assets::decode_image(&file).ok()));
@@ -2217,9 +2220,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if let Some(scripts)=&mut scripts {
       let ((right,up),eye,seconds)=(camera.screen_axes(),camera.eye(),started.elapsed().as_secs_f32());
       for blinker in &blinkers {
-       let shows=scripts.stage().thing(blinker.thing).is_some_and(|thing|thing.visible()&&thing.signal==blinker.kind)&&e4p_lights::preview_flash_on(seconds,blinker.flash[0],blinker.flash[1]);
-       let [x,y,z,_]=blinker.transform[3];
-       renderer.set_instance(blinker.model,blinker.slot,if !shows{NOWHERE}else{blinker.glow.map_or(blinker.transform,|half|billboard([x,y,z],eye,right,up,half))});
+       let shown=scripts.stage().thing(blinker.thing).filter(|thing|blinker.on(thing,renderer.night)&&e4p_lights::preview_flash_on(seconds,blinker.flash[0],blinker.flash[1]));
+       renderer.set_instance(blinker.model,blinker.slot,shown.map_or(NOWHERE,|thing|{
+        let place=model_matrix(thing.position.map(|v|v as f32),&thing.rotation.map(|v|v as f32));
+        blinker.glow.map_or(place,|(at,half)|{let [x,y,z,_]=transform_point(place,at);billboard([x,y,z],eye,right,up,half)})
+       }));
       }
       for (seed,effect,at,turn,since) in scripts.stage().effects() {
        let (at,turn)=(at.map(|v|v as f32),turn.map(|v|v as f32));
@@ -2714,6 +2719,14 @@ mod tests {
   let m=band([0.0,0.0,5.0],[0.0,100.0,25.0],4.0);
   assert_eq!(transform_point(m,[-1.0,-1.0,0.0]),[4.0,0.0,5.0,1.0]);
   assert_eq!(transform_point(m,[1.0,1.0,0.0]),[-4.0,100.0,25.0,1.0]);
+ }
+ #[test] fn a_light_is_on_always_at_night_or_when_told(){
+  let mut thing=Thing::new(5,"lamp","mod:Prototypes/Objects/lamp.e4p",scripts::OBJECT,[0.0;3]);
+  let light=|kind,by_day|Blinker{thing:5,kind,by_day,model:ModelId::default(),slot:0,glow:None,flash:[0.0;2]};
+  let on=|thing:&Thing|[light(lamps::PLAIN,true),light(lamps::PLAIN,false),light(lamps::SPECIAL,true),light(signals::RED,true)].map(|light|[light.on(thing,0.0),light.on(thing,1.0)]);
+  assert_eq!(on(&thing),[[true,true],[false,true],[false,false],[false,false]]);
+  (thing.lights.special,thing.signal)=(true,signals::RED);
+  assert_eq!(on(&thing),[[true,true],[false,true],[true,true],[true,true]]);
  }
  #[test] fn a_corona_faces_the_camera_and_stands_before_its_light(){
   // The camera looks along +y from 100 away, so the quad stands 10 nearer and spans x and z.
