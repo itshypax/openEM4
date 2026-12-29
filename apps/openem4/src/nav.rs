@@ -1,5 +1,5 @@
 //! What the ground is like for vehicles: obstacles, bridge decks and shortest paths across the map.
-use std::{cmp::Reverse,collections::{BinaryHeap,VecDeque}};
+use std::{cmp::Reverse,collections::{BinaryHeap,VecDeque},rc::Rc};
 
 /// Side of one grid cell in world units, half a heightmap cell.
 pub const CELL:f32=32.0;
@@ -9,13 +9,17 @@ const SEARCH_RADIUS:usize=60;
 #[derive(Clone)]
 pub struct Grid {width:usize,height:usize,half:[f32;2],blocked:Vec<bool>,
  /// Height of a surface built over the terrain, `f32::MIN` where there is none.
- decks:Vec<f32>}
+ decks:Vec<f32>,
+ /// The same map for boats, for which everything but the water is in the way.
+ pub water:Option<Rc<Grid>>}
 
 impl Grid {
  pub fn new(half:[f32;2])->Self{
   let (width,height)=((half[0]*2.0/CELL).ceil() as usize,(half[1]*2.0/CELL).ceil() as usize);
-  Grid{width,height,half,blocked:vec![false;width*height],decks:vec![f32::MIN;width*height]}
+  Grid{width,height,half,blocked:vec![false;width*height],decks:vec![f32::MIN;width*height],water:None}
  }
+ /// The ground a vehicle moves on, which for a boat is the water.
+ pub fn under(&self,boat:bool)->&Grid{self.water.as_deref().filter(|_|boat).unwrap_or(self)}
  fn cell(&self,p:[f32;2])->Option<usize>{
   let (x,y)=((p[0]+self.half[0])/CELL,(p[1]+self.half[1])/CELL);
   (x>=0.0&&y>=0.0&&(x as usize)<self.width&&(y as usize)<self.height).then(||y as usize*self.width+x as usize)

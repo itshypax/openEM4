@@ -39,7 +39,7 @@ const GANGSTER:i64=3;
 const FAILED:i64=1;
 const SUCCEEDED:i64=2;
 const STAY:i64=1;
-const ROLES:[(&str,i64);5]=[("ROLE_CIVILIAN",CIVILIAN),("ROLE_SQUAD",SQUAD),("ROLE_GANGSTER",3),("ROLE_DROWNING",4),("ROLE_ANIMAL",5)];
+const ROLES:[(&str,i64);5]=[("ROLE_CIVILIAN",CIVILIAN),("ROLE_SQUAD",SQUAD),("ROLE_GANGSTER",3),("ROLE_DROWNING",4),("ROLE_ANIMAL",ANIMAL)];
 const NEW_LIST:i64=0;
 /// The bit in the restrictions of a command that makes a click run it at once, on the caller itself.
 /// Scripts join restrictions with `|`, so it lies above every number an unknown name stands for.
@@ -138,6 +138,20 @@ const FALLOFF:f64=3.0;
 /// The reasons for an injury that the engine itself gives, numbered like the resistances in a prototype.
 // shortcut: which reason the game gives for an explosion is not known; take it over once a script is seen to ask for it.
 const FIRE:i64=1;
+/// The injury the maps give those who are in the water.
+const DROWNED:i64=4;
+const ANIMAL:i64=5;
+const GANGSTER_ROLE:i64=3;
+/// How gangsters behave, by the names scripts use. The numbers are this engine's own.
+const GANGSTERS:[&str;10]=["ATTACKALL","ATTACKSQUAD","ATTACKSQUAD_SMART","CIVILARMED","CIVILUNARMED","FISTFIGHT","GUARDHOSTAGE","GUARDPASSAGE","THROWMOLOTOV","THROWSTONES"];
+const BEHAVIOURS:i64=0x7100;
+/// The areas somebody can dive in, by the terrain the maps give them.
+const DIVING:&str="Diver";
+/// The units of a map in a metre.
+const METRE:f64=40.0;
+/// Work one person does on something, as the action a script gives, the name missions hear it by and its seconds.
+const WORK:[(&str,&str,f64);5]=[("PushActionUse","EActionUse",3.0),("PushActionNegotiate","EActionNegotiate",5.0),("PushActionAskPerson","EActionAskPerson",3.0),
+ ("PushActionScoutHouse","EActionScout",5.0),("PushActionCheckVictim","EActionCheckVictim",5.0)];
 const BLAST:i64=0;
 /// The kinds of contamination. Each has the number of the injury it leads to, as AUBPlus takes one for the other. Of the
 /// eight resistances the suits against such substances have only the last three, and the light one leaves out the first.
@@ -234,8 +248,16 @@ pub enum Action {
  Move{to:[f64;3],going:bool},
  /// Boards this vehicle, or with `false` gets out of it.
  Board(u64,bool),
- /// Turns to face this place.
- Turn([f64;3]),
+ /// Turns to face this place, where this thing stands, or 0 for none.
+ Turn([f64;3],u64),
+ /// Works on this thing for this many seconds. The name is the one the game has for the action.
+ Work{name:&'static str,target:u64,left:f32},
+ /// Takes this out of the water, as a boat does.
+ Fish(u64),
+ /// Goes in a straight line to where this thing is and turns as it is turned, at this speed.
+ Glide(u64,f64),
+ /// Tells the mission that the actions before it are done.
+ Tag(String),
  /// Stands in this animation from now on.
  Animate(String),
  /// Treats this hurt person until it is whole, or with `hold` keeps it from getting worse for as long as it stays.
@@ -293,6 +315,8 @@ const TRANSITION:f64=3.0;
 
 /// The types of vehicles by the names scripts use. The numbers are those in the `TaskType` field of the
 /// base game's prototypes; each name is matched to the prototype whose file is called like its ending.
+/// The types that go on water: the fire boat and the multi-purpose boat.
+pub const BOATS:[u32;2]=[10,12];
 const VEHICLE_TYPES:[(&str,i64);33]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT_THW_FGRB_BLF",2),("VT_THW_FGRI_EKW",3),
  ("VT_FIREFIGHTERS_ASF",4),("VT_FIREFIGHTERS_DEKONP",5),("VT_FIREFIGHTERS_DLK",6),("VT_FIREFIGHTERS_RW",7),("VT_FIREFIGHTERS_TLF",8),
  ("VT_FIREFIGHTERS_LF",9),("VT_FIREFIGHTERS_FLB",10),("VT_FIREFIGHTERS_LPF",11),("VT_FIREFIGHTERS_FMB",12),("VT_FIREFIGHTERS_TFMB",13),
@@ -563,8 +587,10 @@ pub struct Stage {
  floor:Option<u64>,
  /// What the last method answers through its arguments.
  handed:Option<Vec<Value>>,
- /// The action the mission is asked about: whose it is, its target and its energy.
- asked:Option<(u64,u64,f64)>,
+ /// The action the mission is asked about: whose it is and what scripts read as its parameters.
+ asked:Option<(u64,[f64;4])>,
+ /// Who went into a house or came out of one, for the mission to hear of.
+ crossed:Vec<(u64,u64,bool)>,
  /// What the mission keeps with the game: its timers, what it wants done, what it added to a count, the triggers it
  /// switched off, the paths at whose end nobody disappears, whether a scene runs and until when the camera moves.
  timers:Vec<Timer>,
@@ -589,6 +615,8 @@ fn beside(vehicle:&Thing)->[f64;3]{
 }
 fn truth(yes:bool)->Value{Value::Int(yes as i64)}
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
+/// Whether an area lies above or below a place. Wrecks lie under the water those who dive for them swim on.
+fn spans(area:&Area,at:[f64;3])->bool{area.contains([at[0] as f32,at[1] as f32,area.min[2]])}
 fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_,id)=>Some(id),_=>None}}
 
 /// What a material does in a fire, as its line in `Specs/materials.xml` says: how hot it gets and in how many seconds, the heat
@@ -745,33 +773,41 @@ impl Stage {
  /// How many seconds the countdown of the mission has left.
  pub fn countdown(&self)->Option<f64>{self.countdown.map(|due|(due-self.seconds).max(0.0))}
  /// What a mission counts. "Injured" and "Dead" are those who lie there now, "injuries" and "deaths" all there ever were.
- // shortcut: read off how missions use the names; the game was not watched for it, and nobody drowns yet.
+ // shortcut: read off how missions use the names; the game was not watched for it. Hurt animals lie about in one of them that nobody can take away.
  fn count(&self,what:&str)->i64{
+  let what=what.to_lowercase();
   let burns=|thing:&&Thing|thing.burning();
   let house=|thing:&&Thing|matches!(thing.kind,HOUSE|OPEN_HOUSE);
-  let lying=|dead:bool,role:Option<i64>|self.things().filter(|thing|thing.kind==PERSON&&thing.hurt.is_some()&&thing.dead==dead&&role.is_none_or(|role|thing.role==role)).count();
+  let lying=|dead:bool,role:Option<i64>|self.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&thing.role!=ANIMAL&&thing.hurt.is_some()&&thing.dead==dead&&role.is_none_or(|role|thing.role==role)).count();
   let ever=|all:&HashMap<u64,i64>,role:Option<i64>|all.values().filter(|had|role.is_none_or(|role|**had==role)).count();
-  let counted=match what {
-   "Burning Objects"=>self.things().filter(|thing|burns(thing)&&!house(thing)).count(),
-   "Burning Houses"=>self.things().filter(|thing|burns(thing)&&house(thing)).count(),
-   "Burnt Objects"=>self.things().filter(|thing|thing.burnt==BURNT&&!house(thing)).count(),
-   "Burnt Houses"=>self.things().filter(|thing|thing.burnt==BURNT&&house(thing)).count(),
-   "Contaminated Persons"=>self.things().filter(|thing|!thing.tainted.is_empty()).count(),
-   "Injured Persons"=>lying(false,None),
-   "Injured Civils"=>lying(false,Some(CIVILIAN)),
-   "Injured Squads"=>lying(false,Some(SQUAD)),
-   "Injured Gangsters"=>lying(false,Some(GANGSTER)),
-   "Dead Persons"=>lying(true,None),
-   "Dead Civils"=>lying(true,Some(CIVILIAN)),
-   "Dead Squads"=>lying(true,Some(SQUAD)),
-   "Person injuries"=>ever(&self.injured,None),
-   "Person deaths"=>ever(&self.killed,None),
-   "Civil deaths"=>ever(&self.killed,Some(CIVILIAN)),
-   "Squad deaths"=>ever(&self.killed,Some(SQUAD)),
+  let counted=match what.as_str() {
+   "burning objects"=>self.things().filter(|thing|burns(thing)&&!house(thing)).count(),
+   "burning houses"=>self.things().filter(|thing|burns(thing)&&house(thing)).count(),
+   "burnt objects"=>self.things().filter(|thing|thing.burnt==BURNT&&!house(thing)).count(),
+   "burnt houses"=>self.things().filter(|thing|thing.burnt==BURNT&&house(thing)).count(),
+   "contaminated persons"=>self.things().filter(|thing|!thing.tainted.is_empty()).count(),
+   "injured persons"=>lying(false,None),
+   "injured civils"=>lying(false,Some(CIVILIAN)),
+   "injured squads"=>lying(false,Some(SQUAD)),
+   "injured gangsters"=>lying(false,Some(GANGSTER)),
+   "dead persons"=>lying(true,None),
+   "dead civils"=>lying(true,Some(CIVILIAN)),
+   "dead squads"=>lying(true,Some(SQUAD)),
+   "drowning"=>self.things().filter(|thing|thing.hurt==Some(DROWNED)&&!thing.dead&&!thing.carried()&&self.is_water(thing.position)).count(),
+   "person injuries"=>ever(&self.injured,None),
+   "person deaths"=>ever(&self.killed,None),
+   "civil deaths"=>ever(&self.killed,Some(CIVILIAN)),
+   "squad deaths"=>ever(&self.killed,Some(SQUAD)),
    _=>0,
   };
-  counted as i64+self.counted.get(what).copied().unwrap_or(0)
+  counted as i64+self.counted.get(&what).copied().unwrap_or(0)
  }
+ fn is_water(&self,at:[f64;3])->bool{
+  let ground=self.floor_height(at[0],at[1]).unwrap_or(f64::MIN);
+  self.liquids.iter().any(|water|water.points.first().is_some_and(|p|ground<f64::from(p[2]))&&water.covers([at[0] as f32,at[1] as f32]))
+ }
+ /// The area somebody can dive in at this place.
+ fn dive_area(&self,at:[f64;3])->Option<usize>{self.areas.iter().position(|area|area.terrain==DIVING&&spans(area,at))}
  /// The timers that are up, each with the seconds since it was started.
  fn ring(&mut self)->Vec<(String,f64)>{
   let now=self.seconds;
@@ -843,7 +879,7 @@ impl Stage {
   thing.fires.iter().zip(places).filter(|(fire,_)|fire.0).map(|(_,place)|world(thing.position,&thing.rotation,place.at))
  }
  /// Lets what burns get hotter, burn down and heat what lies in its reach. Gives what the mission has to be told of it:
- /// `OnStartBurning`, `OnStopBurning` and `OnExplode`, each with the thing.
+ /// `OnStartBurning`, `OnStopBurning`, `OnObjectFullburned` and `OnExplode`, each with the thing.
  // shortcut: the editor's manual says what these numbers are and nobody has watched how the game adds them up. Here a place
  // that burns gets to its hottest evenly over `chargetime` unless it is fought, and hands on its temperature as heat each
  // second: all of it within `InnerRadius`, less and less up to `OuterRadius`. A place burns once the heat it took up, less
@@ -888,7 +924,11 @@ impl Stage {
      .map(|(spent,place)|(spent/place.material.burns).min(1.0)).collect();
     // shortcut: when the game shows the half burnt model is not known, half of the burning time is a guess.
     let burnt=if shares.is_empty(){0}else if shares.iter().all(|&share|share>=1.0){BURNT}else if shares.iter().sum::<f64>()>=shares.len() as f64/2.0{HALF_BURNT}else{0};
-    if burnt>thing.burnt{thing.burnt=burnt;self.changes.push(Change::Child(thing.id));}
+    if burnt>thing.burnt {
+     thing.burnt=burnt;
+     self.changes.push(Change::Child(thing.id));
+     if burnt==BURNT{told.push(("OnObjectFullburned",thing.id));}
+    }
    }
    if blast{told.push(("OnExplode",thing.id));}
    if thing.alight&&!thing.burning(){told.push(("OnStopBurning",thing.id));}
@@ -1185,7 +1225,9 @@ impl Stage {
  fn rehouse(&mut self,id:u64){
   let Some(at)=self.thing(id).filter(|thing|thing.kind==PERSON&&!thing.carried()).map(|thing|thing.position) else{return};
   let house=self.house_at(at);
-  if let Some(thing)=self.thing_mut(id){thing.house=house;}
+  let Some(thing)=self.thing_mut(id) else{return};
+  let before=std::mem::replace(&mut thing.house,house);
+  if before!=house{self.crossed.extend(before.map(|left|(id,left,false)).into_iter().chain(house.map(|new|(id,new,true))));}
  }
  /// The houses that can be entered in which somebody of the squad stands.
  pub fn entered(&self)->BTreeSet<u64>{self.things().filter(|thing|thing.kind==PERSON&&thing.role==SQUAD&&!thing.seated()).filter_map(|thing|thing.house).collect()}
@@ -1570,12 +1612,12 @@ impl Stage {
    "Mission::GetCounter"=>Value::Int(self.count(&text(0))),
    "Mission::SetCounter"|"Mission::IncCounter"=>{
     let by=args.get(1).map_or(1,Value::int)-if name=="Mission::SetCounter"{self.count(&text(0))}else{0};
-    *self.counted.entry(text(0)).or_insert(0)+=by;
+    *self.counted.entry(text(0).to_lowercase()).or_insert(0)+=by;
     Value::Void
    },
-   // shortcut: what the game wins and loses a mission by itself for is not known. Here nobody may lie there and nothing
-   // burn for a win, and only the mission itself is lost for a reason.
-   "Mission::IsDefaultLogicPositive"=>truth(["Burning Objects","Burning Houses","Injured Persons","Dead Persons"].iter().all(|what|self.count(what)==0)),
+   // shortcut: what the game wins and loses a mission by itself for is not known. Here nobody may lie hurt and nothing burn
+   // for a win, and only the mission itself is lost for a reason. The dead stay where they are: no command takes them away.
+   "Mission::IsDefaultLogicPositive"=>truth(["Burning Objects","Burning Houses","Injured Persons"].iter().all(|what|self.count(what)==0)),
    "Mission::IsDefaultLogicNegative"=>truth(false),
    "Mission::StartCutScene"|"Mission::EndCutScene"=>{self.scene=name=="Mission::StartCutScene";Value::Void},
    "Mission::IsCutSceneRunning"=>truth(self.scene),
@@ -1713,11 +1755,12 @@ impl Stage {
    // The point comes as a vector or as three numbers. The game's own scripts look at the height themselves to tell a bridge
    // from the water under it, so the height does not count here.
    // shortcut: the switch behind the vector is left out, its meaning is not known.
-   "Game::IsWater"=>{
+   "Game::IsWater"|"Game::IsSubmergible"=>{
     let at=args.first().and_then(Value::as_vector).unwrap_or_else(||std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)));
-    let ground=self.floor_height(at[0],at[1]).unwrap_or(f64::MIN);
-    Value::Int(self.liquids.iter().any(|water|water.points.first().is_some_and(|p|ground<f64::from(p[2]))&&water.covers([at[0] as f32,at[1] as f32])) as i64)
+    truth(if name=="Game::IsWater"{self.is_water(at)}else{self.dive_area(at).is_some()})
    },
+   "Game::ExistsDiveArea"=>truth(self.areas.iter().any(|area|area.terrain==DIVING)),
+   "Game::ExistsDrowningPerson"=>truth(self.count("drowning")>0),
    "Game::CollectObstaclesOnVirtualObject"|"Game::CollectObstaclesOnTrigger"=>{
     if let Some(Value::List(out))=args.get(1) {
      let kinds=args.get(2).map_or(!0,Value::int);
@@ -1967,6 +2010,7 @@ impl Stage {
   let goal=args.get(1).and_then(|to|to.as_vector().or_else(||id_of(Some(to)).and_then(|other|self.thing(other)).map(|other|other.position)));
   // A move to a thing that names a place on it, such as where to stand to fight its fire, ends beside the thing.
   let other_arg=id_of(args.get(1));
+  let wet=name=="IsDrowning"&&self.thing(id).is_some_and(|thing|self.is_water(thing.position));
   let beside=if name=="PushActionMove"&&args.len()>2{other_arg.and_then(|other|self.reach(other))}else{None};
   // A hose is coupled at a connector of the vehicle and from just outside it, where the prototype says where they are.
   let coupling=if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(CONNECTOR) {
@@ -2118,7 +2162,12 @@ impl Stage {
    "GetArrestedID"=>Value::Int(thing.leads.map_or(-1,|other|other as i64)),
    // shortcut: the names of the other states are not known, scripts only ask for this one.
    "GetState"=>Value::Int(if thing.hurt.is_none()&&!thing.arrested&&thing.carrier.is_none(){NORMAL}else{-1}),
-   "SetBehaviour"=>{thing.behaviour=flag;Value::Void},
+   // Missions ask for the role of a gangster they only gave the behaviour of one.
+   "SetBehaviour"=>{
+    thing.behaviour=flag;
+    if (BEHAVIOURS..BEHAVIOURS+GANGSTERS.len() as i64).contains(&flag){thing.role=GANGSTER_ROLE;}
+    Value::Void
+   },
    "GetBehaviour"=>Value::Int(thing.behaviour),
    "SetFleeing"=>{thing.fleeing=args.first().is_some_and(Value::truth);Value::Void},
    "IsFleeing"=>truth(thing.fleeing),
@@ -2226,7 +2275,36 @@ impl Stage {
     Value::Void
    },
    "PushActionShowHide"=>{self.push(id,order,Action::Hide(args.get(1).is_some_and(Value::truth)));Value::Void},
-   "PushActionTurnTo"=>{if let Some(to)=goal{self.push(id,order,Action::Turn(to));}Value::Void},
+   "PushActionTurnTo"=>{if let Some(to)=goal{self.push(id,order,Action::Turn(to,other_arg.unwrap_or(0)));}Value::Void},
+   // shortcut: nobody is talked round and nothing is learnt but what the mission makes of it; the seconds are guesses.
+   "PushActionUse"|"PushActionNegotiate"|"PushActionAskPerson"|"PushActionScoutHouse"|"PushActionCheckVictim"=>{
+    let (event,left)=WORK.iter().find(|work|work.0==name).map(|work|(work.1,work.2)).unwrap_or(("",0.0));
+    if let Some(target)=other_arg{self.push_asked(id,order,event,target,0.0,Action::Work{name:event,target,left:args.get(2).map_or(left,Value::float) as f32});}
+    Value::Void
+   },
+   "PushActionDive"=>{self.push(id,order,Action::Work{name:"EActionDive",target:0,left:args.get(1).map_or(0.0,Value::float) as f32});Value::Void},
+   "PushActionPickUp"=>{if let Some(what)=other_arg{self.push(id,order,Action::Fish(what));}Value::Void},
+   "PushActionMoveToPoint"=>{if let Some(aim)=other_arg{self.push(id,order,Action::Glide(aim,args.get(2).map_or(1.0,Value::float).max(0.1)));}Value::Void},
+   "PushActionTag"=>{self.push(id,order,Action::Tag(text(1)));Value::Void},
+   "PushActionLinkPerson"=>{if let Some(target)=other_arg{self.push(id,order,Action::Arrest{target,fight:false,left:0.0,chases:1});}Value::Void},
+   // shortcut: only the squad fights, and it always wins; let gangsters win once they go for the squad by themselves.
+   "PushActionFistFight"=>{
+    if let Some(target)=other_arg.filter(|_|thing.role==SQUAD){self.push(id,order,Action::Arrest{target,fight:true,left:ARREST.1,chases:CHASES});}
+    Value::Void
+   },
+   "PushActionInterruptAnim"=>{
+    let parts=[Action::Animate(text(1)),Action::Wait(args.get(2).map_or(0.0,Value::float) as f32)];
+    if order==INSERT{for part in parts.into_iter().rev(){self.push(id,INSERT,part);}}
+    else{for (part,order) in parts.into_iter().zip([order,APPEND]){self.push(id,order,part);}}
+    Value::Void
+   },
+   "PushActionAppear"=>{self.push(id,order,Action::Hide(false));Value::Void},
+   // Everybody walks into a house by its door anyway, so this is the way over the threshold.
+   "PushActionEnterHouse"|"PushActionLeaveHouse"=>{
+    if let Some(to)=other_arg.and_then(|house|self.entrance(house,name=="PushActionLeaveHouse",THRESHOLD)){self.push(id,order,Action::Move{to,going:false});}
+    Value::Void
+   },
+   "IsDrowning"=>truth(thing.hurt==Some(DROWNED)&&!thing.dead&&!thing.carried()&&wet),
    "PushActionEmitParticles"=>{let all=args.get(2).map_or(0.0,Value::float) as f32;self.push(id,order,Action::Emit(text(1),all,all));Value::Void},
    // shortcut: a hose has any length and lies in a straight line, so walking with one is walking.
    "PushActionMove"|"PushActionMoveWithHose"=>{
@@ -2296,10 +2374,11 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
+  if let Some(at)=name.strip_prefix("BEHAVIOUR_GANGSTER_").and_then(|name|GANGSTERS.iter().position(|known|*known==name)){return Some(Value::Int(BEHAVIOURS+at as i64));}
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -2332,13 +2411,15 @@ impl Host for Stage {
  fn field(&self,on:&Value,name:&str)->Option<Value>{
   let Value::Native(kind,target)=on else{return None};
   // What a mission's callback is told of an action: `Data->Owner` and `Data->Parameters[n].iValue`.
-  if let Some((owner,aim,energy))=self.asked.filter(|_|kind.starts_with("Action")) {
+  if let Some((owner,told))=self.asked.filter(|_|kind.starts_with("Action")) {
+   let told=told.get(*target as usize).copied().unwrap_or(0.0);
    return match (&**kind,name) {
     ("ActionCallback","Owner")=>Some(handle(owner)),
-    ("ActionCallback","Parameters")=>Some(Value::List(Rc::new((0..2).map(|n|Value::Native(Rc::from("ActionParameter"),n)).collect::<Vec<_>>().into()))),
-    ("ActionParameter","iValue")=>Some(Value::Int(if *target==0{aim as i64}else{energy as i64})),
-    ("ActionParameter","bValue")=>Some(Value::Int(i64::from(*target==0||energy!=0.0))),
-    ("ActionParameter","fValue")=>Some(Value::Float(if *target==0{aim as f64}else{energy})),
+    ("ActionCallback","Parameters")=>Some(Value::List(Rc::new((0..4).map(|n|Value::Native(Rc::from("ActionParameter"),n)).collect::<Vec<_>>().into()))),
+    // shortcut: `pValue`, by which missions set how long using a thing takes, is not known; hand out the place once somebody misses the longer times.
+    ("ActionParameter","iValue")=>Some(Value::Int(told as i64)),
+    ("ActionParameter","bValue")=>Some(Value::Int(i64::from(told!=0.0))),
+    ("ActionParameter","fValue")=>Some(Value::Float(told)),
     _=>None,
    };
   }
@@ -2492,6 +2573,8 @@ impl Scripts {
   }
   if self.outcome.is_none()&&now>=self.next.1 {
    self.next.1=now+LOOKS.1;
+   // Missions add who is still in the water or on a roof to the hurt each time they are asked, so what lies there now is counted afresh.
+   self.interp.host.counted.retain(|what,_|!["burning","burnt","injured","dead","contaminated"].iter().any(|now|what.starts_with(now)));
    let state=self.ask_mission("GetMissionState",Vec::new()).map_or(0,|state|state.int());
    if state!=FAILED&&state!=SUCCEEDED{return;}
    let key=if state==FAILED{self.ask_mission("GetFailReason",Vec::new()).map_or(String::new(),|reason|reason.to_text())}else{String::new()};
@@ -2569,6 +2652,7 @@ impl Scripts {
    if let Some(vehicle)=stage.thing_mut(id){vehicle.passengers.push(person);}
   }
   self.ask_mission("OnSquadVehicleArrived",vec![handle(id)]);
+  for person in self.interp.host.riders(id){self.ask_mission("OnSquadArrived",vec![handle(person)]);}
   id
  }
  /// What a right click means to a thing, as in the game: of its commands that take a target, the one with the
@@ -2610,8 +2694,9 @@ impl Scripts {
 
  /// Tells the mission that a thing has done something to another.
  // shortcut: only arrests and putting somebody in a vehicle are told; tell the others once a mission steers by them.
- fn tell_done(&mut self,id:u64,target:u64,name:&str){
-  self.interp.host.asked=Some((id,target,0.0));
+ fn tell_done(&mut self,id:u64,target:u64,name:&str){self.tell_with(id,[target as f64,0.0,0.0,0.0],name);}
+ fn tell_with(&mut self,id:u64,told:[f64;4],name:&str){
+  self.interp.host.asked=Some((id,told));
   self.ask_mission("OnPostAction",vec![Value::text(name),Value::Native(Rc::from("ActionCallback"),0)]);
   self.interp.host.asked=None;
  }
@@ -2641,10 +2726,12 @@ impl Scripts {
   let treated:Vec<u64>=self.interp.host.things().filter_map(|t|match t.actions.front(){Some(&Action::Heal{patient,..})=>Some(patient),_=>None}).collect();
   for thing in self.interp.host.things.iter_mut().filter(|t|t.hurt.is_some()&&!t.gone&&!treated.contains(&t.id)){thing.life=(thing.life-thing.drain*f64::from(dt)).max(0.0);}
   let stage=&mut self.interp.host;
+  let mut died=Vec::new();
   for person in stage.things.iter().filter(|person|person.kind==PERSON&&!person.gone&&person.hurt.is_some()) {
    stage.injured.entry(person.id).or_insert(person.role);
-   if person.dead{stage.killed.entry(person.id).or_insert(person.role);}
+   if person.dead&&stage.killed.insert(person.id,person.role).is_none(){died.push(person.id);}
   }
+  for id in died{self.ask_mission("OnPersonKilled",vec![handle(id)]);}
   // Who is led by one that falls or is no more gets away.
   let lost:Vec<u64>=self.interp.host.things.iter().filter(|t|t.leads.is_some()&&(t.gone||t.hurt.is_some())).map(|t|t.id).collect();
   for id in lost{self.interp.host.free(id);}
@@ -2658,10 +2745,11 @@ impl Scripts {
   for (id,at) in aiming {
    let far=|t:&Thing|(t.position[0]-at[0]).hypot(t.position[1]-at[1]);
    let Some((target,to))=stage.things().filter(|t|!t.hidden&&t.burning()&&far(t)<=JET.0).min_by(|a,b|far(a).total_cmp(&far(b))).map(|t|(t.id,t.position)) else{continue};
-   stage.push(id,NEW_LIST,Action::Turn(to));
+   stage.push(id,NEW_LIST,Action::Turn(to,target));
    stage.fight(id,APPEND,target,JET.1,false);
   }
   self.interp.host.drag();
+  for (id,house,enters) in std::mem::take(&mut self.interp.host.crossed){self.tell_done(id,house,if enters{"EActionEnterHouse"}else{"EActionLeaveHouse"});}
   let busy:Vec<u64>=self.interp.host.things().filter(|t|!t.actions.is_empty()).map(|t|t.id).collect();
   for id in busy {
    let mut passed=dt;
@@ -2692,9 +2780,67 @@ impl Scripts {
       stage.board(id,vehicle,enter);
       self.tell_done(id,vehicle,if enter{"EActionEnterCar"}else{"EActionLeaveCar"});
      },
-     Some(&mut Action::Turn(to))=>{
+     Some(&mut Action::Turn(to,target))=>{
       thing.actions.pop_front();
       stage.face(id,to);
+      if target!=0{self.tell_with(id,[0.0,0.0,0.0,target as f64],"EActionTurnTo");}
+     },
+     Some(&mut Action::Work{name,target,ref mut left})=>{
+      *left-=passed;
+      if *left>0.0{break;}
+      thing.actions.pop_front();
+      let at=thing.position;
+      if name!="EActionDive"{self.tell_done(id,target,name);continue;}
+      // A diver finds who sits in the wreck below him. Whom a mission has hidden there it brings up itself.
+      let area=stage.dive_area(at);
+      let wreck=area.and_then(|area|{
+       let wrecks:Vec<u64>=stage.things().filter(|t|t.kind==VEHICLE&&!t.traps.is_empty()&&spans(&stage.areas[area],t.position)).map(|t|t.id).collect();
+       wrecks.into_iter().find(|&wreck|stage.trapped(wreck).is_some())
+      });
+      if let Some((wreck,saved))=wreck.and_then(|wreck|Some((wreck,stage.trapped(wreck)?))) {
+       stage.rescue(wreck);
+       if let Some(saved)=stage.thing_mut(saved){(saved.position,saved.hidden)=(at,false);}
+       stage.changes.push(Change::Moved(saved));
+      }
+      let area=area.map_or(0,|area|stage.areas[area].id);
+      self.tell_with(id,[wreck.unwrap_or(0) as f64,0.0,f64::from(area),0.0],name);
+     },
+     // shortcut: what drifts about is taken aboard and gone for good; keep it as the boat's load once it can be put ashore.
+     Some(&mut Action::Fish(what))=>{
+      thing.actions.pop_front();
+      let boat=thing.kind==VEHICLE;
+      match stage.thing_mut(what) {
+       None=>continue,
+       Some(person) if person.kind==PERSON=>{
+        if !boat{continue;}
+        person.path=None;
+        stage.transport(what,Some(id));
+       },
+       Some(thing)=>{(thing.hidden,thing.path)=(true,None);stage.changes.push(Change::Hidden(what));},
+      }
+      self.tell_done(id,what,"EActionPickUp");
+     },
+     Some(&mut Action::Glide(aim,speed))=>{
+      let at=thing.position;
+      let Some((to,turn))=stage.thing(aim).map(|aim|(aim.position,aim.rotation)) else{
+       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+       continue;
+      };
+      let gap:[f64;3]=std::array::from_fn(|i|to[i]-at[i]);
+      let far=gap.iter().map(|n|n*n).sum::<f64>().sqrt();
+      let share=(speed*METRE*f64::from(passed)/far.max(1e-9)).min(1.0);
+      if let Some(thing)=stage.thing_mut(id) {
+       thing.position=std::array::from_fn(|i|at[i]+gap[i]*share);
+       if share==1.0{thing.rotation=turn;thing.actions.pop_front();}
+      }
+      stage.changes.push(Change::Moved(id));
+      if share<1.0{break;}
+      passed=0.0;
+     },
+     Some(Action::Tag(_))=>{
+      let Some(Action::Tag(tag))=thing.actions.pop_front() else{unreachable!()};
+      self.ask_mission("OnActionTag",vec![Value::text(&tag)]);
+      self.tell_done(id,0,"EActionTag");
      },
      Some(&mut Action::Arrest{target,fight,left,chases})=>{
       let (at,free)=(thing.position,thing.leads.is_none()&&thing.carries.is_none());
@@ -2739,7 +2885,7 @@ impl Scripts {
      },
      Some(&mut Action::Lift(patient))=>{
       thing.actions.pop_front();
-      if !stage.held_fast(patient){stage.lift(id,patient);}
+      if !stage.held_fast(patient){stage.lift(id,patient);self.tell_done(id,patient,"EActionLiftPerson");}
      },
      Some(Action::Unload)=>{
       thing.actions.pop_front();
@@ -2748,6 +2894,7 @@ impl Scripts {
       if let Some(truck)=stage.thing_mut(id){truck.cargo=None;}
       if let Some(load)=stage.thing_mut(load){(load.carrier,load.position,load.rotation)=(None,at,turn);}
       stage.changes.push(Change::Moved(load));
+      self.tell_done(id,load,"EActionUnload");
      },
      Some(&mut Action::Haul(load))=>{
       thing.actions.pop_front();
@@ -2782,9 +2929,10 @@ impl Scripts {
       if !down{break;}
       if let Some(load)=load.and_then(|(load,_)|stage.thing_mut(load)){load.free=false;}
       if let Some(crane)=stage.thing_mut(id){crane.cargo=None;crane.actions.pop_front();}
+      if let Some((load,_))=load{self.tell_done(id,load,"EActionDropWithCrane");}
      },
      // shortcut: water never runs out and reaches from anywhere; ask for supply and range once hoses and vehicles fight fires.
-     Some(&mut Action::Equip(what))=>{thing.actions.pop_front();thing.equip(what);},
+     Some(&mut Action::Equip(what))=>{thing.actions.pop_front();thing.equip(what);if what!=0{self.tell_with(id,[0.0,what as f64,0.0,0.0],"EActionGetEquipment");}},
      // What using does depends on what is held. The way with a hose is short, so its seconds are not waited for.
      Some(Action::Use(on,left))=>{
       let on=*on;
@@ -2795,6 +2943,7 @@ impl Scripts {
       if left>0.0{if !tool.is_empty()&&thing.animation!=tool{(thing.animation,thing.acting)=(tool.into(),true);}break;}
       thing.actions.pop_front();
       let used=thing.equipment;
+      let freed=stage.trapped(on).unwrap_or(0);
       match used {
        SHEARS=>stage.rescue(on),
        CHAINSAW if stage.marked(on,CUTTABLE)=>{
@@ -2804,7 +2953,7 @@ impl Scripts {
        },
        _=>{},
       }
-      self.tell_done(id,on,"EActionUseEquipment");
+      self.tell_with(id,[on as f64,0.0,used as f64,freed as f64],"EActionUseEquipment");
      },
      Some(&mut Action::Drag(what))=>{
       thing.actions.pop_front();
@@ -2812,6 +2961,7 @@ impl Scripts {
       let gap=what.and_then(|what|stage.thing(what)).map(|what|(what.position[0]-at[0]).hypot(what.position[1]-at[1]));
       if let Some(thing)=stage.thing_mut(id){thing.drags=what.zip(gap);}
       if let (Some(what),Some(_))=(what,gap){stage.rescue(what);self.tell_done(id,what,"EActionPull");}
+      else{self.tell_done(id,0,"EActionStopPulling");}
      },
      Some(&mut Action::Hose(to))=>{
       thing.actions.pop_front();
@@ -2838,7 +2988,7 @@ impl Scripts {
      Some(&mut Action::Announce{name,target,energy})=>{
       thing.actions.pop_front();
       let held=thing.actions.pop_front();
-      stage.asked=Some((id,target,energy));
+      stage.asked=Some((id,[target as f64,energy,0.0,0.0]));
       let skip=self.ask_mission("OnPreAction",vec![Value::text(name),Value::Native(Rc::from("ActionCallback"),0)]).is_some_and(|answer|answer.int()==SKIP);
       self.interp.host.asked=None;
       if let (false,Some(action))=(skip,held){self.interp.host.push(id,INSERT,action);}
@@ -2880,6 +3030,13 @@ impl Scripts {
       else if thing.path.is_some_and(|(on,_)|on==path){thing.path=None;}
      },
      Some(Action::Delete)=>{
+      // The mission hears who leaves while they are still there to be asked about.
+      if matches!(thing.kind,PERSON|VEHICLE) {
+       let leaving:Vec<u64>=thing.passengers.iter().chain(&thing.transports).copied().chain([id]).collect();
+       for who in leaving{self.ask_mission("OnMissionLeft",vec![handle(who)]);}
+      }
+      let stage=&mut self.interp.host;
+      let Some(thing)=stage.thing_mut(id) else{break};
       thing.gone=true;
       // Who sits or lies in a vehicle goes with it, and so does its load.
       let guard=thing.guard;
@@ -3617,6 +3774,66 @@ mod tests {
   for _ in 0..5{scripts.step(0.25);}
   assert_eq!(scripts.outcome,Some(Outcome{won:false,reason:"Zu viele!".into()}));
   assert_eq!(scripts.problems.len(),0,"{:?}",scripts.problems);
+ }
+ #[test] fn what_a_mission_adds_to_the_hurt_holds_until_it_is_asked_again(){
+  let mut stage=stage();
+  for (id,x) in [(80,0.0),(81,50.0)]{stage.add(Thing::new(id,"man","",PERSON,[x,0.0,0.0]));stage.method(id,"Injure",&[]);}
+  stage.method(81,"Hide",&[]);
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object M01 : MissionScript { M01() {} MissionState GetMissionState() {
+    Mission::IncCounter(\"Injured Persons\", 2); Mission::IncCounter(\"Asked\");
+    System::Log(\"%d %d\", Mission::GetCounter(\"injured persons\"), Mission::GetCounter(\"Asked\"));
+    return MISSION_RUNNING; } };").unwrap());
+  scripts.start();
+  for _ in 0..8{scripts.step(0.5);}
+  // The hidden one is not counted, and the two from the water are not added on top of those added before.
+  let log=&scripts.stage().log;
+  assert!(log.len()>2&&log.iter().enumerate().all(|(at,line)|*line==format!("3 {}",at+1)),"{log:?}");
+ }
+ #[test] fn a_mission_hears_what_a_diver_finds_and_what_others_do(){
+  let mut stage=stage();
+  stage.areas.push(Area{name:"lake".into(),id:90,min:[0.0,0.0,-10.0],max:[50.0,50.0,10.0],terrain:DIVING.into(),points:vec![[0.0,0.0,0.0],[50.0,0.0,0.0],[50.0,50.0,0.0],[0.0,50.0,0.0]]});
+  for (id,kind,x) in [(80,PERSON,20.0),(81,PERSON,900.0),(82,OBJECT,900.0),(83,PERSON,30.0),(84,VEHICLE,30.0)]{stage.add(Thing::new(id,if id==83{"driver"}else{"thing"},"",kind,[x,20.0,-5.0]));}
+  let sunk=Condition{flags:TRAPPED as u32,burnt:1,person:Some(e4m::Health{state:1,health:0.0,life:600.0,reason:3}),..Condition::default()};
+  stage.begin(83,"",&sunk);
+  stage.begin(84,"none",&Condition{traps:"driver".into(),..Condition::default()});
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object M : MissionScript { ActionCallbackResult OnPostAction(const char *a, ActionCallback *d) {
+    System::Log(\"%s %d %d\", a, d->Owner->GetID(), d->Parameters[0].iValue); return ACTION_CONTINUE; }
+   void OnActionTag(const char *t, GameObject *o) { System::Log(\"tag %s\", t); } };").unwrap());
+  let stage=scripts.stage();
+  assert!(stage.dive_area([20.0,20.0,0.0]).is_some()&&stage.dive_area([900.0,20.0,0.0]).is_none());
+  stage.method(80,"PushActionDive",&[Value::Int(NEW_LIST),Value::Float(1.0)]);
+  stage.method(81,"PushActionPickUp",&[Value::Int(NEW_LIST),handle(82)]);
+  stage.method(81,"PushActionTag",&[Value::Int(APPEND),Value::text("done")]);
+  stage.method(81,"PushActionNegotiate",&[Value::Int(APPEND),handle(80)]);
+  for _ in 0..20{scripts.step(0.5);}
+  let log=scripts.stage().log.join("|");
+  for said in ["EActionDive 80 84","tag done","EActionNegotiate 81 80"]{assert!(log.contains(said),"{said}: {log}");}
+  assert!(scripts.stage().thing(82).unwrap().hidden);
+  // The driver of the sunken car is with the diver.
+  assert!(scripts.stage().trapped(84).is_none());
+  assert_eq!(scripts.stage().thing(83).unwrap().position,[20.0,20.0,-5.0]);
+ }
+ #[test] fn a_mission_hears_who_comes_dies_and_leaves(){
+  let mut stage=stage();
+  stage.prototypes.insert("medic.e4p".into(),Prototype{role:SQUAD,..Prototype::default()});
+  stage.add(Thing::new(80,"dealer","",PERSON,[0.0;3]));
+  stage.add(Thing::new(81,"man","",PERSON,[50.0,0.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object M : MissionScript { void OnSquadArrived(Person *p) { System::Log(\"comes %d\", p->GetRole()); }
+   void OnPersonKilled(Person *p) { System::Log(\"dies %s\", p->GetName()); }
+   void OnMissionLeft(GameObject *o) { Person p(o); System::Log(\"leaves %s %d\", o->GetName(), p.GetRole() == ROLE_GANGSTER); } };").unwrap());
+  let turn=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
+  scripts.enlist(&assets::UnitSpec{name:"RTW".into(),prototype:"rtw.e4p".into(),crew:vec!["medic.e4p".into()],places:[1,0],..Default::default()},[50.0,60.0,0.0],turn);
+  let gangster=scripts.stage().constant("BEHAVIOUR_GANGSTER_ATTACKSQUAD").unwrap();
+  let stage=scripts.stage();
+  stage.method(80,"SetBehaviour",&[gangster]);
+  stage.method(81,"Kill",&[]);
+  stage.method(80,"PushActionDeleteOwner",&[Value::Int(NEW_LIST)]);
+  for _ in 0..4{scripts.step(0.5);}
+  let mut log=scripts.stage().log.clone();log.sort();
+  assert_eq!(log,["comes 2","dies man","leaves dealer 1"]);
  }
  #[test] fn who_is_trapped_at_the_start_comes_free_by_shears_or_by_dragging(){
   let mut stage=stage();

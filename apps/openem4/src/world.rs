@@ -1,7 +1,7 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
-use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::Attachment,v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
+use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
@@ -142,6 +142,8 @@ fn surface_z(map:&Map,grid:&Grid,x:f32,y:f32)->f32{
  let ground=map.ground_z(x,y);
  grid.deck([x,y]).map_or(ground,|deck|deck.max(ground))
 }
+/// What the camera looks at: the ground, or the water over it, or the camera would dive to the bed of the sea.
+fn sight(map:&Map,grid:&Grid,[x,y]:[f32;2])->[f32;3]{[x,y,surface_z(map,grid.under(true),x,y)]}
 /// Blocks ground too steep to drive on, such as river banks and the edges of bridges.
 fn block_slopes(grid:&mut Grid,map:&Map){
  let reach=nav::CELL;
@@ -159,6 +161,18 @@ fn block_water(grid:&mut Grid,map:&Map){
   let wet:Vec<[f32;2]>=grid.centres().filter(|&p|surface_z(map,grid,p[0],p[1])<level&&liquid.covers(p)).collect();
   for p in wet{grid.block(p);}
  }
+}
+/// Where boats go: on the water, clear of the things that stand in it. Its surface is what they float on.
+fn waterways(map:&Map,things:&Grid)->Grid{
+ let mut water=Grid::new(map.half_extent());
+ for p in water.centres().collect::<Vec<_>>() {
+  let level=map.liquids.iter().filter(|liquid|liquid.covers(p)).filter_map(|liquid|liquid.points.first()).map(|p|p[2])
+   .filter(|&level|level>map.ground_z(p[0],p[1])).reduce(f32::max);
+  if let Some(level)=level{water.raise(p,level);}
+  if level.is_none()||!things.is_free(p){water.block(p);}
+ }
+ water.inflate(1);
+ water
 }
 /// Cuts an outline into triangles by taking off, one after the other, a corner that has no other point inside.
 fn ears(points:&[[f32;3]])->Vec<u32>{
@@ -321,7 +335,9 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  /// Whether it drives for an action list of scripts, which waits for it to stand.
  sent:bool,
  /// Whether scripts have its blue lights on.
- blue:bool}
+ blue:bool,
+ /// Whether it goes on water, and there only.
+ boat:bool}
 impl Vehicle {
  /// Where the vehicle is for the game: at its incident if it has one.
  fn post(&self)->[f32;2]{self.job.unwrap_or(self.unit.place())}
@@ -367,6 +383,8 @@ impl Vehicle {
   if turned{self.show(renderer);}
  }
  /// Takes over what a script set: the parts it switched, and with `placed` where the vehicle stands and faces.
+ /// The height of the model that meets the ground: the lowest point, wherever the origin is, or the waterline of a boat, which is the origin.
+ fn keel(&self)->f32{if self.boat{0.0}else{self.unit.bounds.0[2]}}
  fn follow(&mut self,thing:&Thing,placed:bool,ground:impl Fn(f32,f32)->f32){
   for p in &mut self.parts{p.shown=thing.children.get(&p.name.to_lowercase()).copied().unwrap_or(true);}
   self.blue=thing.blue;
@@ -376,7 +394,7 @@ impl Vehicle {
   // AUBPlus divides zero by zero for the turn of a vehicle that has no station.
   if !(x.is_finite()&&y.is_finite()&&heading.is_finite()){return;}
   // The lowest point of the model stands on the ground, whatever height the script gave, unless the script took it off the ground.
-  self.unit.position=[x,y,if thing.free{thing.position[2] as f32}else{ground(x,y)-self.unit.bounds.0[2]}];
+  self.unit.position=[x,y,if thing.free{thing.position[2] as f32}else{ground(x,y)-self.keel()}];
   self.unit.heading=heading;
   self.home=[x,y];
  }
@@ -737,11 +755,13 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
   }
   report.models+=1;report.objects+=transforms.len();
  }
+ let water=waterways(map,&report.grid);
  block_slopes(&mut report.grid,map);
  block_water(&mut report.grid,map);
  // Two cells are about the half width of a truck.
  report.grid.inflate(2);
  report.grid.keep_largest_region();
+ report.grid.water=Some(water.into());
  // An incident nobody can park next to could never be worked off.
  let LoadReport{grid,sites,..}=&mut report;
  sites.retain(|&site|grid.free_near(site,|_|true).is_some_and(|spot|(spot[0]-site[0]).hypot(spot[1]-site[1])<game::WORK_RADIUS/2.0));
@@ -793,6 +813,7 @@ fn stop_short(grid:&Grid,route:&mut [[f32;2]],from:[f32;2],nose:f32){
 /// Sends a vehicle to the parking spot closest to `goal`, if there is a way there. A goal inside the ring of
 /// an incident sends it to that incident.
 fn order(grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:usize,goal:[f32;2]){
+ let grid=grid.under(vehicles[index].boat);
  let unit=&vehicles[index].unit;
  let (from,nose,radius)=(unit.place(),unit.bounds.1[0],unit.radius());
  let route=parking(grid,vehicles,Some(index),goal,radius).and_then(|spot|route(grid,vehicles,index,spot));
@@ -814,7 +835,7 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[Quad],dt:f32){
   // Of two vehicles on their way that hold each other up only the later one goes round, or both would swerve to the same side.
   let turn_out=ahead.iter().any(|&j|j<i||!vehicles[j].unit.moving());
   if turn_out&&waited<DETOUR_AFTER&&vehicles[i].wait>=DETOUR_AFTER {
-   let way=vehicles[i].unit.destination().and_then(|goal|route(grid,vehicles,i,goal));
+   let way=vehicles[i].unit.destination().and_then(|goal|route(grid.under(vehicles[i].boat),vehicles,i,goal));
    if let Some(way)=way{vehicles[i].unit.send(way);}
   }
  }
@@ -851,7 +872,10 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
   wheels.push(Wheel{model,position:place.position,rotation:place.rotation,radius,steering:place.steering});
  }
  // The lights of one corona texture share a model, each as an instance of it.
- let lights=assets::resolve_game_ref(&loader.root,&spec.prototype).and_then(|p|fs::read(p).ok()).map(|b|e4p_lights::parse(&b)).unwrap_or_default();
+ let bytes=assets::resolve_game_ref(&loader.root,&spec.prototype).and_then(|p|fs::read(p).ok()).unwrap_or_default();
+ let boat=e4p_assembly::task_type(&bytes).is_some_and(|kind|scripts::BOATS.contains(&kind));
+ let grid=grid.under(boat);
+ let lights=e4p_lights::parse(&bytes);
  let mut coronas:HashMap<String,Vec<&e4p_lights::Light>>=HashMap::new();
  for light in lights.iter().filter(|l|l.light_type==e4p_lights::BEACON&&l.corona){coronas.entry(light.corona_texture.to_lowercase()).or_default().push(light);}
  let mut beacons=Vec::new();
@@ -867,13 +891,13 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
   for w in &mut wheels{w.steering=w.position[0]>front-w.radius;}
  }
  let mut unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,bounds);
- let home=if exact{near}else{parking(grid,others,None,near,unit.radius()).ok_or("no free ground nearby")?};
- // The lowest point of the model stands on the ground, wherever its origin is.
- unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-bounds.0[2]];
+ let home=if exact{near}else{parking(grid,others,None,near,unit.radius()).ok_or(if boat{"no free water nearby"}else{"no free ground nearby"})?};
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
- let vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false};
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false,boat};
+ vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
+ renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
  Ok(vehicle)
 }
@@ -1476,7 +1500,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut right_press:Option<(f64,f64)>=None;
 
  let c=options.camera.unwrap_or([0.0,0.0,2500.0,-90.0,50.0]);
- let mut camera=OrbitCamera{target:[c[0],c[1],map.ground_z(c[0],c[1])],distance:c[2],yaw:c[3].to_radians(),pitch:c[4].to_radians()};
+ let mut camera=OrbitCamera{target:sight(&map,&grid,[c[0],c[1]]),distance:c[2],yaw:c[3].to_radians(),pitch:c[4].to_radians()};
  for wanted in &options.call {
   let named=|exact:bool|catalog.iter().find(|spec|{
    let name=spec.name.to_lowercase();
@@ -1515,7 +1539,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let incident=[KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3].iter().position(|&key|key==code);
       if let Some(incident)=incident.and_then(|n|game.incidents.get(n)){order(&grid,&game.incidents,&mut vehicles,unit,incident.position);}
       else if code==KeyCode::KeyH{let home=vehicles[unit].home;order(&grid,&game.incidents,&mut vehicles,unit,home);}
-      else if code==KeyCode::Space{let p=vehicles[unit].unit.place();camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];}
+      else if code==KeyCode::Space{camera.target=sight(&map,&grid,vehicles[unit].unit.place());}
      }
     },
     WindowEvent::Focused(false)=>{held.clear();rotating=false;},
@@ -1547,7 +1571,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if pressed{right_press=Some(cursor);}
        else if let Some(start)=right_press.take() {
         let ordered=person.map(|id|(id,None)).or_else(||selected.and_then(|i|vehicles[i].thing.map(|id|(id,Some(i)))));
-        let ground=ground_hit(half,|x,y|surface_z(&map,&grid,x,y),origin,direction).filter(|_|(cursor.0-start.0).hypot(cursor.1-start.1)<5.0);
+        let floor=grid.under(selected.is_some_and(|i|vehicles[i].boat));
+        let ground=ground_hit(half,|x,y|surface_z(&map,floor,x,y),origin,direction).filter(|_|(cursor.0-start.0).hypot(cursor.1-start.1)<5.0);
         if let Some(p)=ground {
          // The vehicle under the click, other than the one that is ordered about. The ground hides what is below it:
          // AUBPlus keeps a marker vehicle under each thing that is to be worked on.
@@ -1604,7 +1629,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let speed=camera.distance*1.2*dt;
      let x=(camera.target[0]+(forward[0]*ahead+right[0]*side)*speed).clamp(-half[0],half[0]);
      let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(-half[1],half[1]);
-     camera.target=[x,y,map.ground_z(x,y)];
+     camera.target=sight(&map,&grid,[x,y]);
      if let Some(scripts)=&mut scripts {
       for v in &mut vehicles {
        let Some(id)=v.thing else{continue};
@@ -1713,7 +1738,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          selected=selected.filter(|&s|s!=i).map(|s|if s>i{s-1}else{s});
         },
         (Some(i),Some(thing))=>{
-         vehicles[i].follow(thing,matches!(change,Change::Moved(_)),|x,y|surface_z(&map,&grid,x,y));
+         let ground=grid.under(vehicles[i].boat);
+         vehicles[i].follow(thing,matches!(change,Change::Moved(_)),|x,y|surface_z(&map,ground,x,y));
          vehicles[i].show(&mut renderer);
          vehicles[i].own=scripts.stage().unit(id);
         },
@@ -1734,7 +1760,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            // Vehicles of one name are told apart by a number, such as the four dispatch desks of AUBPlus.
            let same=vehicles.iter().filter(|v|v.thing.is_some()&&(v.name==title||v.name.starts_with(&format!("{title} (")))).count();
            if same>0{vehicle.name=format!("{title} ({})",same+1);}
-           vehicle.follow(thing,true,|x,y|surface_z(&map,&grid,x,y));
+           let ground=grid.under(vehicle.boat);
+           vehicle.follow(thing,true,|x,y|surface_z(&map,ground,x,y));
            vehicle.show(&mut renderer);
            vehicle.own=scripts.stage().unit(id);
            vehicles.push(vehicle);
@@ -1763,7 +1790,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let on_road:Vec<Quad>=cars.iter().filter(|c|c.vehicle.unit.moving()).map(|c|c.vehicle.unit.body(0.0)).collect();
      give_way(&grid,&mut vehicles,&on_road,dt);
      for v in vehicles.iter_mut() {
-      if v.unit.step(dt,|x,y|surface_z(&map,&grid,x,y)){v.show(&mut renderer);}
+      let ground=grid.under(v.boat);
+      if v.unit.step(dt,|x,y|surface_z(&map,ground,x,y)){v.show(&mut renderer);}
      }
      let units:Vec<Quad>=vehicles.iter().map(|v|v.unit.body(0.0)).collect();
      drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&mut reported,dt);
@@ -1832,8 +1860,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         // A second click on a command that waits for its target takes it back.
         if *direct{scripts.order(id,command);armed=None;}else{armed=(armed.as_deref()!=Some(command.as_str())).then(||command.clone());}
        },
-       hud::Action::ShowUnit(i)=>{let p=vehicles[i].unit.place();camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
-       hud::Action::ShowIncident(i)=>{let p=game.incidents[i].position;camera.target=[p[0],p[1],map.ground_z(p[0],p[1])];},
+       hud::Action::ShowUnit(i)=>{camera.target=sight(&map,&grid,vehicles[i].unit.place());},
+       hud::Action::ShowIncident(i)=>{let p=game.incidents[i].position;camera.target=sight(&map,&grid,[p[0],p[1]]);},
        hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&game.incidents,&mut vehicles,i,home);},
        hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&game.incidents,&mut vehicles,unit,game.incidents[i].position);},
        hud::Action::Spawn(i)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false){
@@ -1980,7 +2008,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false,boat:false}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
@@ -2121,6 +2149,11 @@ mod tests {
   let mut grid=Grid::new(map.half_extent());
   let mut x=-300.0;
   while x<=300.0{grid.raise([x,0.0],0.0);x+=16.0;}
+  let mut walls=grid.clone();
+  walls.block([100.0,100.0]);
+  let water=waterways(&map,&walls);
+  assert!(water.is_free([-100.0,-100.0])&&!water.is_free([350.0,350.0])&&!water.is_free([100.0,100.0]));
+  assert_eq!(surface_z(&map,&water,-100.0,-100.0),-4.0);
   block_water(&mut grid,&map);
   // The basin is under water, its rim inside the outline is dry, and so is the deck.
   assert!(!grid.is_free([100.0,100.0])&&!grid.is_free([-150.0,-150.0])&&grid.is_free([350.0,350.0])&&grid.is_free([450.0,450.0]));
