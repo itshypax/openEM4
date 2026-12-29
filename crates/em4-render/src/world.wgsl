@@ -1,7 +1,7 @@
 struct Spot { along: vec4<f32>, across: vec4<f32>, color: vec4<f32> };
 struct Camera {
  view_proj: mat4x4<f32>, terrain: vec4<f32>, fog: vec4<f32>,
- eye: vec4<f32>, middle: vec4<f32>, rain: vec4<f32>, snow: vec4<f32>, lean: vec4<f32>,
+ eye: vec4<f32>, middle: vec4<f32>, rain: vec4<f32>, snow: vec4<f32>, lean: vec4<f32>, water: vec4<f32>,
  light: array<vec4<f32>, 17>,
  spots: array<Spot, 32>,
 };
@@ -106,6 +106,31 @@ fn mirrored(v: ShinyOut, color: vec3<f32>, amount: f32) -> vec3<f32> {
  let color = mirrored(v, texel.rgb, 1.0);
  if (texel.a < 0.05) { discard; }
  return vec4<f32>(fogged(v.position, color), texel.a);
+}
+// Four waves that run in different ways tilt the water. Far away they are smaller than a pixel and would only flicker.
+fn ripples(at: vec2<f32>, away: f32) -> vec3<f32> {
+ let t = camera.water.x;
+ let bent = at + 9.0 * sin(at.yx * 0.013 + t * 0.3);
+ let slope = vec2<f32>(0.8, 0.6) * cos(dot(bent, vec2<f32>(0.8, 0.6)) * 0.041 + t * 1.1)
+  + vec2<f32>(-0.5, 0.87) * cos(dot(bent, vec2<f32>(-0.5, 0.87)) * 0.067 + t * 1.5)
+  + vec2<f32>(0.97, -0.26) * cos(dot(bent, vec2<f32>(0.97, -0.26)) * 0.113 + t * 2.1)
+  + vec2<f32>(0.2, 0.98) * cos(dot(bent, vec2<f32>(0.2, 0.98)) * 0.171 - t * 2.6);
+ return normalize(vec3<f32>(slope * 0.09 / (1.0 + away / 4000.0), 1.0));
+}
+@fragment fn fs_water(v: ModelOut) -> @location(0) vec4<f32> {
+ let texel = textureSample(color_texture, color_sampler, v.uv - v.normal.xy * camera.water.x);
+ let away = distance(camera.eye.xyz, v.world);
+ let n = ripples(v.world.xy, away);
+ let seen = (v.world - camera.eye.xyz) / away;
+ let r = reflect(seen, n);
+ // The zenith is in the middle of the mirror ball and the horizon near its rim.
+ let sky = textureSample(sky_texture, color_sampler, r.xy / (2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0))) + 0.5).rgb * day();
+ // The flatter one looks at water, the more of the sky it shows and the less of its ground.
+ let shine = 0.5 + 0.5 * pow(1.0 - clamp(-dot(seen, n), 0.0, 1.0), 3.0);
+ let lit = texel.rgb * (shade(vec3<f32>(0.0, 0.0, 1.0)) + lamps(v.world));
+ // Added as the screen shows it, as in `mirrored`.
+ let shown = pow(lit, vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * shine;
+ return vec4<f32>(fogged(v.position, pow(shown, vec3<f32>(2.2))), texel.a);
 }
 // Coronas add their light to what is behind them.
 fn glowing(v: ModelOut) -> vec4<f32> {

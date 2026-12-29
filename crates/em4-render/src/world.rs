@@ -77,10 +77,12 @@ struct CameraUniform {view_proj:Mat4,terrain:[f32;4],
  /// The eye and the side of the cube, the middle of the cube and how many drops, how far they are and how much the
  /// lamps are on, how far the flakes are and `LOWEST`, and the way the rain falls and the flash.
  eye:[f32;4],middle:[f32;4],rain:[f32;4],snow:[f32;4],lean:[f32;4],
+ /// For how long the water has run.
+ water:[f32;4],
  light:[[f32;4];STEPS],spots:[[[f32;4];3];SPOTS]}
-/// How a texture's surfaces are drawn: opaque, opaque with the sky on them, blended with the sky on them, blended over what is behind them, or added to it as light, always or at night.
+/// How a texture's surfaces are drawn: opaque, opaque with the sky on them, as water, blended with the sky on them, blended over what is behind them, or added to it as light, always or at night.
 #[derive(Clone,Copy,PartialEq)]
-enum Surface {Solid,Shiny,Glass,Blended,Glow,Lamp}
+enum Surface {Solid,Shiny,Water,Glass,Blended,Glow,Lamp}
 struct Texture {view:wgpu::TextureView,bind:wgpu::BindGroup,surface:Surface}
 struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,instances:wgpu::Buffer,
  /// Where each instance stands, and 0 for one that is not drawn.
@@ -94,13 +96,15 @@ pub struct WorldRenderer {
  gpu:crate::Gpu,depth:wgpu::TextureView,
  camera_buffer:wgpu::Buffer,camera_layout:wgpu::BindGroupLayout,camera_bind:wgpu::BindGroup,lamps:wgpu::TextureView,beam:wgpu::TextureView,terrain_params:[f32;4],
  texture_layout:wgpu::BindGroupLayout,shiny_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
- solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,glass:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
+ solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,water:wgpu::RenderPipeline,glass:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
  smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,fall:wgpu::RenderPipeline,
  pub weather:Weather,
  /// The colours of the light, from a side that is turned away from the sun to one that faces it.
  pub light:[[f32;4];STEPS],
  /// How much the lamps are on, from 0 to 1.
  pub night:f32,
+ /// For how many seconds the water has run.
+ pub flow:f32,
  /// The lights that move about, those that count most first.
  pub spots:Vec<Spot>,
  textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,terrain:Option<Terrain>,
@@ -203,6 +207,7 @@ impl WorldRenderer {
   };
   let solid=pipeline("solid models",&texture_layout,"vs_model","fs_solid",&model_buffers,wgpu::BlendState::REPLACE,true);
   let shiny=pipeline("shiny models",&shiny_layout,"vs_shiny","fs_shiny",&model_buffers,wgpu::BlendState::REPLACE,true);
+  let water=pipeline("water",&shiny_layout,"vs_model","fs_water",&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
   let glass=pipeline("glass models",&shiny_layout,"vs_shiny","fs_glass",&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
   let blended=pipeline("blended models",&texture_layout,"vs_model","fs_blended",&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
   // Light hides nothing, and neither does a particle, so they leave the depth alone.
@@ -214,7 +219,7 @@ impl WorldRenderer {
   let fall=pipeline("rain and snow",&texture_layout,"vs_fall","fs_fall",&[],wgpu::BlendState::ALPHA_BLENDING,false);
   let depth=depth_view(device,&gpu.config);
   Ok(Self{gpu,depth,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   solid,shiny,glass,blended,glow,lamp,night:0.0,spots:Vec::new(),terrain_pipeline,smoke,fire,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
+   solid,shiny,water,glass,blended,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),terrain_pipeline,smoke,fire,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -292,6 +297,13 @@ impl WorldRenderer {
    wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&self.textures[sky.0].view)}]});
   let texture=&mut self.textures[id.0];
   (texture.bind,texture.surface)=(bind,if glass{Surface::Glass}else{Surface::Shiny});
+  Ok(id)
+ }
+ /// Uploads the picture of a water, whose alpha says how much it covers its ground. The normals of its surfaces do not
+ /// say where they face, which is up, but how far the picture moves in a second.
+ pub fn add_water_texture(&mut self,width:u32,height:u32,pixels:&[u8],sky:TextureId)->Result<TextureId,String>{
+  let id=self.add_shiny_texture(width,height,pixels,sky,false)?;
+  self.textures[id.0].surface=Surface::Water;
   Ok(id)
  }
  /// Uploads a texture whose surfaces add their colour, weighted by alpha, to what is behind them. Coronas are drawn so.
@@ -379,7 +391,7 @@ impl WorldRenderer {
   for (room,spot) in spots.iter_mut().zip(self.spots.iter().filter_map(Spot::numbers)){*room=spot;}
   self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&CameraUniform{view_proj,terrain:self.terrain_params,
    fog:with(color,w.fog/SIGHT),eye:with(eye,FALL),middle:with(std::array::from_fn(|i|eye[i]+ahead[i]*FALL*0.5),drops as f32),
-   rain:with(w.rain_at,self.night),snow:with(w.snow_at,LOWEST),lean:with(w.lean,w.flash),light:self.light,spots}));
+   rain:with(w.rain_at,self.night),snow:with(w.snow_at,LOWEST),lean:with(w.lean,w.flash),water:[self.flow,0.0,0.0,0.0],light:self.light,spots}));
   // Where nothing is, the fog is thick.
   let lit=self.light[STEPS-1];
   let sky=[0.32,0.45,0.62].iter().zip(lit).map(|(part,lit)|part*lit.min(1.0)*(1.0+w.flash)).collect::<Vec<f32>>();
@@ -401,7 +413,7 @@ impl WorldRenderer {
     pass.draw_indexed(0..t.index_count,0,0..1);
    }
    // Blended surfaces and light go last so they see everything solid behind them.
-   for (pipeline,wanted) in [(&self.solid,Surface::Solid),(&self.shiny,Surface::Shiny),(&self.glass,Surface::Glass),(&self.blended,Surface::Blended),(&self.glow,Surface::Glow),(&self.lamp,Surface::Lamp)] {
+   for (pipeline,wanted) in [(&self.solid,Surface::Solid),(&self.shiny,Surface::Shiny),(&self.water,Surface::Water),(&self.glass,Surface::Glass),(&self.blended,Surface::Blended),(&self.glow,Surface::Glow),(&self.lamp,Surface::Lamp)] {
     if wanted==Surface::Lamp&&self.night<=0.0{continue;}
     pass.set_pipeline(pipeline);
     for m in &self.models {

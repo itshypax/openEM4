@@ -246,19 +246,25 @@ fn ears(points:&[[f32;3]])->Vec<u32>{
  if left.len()==3{out.extend(left);}
  out
 }
-/// The surface of a liquid: an outline cut into triangles, or a band along the course of a river.
+/// How many times a second its picture passes a point of a lake, and of a river along its course.
+const DRIFT:[f32;3]=[0.006,0.004,0.0];
+const CURRENT:[f32;3]=[0.0,0.05,0.0];
+/// The surface of a liquid: an outline cut into triangles, or a band along the course of a river. In place of the normals
+/// it has how its picture moves.
 fn water_mesh(liquid:&Liquid)->(Vec<ModelVertex>,Vec<u32>){
- // shortcut: one repeat of the picture every 512 units and no movement; the two numbers a liquid carries may say both.
- let vertex=|p:[f32;3]|ModelVertex{pos:p,normal:[0.0,0.0,1.0],uv:[p[0]/512.0,p[1]/512.0]};
+ // shortcut: one repeat of the picture every 512 units and one speed for all; the two numbers a liquid carries may say both.
+ let vertex=|p:[f32;3]|ModelVertex{pos:p,normal:DRIFT,uv:[p[0]/512.0,p[1]/512.0]};
  let points=&liquid.points;
  let Some(reach)=liquid.half_width else{return (points.iter().map(|&p|vertex(p)).collect(),ears(points))};
- let mut vertices=Vec::new();
+ let (mut vertices,mut along)=(Vec::new(),0.0);
  for (i,p) in points.iter().enumerate() {
   // Across the course: at right angles to the line between the neighbours of the point.
   let (a,b)=(points[i.saturating_sub(1)],points[(i+1).min(points.len()-1)]);
   let (dx,dy)=(b[0]-a[0],b[1]-a[1]);
   let scale=reach/dx.hypot(dy).max(1e-6);
-  vertices.extend([vertex([p[0]-dy*scale,p[1]+dx*scale,p[2]]),vertex([p[0]+dy*scale,p[1]-dx*scale,p[2]])]);
+  if i>0{along+=(p[0]-points[i-1][0]).hypot(p[1]-points[i-1][1])/512.0;}
+  let bank=|side:f32|ModelVertex{pos:[p[0]-dy*scale*side,p[1]+dx*scale*side,p[2]],normal:CURRENT,uv:[side*reach/512.0,along]};
+  vertices.extend([bank(1.0),bank(-1.0)]);
  }
  let indices=(0..points.len().saturating_sub(1) as u32).flat_map(|i|[i*2,i*2+1,i*2+2,i*2+2,i*2+1,i*2+3]).collect();
  (vertices,indices)
@@ -724,20 +730,16 @@ impl Loader {
   }
   self.emitters.get_mut(name).unwrap()
  }
- /// The picture of a liquid by the name of its look, made half clear so that the ground shows through.
+ /// The picture of a liquid by the name of its look.
  fn water(&mut self,renderer:&mut WorldRenderer,look:&str)->TextureId{
   let key=format!("liquid:{look}");
   if let Some(&id)=self.textures.get(&key){return id;}
   // `Liquid10` and `River2` are the pictures `liquid10` and `liquid2`.
   let number=look.trim_start_matches(|c:char|!c.is_ascii_digit());
   let picture=assets::resolve_game_ref(&self.root,&format!("Textures/liquid{number}.dds")).and_then(|path|assets::decode_image(&path).ok());
-  let (width,height,mut pixels)=picture.unwrap_or((1,1,vec![20,30,35,255]));
-  // shortcut: the pictures are nearly black and the game lets the sky shine on them; a fixed blue is mixed in until water has a shader of its own.
-  for pixel in pixels.chunks_exact_mut(4){
-   for (c,sky) in pixel.iter_mut().zip([110u16,150,190]){*c=((*c as u16*11+sky*9)/20) as u8;}
-   pixel[3]=200;
-  }
-  let id=renderer.add_texture(width,height,&pixels).unwrap_or(self.fallback);
+  // Puddles have no picture: they darken what is under them and show the sky.
+  let (width,height,pixels)=picture.unwrap_or((1,1,vec![14,17,18,120]));
+  let id=renderer.add_water_texture(width,height,&pixels,self.skies[1]).unwrap_or(self.fallback);
   self.textures.insert(key,id);
   id
  }
@@ -1699,8 +1701,8 @@ struct Speaker {device:rodio::MixerDeviceSink,volume:f32,voices:HashMap<i64,Opti
 impl Speaker {
  /// Starts what scripts started, ends what they ended and sets each as loud as it is heard at `ear`.
  // shortcut: a sample is only louder or quieter, not left or right; pan it once the camera turns with the player.
- /// The surroundings sound as they do at `place`, where the camera looks.
- fn follow(&mut self,stage:&Stage,ear:[f32;3],place:[f32;2]){
+ /// The surroundings sound as they do at `place`, where the camera looks. While the game is `held` all of it waits.
+ fn follow(&mut self,stage:&Stage,ear:[f32;3],place:[f32;2],held:bool){
   let Speaker{device,volume,voices,around,..}=self;
   for (i,(ambience,strength)) in stage.ambience.iter().enumerate() {
    let loud=*strength as f32*nearby(ambience.distance(place));
@@ -1724,6 +1726,7 @@ impl Speaker {
    if let Some(voice)=voice{voice.set_volume(*volume*sound.volume as f32*near);}
   }
   voices.retain(|id,_|stage.sounds().any(|(sounding,..)|sounding==*id));
+  for voice in voices.values().chain(around.values()).flatten(){if held{voice.pause();}else{voice.play();}}
  }
 }
 
@@ -2014,7 +2017,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let wanted=scripts.stage().selected.last().copied();
       if wanted!=chosen{(selected,person)=wanted.map_or((None,None),|id|pick(&vehicles,id));}
       if let Some(speaker)=&mut speaker{
-       speaker.follow(scripts.stage(),camera.eye(),[camera.target[0],camera.target[1]]);
+       // The briefing is spoken before the game begins.
+       speaker.follow(scripts.stage(),camera.eye(),[camera.target[0],camera.target[1]],paused&&!fresh);
        let stage=scripts.stage();
        speaker.jukebox.follow(&mut stage.music,stage.root.as_deref(),speaker.device.mixer(),speaker.volume*speaker.music,dt);
       }
@@ -2324,6 +2328,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let hour=scripts.as_mut().map_or(NOON,|scripts|scripts.stage().hour());
      if let Some(daylight)=&daylight{renderer.light=daylight.at(hour);}
      renderer.night=lamps::night(hour);
+     renderer.flow+=dt;
      let shown=renderer.render(camera.view_proj(renderer.aspect()),camera.eye(),camera.ahead(),|device,queue,encoder,frame|overlay.paint(&drawn,size,device,queue,encoder,frame));
      match shown {
       Ok(())=>{},

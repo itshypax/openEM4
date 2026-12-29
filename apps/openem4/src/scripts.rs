@@ -570,6 +570,8 @@ pub struct Thing {
  pub data:i64,
  /// Whether the player may give it orders.
  pub commandable:bool,
+ /// Whether a script said it is in the water or is not, however deep that is.
+ wet:Option<bool>,
  /// Whether its blue lights are on, and what else scripts switched on of it.
  pub blue:bool,
  pub lights:Lights,
@@ -735,7 +737,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -1188,6 +1190,8 @@ impl Stage {
   let ground=self.floor_height(at[0],at[1]).unwrap_or(f64::MIN);
   self.liquids.iter().any(|water|water.points.first().is_some_and(|p|ground<f64::from(p[2]))&&water.covers([at[0] as f32,at[1] as f32]))
  }
+ /// Whether something stands, swims or lies in the water, and not on a bridge over it.
+ fn in_water(&self,at:[f64;3])->bool{self.is_water(at)&&self.water_level(at).is_some_and(|level|at[2]<level+DECK)}
  /// The level of the water over a point.
  fn water_level(&self,at:[f64;3])->Option<f64>{
   self.liquids.iter().filter(|water|water.covers([at[0] as f32,at[1] as f32])).filter_map(|water|water.points.first()).map(|p|f64::from(p[2])).reduce(f64::max)
@@ -2743,7 +2747,7 @@ impl Stage {
     // Boats keep to the water and everything on wheels off it, but for bridges.
     if let Some((id,at))=id_of(args.first()).zip(self.thing(to).filter(|to|matches!(to.kind,FLOOR|STREET)).map(|to|to.position)) {
      let kind=self.vehicle_type(id);
-     let wet=self.is_water(at)&&self.water_level(at).is_some_and(|level|at[2]<level+DECK);
+     let wet=self.in_water(at);
      let boat=BOATS.iter().any(|&boat|i64::from(boat)==kind);
      if self.thing(id).is_some_and(|thing|thing.kind==VEHICLE)&&self.flies(id).is_none()&&boat!=wet{to=0;}
     }
@@ -3153,6 +3157,12 @@ impl Stage {
    "PushActionEmptyBoat"=>{self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Ashore);return Some(Value::Void);},
    "HasTransportOnStretcher"=>return Some(truth(self.stretched(id).is_some())),
    "GetFollowTarget"=>return Some(match self.thing(id)?.actions.front(){Some(&Action::Fly{after:Some(target),..})=>handle(target),_=>Value::Void}),
+   // One stands in shallow water: AUBPlus has a car in a pond cut open there, which nobody could do to one inside water.
+   "IsInsideWater"=>{
+    let (at,wet)=self.thing(id).map(|thing|(thing.position,thing.wet))?;
+    return Some(truth(self.in_water(at)&&wet.unwrap_or_else(||self.areas.iter().any(|area|floods(area)&&spans(area,at)))));
+   },
+   "SetInsideWater"=>{self.thing_mut(id)?.wet=Some(args.first().is_some_and(Value::truth));return Some(Value::Void);},
    "IsValidEngineerDropPosition"=>return Some(truth(args.get(1).and_then(Value::as_vector).is_some_and(|at|!self.is_water(at)))),
    // The direction it hands out is the one it has, so a landing helicopter need not turn.
    "GetValidLandingAngle"=>{
@@ -5377,6 +5387,15 @@ mod tests {
   assert_eq!(ask(&mut scripts,&format!("ActorList v(\"Festplatz\"); Vector in(10, 10, 0); Vector out(110, 10, 0); {put}(v.GetActor(0)->IsInsideVirtualObject(in) * 10 + v.GetActor(0)->IsInsideVirtualObject(out));")),10);
   // The ground is at -10: the first water lies over it, the second under it.
   assert_eq!(ask(&mut scripts,&format!("Vector wet(20, 20, 0); {put}(Game::IsWater(wet, false) * 10 + Game::IsWater(320, 320, 0));")),10);
+  // Where the water is deep one is in it, but not on a bridge over it; in shallow water only if a script says so.
+  let mut inside=|terrain:&str,at:[f64;3],before:&str|{
+   let stage=scripts.stage();
+   stage.areas[0].terrain=terrain.into();
+   stage.thing_mut(50).unwrap().position=at;
+   ask(&mut scripts,&format!("GameObjectList me(\"baum\"); {before} {put}(me.GetObject(0)->IsInsideWater() ? 1 : 0);"))
+  };
+  assert_eq!([inside("Deep Water",[20.0,20.0,-5.0],""),inside("Deep Water",[20.0,20.0,100.0],""),inside("Shallow Water",[20.0,20.0,-5.0],""),
+   inside("Shallow Water",[20.0,20.0,-5.0],"me.GetObject(0)->SetInsideWater(true);")],[1,0,0,1]);
   // On a roof over the water one is in it by default, and is not where a script asks for the height.
   assert_eq!(ask(&mut scripts,&format!("Vector roof(20, 20, 300); {put}(Game::IsWater(roof) * 10 + Game::IsWater(roof, false));")),10);
   scripts.stage().paths=vec![("Way 1".into(),vec![[7.0,0.0,0.0]]),("road".into(),Vec::new())];
