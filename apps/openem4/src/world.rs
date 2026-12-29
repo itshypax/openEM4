@@ -1607,7 +1607,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        // An object of the map is drawn or not; a vehicle scripts created is in the world while it can be seen.
        if let Some(&(model,instance,transform))=placed.get(&id).filter(|_|!person) {
         // A gate of the map that scripts opened and a tree that burnt down show as another model, in the place of their own.
-        let shown=thing.filter(|thing|!thing.hidden);
+        let shown=thing.filter(|thing|thing.visible());
+        // Scripts move some of them too, a crane for one.
+        let transform=shown.map_or(transform,|thing|model_matrix(thing.position.map(|v|v as f32),&thing.rotation.map(|v|v as f32)));
         let posed=shown.filter(|thing|changed(&mut renderer,&mut loader,&mut kinds,&mut swings,thing).is_some());
         put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,posed);
         let stands_in=props.iter().any(|p|p.thing==id);
@@ -1621,10 +1623,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         continue;
        }
        if thing.is_some_and(|thing|thing.kind==scripts::OBJECT)||props.iter().any(|p|p.thing==id) {
-        put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,thing.filter(|thing|!thing.hidden));
+        put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,thing.filter(|thing|thing.visible()));
         continue;
        }
-       let wanted=thing.filter(|thing|thing.kind==scripts::VEHICLE&&!thing.hidden);
+       let wanted=thing.filter(|thing|thing.kind==scripts::VEHICLE&&thing.visible());
        match (vehicles.iter().position(|v|v.thing==Some(id)),wanted) {
         (Some(i),None)=>{
          vehicles[i].remove(&mut renderer);

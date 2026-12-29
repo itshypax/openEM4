@@ -65,6 +65,8 @@ const QUENCHING:f64=2.0;
 const HAS_EXTINGUISHER:i64=0x10000;
 /// What a tow truck or a crane may take away, a flag of the prototype as the others are.
 const TRANSPORTABLE:i64=0x10;
+/// What a crane may lift: cars, trucks, wrecks and rubble have it, read off the data as the others.
+const RECOVERABLE:i64=0x800;
 const CARRIED:[(&str,i64);8]=[("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
  ("OF_HAS_JUMPPAD",0x100000),("OF_HAS_ROADBLOCK",0x200000),("OF_HAS_FLASHGRENADE",0x400000),("OF_HAS_FIREAXE",0x800000)];
 /// What a person loses of its health each second for each degree more than it bears.
@@ -82,6 +84,11 @@ const BLAST:i64=0;
 const JET:(f64,f64)=(600.0,20.0);
 /// The place on a vehicle a hose is coupled at, as `PushActionMove` is told it. The number is this engine's own.
 const CONNECTOR:i64=0x7001;
+/// The place on a vehicle where its load comes down, as `GetTargetPoint` is asked for it.
+const UNLOAD_POINT:i64=0x7002;
+/// How far a crane reaches, how high it lifts a load and how fast it moves one, in units and in units a second.
+// shortcut: AUBPlus says itself that beyond 700 a load is too far; height and speed are guesses, measure them in the game.
+const CRANE:(f64,f64,f64)=(700.0,150.0,80.0);
 /// How far outside a connector the person stands who couples a hose to it.
 const COUPLING:f32=35.0;
 /// A fire hose in a person's hands. The number is this engine's own: scripts only ever name it.
@@ -134,8 +141,14 @@ pub enum Action {
  Heal{patient:u64,hold:bool},
  /// Takes up this hurt person to carry it.
  Lift(u64),
- /// Puts down the person it carries.
+ /// Puts down what it carries: a person the one on its arms, a vehicle its load.
  Unload,
+ /// Takes this onto its bed, as a tow truck does.
+ Haul(u64),
+ /// Lifts this off the ground with its crane.
+ Hoist(u64),
+ /// Swings what hangs on its crane over this place and lets it down there.
+ Lower([f64;3]),
  /// Goes out of sight, or with `false` comes back.
  Hide(bool),
  /// Fights the fire of this thing with this much energy until it is out.
@@ -199,6 +212,8 @@ pub struct Thing {
  transports:Vec<u64>,
  carries:Option<u64>,
  carrier:Option<u64>,
+ /// What a tow truck has on its bed or a crane on its hook.
+ cargo:Option<u64>,
  /// Whether the one who carries it has it over the shoulder, with no stretcher.
  shoulder:bool,
  /// Whether triage has put a hurt person in a category.
@@ -255,7 +270,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0)}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0)}
  }
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
  fn fall(&mut self,reason:i64){
@@ -274,6 +289,8 @@ impl Thing {
  pub fn burnt(&self)->i64{self.burnt}
  /// Whether somebody carries it, so that it is not on the map by itself.
  pub fn carried(&self)->bool{self.carrier.is_some()}
+ /// Whether it stands in the world to be seen; what a tow truck has taken in does not.
+ pub fn visible(&self)->bool{!self.hidden&&!self.carried()}
  /// The house that can be entered in which it stands.
  pub fn house(&self)->Option<u64>{self.house}
  /// Who carries it over the shoulder: there the world draws it, while a stretcher team shows its patient itself.
@@ -934,6 +951,37 @@ impl Stage {
   if let Some(p)=self.thing_mut(patient){p.carrier=Some(carrier);p.shoulder=!team;p.house=None;}
   self.changes.push(Change::Hidden(patient));
  }
+ /// What a vehicle has loaded.
+ fn cargo(&self,id:u64)->Option<u64>{self.thing(id)?.cargo.filter(|&load|self.thing(load).is_some())}
+ // shortcut: the load is out of sight until it comes off, though it lies in the open on some trucks; show it there once the place for it is known.
+ fn haul(&mut self,truck:u64,load:u64){
+  if self.cargo(truck).is_some()||self.thing(truck).is_none(){return;}
+  let Some(thing)=self.thing_mut(load).filter(|load|load.carrier.is_none()) else{return};
+  (thing.carrier,thing.shoulder,thing.path)=(Some(truck),false,None);
+  self.changes.push(Change::Hidden(load));
+  if let Some(truck)=self.thing_mut(truck){truck.cargo=Some(load);}
+ }
+ /// Where the load of a vehicle comes down: behind it, clear of both.
+ fn unload_point(&self,id:u64)->Option<[f64;3]>{
+  let truck=self.thing(id)?;
+  let mut at=world(truck.position,&truck.rotation,[-2.0*radius(VEHICLE) as f32,0.0,0.0]);
+  if let Some(z)=self.floor_height(at[0],at[1]){at[2]=z;}
+  Some(at)
+ }
+ /// Moves what a crane lifts or has on its hook a step towards `to`, and says whether it is there.
+ fn swing(&mut self,load:u64,to:[f64;3],dt:f64)->bool{
+  let Some(thing)=self.thing_mut(load) else{return true};
+  let way:[f64;3]=std::array::from_fn(|i|to[i]-thing.position[i]);
+  let far=way.iter().map(|w|w*w).sum::<f64>().sqrt();
+  let share=if far>0.0{(CRANE.2*dt/far).min(1.0)}else{1.0};
+  thing.position=std::array::from_fn(|i|thing.position[i]+way[i]*share);
+  // On the hook it keeps its height, on the ground it no longer does.
+  thing.free=true;
+  self.changes.push(Change::Moved(load));
+  share>=1.0
+ }
+ /// Whether one thing is within the reach of a crane.
+ fn in_reach(&self,crane:u64,to:[f64;3])->bool{self.thing(crane).is_some_and(|crane|(crane.position[0]-to[0]).hypot(crane.position[1]-to[1])<=CRANE.0)}
  /// Puts down the person one carries and says who it was.
  fn unload(&mut self,carrier:u64)->Option<u64>{
   let (patient,place,turn)=self.thing_mut(carrier).and_then(|c|Some((c.carries.take()?,c.position,c.rotation)))?;
@@ -1113,6 +1161,8 @@ impl Stage {
     }
     Value::Void
    },
+   // shortcut: whether there is one takes reading the prototype of every object; the target of the command is checked anyway.
+   "Game::ExistsObjectWithFlagSet"|"Game::ExistsNormalObjectWithFlagSet"=>Value::Int(1),
    "Game::FindFreePosition"=>{
     let spot=id_of(args.first()).zip(args.get(1).and_then(Value::as_vector)).and_then(|(person,at)|self.free_spot(person,at,args.get(2).map_or(0.0,Value::float)));
     if let (Some(Value::List(out)),Some(spot))=(args.get(1),spot){for (slot,number) in out.borrow_mut().iter_mut().zip(spot){*slot=Value::Float(number);}}
@@ -1170,6 +1220,23 @@ impl Stage {
    },
    ("GetTransports",_)=>return Some(Value::List(Rc::new(self.patients(id).into_iter().map(handle).collect::<Vec<_>>().into()))),
    // A stretcher team in a vehicle still carries the patient that lies there: AUBPlus tells by it which crew the hospital relieves.
+   ("GetCarriedObjects",_)=>return Some(Value::List(Rc::new(self.cargo(id).map(handle).into_iter().collect::<Vec<_>>().into()))),
+   ("CanBeTaken"|"CanBeDropped",_)=>{
+    let to=args.first().and_then(Value::as_vector).or_else(||self.thing(other?).map(|other|other.position))?;
+    return Some(truth(self.in_reach(id,to)));
+   },
+   ("CheckUnloadPossible",_)=>{
+    let to=args.get(1).and_then(Value::as_vector)?;
+    let load=self.cargo(id);
+    return Some(truth(!self.things().any(|thing|thing.kind&(VEHICLE|OBJECT)!=0&&thing.id!=id&&Some(thing.id)!=load&&thing.visible()
+     &&(thing.position[0]-to[0]).hypot(thing.position[1]-to[1])<radius(thing.kind))));
+   },
+   ("GetTargetPoint",_) if args.get(1).map(Value::int)==Some(UNLOAD_POINT)=>return self.unload_point(id).map(Value::vector),
+   ("HasAnimation",_)=>{
+    let (root,prototype)=(self.root.as_ref()?,&self.thing(id)?.prototype);
+    return Some(truth(assets::load_animation(root,prototype,&args.first()?.to_text()).is_ok_and(|found|found.is_some())));
+   },
+   ("IsCarryingAnything",_) if self.cargo(id).is_some()=>return Some(truth(true)),
    ("IsCarryingAnything"|"IsCarryingPerson",_)=>{
     let thing=self.thing(id)?;
     let (carries,inside,prototype)=(thing.carries.is_some(),thing.inside,thing.prototype.clone());
@@ -1252,7 +1319,7 @@ impl Stage {
    return Some(Value::Void);
   }
   // What a vehicle carries from the start is a flag of its prototype.
-  if name=="IsFlagSet"&&(flag==TRANSPORTABLE||CARRIED.iter().any(|carried|carried.1==flag)) {
+  if name=="IsFlagSet"&&(flag==TRANSPORTABLE||flag==RECOVERABLE||CARRIED.iter().any(|carried|carried.1==flag)) {
    let prototype=self.thing(id)?.prototype.clone();
    if self.prototype(&prototype).flags&flag!=0{return Some(truth(true));}
   }
@@ -1369,6 +1436,8 @@ impl Stage {
    "IsHidden"=>truth(thing.hidden),
    "SetParking"=>{thing.parking=args.first().is_some_and(Value::truth);Value::Void},
    "IsParking"=>truth(thing.parking),
+   // shortcut: a crane needs no time to put out its feet; have it do so once vehicles play such an animation.
+   "IsReady"=>truth(true),
    "SetFlag"=>{thing.flags.insert(flag);Value::Void},
    "ClearFlag"=>{thing.flags.remove(&flag);Value::Void},
    "IsFlagSet"=>truth(thing.flags.contains(&flag)),
@@ -1427,7 +1496,12 @@ impl Stage {
     if let Some(patient)=id_of(args.get(1)){self.push(id,order,Action::Lift(patient));}
     Value::Void
    },
-   "PushActionUnloadPerson"=>{self.push(id,order,Action::Unload);Value::Void},
+   "PushActionLoadUp"|"PushActionLiftWithCrane"=>{
+    if let Some(load)=id_of(args.get(1)){self.push(id,order,if name=="PushActionLoadUp"{Action::Haul(load)}else{Action::Hoist(load)});}
+    Value::Void
+   },
+   "PushActionDropWithCrane"=>{if let Some(to)=goal{self.push(id,order,Action::Lower(to));}Value::Void},
+   "PushActionUnloadPerson"|"PushActionUnload"=>{self.push(id,order,Action::Unload);Value::Void},
    "PushActionExtinguish"|"PushActionCool"=>{
     if let Some(target)=id_of(args.get(1)){self.fight(id,order,target,args.get(2).map_or(0.0,Value::float),name=="PushActionCool");}
     Value::Void
@@ -1540,7 +1614,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("TARGET_UNLOAD",UNLOAD_POINT),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1850,7 +1924,41 @@ impl Scripts {
      },
      Some(Action::Unload)=>{
       thing.actions.pop_front();
-      stage.unload(id);
+      let Some(load)=stage.cargo(id) else{stage.unload(id);continue};
+      let (Some(at),Some(turn))=(stage.unload_point(id),stage.thing(id).map(|truck|truck.rotation)) else{continue};
+      if let Some(truck)=stage.thing_mut(id){truck.cargo=None;}
+      if let Some(load)=stage.thing_mut(load){(load.carrier,load.position,load.rotation)=(None,at,turn);}
+      stage.changes.push(Change::Moved(load));
+     },
+     Some(&mut Action::Haul(load))=>{
+      thing.actions.pop_front();
+      stage.haul(id,load);
+     },
+     // shortcut: the load moves and the arm of the crane does not, and a crane that drives off leaves it hanging; turn the arm and take the load along once its parts can be moved.
+     Some(&mut Action::Hoist(load))=>{
+      let free=stage.cargo(id).is_none_or(|had|had==load);
+      let lifted=match stage.thing(load).filter(|load|free&&load.carrier.is_none()).map(|load|load.position) {
+       Some(at) if stage.in_reach(id,at)=>{
+        if let Some(crane)=stage.thing_mut(id){crane.cargo=Some(load);}
+        let floor=stage.floor_height(at[0],at[1]).unwrap_or(0.0);
+        stage.swing(load,[at[0],at[1],floor+CRANE.1],f64::from(passed))
+       },
+       _=>true,
+      };
+      if !lifted{break;}
+      if let Some(crane)=stage.thing_mut(id){crane.actions.pop_front();}
+     },
+     Some(&mut Action::Lower(to))=>{
+      let floor=stage.floor_height(to[0],to[1]).unwrap_or(to[2]);
+      let load=stage.cargo(id).and_then(|load|Some((load,stage.thing(load)?.position)));
+      let down=match load {
+       Some((load,at)) if (at[0]-to[0]).hypot(at[1]-to[1])>1e-6=>{stage.swing(load,[to[0],to[1],at[2].max(floor+CRANE.1)],f64::from(passed));false},
+       Some((load,_))=>stage.swing(load,[to[0],to[1],floor],f64::from(passed)),
+       None=>true,
+      };
+      if !down{break;}
+      if let Some(load)=load.and_then(|(load,_)|stage.thing_mut(load)){load.free=false;}
+      if let Some(crane)=stage.thing_mut(id){crane.cargo=None;crane.actions.pop_front();}
      },
      // shortcut: water never runs out and reaches from anywhere; ask for supply and range once hoses and vehicles fight fires.
      Some(&mut Action::Equip(what))=>{thing.actions.pop_front();thing.equipment=what;},
@@ -1905,8 +2013,8 @@ impl Scripts {
      },
      Some(Action::Delete)=>{
       thing.gone=true;
-      // Who sits or lies in a vehicle goes with it.
-      let inside:Vec<u64>=thing.passengers.iter().chain(&thing.transports).copied().collect();
+      // Who sits or lies in a vehicle goes with it, and so does its load.
+      let inside:Vec<u64>=thing.passengers.iter().chain(&thing.transports).chain(&thing.cargo).copied().collect();
       for id in inside.into_iter().chain([id]){
        if let Some(thing)=stage.thing_mut(id){thing.gone=true;}
        stage.changes.push(Change::Deleted(id));
@@ -2111,6 +2219,43 @@ mod tests {
   // A command a script switched off is passed over, and with none left the click means nothing.
   scripts.stage().thing_mut(9).unwrap().disabled.extend(["fetch","enter"].map(String::from));
   assert_eq!((scripts.default_command(9,Some(5),[0.0;3]),scripts.problems.len()),(None,0));
+ }
+ #[test] fn a_tow_truck_takes_a_wreck_along_and_a_crane_lifts_one(){
+  let mut stage=stage();
+  stage.add(Thing::new(5,"asf","",VEHICLE,[0.0;3]));
+  stage.add(Thing::new(6,"kran","",VEHICLE,[0.0,900.0,0.0]));
+  stage.add(Thing::new(7,"wreck","w",OBJECT,[500.0,0.0,0.0]));
+  stage.prototypes.insert("w".into(),Prototype{flags:TRANSPORTABLE|RECOVERABLE,..Default::default()});
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object T : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) { GameObject w(Target); Vehicle v(Caller);
+    if (childID == 0) Caller->PushActionLoadUp(ACTION_NEWLIST, Target);
+    if (childID == 1) Caller->PushActionUnload(ACTION_NEWLIST);
+    if (childID == 2) Caller->PushActionLiftWithCrane(ACTION_NEWLIST, Target);
+    if (childID == 3) Caller->PushActionDropWithCrane(ACTION_NEWLIST, Vector(200.0f, 800.0f, 0.0f));
+    if (childID == 9) Caller->SetUserData(Caller->GetCarriedObjects().GetNumObjects() + 10 * Caller->IsCarryingAnything() + 100 * w.IsFlagSet(OF_RECOVERABLE)
+     + 1000 * v.CanBeTaken(&w) + 10000 * v.CheckUnloadPossible(&w, Caller->GetTargetPoint(&w, TARGET_UNLOAD))); } };").unwrap();
+  let run=|scripts:&mut Scripts,who:u64,child:i64,seconds:usize|{
+   scripts.stage().push(who,NEW_LIST,Action::Execute{command:"T".into(),target:7,child});
+   for _ in 0..seconds*10{scripts.step(0.1);}
+   let stage=scripts.stage();
+   (stage.thing(7).unwrap().position.map(f64::round),stage.thing(7).unwrap().visible(),stage.thing(who).unwrap().data)
+  };
+  assert_eq!(run(&mut scripts,5,9,1),([500.0,0.0,0.0],true,11100));
+  // On the bed it is out of sight and comes off behind the truck, where nothing else fits then.
+  assert!(!run(&mut scripts,5,0,1).1);
+  assert_eq!(run(&mut scripts,5,9,1).2,11111);
+  assert_eq!(run(&mut scripts,5,1,1),([-300.0,0.0,0.0],true,11111));
+  assert_eq!(run(&mut scripts,5,9,1).2,1100);
+  // That is too far for the crane.
+  assert_eq!((run(&mut scripts,6,9,1).2,run(&mut scripts,6,2,1).0),(10100,[-300.0,0.0,0.0]));
+  scripts.stage().thing_mut(7).unwrap().position=[100.0,600.0,0.0];
+  // It goes up, over and down again, and is off the hook then.
+  assert_eq!(run(&mut scripts,6,2,3).0,[100.0,600.0,150.0]);
+  assert_eq!(run(&mut scripts,6,9,1).2,11111);
+  assert_eq!(run(&mut scripts,6,3,1).0[2],150.0);
+  assert_eq!(run(&mut scripts,6,3,6),([200.0,800.0,0.0],true,11111));
+  assert_eq!(run(&mut scripts,6,9,1).2,11100);
+  assert_eq!(scripts.problems.len(),0);
  }
  #[test] fn a_key_that_is_held_changes_what_commands_mean(){
   let mut stage=stage();
