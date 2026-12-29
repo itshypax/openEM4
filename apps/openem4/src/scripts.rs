@@ -2,9 +2,9 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger},e4p_assembly,emitter};
+use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
-use crate::{assets,ladder::{self,Ladder},music::Music};
+use crate::{assets,film::{above,Film},ladder::{self,Ladder},music::Music};
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -495,9 +495,6 @@ pub struct Objective {name:String,pub text:String,pub done:bool,reopened:String,
 pub struct Outcome {pub won:bool,pub reason:String}
 /// How often it is looked at who is in a trigger, and how often the mission is asked whether it is over, in seconds.
 const LOOKS:(f64,f64)=(0.5,1.0);
-/// How long the camera takes for a transition at the speed 1.
-// shortcut: a guess, and the view does not move; read the cameras of the map and fly there.
-const TRANSITION:f64=3.0;
 
 /// The types of vehicles by the names scripts use. The numbers are those in the `TaskType` field of the
 /// base game's prototypes; each name is matched to the prototype whose file is called like its ending.
@@ -881,16 +878,16 @@ pub struct Stage {
  /// Who went into a house or came out of one, for the mission to hear of.
  crossed:Vec<(u64,u64,bool)>,
  /// What the mission keeps with the game: its timers, what it wants done, what it added to a count, the triggers it
- /// switched off, the paths at whose end nobody disappears, whether a scene runs and until when the camera moves.
+ /// switched off and the paths at whose end nobody disappears.
  timers:Vec<Timer>,
  pub objectives:Vec<Objective>,
  counted:HashMap<String,i64>,
  asleep:BTreeSet<String>,
  lasting:BTreeSet<usize>,
- scene:bool,
  /// When the countdown the mission shows is up.
  countdown:Option<f64>,
- transition:Option<(String,f64)>,
+ /// The scenes the mission shows.
+ pub film:Film,
  /// Where the map lets boats land.
  landings:Vec<Landing>,
  /// Where the map lets a bridge be laid.
@@ -1029,6 +1026,7 @@ fn light(fire:&mut (bool,f64),material:&Material){
 }
 
 impl Stage {
+ pub fn seconds(&self)->f64{self.seconds}
  fn prototype(&mut self,path:&str)->&Prototype{
   if !self.prototypes.contains_key(path) {
    let bytes=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
@@ -2469,12 +2467,38 @@ impl Stage {
    // for a win, and only the mission itself is lost for a reason. The dead stay where they are: no command takes them away.
    "Mission::IsDefaultLogicPositive"=>truth(["Burning Objects","Burning Houses","Injured Persons"].iter().all(|what|self.count(what)==0)),
    "Mission::IsDefaultLogicNegative"=>truth(false),
-   "Mission::StartCutScene"|"Mission::EndCutScene"=>{self.scene=name=="Mission::StartCutScene";Value::Void},
+   "Mission::StartCutScene"=>{self.film.begin(self.seconds);Value::Void},
+   "Mission::EndCutScene"=>{self.film.end(args.first().is_none_or(Value::truth),args.get(1).map(Value::float),self.seconds);Value::Void},
+   "Mission::ShowBlackBars"=>{self.film.draw_bars(None,args.first().map(Value::float),None,self.seconds);Value::Void},
+   "Mission::HideBlackBars"=>{self.film.draw_bars(Some(0.0),args.first().map(Value::float),None,self.seconds);Value::Void},
+   "Mission::CloseBlackBars"=>{self.film.draw_bars(Some(1.0),args.first().map(Value::float),Some(args.get(1).map_or(0.0,Value::float)),self.seconds);Value::Void},
    "Game::ExistsFreeBridgeInstallPoint"=>truth(self.spans.iter().any(|span|!span.done())),
-   "Mission::IsCutSceneRunning"=>truth(self.scene),
+   "Mission::IsCutSceneRunning"=>truth(self.film.running()),
    "Camera::StartTransition"=>{
-    let speed=args.get(1).map_or(1.0,Value::float).max(0.1);
-    self.transition=Some((text(0),self.seconds+TRANSITION/speed));
+    let n=|i:usize|args.get(i).map_or(0.0,Value::float);
+    // A camera of the map and the seconds; a place for the camera, its turn and the seconds; or what to look at and from how high.
+    let (to,lasts)=match args.first().and_then(Value::as_vector) {
+     Some(at) if args.len()>5=>(Some(above(at,n(1),n(2),n(3))),n(5)),
+     Some(at)=>(Some(View{eye:at.map(|v|v as f32),yaw:n(1) as f32,pitch:n(2) as f32}),n(4)),
+     None=>(self.film.camera(&text(0)),n(1)),
+    };
+    self.film.fly(to.unwrap_or(self.film.view),lasts,self.seconds);
+    Value::Void
+   },
+   "Camera::SetCameraToLocation"=>{if let Some(to)=self.film.camera(&text(0)){self.film.jump(to);}Value::Void},
+   "Camera::FollowTarget"|"Camera::LookAtTarget"=>{
+    if let Some((who,at))=id_of(args.first()).and_then(|who|Some((who,self.thing(who)?.position))){self.film.follow(who,at,name=="Camera::LookAtTarget");}
+    Value::Void
+   },
+   "Camera::Rotate"=>{self.film.circle(args.get(3).map_or(0.0,Value::float));Value::Void},
+   "Camera::StartCamShake"=>{self.film.shake(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float),self.seconds);Value::Void},
+   "Camera::Get"=>Value::vector(self.film.view.eye.map(f64::from)),
+   "Camera::GetRotation"=>{let view=self.film.view;self.handed=Some([view.yaw,view.pitch,0.0].map(|v|Value::Float(f64::from(v))).to_vec());Value::Void},
+   "Camera::GetTransition"=>{
+    if let Some(view)=self.film.camera(&text(0)) {
+     let turn=[view.yaw,view.pitch,0.0].map(|v|Value::Float(f64::from(v)));
+     self.handed=Some([vec![Value::Void,Value::vector(view.eye.map(f64::from))],turn.to_vec()].concat());
+    }
     Value::Void
    },
    "Game::DeactivateTrigger"=>{self.asleep.insert(text(0).to_lowercase());Value::Void},
@@ -3709,6 +3733,7 @@ impl Scripts {
   stage.paths=map.paths.iter().map(|path|(path.name.clone(),path.points.iter().map(|point|point.map(f64::from)).collect())).collect();
   (stage.areas,stage.triggers,stage.liquids)=(map.areas.clone(),map.triggers.clone(),map.liquids.clone());
   stage.landings=map.landings.clone();
+  (stage.film.cameras,stage.film.view)=(map.cameras.clone(),map.view.unwrap_or_default());
   stage.spans=map.bridge_points.iter().map(|place|Span{place:place.clone(),by:None,side:1.0,laid:0.0,pieces:0}).collect();
   for area in &map.areas {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
@@ -3758,13 +3783,12 @@ impl Scripts {
   if self.mission_object.is_some(){self.tell_mission("Start");}
  }
  /// Tells the mission what it waits for: timers, who is in its triggers and that the camera has arrived. Asks it whether it is over.
- fn attend(&mut self){
+ fn attend(&mut self,dt:f32){
   for (name,since) in self.interp.host.ring(){self.ask_mission("OnTimer",vec![Value::text(&name),Value::Float(since)]);}
   let now=self.interp.host.seconds;
-  if self.interp.host.transition.as_ref().is_some_and(|(_,due)|*due<=now) {
-   self.interp.host.transition=None;
-   self.tell_mission("OnCameraTransitionFinished");
-  }
+  let stage=&mut self.interp.host;
+  let chased=stage.film.chased().and_then(|who|stage.thing(who)).map(|thing|thing.position);
+  if stage.film.step(now,f64::from(dt),chased){self.tell_mission("OnCameraTransitionFinished");}
   let mut up=Vec::new();
   self.interp.host.watched.retain(|&(id,due)|{if due<=now{up.push(id);}due>now});
   for id in up{self.ask_mission("OnPhysicsEvent",vec![handle(id)]);}
@@ -3788,6 +3812,8 @@ impl Scripts {
    let key=if state==FAILED{self.ask_mission("GetFailReason",Vec::new()).map_or(String::new(),|reason|reason.to_text())}else{String::new()};
    let reason=self.interp.host.strings.get(&key.to_lowercase()).cloned().unwrap_or(key);
    self.outcome=Some(Outcome{won:state==SUCCEEDED,reason});
+   // Some scenes show how the mission is lost, and nothing ends them.
+   self.interp.host.film.end(false,None,now);
   }
  }
  /// Calls what the mission has under this name: a method of its object, or a function of its script.
@@ -3956,7 +3982,7 @@ impl Scripts {
   let gone:BTreeSet<u64>=self.interp.host.things.iter().filter(|thing|thing.gone&&thing.hum!=0).map(|thing|thing.id).collect();
   self.interp.host.sounds.retain(|_,sound|sound.ends>now&&!sound.follows.is_some_and(|id|gone.contains(&id)));
   self.interp.host.sound_doors();
-  self.attend();
+  self.attend(dt);
   // The mission hears what fire does to things, and may say no to an explosion.
   for (event,id) in self.interp.host.spread(f64::from(dt)) {
    let refused=self.ask_mission(event,vec![handle(id)]).is_some_and(|answer|!answer.truth());
@@ -5810,6 +5836,36 @@ mod tests {
   assert!(matches!(stage.thing(60).unwrap().actions.front(),Some(Action::Move{going:true,..})));
   assert_eq!(stage.log,["EActionInstall","EActionEnterBasket","EActionBasketUp","before EActionBasketDown 60","EActionBasketDown","EActionEnterHouse",
    "EActionEnterBasket","EActionLinkPerson","EActionBasketDown","EActionDeinstall"]);
+ }
+ #[test] fn a_mission_shows_a_scene(){
+  let mut stage=stage();
+  stage.film.cameras=vec![("cs1".into(),View{eye:[500.0,0.0,900.0],yaw:90.0,pitch:45.0})];
+  stage.film.view=View{eye:[0.0,0.0,1000.0],yaw:0.0,pitch:50.0};
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add(r#"
+   object M01 : MissionScript {
+    Vector mOld; float mYaw, mPitch, mRoll; int mAt;
+    void Start() {
+     mAt = 1; mOld = Camera::Get(); Camera::GetRotation(mYaw, mPitch, mRoll);
+     Mission::StartCutScene(); Mission::ShowBlackBars(); Camera::StartTransition("cs1", 2.f);
+    }
+    void OnCameraTransitionFinished() {
+     ++mAt;
+     if (mAt == 2) {
+      Vector pos; float yaw, pitch, roll;
+      Camera::GetTransition("cs1", pos, yaw, pitch, roll);
+      Camera::StartTransition(Vector(0, 0, 0), pos.z, yaw, pitch, roll, 1.f);
+     }
+     if (mAt == 3) Camera::StartTransition(mOld, mYaw, mPitch, mRoll, 3.f);
+     if (mAt == 4) { Mission::HideBlackBars(); Mission::EndCutScene(); }
+    }
+   };"#).unwrap());
+  scripts.start();
+  let mut at=|seconds:usize|{for _ in 0..seconds*4{scripts.step(0.25);}let film=&scripts.stage().film;(film.view.eye.map(f32::round),film.view.yaw.round(),film.running())};
+  assert_eq!(at(2),([500.0,0.0,900.0],90.0,true));
+  assert_eq!(at(1),([0.0,-900.0,900.0],90.0,true));
+  assert_eq!(at(3),([0.0,0.0,1000.0],0.0,false));
+  assert!(!scripts.stage().film.steers()&&scripts.problems.is_empty(),"{:?}",scripts.problems);
  }
  #[test] fn the_cannon_of_a_ladder_fights_a_fire_in_the_open(){
   let mut stage=stage();

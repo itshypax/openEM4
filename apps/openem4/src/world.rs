@@ -1,7 +1,7 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},rc::Rc,sync::{mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
-use em4_formats::{e4m::{self,Area,BridgePoint,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
+use em4_formats::{e4m::{self,Area,BridgePoint,Liquid,Map,View},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
@@ -165,6 +165,20 @@ fn standing(map:&Map,grid:&Grid,x:f32,y:f32,z:f32)->f32{
 }
 /// What the camera looks at: the ground, or the water over it, or the camera would dive to the bed of the sea.
 fn sight(map:&Map,grid:&Grid,[x,y]:[f32;2])->[f32;3]{[x,y,surface_z(map,grid.under(true),x,y)]}
+/// The camera of a scene as the one the player moves: turned about the place on the ground it looks at.
+fn orbit(map:&Map,grid:&Grid,view:&View)->OrbitCamera{
+ let (yaw,pitch)=(view.yaw.to_radians(),view.pitch.clamp(10.0,89.0).to_radians());
+ let mut target=[view.eye[0],view.eye[1],0.0];
+ // The ground there is as high as it is under the camera only on flat land.
+ for _ in 0..4 {
+  let ground=sight(map,grid,[target[0],target[1]])[2].min(view.eye[2]-10.0);
+  let ahead=(view.eye[2]-ground)/pitch.tan();
+  target=[view.eye[0]+yaw.cos()*ahead,view.eye[1]+yaw.sin()*ahead,ground];
+ }
+ OrbitCamera{target,yaw:yaw+std::f32::consts::PI,pitch,distance:(view.eye[2]-target[2])/pitch.sin()}
+}
+/// The same the other way round.
+fn viewed(camera:&OrbitCamera)->View{View{eye:camera.eye(),yaw:camera.yaw.to_degrees()-180.0,pitch:camera.pitch.to_degrees()}}
 /// Blocks ground too steep to drive on, such as river banks and the edges of bridges.
 fn block_slopes(grid:&mut Grid,map:&Map){
  let reach=nav::CELL;
@@ -1647,9 +1661,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut armed:Option<String>=None;
  let mut right_press:Option<(f64,f64)>=None;
 
- let c=options.camera.unwrap_or([0.0,0.0,2500.0,-90.0,50.0]);
  let mut bridges:Vec<u32>=Vec::new();
- let mut camera=OrbitCamera{target:sight(&map,&grid,[c[0],c[1]]),distance:c[2],yaw:c[3].to_radians(),pitch:c[4].to_radians()};
+ let mut camera=match (options.camera,&map.view) {
+  (None,Some(view))=>orbit(&map,&grid,view),
+  (own,_)=>{
+   let c=own.unwrap_or([0.0,0.0,2500.0,-90.0,50.0]);
+   OrbitCamera{target:sight(&map,&grid,[c[0],c[1]]),distance:c[2],yaw:c[3].to_radians(),pitch:c[4].to_radians()}
+  },
+ };
+ if let Some(scripts)=&mut scripts{scripts.stage().film.open(viewed(&camera));}
  for wanted in &options.call {
   let named=|exact:bool|catalog.iter().find(|spec|{
    let name=spec.name.to_lowercase();
@@ -1806,8 +1826,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let chosen=person.or(selected.and_then(|i|vehicles[i].thing));
       scripts.stage().selected=chosen.into_iter().collect();
       scripts.stage().keys=KEYS.iter().filter(|(_,key)|held.contains(key)).map(|&(call,_)|call).collect();
+      if !scripts.stage().film.steers(){scripts.stage().film.view=viewed(&camera);}
       scripts.update();
       scripts.step(dt);
+      let stage=scripts.stage();
+      if stage.film.steers(){camera=orbit(&map,&grid,&stage.film.seen(stage.seconds()));}
       for span in scripts.stage().spans.iter().filter(|span|span.done()) {
        if !bridges.contains(&span.place.id){bridges.push(span.place.id);open_bridge(&mut grid,&map,&span.place);}
       }
@@ -2051,7 +2074,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let first=messages.len().saturating_sub(MESSAGES);
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|(thing.name.clone(),thing.kind==scripts::PERSON)));
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
-     let view=hud::View{incidents:&game.incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+     let view=hud::View{bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&game.incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref().map(|outcome|(outcome.won,outcome.reason.as_str())),
       finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
@@ -2184,7 +2207,7 @@ mod tests {
   let heights=(0..side*side).map(|i|if (12..=20).contains(&(i%side)){32512-1600}else{32512}).collect();
   let place=BridgePoint{id:9,half:[340.0,82.0,100.0],position:[0.0;3],rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]};
   let map=Map{version:0x123,width:side,height:side,heights,floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),
-   liquids:vec![river],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:vec![place],landings:Vec::new(),warnings:Vec::new()};
+   liquids:vec![river],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:vec![place],landings:Vec::new(),view:None,cameras:Vec::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let water=waterways(&map,&grid);
   block_slopes(&mut grid,&map);
@@ -2211,7 +2234,7 @@ mod tests {
  }
  #[test] fn terrain_covers_the_grid_with_upward_normals(){
   let map=Map{version:0x123,width:3,height:2,heights:vec![32512,32512,32512+1024,32512,32512,32512+1024],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),warnings:Vec::new()};
   let (vertices,indices)=terrain_mesh(&map);
   assert_eq!((vertices.len(),indices.len()),(6,12));
   assert_eq!(vertices[0].pos,[-64.0,32.0,0.0]);
@@ -2222,7 +2245,7 @@ mod tests {
  }
  #[test] fn rays_find_the_ground_inside_the_map_only(){
   let map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),warnings:Vec::new()};
   let ground=|x:f32,y:f32|map.ground_z(x,y);
   let hit=ground_hit(map.half_extent(),ground,[0.0,0.0,100.0],[0.3,0.4,-1.0]).unwrap();
   assert!((hit[0]-30.0).abs()<0.1&&(hit[1]-40.0).abs()<0.1&&hit[2].abs()<0.1);
@@ -2231,7 +2254,7 @@ mod tests {
  }
  #[test] fn a_bridge_deck_carries_vehicles_over_low_ground(){
   let map=Map{version:0x123,width:9,height:9,heights:vec![32512;81],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,50.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
   let deck=[corner(-100.0,-40.0),corner(100.0,-40.0),corner(100.0,40.0),corner(-100.0,40.0)];
@@ -2274,7 +2297,7 @@ mod tests {
   let path=e4m::Path{name:"Lane".into(),id:7,points:vec![[0.0,0.0,0.0],[1000.0,0.0,0.0],[1000.0,900.0,0.0]],backwards:true,speed:6.0};
   let spawn=|position:[f32;3],vehicles:bool|e4m::SpawnPoint{name:String::new(),id:1,vehicles,interval:14.0,path:"lane".into(),position,prototypes:vec!["a".into()]};
   let mut map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),
-   liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],bridge_points:Vec::new(),landings:Vec::new(),warnings:Vec::new()};
+   liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),warnings:Vec::new()};
   let lanes=spawn_lanes(&map,true);
   // The path is driven from its last point; a car that appears past a point does not turn back to it. Persons have lanes of their own.
   assert_eq!((lanes.len(),spawn_lanes(&map,false).len()),(2,1));
@@ -2395,7 +2418,7 @@ mod tests {
   let low=|i:usize|(4..13).contains(&(i%17))&&(4..13).contains(&(i/17));
   let lake=Liquid{name:"lake".into(),id:1,points:[[-400.0,-400.0],[400.0,-400.0],[400.0,400.0],[-400.0,400.0]].map(|p|[p[0],p[1],-4.0]).to_vec(),half_width:None,material:"Liquid2".into()};
   let mut map=Map{version:0x123,width:17,height:17,heights:(0..289).map(|i|if low(i){32512-256}else{32512}).collect(),
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),view:None,cameras:Vec::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let mut x=-300.0;
   while x<=300.0{grid.raise([x,0.0],0.0);x+=16.0;}

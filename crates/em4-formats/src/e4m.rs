@@ -70,8 +70,15 @@ pub struct Map {
  pub spawn_points:Vec<SpawnPoint>,
  pub bridge_points:Vec<BridgePoint>,
  pub landings:Vec<Landing>,
+ /// Where the camera stands when the map starts; absent where the block of the cameras was not found.
+ pub view:Option<View>,
+ /// The cameras scenes fly to, by name.
+ pub cameras:Vec<(String,View)>,
  pub warnings:Vec<String>,
 }
+/// A place for the camera and how it looks, in degrees: turned from +x towards +y, and down.
+#[derive(Debug,Clone,Copy,Default,PartialEq,Serialize)]
+pub struct View {pub eye:[f32;3],pub yaw:f32,pub pitch:f32}
 #[derive(Debug,Clone,PartialEq,Serialize)]
 pub struct Area {
  pub name:String,
@@ -229,10 +236,11 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let triggers=scan_triggers(&bytes[r.at.min(bytes.len())..]);
  let rest=&bytes[r.at.min(bytes.len())..];
  let (liquids,paths,spawn_points,bridge_points,landings)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest),scan_landings(rest));
+ let (view,cameras)=scan_cameras(rest).map_or((None,Vec::new()),|(view,cameras)|(Some(view),cameras));
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,view,cameras,warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -460,6 +468,30 @@ fn scan_landings(bytes:&[u8])->Vec<Landing>{
   Some(Landing{id,truck:kind==LANDINGS[0],towards:[at[0],at[1],at[2]],position:[at[3],at[4],at[5]],radius})
  }).collect()
 }
+fn view_at(bytes:&[u8],at:usize)->Option<View>{
+ let mut v=[0f32;6];
+ for (i,v) in v.iter_mut().enumerate(){*v=f32_at(bytes,at+i*4).filter(|v|v.is_finite())?;}
+ let [x,y,z,yaw,pitch,roll]=v;
+ (x.abs()<20_000.0&&y.abs()<20_000.0&&z>0.0&&z<40_000.0&&yaw.abs()<=360.0&&pitch>0.0&&pitch<=90.0&&roll.abs()<1.0).then_some(View{eye:[x,y,z],yaw,pitch})
+}
+/// The start view and the cameras after it. The block has no mark of its own: a view, a count, that many names each with
+/// a view, a number, and the name of a group of texts. One place in a map is like that, near its end.
+fn scan_cameras(bytes:&[u8])->Option<(View,Vec<(String,View)>)>{
+ let name=|at:usize|->Option<(String,usize)>{
+  let end=at+4+u32_at(bytes,at).filter(|n|(1..=64).contains(n))? as usize;
+  let text=bytes.get(at+4..end).filter(|text|text.iter().all(|&b|b>=32&&b!=127)&&bytes.get(end)==Some(&0))?;
+  Some((text.iter().map(|&b|b as char).collect(),end+1))
+ };
+ (24..bytes.len().saturating_sub(8)).rev().find_map(|at|{
+  if bytes[at]>64||bytes[at+1..at+4]!=[0;3]{return None;}
+  let view=view_at(bytes,at-24)?;
+  let mut next=at+4;
+  let mut cameras=Vec::new();
+  for _ in 0..bytes[at]{let (own,end)=name(next)?;cameras.push((own,view_at(bytes,end)?));next=end+24;}
+  u32_at(bytes,next).filter(|n|*n<=64)?;
+  name(next+4).map(|_|(view,cameras))
+ })
+}
 fn scan_liquids(bytes:&[u8])->Vec<Liquid>{
  records(bytes,LIQUID).into_iter().filter_map(|(name,id,_,body)|{
   let (points,rest)=line(bytes,body+4)?;
@@ -509,6 +541,14 @@ mod tests {
    b.extend_from_slice(&404u32.to_le_bytes());b.extend_from_slice(&[0xff;12]);
   }
   b
+ }
+ #[test] fn the_start_view_and_the_cameras_are_read(){
+  let view=|v:[f32;6]|v.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<u8>>();
+  let name=|text:&str|[(text.len() as u32).to_le_bytes().to_vec(),text.as_bytes().to_vec(),vec![0]].concat();
+  let bytes=[vec![9;40],view([1.0,2.0,900.0,-90.0,47.0,0.0]),1u32.to_le_bytes().to_vec(),name("cs1"),view([5.0,6.0,700.0,10.0,40.0,0.0]),
+   2u32.to_le_bytes().to_vec(),name("Civil"),vec![7;40]].concat();
+  assert_eq!(scan_cameras(&bytes),Some((View{eye:[1.0,2.0,900.0],yaw:-90.0,pitch:47.0},vec![("cs1".to_string(),View{eye:[5.0,6.0,700.0],yaw:10.0,pitch:40.0})])));
+  assert_eq!(scan_cameras(&bytes[..80]),None);
  }
  #[test] fn reads_both_header_versions(){
   for version in [0x123,0x124] {

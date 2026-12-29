@@ -29,6 +29,8 @@ pub struct View<'a> {
  pub objectives:Vec<(&'a str,bool)>,
  pub countdown:Option<f64>,
  pub outcome:Option<(bool,&'a str)>,
+ /// How much of its half of the picture each black bar of a scene covers.
+ pub bars:f32,
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
@@ -93,6 +95,25 @@ fn status_look(status:u8)->(Color32,&'static str){
 
 impl Hud {
  pub fn draw(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
+  // A scene has the picture to itself, but for what is said in it.
+  let actions=if view.bars<=0.0||view.outcome.is_some(){self.windows(ctx,view)}else{
+   let screen=ctx.screen_rect();
+   let (black,high)=(ctx.layer_painter(egui::LayerId::background()),screen.height()/2.0*view.bars);
+   for bar in [screen.with_max_y(screen.top()+high),screen.with_min_y(screen.bottom()-high)]{black.rect_filled(bar,0.0,Color32::BLACK);}
+   Vec::new()
+  };
+  if !view.messages.is_empty() {
+   // Not interactable, so a click on the map behind it still reaches the map.
+   egui::Area::new(egui::Id::new("messages")).anchor(Align2::CENTER_BOTTOM,[0.0,-16.0]).interactable(false).show(ctx,|ui|{
+    egui::Frame::popup(ui.style()).show(ui,|ui|for message in &view.messages {
+     // The comments of the missions are whole sentences.
+     if message.chars().count()>100{ui.set_min_width(680.0);ui.add(egui::Label::new(*message).wrap());}else{ui.add(egui::Label::new(*message).extend());}
+    });
+   });
+  }
+  actions
+ }
+ fn windows(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
   let mut actions=Vec::new();
   egui::Window::new("Einsätze").anchor(Align2::LEFT_TOP,[12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
    if let Some((won,reason))=view.outcome {
@@ -181,15 +202,6 @@ impl Hud {
    self.staff(ui,view,&mut actions);
   });
   self.calling=open;
-  if !view.messages.is_empty() {
-   // Not interactable, so a click on the map behind it still reaches the map.
-   egui::Area::new(egui::Id::new("messages")).anchor(Align2::CENTER_BOTTOM,[0.0,-16.0]).interactable(false).show(ctx,|ui|{
-    egui::Frame::popup(ui.style()).show(ui,|ui|for message in &view.messages {
-     // The comments of the missions are whole sentences.
-     if message.chars().count()>100{ui.set_min_width(680.0);ui.add(egui::Label::new(*message).wrap());}else{ui.add(egui::Label::new(*message).extend());}
-    });
-   });
-  }
   actions
  }
 }
@@ -200,7 +212,7 @@ mod tests {
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into()),("Taucher".into(),"diver.e4p".into())],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
-  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some((false,"Zu viele Opfer!")),messages:vec!["Status 3"]};
+  let view=View{bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some((false,"Zu viele Opfer!")),messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{
