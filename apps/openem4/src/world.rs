@@ -1,7 +1,7 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},rc::Rc,sync::{mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
-use em4_formats::{e4m::{self,BridgePoint,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
+use em4_formats::{e4m::{self,Area,BridgePoint,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
@@ -376,6 +376,8 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  wait:f32,
  /// Whether it drives for an action list of scripts, which waits for it to stand.
  sent:bool,
+ /// The line of the map it follows for scripts.
+ line:Option<usize>,
  /// Whether scripts have its blue lights on.
  blue:bool,
  /// Whether it goes on water, and there only.
@@ -517,6 +519,8 @@ const PARKING_GAP:f32=80.0;
 const DETOUR_AFTER:f32=1.0;
 /// Held up for this long it drives through what is in its way, so that nothing is stuck for good.
 const PATIENCE:f32=4.0;
+/// How near a vehicle comes to a point of its line before it heads for the next: a little more than where it starts to turn.
+const ROUNDED:f32=100.0;
 /// How much longer than the direct way a way round standing vehicles may be.
 const MAX_DETOUR:f32=1500.0;
 /// Room a route keeps to a standing vehicle, beyond the half width of the one driving.
@@ -781,6 +785,16 @@ struct LoadReport {grid:Grid,
  sites:Vec<[f32;2]>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
 
+/// The cells an area covers, with those its outline only cuts.
+fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
+ let outline=area.points.iter().zip(area.points.iter().cycle().skip(1)).flat_map(|(a,b)|{
+  let steps=((b[0]-a[0]).hypot(b[1]-a[1])/nav::CELL*2.0).ceil().max(1.0) as usize;
+  (0..steps).map(move |i|{let t=i as f32/steps as f32;[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]})
+ });
+ let within=grid.centres().filter(|p|(0..2).all(|i|(area.min[i]..=area.max[i]).contains(&p[i]))&&area.contains([p[0],p[1],area.min[2]]));
+ outline.chain(within).collect()
+}
+
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
@@ -843,11 +857,14 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  block_water(&mut report.grid,map);
  // Two cells are about the half width of a truck.
  report.grid.inflate(2);
+ // Scripts open some of the barred places, so what lies behind one is no closed off corner either.
+ let barred:Vec<[f32;2]>=map.areas.iter().filter(|area|scripts::bars(area)).flat_map(|area|ground_of(&report.grid,area)).collect();
+ for &p in &barred{report.grid.open(p);}
  // What a bridge can still be laid to is no closed off corner.
  let shut:Vec<[f32;2]>=map.bridge_points.iter().flat_map(crossing).filter(|&p|!report.grid.is_free(p)).collect();
  for &p in &shut{report.grid.open(p);}
  report.grid.keep_largest_region();
- for p in shut{report.grid.block(p);}
+ for p in shut.into_iter().chain(barred){report.grid.block(p);}
  report.grid.water=Some(water.into());
  // An incident nobody can park next to could never be worked off.
  let LoadReport{grid,sites,..}=&mut report;
@@ -918,9 +935,11 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[Quad],dt:f32){
   let blocked=!ahead.is_empty()||vehicles[i].unit.moving()&&traffic.iter().any(|car|overlap(&lane,car));
   let waited=vehicles[i].wait;
   vehicles[i].wait=if blocked{waited+dt}else{0.0};
-  vehicles[i].unit.hold=blocked&&vehicles[i].wait<PATIENCE;
+  // Those on one line of the map stay behind each other, as the trucks of a convoy do however long the first one stands.
+  let queued=vehicles[i].line.is_some()&&ahead.iter().any(|&j|vehicles[j].line==vehicles[i].line);
+  vehicles[i].unit.hold=blocked&&(queued||vehicles[i].wait<PATIENCE);
   // Of two vehicles on their way that hold each other up only the later one goes round, or both would swerve to the same side.
-  let turn_out=ahead.iter().any(|&j|j<i||!vehicles[j].unit.moving());
+  let turn_out=!queued&&ahead.iter().any(|&j|j<i||!vehicles[j].unit.moving());
   if turn_out&&waited<DETOUR_AFTER&&vehicles[i].wait>=DETOUR_AFTER {
    let way=vehicles[i].unit.destination().and_then(|goal|route(grid.under(vehicles[i].boat),vehicles,i,goal));
    if let Some(way)=way{vehicles[i].unit.send(way);}
@@ -984,7 +1003,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
- let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false,boat,aloft:false,ladder:None,act:String::new(),count:vertices.len(),acting:None};
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,boat,aloft:false,ladder:None,act:String::new(),count:vertices.len(),acting:None};
  vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
  renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
@@ -1555,7 +1574,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   for (prototype,count,error) in report.failed.iter().take(12){eprintln!("  {count}x {prototype}: {error}");}
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
- let (mut grid,sites,placed,lids)=(report.grid,report.sites,report.placed,report.lids);
+ let mut woken:HashSet<u64>=HashSet::new();
+ let (mut grid,sites,mut placed,lids)=(report.grid,report.sites,report.placed,report.lids);
  // The houses whose cover is off.
  let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
@@ -1739,7 +1759,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for v in &mut vehicles {
        let Some(id)=v.thing else{continue};
        scripts.stage().place(id,v.unit.position.map(f64::from),v.unit.rotation().map(f64::from));
-       if v.sent&&!v.unit.moving()&&scripts.stage().arrived(id){v.sent=false;}
+       let thing=scripts.stage().thing(id);
+       v.line=thing.and_then(Thing::line);
+       let passes=thing.is_some_and(Thing::passes).then(||scripts.stage().goal(id)).flatten();
+       let there=!v.unit.moving()||passes.is_some_and(|to|(to[0] as f32-v.unit.position[0]).hypot(to[1] as f32-v.unit.position[1])<ROUNDED);
+       if v.sent&&there&&scripts.stage().arrived(id){v.sent=false;}
       }
       // A person is selected while it stands in the world; other things of scripts, such as a hidden dispatch desk, while they exist.
       person=person.filter(|id|figures.iter().any(|f|f.thing==*id)||scripts.stage().thing(*id).is_some_and(|thing|thing.kind!=scripts::PERSON));
@@ -1772,7 +1796,24 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}
       let changes_since=Instant::now();
       for change in std::mem::take(&mut waiting).into_iter().chain(std::mem::take(&mut scripts.stage().changes)) {
-       let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id))=change;
+       let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id)|Change::Ground(id))=change;
+       if let Change::Ground(_)=change {
+        // shortcut: what else stands in an area that is opened is driven through; keep what blocks each cell once one is seen to.
+        if let Some(area)=scripts.stage().areas.iter().find(|area|u64::from(area.id)==id) {
+         for p in ground_of(&grid,area){if scripts::bars(area){grid.block(p);}else{grid.open(p);}}
+        }
+        continue;
+       }
+       // A vehicle of the map is scenery until it drives or the player has it.
+       let drives=matches!(change,Change::Sent(_))&&scripts.stage().goal(id).is_some();
+       let wakes=scripts.stage().thing(id).is_some_and(|thing|thing.kind==scripts::VEHICLE&&(drives||thing.yours()));
+       if let Some((model,instance,_))=wakes.then(||placed.remove(&id)).flatten() {
+        renderer.set_instance(model,instance,NOWHERE);
+        woken.insert(id);
+        waiting.push(Change::Created(id));
+        if let Change::Sent(_)=change{waiting.push(change);}
+        continue;
+       }
        let seen=|thing:&&Thing|!thing.hidden&&!thing.seated()&&(!thing.carried()||thing.shouldered().is_some());
        // A person of the map stands there as scenery until scripts do something with it. From then on it is one of
        // theirs, which lies down, walks and is carried.
@@ -1789,7 +1830,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         }
         let goal=scripts.stage().goal(id).map(|to|[to[0] as f32,to[1] as f32]);
         match (vehicles.iter().position(|v|v.thing==Some(id)),figures.iter_mut().find(|f|f.thing==id),goal) {
-         (Some(i),_,Some(to))=>{order(&grid,&game.incidents,&mut vehicles,i,to);vehicles[i].sent=true;},
+         (Some(i),_,Some(to))=>{
+          // The lines of a map are drawn to be driven as they are.
+          let line=scripts.stage().thing(id).filter(|thing|thing.line().is_some()).map(Thing::way);
+          if let Some(line)=line{vehicles[i].unit.send(line);}else{order(&grid,&game.incidents,&mut vehicles,i,to);}
+          vehicles[i].sent=true;
+         },
          (Some(i),_,None)=>vehicles[i].unit.send(Vec::new()),
          // shortcut: a person takes the way of the vehicles and from its end the straight line, through walls; give persons a grid of their own once walls are to stop them.
          (None,Some(f),_)=>{
@@ -1879,6 +1925,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            vehicle.follow(thing,true,|x,y|surface_z(&map,ground,x,y));
            vehicle.show(&mut renderer);
            vehicle.own=scripts.stage().unit(id);
+           // shortcut: a wall right beside it is opened with the ground it stood on, keep what blocks each cell once somebody drives through one.
+           if woken.remove(&id){for p in fill(&vehicle.unit.body(nav::CELL*2.0)){grid.open(p);}}
            vehicles.push(vehicle);
           },
           Err(error)=>{eprintln!("script vehicle {}: {error}",thing.prototype);reported.insert(thing.prototype.clone());},
@@ -2097,7 +2145,7 @@ mod tests {
   // A trench across the whole map between two banks.
   let heights=(0..side*side).map(|i|if (12..=20).contains(&(i%side)){32512-1600}else{32512}).collect();
   let place=BridgePoint{id:9,half:[340.0,82.0,100.0],position:[0.0;3],rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]};
-  let map=Map{version:0x123,width:side,height:side,heights,floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),
+  let map=Map{version:0x123,width:side,height:side,heights,floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),
    liquids:vec![river],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:vec![place],warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let water=waterways(&map,&grid);
@@ -2113,7 +2161,7 @@ mod tests {
  }
  #[test] fn terrain_covers_the_grid_with_upward_normals(){
   let map=Map{version:0x123,width:3,height:2,heights:vec![32512,32512,32512+1024,32512,32512,32512+1024],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
   let (vertices,indices)=terrain_mesh(&map);
   assert_eq!((vertices.len(),indices.len()),(6,12));
   assert_eq!(vertices[0].pos,[-64.0,32.0,0.0]);
@@ -2124,7 +2172,7 @@ mod tests {
  }
  #[test] fn rays_find_the_ground_inside_the_map_only(){
   let map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
   let ground=|x:f32,y:f32|map.ground_z(x,y);
   let hit=ground_hit(map.half_extent(),ground,[0.0,0.0,100.0],[0.3,0.4,-1.0]).unwrap();
   assert!((hit[0]-30.0).abs()<0.1&&(hit[1]-40.0).abs()<0.1&&hit[2].abs()<0.1);
@@ -2133,7 +2181,7 @@ mod tests {
  }
  #[test] fn a_bridge_deck_carries_vehicles_over_low_ground(){
   let map=Map{version:0x123,width:9,height:9,heights:vec![32512;81],
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,50.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
   let deck=[corner(-100.0,-40.0),corner(100.0,-40.0),corner(100.0,40.0),corner(-100.0,40.0)];
@@ -2160,7 +2208,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false,boat:false,aloft:false,ladder:None,act:String::new(),count:0,acting:None}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,boat:false,aloft:false,ladder:None,act:String::new(),count:0,acting:None}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
@@ -2175,7 +2223,7 @@ mod tests {
  #[test] fn a_lane_runs_from_its_spawn_point_down_the_path(){
   let path=e4m::Path{name:"Lane".into(),id:7,points:vec![[0.0,0.0,0.0],[1000.0,0.0,0.0],[1000.0,900.0,0.0]],backwards:true,speed:6.0};
   let spawn=|position:[f32;3],vehicles:bool|e4m::SpawnPoint{name:String::new(),id:1,vehicles,interval:14.0,path:"lane".into(),position,prototypes:vec!["a".into()]};
-  let mut map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),
+  let mut map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),
    liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],bridge_points:Vec::new(),warnings:Vec::new()};
   let lanes=spawn_lanes(&map,true);
   // The path is driven from its last point; a car that appears past a point does not turn back to it. Persons have lanes of their own.
@@ -2297,7 +2345,7 @@ mod tests {
   let low=|i:usize|(4..13).contains(&(i%17))&&(4..13).contains(&(i/17));
   let lake=Liquid{name:"lake".into(),id:1,points:[[-400.0,-400.0],[400.0,-400.0],[400.0,400.0],[-400.0,400.0]].map(|p|[p[0],p[1],-4.0]).to_vec(),half_width:None,material:"Liquid2".into()};
   let mut map=Map{version:0x123,width:17,height:17,heights:(0..289).map(|i|if low(i){32512-256}else{32512}).collect(),
-   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
+   floor_texture:String::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let mut x=-300.0;
   while x<=300.0{grid.raise([x,0.0],0.0);x+=16.0;}

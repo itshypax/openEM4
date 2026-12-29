@@ -64,6 +64,7 @@ pub struct Map {
  pub objects:Vec<Placement>,
  /// The virtual objects: named boxes without a model, which mark places such as a parking spot.
  pub areas:Vec<Area>,
+ pub triggers:Vec<Trigger>,
  pub liquids:Vec<Liquid>,
  pub paths:Vec<Path>,
  pub spawn_points:Vec<SpawnPoint>,
@@ -80,6 +81,15 @@ pub struct Area {
  pub terrain:String,
  /// The outline. A few areas of the game's own maps have none.
  pub points:Vec<[f32;3]>,
+}
+/// An area that tells the mission who is in it.
+#[derive(Debug,Clone,PartialEq,Serialize)]
+pub struct Trigger {
+ pub area:Area,
+ /// Whom it tells of: 1 objects, 2 vehicles, 4 persons, 8 only those of the name, 16 vehicles of the services, 32 their crews.
+ /// Nobody at 0, where scripts only ask for it.
+ pub by:u32,
+ pub name:String,
 }
 impl Area {
  pub fn contains(&self,p:[f32;3])->bool{(self.min[2]..=self.max[2]).contains(&p[2])&&encloses(&self.points,[p[0],p[1]])}
@@ -203,12 +213,13 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let declared_objects=if version>=0x123{declared_count(&mut r).ok()}else{None};
  let objects=scan_placements(&bytes[r.at.min(bytes.len())..]);
  let areas=scan_areas(&bytes[r.at.min(bytes.len())..]);
+ let triggers=scan_triggers(&bytes[r.at.min(bytes.len())..]);
  let rest=&bytes[r.at.min(bytes.len())..];
  let (liquids,paths,spawn_points,bridge_points)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest));
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,liquids,paths,spawn_points,bridge_points,warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -303,6 +314,7 @@ const RECORD:u32=0x103;
 const VEHICLE_PART:u32=0x108;
 const PERSON_PART:u32=0x10c;
 const VIRTUAL:u32=64;
+const TRIGGER:u32=2048;
 const LIQUID:u32=32;
 const PATH:u32=256;
 const SPAWN_POINT:u32=16384;
@@ -363,6 +375,15 @@ fn scan_areas(bytes:&[u8])->Vec<Area>{
    Some((String::from_utf8_lossy(bytes.get(start..end)?).into_owned(),line(bytes,end+1)?.0))
   })().unwrap_or_default();
   Area{name,id,min:[f[0],f[1],f[2]],max:[f[3],f[4],f[5]],terrain,points}
+ }).collect()
+}
+fn scan_triggers(bytes:&[u8])->Vec<Trigger>{
+ records(bytes,TRIGGER).into_iter().filter_map(|(name,id,f,body)|{
+  // A number and the height stand before whom it is for.
+  let by=u32_at(bytes,body+8)?;
+  let (only,end)=text_at(bytes,body+12)?;
+  let points=line(bytes,end+2)?.0;
+  Some(Trigger{area:Area{name,id,min:[f[0],f[1],f[2]],max:[f[3],f[4],f[5]],terrain:String::new(),points},by,name:only})
  }).collect()
 }
 /// A string with its length in front, and where it ends.
@@ -513,6 +534,22 @@ mod tests {
   assert_eq!(areas,[Area{name:"1_RTW_1".into(),id:9,min:[1.0,2.0,3.0],max:[4.0,5.0,6.0],terrain:"Rails".into(),points}]);
   // Within the outline and its height, in the corner of the box beyond the outline, and above.
   assert_eq!([[2.0,3.0,4.0],[3.5,4.5,4.0],[2.0,3.0,7.0]].map(|p|areas[0].contains(p)),[true,false,false]);
+ }
+ #[test] fn reads_triggers_with_whom_they_are_for(){
+  let mut bytes=sample(0x123,&[]);
+  let put=|bytes:&mut Vec<u8>,all:&[u32]|for v in all{bytes.extend_from_slice(&v.to_le_bytes());};
+  put(&mut bytes,&[RECORD,TRIGGER,9]);
+  wide("tdealer1",&mut bytes);
+  put(&mut bytes,&[1.0f32,2.0,3.0,4.0,5.0,6.0,].map(f32::to_bits));
+  put(&mut bytes,&[0x102,3f32.to_bits(),12,8]);
+  bytes.extend("customer".encode_utf16().flat_map(u16::to_le_bytes));
+  bytes.extend([0,0]);
+  let points=vec![[1.0f32,2.0,4.5],[4.0,2.0,4.5],[1.0,5.0,4.5]];
+  put(&mut bytes,&[0x102,3]);
+  put(&mut bytes,&points.iter().flatten().map(|v|v.to_bits()).collect::<Vec<_>>());
+  let map=parse(&bytes).unwrap();
+  let area=Area{name:"tdealer1".into(),id:9,min:[1.0,2.0,3.0],max:[4.0,5.0,6.0],terrain:String::new(),points};
+  assert_eq!((map.areas,map.triggers),(vec![],vec![Trigger{area,by:12,name:"customer".into()}]));
  }
  #[test] fn reads_lakes_and_rivers(){
   let mut bytes=sample(0x123,&[]);

@@ -2,7 +2,7 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use std::{collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Liquid,Map},e4p_assembly,emitter};
+use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Liquid,Map,Trigger},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{assets,ladder::{self,Ladder}};
 
@@ -158,12 +158,20 @@ const BEHAVIOURS:i64=0x7100;
 const HOSTILE:[&str;3]=["ATTACKALL","ATTACKSQUAD","ATTACKSQUAD_SMART"];
 const PISTOL:i64=0x1;
 const RIFLE:i64=0x2;
+/// What scripts give to whoever stands at a gun of the map: the gun is seen and heard to fire, and the mission sees to that.
+const GUN:i64=0x4;
+/// How wide a person sees to both sides, in degrees, unless a script says otherwise.
+// shortcut: a guess, the scripts only ever widen it to 360; watch when the machine guns of the map d01 open fire in the game.
+const SIGHT:f64=180.0;
+/// What missions read in place of a target from somebody who looks round for mines: -2.
+const AROUND:u64=u64::MAX-1;
 const SHOT:i64=2;
 /// What a shot does: how much health it takes, how far it reaches, the seconds from one to the next, how it looks, and where the muzzle is then.
 // shortcut: guesses, but for the range of the rifle, which is that of the game's command `AimedShot`. The scripts set
 // 15 to 100 for the power, 500 to 1500 for the reach and 1.5 to 2 seconds; no file has the numbers of the game itself.
 struct Weapon {power:f64,reach:f64,pause:f64,shoots:&'static str,muzzle:[f32;3]}
-const WEAPONS:[Weapon;2]=[Weapon{power:200.0,reach:750.0,pause:1.5,shoots:"pistolshoot",muzzle:[25.0,0.0,90.0]},Weapon{power:1000.0,reach:2048.0,pause:3.0,shoots:"shootrifle",muzzle:[45.0,0.0,65.0]}];
+const WEAPONS:[Weapon;3]=[Weapon{power:200.0,reach:750.0,pause:1.5,shoots:"pistolshoot",muzzle:[25.0,0.0,90.0]},Weapon{power:1000.0,reach:2048.0,pause:3.0,shoots:"shootrifle",muzzle:[45.0,0.0,65.0]},
+ Weapon{power:200.0,reach:2048.0,pause:1.5,shoots:"",muzzle:[0.0;3]}];
 /// How often a gunman walks after a target that is out of range before he gives up.
 const PURSUITS:u8=3;
 /// The share of the reach somebody goes up to, so that a step of the target does not take it out of range again.
@@ -448,13 +456,16 @@ const SHOVEL_AHEAD:f32=200.0;
 /// The parts of the truck that show the bulldozer on its bed, half down the ramp and at the foot of it.
 // shortcut: only the first is ever shown, so it is off or on at once; run through the others once loading takes its time.
 const ON_TRUCK:[&str;3]=["rl","rl1","rl2"];
-const VEHICLE_TYPES:[(&str,i64);34]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT_THW_FGRB_BLF",2),("VT_THW_FGRI_EKW",3),
+const VEHICLE_TYPES:[(&str,i64);35]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT_THW_FGRB_BLF",2),("VT_THW_FGRI_EKW",3),
  ("VT_FIREFIGHTERS_ASF",4),("VT_FIREFIGHTERS_DEKONP",5),("VT_FIREFIGHTERS_DLK",6),("VT_FIREFIGHTERS_RW",7),("VT_FIREFIGHTERS_TLF",8),
  ("VT_FIREFIGHTERS_LF",9),("VT_FIREFIGHTERS_FLB",10),("VT_FIREFIGHTERS_LPF",11),("VT_FIREFIGHTERS_FMB",12),("VT_FIREFIGHTERS_TFMB",13),
- ("VT_POLICE_SW",14),("VT_POLICE_MTW",15),("VT_POLICE_PHC",16),("VT_POLICE_STW",17),("VT_POLICE_WAW",18),
+ ("VT_POLICE_SW",14),("VT_POLICE_MTW",15),("VT_POLICE_PHC",16),("VT_POLICE_STW",17),("VT_POLICE_WAW",18),("VT_GANGSTER_GETAWAY",19),
  ("VT_AMBULANCE_ITW",20),("VT_AMBULANCE_NEF",21),("VT_AMBULANCE_RHC",22),("VT_AMBULANCE_RHF",23),("VT_AMBULANCE_RTW",24),
  ("VT_TAXI",25),("VT_BUS",26),("VT_DRIVERCAR",27),("VT_TV_HELI",29),("VT_THW_FGRR_RL",BULLDOZER),("VT_THW_FGRR_TRL",BULLDOZER_TRUCK),("VT_THW_FGRT_BH",102),
  ("VT_FIREFIGHTERS_GTF",200),("VT_POLICE_GTW",300),("VT_AMBULANCE_TRANSEVAC",400)];
+/// Whether vehicles of that kind belong to the services. The getaway car (19), taxis, buses, delivery vans and the helicopter
+/// of the television have a kind of their own as well.
+fn serves(kind:i64)->bool{!matches!(kind,0|19|25..=29)}
 
 /// A game object as scripts see it.
 pub struct Thing {
@@ -565,6 +576,15 @@ pub struct Thing {
  actions:VecDeque<Action>,
  /// The line of the map a script set it on, as its number in `Stage::paths`, and whether it follows it from first to last.
  path:Option<(usize,bool)>,
+ /// Whether it stands on its way along that until a script lets it go on.
+ paused:bool,
+ /// Whether the player has it though it is none of the services' vehicles, or it stands on the map from the start.
+ yours:bool,
+ /// How much a vehicle takes before it blows up, of which its health is what is left.
+ strength:f64,
+ /// How wide a script has it see, in degrees, and since when it is in the animation a script put it in.
+ sight:Option<f64>,
+ posed:f64,
  /// The thing it came into the world with as a part of, and its place and turn on that.
  part:Option<(u64,[f32;3],[f32;9])>,
  /// Whether parts of it stand in the world as objects of their own.
@@ -603,9 +623,18 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,speed:None,path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
+ /// The line of the map it is on its way along.
+ pub fn line(&self)->Option<usize>{match self.actions.back(){Some(&Action::Finish(path))=>Some(path),_=>None}}
+ /// The places it goes through one after the other from now on.
+ pub fn way(&self)->Vec<[f32;2]>{self.actions.iter().map_while(|action|match action{Action::Move{to,..}=>Some([to[0] as f32,to[1] as f32]),_=>None}).collect()}
+ /// Whether it only passes the place it is heading for.
+ pub fn passes(&self)->bool{self.line().is_some()&&matches!(self.actions.get(1),Some(Action::Move{..}))}
+ /// Whether the player commands it though the services did not send it.
+ pub fn yours(&self)->bool{self.yours}
+ fn halts(&self)->bool{self.paused&&self.line().is_some()}
  fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
  fn begins(&self,prefix:&str)->bool{self.name.get(..prefix.len()).is_some_and(|start|start.eq_ignore_ascii_case(prefix))}
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
@@ -673,9 +702,9 @@ impl Thing {
 }
 
 /// What a script did to a thing that the world has to follow. `Moved` is also a turn;
-/// `Sent` asks the world to take the thing to its `Stage::goal`, or to stop it if it has none.
+/// `Ground` says that vehicles may now drive over an area or no longer. `Sent` asks the world to take the thing to its `Stage::goal`, or to stop it if it has none.
 #[derive(Debug,Clone,Copy,PartialEq)]
-pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64),Sent(u64)}
+pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64),Sent(u64),Ground(u64)}
 
 /// A sample a script plays. The world gives it a voice; the stage knows until when it sounds.
 #[derive(Debug,Clone,PartialEq)]
@@ -720,6 +749,8 @@ pub struct Stage {
  pub root:Option<PathBuf>,
  /// What the prototype files read so far say: the type of a vehicle, the commands of its objects and the names of its parts.
  prototypes:HashMap<String,Prototype>,
+ /// How many seconds an animation of a prototype takes, by both their names.
+ lengths:HashMap<(String,String),f64>,
  /// What each material does in a fire, once the file that says it was read.
  materials:Option<HashMap<String,Material>>,
  /// The heat that places which do not burn have taken up from the fires near them, by thing and number of the place.
@@ -731,7 +762,8 @@ pub struct Stage {
  /// The ground of the map: its size in points and the height at each.
  pub ground:Option<(usize,usize,Vec<u16>)>,
  /// The virtual objects with their outlines, and the waters of the map.
- areas:Vec<Area>,
+ pub areas:Vec<Area>,
+ triggers:Vec<Trigger>,
  liquids:Vec<Liquid>,
  /// The lines of the map that persons and vehicles follow, with their names.
  pub paths:Vec<(String,Vec<[f64;3]>)>,
@@ -785,6 +817,8 @@ fn beside(vehicle:&Thing)->[f64;3]{
 fn truth(yes:bool)->Value{Value::Int(yes as i64)}
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
 /// Whether an area lies above or below a place. Wrecks lie under the water those who dive for them swim on.
+/// Whether nobody can drive through an area.
+pub fn bars(area:&Area)->bool{area.terrain.eq_ignore_ascii_case("Barricade")}
 fn spans(area:&Area,at:[f64;3])->bool{area.contains([at[0] as f32,at[1] as f32,area.min[2]])}
 fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_,id)=>Some(id),_=>None}}
 
@@ -805,7 +839,7 @@ struct Place {name:String,id:u32,at:[f32;3],material:Material,reach:[f64;2],link
 /// team: the one with a patient on the stretcher is named like the empty one with `injured` at the end, as
 /// the game's own `paramedic` and `paramedicinjured`.
 #[derive(Default)]
-struct Prototype {ladder:Option<Ladder>,name:Option<String>,kind:i64,role:i64,flies:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
+struct Prototype {ladder:Option<Ladder>,name:Option<String>,kind:i64,role:i64,flies:bool,rifle:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
  /// Its named parts that the game makes objects of their own: name, prototype, place and turn on it.
  own:Vec<(String,String,[f32;3],[f32;9])>,
  /// The places where its objects can burn.
@@ -927,7 +961,7 @@ impl Stage {
    let made=e4p_assembly::material(&bytes).and_then(|name|self.materials.as_ref()?.get(&name.to_lowercase())).copied().unwrap_or_default();
    let doors=e4p_assembly::entrances(&bytes);
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
-   self.prototypes.insert(path.to_string(),Prototype{ladder,name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),commands:e4p_assembly::commands(&bytes),parts,own,
+   self.prototypes.insert(path.to_string(),Prototype{ladder,name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
     passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),made,doors,hinged,floor});
   }
   &self.prototypes[path]
@@ -962,7 +996,9 @@ impl Stage {
   let what=what.to_lowercase();
   let burns=|thing:&&Thing|thing.burning();
   let house=|thing:&&Thing|matches!(thing.kind,HOUSE|OPEN_HOUSE);
-  let lying=|dead:bool,role:Option<i64>|self.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&thing.role!=ANIMAL&&thing.hurt.is_some()&&thing.dead==dead&&role.is_none_or(|role|thing.role==role)).count();
+  // Whom a mission beds down in a house and leaves blocked there is seen to: d03 is won with five of them in its tent.
+  let bedded=|thing:&Thing|thing.house.is_some()&&thing.flags.get(&TRAPPED)==Some(&true);
+  let lying=|dead:bool,role:Option<i64>|self.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&!bedded(thing)&&thing.role!=ANIMAL&&thing.hurt.is_some()&&thing.dead==dead&&role.is_none_or(|role|thing.role==role)).count();
   let ever=|all:&HashMap<u64,i64>,role:Option<i64>|all.values().filter(|had|role.is_none_or(|role|**had==role)).count();
   let counted=match what.as_str() {
    "burning objects"=>self.things().filter(|thing|burns(thing)&&!house(thing)).count(),
@@ -1030,12 +1066,12 @@ impl Stage {
  }
  /// What the shots of a person do, by what it holds and what scripts set.
  fn weapon(&self,person:&Thing)->Option<Weapon>{
-  let Weapon{power,reach,pause,shoots,muzzle}=WEAPONS[match person.equipment{PISTOL=>0,RIFLE=>1,_=>return None}];
+  let Weapon{power,reach,pause,shoots,muzzle}=WEAPONS[match person.equipment{PISTOL=>0,RIFLE=>1,GUN=>2,_=>return None}];
   let [own_power,own_reach,own_pause]=person.shots;
   Some(Weapon{power:own_power.unwrap_or(power),reach:own_reach.unwrap_or(reach),pause:own_pause.unwrap_or(pause),shoots,muzzle})
  }
  /// The seconds since a person fired, while it shows that.
- pub fn since_shot(&self,id:u64)->Option<f64>{self.thing(id).filter(|person|WEAPONS.iter().any(|weapon|weapon.shoots==person.animation))?.fired.map(|at|self.seconds-at)}
+ pub fn since_shot(&self,id:u64)->Option<f64>{self.thing(id).filter(|person|WEAPONS.iter().any(|weapon|!weapon.shoots.is_empty()&&weapon.shoots==person.animation))?.fired.map(|at|self.seconds-at)}
  /// Whether there is something left to shoot at.
  fn is_mark(&self,target:u64)->bool{
   self.thing(target).is_some_and(|mark|!mark.hidden&&mark.inside.is_none()&&!mark.arrested&&mark.hurt.is_none()&&!mark.dead&&mark.burnt!=BURNT)
@@ -1091,9 +1127,13 @@ impl Stage {
  /// Everybody in a trigger that is switched on, as the name of the trigger and the thing. All virtual objects are triggers.
  // shortcut: persons, vehicles and what follows a path are looked at, by their middle.
  fn triggered(&self)->Vec<(String,u64)>{
-  let awake:Vec<&Area>=self.areas.iter().filter(|area|!self.asleep.contains(&area.name.to_lowercase())).collect();
-  self.things().filter(|thing|(matches!(thing.kind,PERSON|VEHICLE)||thing.path.is_some())&&!thing.hidden&&!thing.seated())
-   .flat_map(|thing|awake.iter().filter(|area|area.contains(thing.position.map(|v|v as f32))).map(|area|(area.name.clone(),thing.id))).collect()
+  let awake:Vec<&Trigger>=self.triggers.iter().filter(|trigger|trigger.by!=0&&!self.asleep.contains(&trigger.area.name.to_lowercase())).collect();
+  self.things().filter(|thing|(matches!(thing.kind,PERSON|VEHICLE)||thing.path.is_some())&&!thing.hidden&&!thing.seated()).flat_map(|thing|{
+   let squad=self.side(thing)==SQUAD;
+   let bits=match thing.kind{VEHICLE=>2|if squad{16}else{0},PERSON=>4|if squad{32}else{0},_=>1};
+   awake.iter().filter(move |trigger|trigger.by&bits!=0&&(trigger.by&8==0||thing.begins(&trigger.name))&&trigger.area.contains(thing.position.map(|v|v as f32)))
+    .map(|trigger|(trigger.area.name.clone(),thing.id))
+  }).collect()
  }
  /// What scripts ask of a line of the map.
  fn path(&mut self,index:usize,name:&str,args:&[Value])->Option<Value>{
@@ -1448,7 +1488,9 @@ impl Stage {
  }
  /// Takes a thing in, with the commands its prototype gives it.
  pub fn add(&mut self,mut thing:Thing){
-  let (commands,role,flies,kind)={let prototype=self.prototype(&thing.prototype);(prototype.commands.clone(),prototype.role,prototype.flies,prototype.kind)};
+  let (commands,role,flies,kind,rifle)={let prototype=self.prototype(&thing.prototype);(prototype.commands.clone(),prototype.role,prototype.flies,prototype.kind,prototype.rifle)};
+  // Marksmen come with the rifle in hand: they have no command to draw one, and aiming asks for it.
+  if thing.kind==PERSON&&rifle{thing.equip(RIFLE);}
   if kind==BULLDOZER_TRUCK{for part in ON_TRUCK{thing.children.entry(part.into()).or_insert(false);}}
   if thing.kind==PERSON&&thing.role==0{thing.role=role;}
   thing.free|=flies;
@@ -1476,7 +1518,7 @@ impl Stage {
  /// Whether a vehicle is one the player selects and commands. The cars of civilians have no type.
  pub fn unit(&mut self,id:u64)->bool{
   let Some((selectable,prototype))=self.thing(id).map(|thing|(thing.selectable,thing.prototype.clone())) else{return false};
-  selectable&&self.prototype(&prototype).kind!=0
+  selectable&&(serves(self.prototype(&prototype).kind)||self.thing(id).is_some_and(|thing|thing.yours))
  }
  /// What the player reads for a thing: the name inside its prototype. The one scripts give is for them to find it by,
  /// and AUBPlus calls its whole fleet `DummyInit`.
@@ -1562,10 +1604,12 @@ impl Stage {
  fn side(&self,thing:&Thing)->i64{
   match thing.kind {
    PERSON=>thing.role,
-   VEHICLE if self.prototypes.get(&thing.prototype).is_some_and(|prototype|prototype.kind!=0)=>SQUAD,
+   VEHICLE if self.prototypes.get(&thing.prototype).is_some_and(|prototype|serves(prototype.kind))=>SQUAD,
    _=>CIVILIAN,
   }
  }
+ /// Whether a place is in a trigger of that name.
+ fn trips(&self,name:&str,at:[f64;3])->bool{self.triggers.iter().any(|trigger|trigger.area.name.eq_ignore_ascii_case(name)&&trigger.area.contains(at.map(|v|v as f32)))}
  fn within(&self,name:&str,at:[f64;3])->bool{self.areas.iter().any(|area|area.name.eq_ignore_ascii_case(name)&&area.contains(at.map(|v|v as f32)))}
  /// Takes in a vehicle the world drives by itself, a car of the traffic. Scripts find it under the name of the place it appeared at.
  pub fn drive_in(&mut self,name:&str,prototype:&str,position:[f64;3])->u64{
@@ -1581,7 +1625,7 @@ impl Stage {
  }
  /// Where the world shall take a thing whose turn it is to move.
  pub fn goal(&self,id:u64)->Option<[f64;3]>{
-  match self.thing(id)?.actions.front()?{Action::Move{to,..}=>Some(*to),_=>None}
+  self.thing(id).filter(|thing|!thing.halts()).and_then(|thing|match thing.actions.front()?{Action::Move{to,..}=>Some(*to),_=>None})
  }
  /// Ends the move of a thing: it is there, or there is no way. `false` while the move is not its turn.
  pub fn arrived(&mut self,id:u64)->bool{
@@ -2113,11 +2157,11 @@ impl Stage {
    },
    "Game::DeactivateTrigger"=>{self.asleep.insert(text(0).to_lowercase());Value::Void},
    "Game::ActivateTrigger"=>{self.asleep.remove(&text(0).to_lowercase());Value::Void},
-   "Game::IsInTrigger"=>truth(args.get(1).and_then(Value::as_vector).is_some_and(|at|self.within(&text(0),at))),
+   "Game::IsInTrigger"=>truth(args.get(1).and_then(Value::as_vector).is_some_and(|at|self.trips(&text(0),at))),
    "Game::GetNumInjuredPersonNotOnTransport"=>Value::Int(self.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&thing.role!=ANIMAL&&thing.hurt.is_some()&&!thing.dead&&thing.carrier.is_none()&&!thing.seated()).count() as i64),
    "Game::IsSquadInTrigger"|"Game::IsCivilianInTrigger"=>{
     let (role,kinds)=(if name=="Game::IsSquadInTrigger"{SQUAD}else{CIVILIAN},args.get(1).map_or(PERSON|VEHICLE,Value::int));
-    truth(self.things().any(|thing|thing.kind&kinds!=0&&!thing.hidden&&!thing.seated()&&self.side(thing)==role&&self.within(&text(0),thing.position)))
+    truth(self.things().any(|thing|thing.kind&kinds!=0&&!thing.hidden&&!thing.seated()&&self.side(thing)==role&&self.trips(&text(0),thing.position)))
    },
    "Game::IsMultiplayer"=>Value::Int(0),
    "Game::GetTime"=>{self.handed=Some(self.clock.unwrap_or([12.0,0.0,0.0]).map(Value::Float).to_vec());Value::Void},
@@ -2254,8 +2298,9 @@ impl Stage {
    "Game::CollectObstaclesOnVirtualObject"|"Game::CollectObstaclesOnTrigger"=>{
     if let Some(Value::List(out))=args.get(1) {
      let kinds=args.get(2).map_or(!0,Value::int);
-     // What is hidden stands in nobody's way: mission 13 keeps replacements in the area it lets fall.
-     let found:Vec<Value>=self.things().filter(|t|!t.hidden&&t.kind&kinds!=0&&t.kind!=VIRTUAL&&t.kind!=FLOOR&&self.within(&text(0),t.position)).map(|t|handle(t.id)).collect();
+     // What is hidden stands in nobody's way: mission 13 keeps replacements in the area it lets fall. Who sits in a vehicle
+     // is in there: mission 19 looks into the vehicles itself and takes any other driver for somebody left in the tunnel.
+     let found:Vec<Value>=self.things().filter(|t|!t.hidden&&!t.seated()&&t.kind&kinds!=0&&t.kind!=VIRTUAL&&t.kind!=FLOOR&&(if name.ends_with("Trigger"){self.trips(&text(0),t.position)}else{self.within(&text(0),t.position)})).map(|t|handle(t.id)).collect();
      out.borrow_mut().extend(found);
     }
     Value::Void
@@ -2427,6 +2472,17 @@ impl Stage {
     return Some(Value::Void);
    },
    ("GetBurningStatus",_)=>return Some(Value::Int(self.thing(id)?.burnt)),
+   // shortcut: a vehicle damaged by a script does not blow up before the next shot or fire at it; have `step` look at it once a script kills one that way.
+   ("Damage",_)=>{self.thing_mut(id)?.health-=args.first().map_or(0.0,Value::float);return Some(Value::Void);},
+   ("IsAnimationFinished",_)=>{
+    let thing=self.thing(id)?;
+    let (since,key)=(thing.posed,(thing.prototype.clone(),thing.animation().to_string()));
+    if !self.lengths.contains_key(&key) {
+     let length=self.root.as_ref().and_then(|root|assets::load_animation(root,&key.0,&key.1).ok().flatten()).map_or(0.0,|(_,frames)|em4_formats::v3o_mesh::duration(&frames));
+     self.lengths.insert(key.clone(),length.into());
+    }
+    return Some(truth(self.seconds-since>=self.lengths[&key]));
+   },
    ("IsDestroyed",_)=>return Some(truth(self.thing(id)?.burnt==BURNT)),
    ("Burn"|"StopBurning"|"IsBurning"|"GetNumFireChilds"|"GetNumActiveFireChilds"|"GetFireChild",_)=>{
     let places=self.fire_places(id);
@@ -2463,6 +2519,7 @@ impl Stage {
   }
   // shortcut: a thing counts as in an area once its middle is; take its box when a long vehicle has to touch one.
   if name=="IsCollidingWithVirtualObject"{return Some(truth(self.within(&text(0),self.thing(id)?.position)));}
+  if name=="IsCollidingWithTrigger"{return Some(truth(self.trips(&text(0),self.thing(id)?.position)));}
   // Where a part of a thing is on the map; a part it does not have is where the thing is.
   if name=="GetChildPosition" {
    let thing=self.thing(id)?;
@@ -2580,6 +2637,20 @@ impl Stage {
    let (at,range)=(self.thing(id)?.position,args.first().map_or(0.0,Value::float));
    return Some(truth(self.things().any(|thing|thing.id!=id&&matches!(thing.kind,PERSON|VEHICLE)&&!thing.hidden&&!thing.seated()&&self.side(thing)==SQUAD&&(thing.position[0]-at[0]).hypot(thing.position[1]-at[1])<=range)));
   }
+  if name=="IsCarWithPrefixInRange" {
+   let (at,range,prefix)=(self.thing(id)?.position,args.first().map_or(0.0,Value::float),text(1));
+   let far=|car:&Thing|(car.position[0]-at[0]).hypot(car.position[1]-at[1]);
+   let car=self.things().filter(|car|car.kind==VEHICLE&&!car.hidden&&car.burnt!=BURNT&&car.begins(&prefix)&&far(car)<=range).min_by(|a,b|far(a).total_cmp(&far(b))).map(|car|car.id);
+   self.handed=car.map(|car|vec![Value::Void,Value::Void,Value::Int(car as i64)]);
+   return Some(truth(car.is_some()));
+  }
+  // Without a thing the question is whether it is on the screen.
+  // shortcut: nothing stands in the way of what is seen; ask the walls once somebody shoots through one.
+  if name=="IsInSight"&&!args.is_empty() {
+   let (thing,to)=(self.thing(id)?,self.thing(id_of(args.first()).or_else(||u64::try_from(args[0].int()).ok())?)?.position);
+   let turn=(to[1]-thing.position[1]).atan2(to[0]-thing.position[0])-thing.rotation[3].atan2(thing.rotation[0]);
+   return Some(truth(turn.sin().atan2(turn.cos()).abs().to_degrees()<=thing.sight.unwrap_or(SIGHT)/2.0));
+  }
   if name=="SetEscapePath" {
    let path=self.paths.iter().position(|path|path.0.eq_ignore_ascii_case(&text(0)));
    self.thing_mut(id)?.escape=path;
@@ -2641,10 +2712,11 @@ impl Stage {
    };
    return Some(truth(vehicle&&VEHICLE_TYPES.iter().any(|&(name,number)|number==kind&&name.starts_with(service))));
   }
-  // A move goes to a point or to where another thing is.
-  let goal=args.get(1).and_then(|to|to.as_vector().or_else(||id_of(Some(to)).and_then(|other|self.thing(other)).map(|other|other.position)));
   // A move to a thing that names a place on it, such as where to stand to fight its fire, ends beside the thing.
-  let other_arg=id_of(args.get(1));
+  // Actions take the other thing by its number too, as in `PushActionShoot(ACTION_NEWLIST, id)`.
+  let other_arg=id_of(args.get(1)).or_else(||match args.get(1).filter(|_|name.starts_with("PushAction")){Some(&Value::Int(id))=>u64::try_from(id).ok().filter(|&id|self.thing(id).is_some()),_=>None});
+  // A move goes to a point or to where another thing is.
+  let goal=args.get(1).and_then(Value::as_vector).or_else(||other_arg.and_then(|other|self.thing(other)).map(|other|other.position));
   let wet=name=="IsDrowning"&&self.thing(id).is_some_and(|thing|self.is_water(thing.position));
   let beside=if name=="PushActionMove"&&args.len()>2{other_arg.and_then(|other|self.reach(other))}else{None};
   // A hose is coupled at a connector of the vehicle and from just outside it, where the prototype says where they are.
@@ -2716,7 +2788,31 @@ impl Stage {
    "GetBoundingRadiusXY"=>Value::Float(radius(thing.kind)),
    "IsCommandable"=>truth(thing.commandable),
    "EnableAutoTarget"=>{thing.auto=args.first().is_some_and(Value::truth);Value::Void},
-   "SetCommandable"=>{thing.commandable=args.first().is_some_and(Value::truth);Value::Void},
+   "SetCommandable"=>{
+    thing.commandable=args.first().is_some_and(Value::truth);
+    if thing.commandable&&!thing.yours{thing.yours=true;change=Some(Change::Child(id));}
+    Value::Void
+   },
+   "SetPausePath"=>{
+    let pause=args.first().is_some_and(Value::truth);
+    if thing.paused!=pause&&thing.line().is_some() {
+     if let Some(Action::Move{going,..})=thing.actions.front_mut(){if std::mem::take(going){change=Some(Change::Sent(id));}}
+    }
+    thing.paused=pause;
+    Value::Void
+   },
+   "IsPathPaused"=>truth(thing.paused),
+   "SetVirtualObjectTerrain"=>{
+    if let Some(area)=self.areas.iter_mut().find(|area|u64::from(area.id)==id){area.terrain=text(0);change=Some(Change::Ground(id));}
+    Value::Void
+   },
+   "StopMovement"=>{
+    if thing.actions.iter().any(|action|matches!(action,Action::Move{going:true,..})){change=Some(Change::Sent(id));}
+    // The end of a line it was on is not reached that way.
+    thing.actions.retain(|action|!matches!(action,Action::Move{..}|Action::Finish(_)));
+    Value::Void
+   },
+   "SetSightAngle"=>{thing.sight=args.first().map(Value::float);Value::Void},
    "SetPlacementNone"=>{thing.free=true;Value::Void},
    // shortcut: persons and vehicles stay where they are; let them fall once a scene shows it.
    "EnablePhysicsSimulation" if thing.kind==OBJECT=>{thing.falling=Some(0.0);Value::Void},
@@ -2816,7 +2912,7 @@ impl Stage {
    "PlaceObjectInRightHand"=>{let model=text(0);thing.held=if model.contains(':'){model}else{format!("{MODELS}{model}")};Value::Void},
    "RemoveObjectInRightHand"=>{thing.held.clear();Value::Void},
    // Persons are looked at with every frame; anything else has to say that it shows differently now.
-   "SetAnimation"=>{thing.animation=text(0);thing.acting=false;change=Some(Change::Child(id));Value::Void},
+   "SetAnimation"=>{thing.posed=now;thing.animation=text(0);thing.acting=false;change=Some(Change::Child(id));Value::Void},
    // Without a name it ends the animation a script set: the person stands as it does when idle.
    "SetIdleAnimation"=>{
     if args.is_empty(){thing.animation.clear();thing.acting=false;}else{thing.idle=text(0);}
@@ -2902,6 +2998,9 @@ impl Stage {
    },
    // shortcut: only objects are drawn anew, give persons and vehicles their new look once a script changes theirs in view.
    "ChangePrototype"=>{thing.prototype=text(0);change=Some(Change::Child(id));Value::Void},
+   "GetEnergy" if thing.kind==VEHICLE=>Value::Float(thing.health),
+   "GetMaxEnergy" if thing.kind==VEHICLE=>Value::Float(thing.strength),
+   "SetMaxEnergy"=>{thing.strength=args.first().map_or(WHOLE,Value::float);thing.health=thing.strength;Value::Void},
    "GetEnergy"|"GetMaxEnergy"=>Value::Float(100.0),
    "GetEnteredHouseID"=>Value::Int(thing.house.map_or(-1,|house|house as i64)),
    "SetEnteredHouseID"=>{thing.house=args.first().and_then(|house|u64::try_from(house.int()).ok());Value::Void},
@@ -2955,6 +3054,7 @@ impl Stage {
     if let Some(target)=other_arg{self.push_asked(id,order,event,target,0.0,Action::Work{name:event,target,left:args.get(2).map_or(left,Value::float) as f32});}
     Value::Void
    },
+   "PushActionScoutArea"=>{self.push_asked(id,order,"EActionScout",AROUND,0.0,Action::Work{name:"EActionScout",target:AROUND,left:WORK[3].2 as f32});Value::Void},
    "PushActionDive"=>{self.push(id,order,Action::Work{name:"EActionDive",target:0,left:args.get(1).map_or(0.0,Value::float) as f32});Value::Void},
    "PushActionPickUp"=>{if let Some(what)=other_arg{self.push(id,order,Action::Fish(what));}Value::Void},
    // shortcut: the fourth number, which only the swaying wagon of mission 14 has, counts as seconds; that is a guess.
@@ -3080,6 +3180,12 @@ impl Host for Stage {
     [which @ (Value::Text(_)|Value::Int(_))] if ty!="PersonList"=>self.list(Some(which),ty=="ActorList"),
     // A list made of a list is that list, as in `GameObjectList near(p.GetObjectsInRange(...))`.
     [list @ Value::List(_)]=>list.clone(),
+    // All vehicles of the kinds from one to another.
+    [from @ Value::Int(_),to @ Value::Int(_)] if ty=="VehicleList"=>{
+     let ids:Vec<(u64,String)>=self.things().filter(|t|t.kind==VEHICLE).map(|t|(t.id,t.prototype.clone())).collect();
+     let kinds=from.int()..=to.int();
+     Value::List(Rc::new(ids.into_iter().filter(|(_,prototype)|kinds.contains(&self.prototype(prototype).kind)).map(|(id,_)|handle(id)).collect::<Vec<_>>().into()))
+    },
     [role] if ty=="PersonList"=>Value::List(Rc::new(self.things().filter(|t|t.kind==PERSON&&t.role==role.int()).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
     _=>Value::List(Rc::new(Vec::new().into())),
    }),
@@ -3182,12 +3288,15 @@ impl Scripts {
    thing.house=object.house.map(u64::from);
    // shortcut: a vehicle of the map without commands parks; read it from the map once the field for it is known.
    thing.parking=thing.kind==VEHICLE&&thing.commands.is_empty();
+   // The map gives those of the squad who are there from the start the command to walk or drive.
+   thing.yours=thing.commands.iter().any(|command|command.eq_ignore_ascii_case("MoveTo"));
+   if thing.yours{stage.changes.push(Change::Child(thing.id));}
    stage.add(thing);
    stage.begin(object.id as u64,&object.animation,&object.condition);
   }
   stage.ground=Some((map.width,map.height,map.heights.clone()));
   stage.paths=map.paths.iter().map(|path|(path.name.clone(),path.points.iter().map(|point|point.map(f64::from)).collect())).collect();
-  (stage.areas,stage.liquids)=(map.areas.clone(),map.liquids.clone());
+  (stage.areas,stage.triggers,stage.liquids)=(map.areas.clone(),map.triggers.clone(),map.liquids.clone());
   stage.spans=map.bridge_points.iter().map(|place|Span{place:place.clone(),by:None,side:1.0,laid:0.0,pieces:0}).collect();
   for area in &map.areas {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
@@ -3381,7 +3490,7 @@ impl Scripts {
 
  /// Tells the mission that a thing has done something to another.
  // shortcut: only arrests and putting somebody in a vehicle are told; tell the others once a mission steers by them.
- fn tell_done(&mut self,id:u64,target:u64,name:&str){self.tell_with(id,[target as f64,0.0,0.0,0.0],name);}
+ fn tell_done(&mut self,id:u64,target:u64,name:&str){self.tell_with(id,[target as i64 as f64,0.0,0.0,0.0],name);}
  fn tell_with(&mut self,id:u64,told:[f64;4],name:&str){
   self.interp.host.asked=Some((id,told));
   self.ask_mission("OnPostAction",vec![Value::text(name),Value::Native(Rc::from("ActionCallback"),0)]);
@@ -3427,7 +3536,6 @@ impl Scripts {
   let lost:Vec<u64>=self.interp.host.things.iter().filter(|t|t.leads.is_some()&&(t.gone||t.hurt.is_some())).map(|t|t.id).collect();
   for id in lost{self.interp.host.free(id);}
   // What is set on a path and has nothing else to do follows it.
-  // shortcut: `SetPausePath` is not known, so nothing halts on its path; add it with the stops of the trams.
   let idle:Vec<(u64,(usize,bool))>=self.interp.host.things().filter(|t|t.actions.is_empty()).filter_map(|t|Some((t.id,t.path?))).collect();
   for (id,(path,forward)) in idle{self.interp.host.follow(id,path,forward,NEW_LIST);}
   // A coupled hose whose holder aims by himself takes on the nearest thing that burns within its reach.
@@ -3448,6 +3556,7 @@ impl Scripts {
     let stage=&mut self.interp.host;
     let flies=matches!(stage.thing(id).and_then(|thing|thing.actions.front()),Some(Action::Move{..}))&&stage.flies(id).is_some();
     let Some(thing)=stage.thing_mut(id) else{break};
+    if thing.halts()&&matches!(thing.actions.front(),Some(Action::Move{..})){break;}
     match thing.actions.front_mut() {
      None=>break,
      Some(&mut Action::Move{to,..}) if flies=>{thing.actions[0]=Stage::hover(to);},
@@ -3506,8 +3615,8 @@ impl Scripts {
       passed=0.0;
       thing.actions.pop_front();
      },
-     // One that is led goes where it is led.
-     Some(Action::Move{..}) if thing.guard.is_some()=>{thing.actions.pop_front();},
+     // One that is led goes where it is led, and is not at the end of the line it was on.
+     Some(Action::Move{..}|Action::Finish(_)) if thing.guard.is_some()=>{thing.actions.pop_front();},
      // Who stands in a basket gets out of it first, and a ladder is taken in before it drives.
      Some(&mut Action::Move{to,..}) if thing.basket=>{thing.actions[0]=Action::Dismount(Some(to));},
      Some(Action::Move{going:false,..}) if thing.ladder.is_some()=>thing.actions.push_front(Action::Deinstall),
@@ -3527,7 +3636,7 @@ impl Scripts {
      Some(&mut Action::Shoot{target,left,chases})=>{
       let from=thing.position;
       let shooter=&*thing;
-      let (walks,house)=(!shooter.aiming&&shooter.equipment!=RIFLE,shooter.house);
+      let (walks,house)=(!shooter.aiming&&![RIFLE,GUN].contains(&shooter.equipment),shooter.house);
       let weapon=stage.thing(id).and_then(|shooter|stage.weapon(shooter));
       let mark=stage.is_mark(target).then(||stage.thing(target)).flatten().map(|mark|(mark.position,mark.kind,mark.house));
       let (Some(weapon),Some((at,kind,other)))=(weapon,mark) else{
@@ -3546,10 +3655,13 @@ impl Scripts {
       let left=left-passed;
       if let Some(Action::Shoot{left:kept,..})=stage.thing_mut(id).and_then(|thing|thing.actions.front_mut()){*kept=if left>0.0{left}else{weapon.pause as f32};}
       if left>0.0{break;}
-      stage.face(id,at);
-      let now=stage.seconds;
-      if let Some(thing)=stage.thing_mut(id){(thing.animation,thing.acting,thing.fired)=(weapon.shoots.into(),true,Some(now));}
-      stage.play(SHOT_SOUND.into(),Some(from),false);
+      if weapon.shoots.is_empty(){self.ask_mission("OnDummyRifleShoot",vec![handle(id),handle(target)]);}
+      else {
+       stage.face(id,at);
+       let now=stage.seconds;
+       if let Some(thing)=stage.thing_mut(id){(thing.animation,thing.acting,thing.fired)=(weapon.shoots.into(),true,Some(now));}
+       stage.play(SHOT_SOUND.into(),Some(from),false);
+      }
       // The walls of a house take the shots that come from outside.
       // shortcut: so do those of the open side somebody stands at; look for doors and windows once a siege needs them.
       if house!=other{break;}
@@ -4666,7 +4778,9 @@ mod tests {
  #[test] fn a_mission_is_told_what_happens_and_says_when_it_is_over(){
   let mut stage=stage();
   stage.strings.extend(strings("<s><string name=\"FIRES\">Alle löschen!</string><string name=\"TOO_MANY\">Zu viele!</string><string name=\"WELL_DONE\">Gut!</string></s>"));
-  stage.areas.push(Area{name:"gate".into(),id:90,min:[0.0,0.0,-10.0],max:[50.0,50.0,10.0],terrain:String::new(),points:vec![[0.0,0.0,0.0],[50.0,0.0,0.0],[50.0,50.0,0.0],[0.0,50.0,0.0]]});
+  let gate=Area{name:"gate".into(),id:90,min:[0.0,0.0,-10.0],max:[50.0,50.0,10.0],terrain:String::new(),points:vec![[0.0,0.0,0.0],[50.0,0.0,0.0],[50.0,50.0,0.0],[0.0,50.0,0.0]]};
+  // The others are for vehicles, for the crews and for those of another name.
+  for (name,by,only) in [("gate",4,""),("ramp",2,""),("camp",32,""),("shop",12,"customer")]{stage.triggers.push(Trigger{area:Area{name:name.into(),..gate.clone()},by,name:only.into()});}
   stage.paths.push(("way".into(),vec![[0.0;3],[100.0,0.0,0.0]]));
   for (id,x) in [(80,20.0),(81,300.0)]{let mut man=Thing::new(id,"man","",PERSON,[x,20.0,0.0]);man.role=CIVILIAN;stage.add(man);}
   let mut scripts=Scripts::new(stage);
@@ -4762,6 +4876,66 @@ mod tests {
   assert!(now(&mut scripts).1<50.0);
   for _ in 0..6{scripts.step(0.5);}
   assert_eq!((now(&mut scripts),scripts.stage().log.clone()),((1600.0,100.0),vec!["EActionMoveToPoint 10".to_string(),"EActionMoveToPoint 2".to_string()]));
+ }
+ #[test] fn taxis_and_the_getaway_car_are_no_squad(){
+  assert_eq!([0,14,19,24,25,26,29,102].map(serves),[false,true,false,true,false,false,false,true]);
+ }
+ #[test] fn a_convoy_halts_on_its_line_and_comes_under_fire(){
+  let mut stage=stage();
+  stage.paths.push(("p_convoy".into(),vec![[0.0;3],[100.0,0.0,0.0],[200.0,0.0,0.0],[300.0,0.0,0.0]]));
+  stage.add(Thing::new(80,"convoy1","",VEHICLE,[0.0;3]));
+  let mut gunner=Thing::new(81,"mgs1","",PERSON,[1000.0,0.0,0.0]);
+  gunner.rotation=[-1.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,1.0];
+  stage.add(gunner);
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object M : MissionScript {
+    bool OnDummyRifleShoot(GameObject *s, GameObject *t) { System::Log(\"%s fires at %s\", s->GetName(), t->GetName()); return true; }
+    ActionCallbackResult OnPostAction(const char *Action, ActionCallback *Data) { System::Log(\"%s %d\", Action, Data->Parameters[0].iValue); return ACTION_CONTINUE; } };").unwrap());
+  scripts.add("object Look : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    Person p(Caller); int id = -1;
+    bool near = p.IsCarWithPrefixInRange(500.0f, \"convoy\", id);
+    System::Log(\"%d %d\", near, id);
+    near = p.IsCarWithPrefixInRange(1500.0f, \"convoy\", id);
+    System::Log(\"%d %d %d\", near, id, p.IsInSight(id));
+    if (near) p.PushActionShoot(ACTION_NEWLIST, id); } };").unwrap();
+  let on=[Value::Int(1)];
+  let stage=scripts.stage();
+  stage.method(80,"SetMaxEnergy",&[Value::Float(300.0)]);
+  stage.method(80,"SetObjectPath",&[Value::text("p_convoy")]);
+  stage.method(80,"SetPausePath",&on);
+  scripts.step(0.1);
+  assert_eq!((scripts.stage().goal(80),scripts.stage().thing(80).unwrap().way().len()),(None,3));
+  scripts.stage().method(80,"SetPausePath",&[Value::Int(0)]);
+  scripts.step(0.1);
+  // It goes on from where it halts, and halting it on the way tells the world to stop it.
+  let stage=scripts.stage();
+  assert!(stage.goal(80)==Some([100.0,0.0,0.0])&&stage.arrived(80));
+  stage.follow(81,0,true,NEW_LIST);
+  stage.method(81,"StopMovement",&[]);
+  assert!(stage.thing(81).unwrap().actions.is_empty());
+  scripts.step(0.1);
+  let stage=scripts.stage();
+  stage.changes.clear();
+  stage.method(80,"SetPausePath",&on);
+  assert_eq!((stage.goal(80),&stage.changes[..]),(None,&[Change::Sent(80)][..]));
+  assert!(!stage.arrived(80)&&stage.thing(80).unwrap().passes());
+  // A gun of the map fires as the mission shows it, and a truck takes as much as the mission gave it.
+  stage.method(81,"SetEquipment",&[Value::Int(GUN)]);
+  scripts.order(81,"Look");
+  for _ in 0..2{scripts.step(0.1);}
+  assert_eq!(scripts.stage().log,["0 -1","1 80 1","mgs1 fires at convoy1"]);
+  assert_eq!([("GetEnergy"),("GetMaxEnergy")].map(|ask|scripts.stage().method(80,ask,&[]).unwrap().float()),[100.0,300.0]);
+  for _ in 0..20{scripts.step(0.1);}
+  assert!(scripts.stage().method(80,"IsDestroyed",&[]).unwrap().truth());
+  // Who looks for mines names nothing he works on, and one with his back to a thing does not see it.
+  let stage=scripts.stage();
+  stage.log.clear();
+  stage.thing_mut(81).unwrap().rotation=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
+  assert!(!stage.method(81,"IsInSight",&[handle(80)]).unwrap().truth());
+  stage.method(81,"PushActionScoutArea",&[Value::Int(NEW_LIST)]);
+  for _ in 0..60{scripts.step(0.1);}
+  assert_eq!(scripts.stage().log,["EActionScout -2"]);
+  assert_eq!(scripts.problems.len(),0,"{:?}",scripts.problems);
  }
  #[test] fn gunmen_shoot_whom_they_reach_and_police_shoot_back(){
   let mut stage=stage();
@@ -5414,6 +5588,11 @@ mod tests {
   scripts.stage().send(12,[0.0;3]);
   scripts.step(0.1);
   assert_eq!((scripts.stage().thing(12).unwrap().position,scripts.stage().goal(12)),([755.0,0.0,0.0],None));
+  // Nor does it leave by the line it was on.
+  scripts.stage().paths.push(("flight".into(),vec![[0.0;3],[9.0,0.0,0.0]]));
+  scripts.stage().follow(12,0,true,NEW_LIST);
+  for _ in 0..5{scripts.step(0.1);}
+  assert!(scripts.stage().thing(12).is_some_and(|thief|thief.actions.is_empty()));
   order(&mut scripts,2);
   order(&mut scripts,3);
   assert_eq!((data(&mut scripts),scripts.stage().thing(12).unwrap().seated()),(1110,true));
