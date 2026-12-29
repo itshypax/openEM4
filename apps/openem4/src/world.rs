@@ -490,6 +490,10 @@ impl Loader {
   let mesh=assets::load_bare(&self.root,prototype)?;
   self.buffers(renderer,&mesh)
  }
+ fn burnt(&mut self,renderer:&mut WorldRenderer,prototype:&str,full:bool)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
+  let mesh=assets::load_burnt(&self.root,prototype,full)?;
+  self.buffers(renderer,&mesh)
+ }
  /// A prototype at the end of an animation of its model, or nothing if the model has none of that name.
  fn posed(&mut self,renderer:&mut WorldRenderer,prototype:&str,animation:&str)->Option<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>)>{
   let mesh=assets::load_posed(&self.root,prototype,animation).ok()??;
@@ -908,31 +912,47 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
  f.show(renderer,model,model_matrix(position,&rotation));
  false
 }
-/// Most objects of one prototype that scripts have in the world at a time.
+/// Most objects of one prototype that scripts have in the world at a time, and most of the map that show as another model.
+// shortcut: the 65th tree of a kind that burns down keeps its leaves; let instances grow once a fire gets that far in play.
 const PROPS:usize=64;
 /// An object scripts created: which model shows it and which instance of that.
 struct Prop {thing:u64,kind:usize,slot:u32}
-/// Where among `kinds` the model of a prototype is: as it is, at the end of an animation of its model, or `bare`, without
-/// the parts that are objects of their own. It is built when first asked for, with `PROPS` instances, and is nothing for a
-/// prototype without a model or a model without that animation.
-fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,prototype:&str,animation:&str,bare:bool)->usize{
- let key=if animation.is_empty(){format!("{prototype}\n\n{bare}")}else{format!("{prototype}\n{animation}")};
+/// How an object of a prototype shows: as it is, without the parts that are objects of their own, at the end of an animation
+/// of its model, half burnt down, or burnt out.
+#[derive(Debug,Clone,Copy)]
+enum Shape<'a> {Whole,Bare,Posed(&'a str),HalfBurnt,Burnt}
+/// Where among `kinds` a prototype in this shape is. It is built when first asked for, with `PROPS` instances, and is
+/// nothing for a prototype that has no model for it.
+fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,prototype:&str,shape:Shape)->usize{
+ let key=format!("{prototype}\n{shape:?}");
  if let Some(at)=kinds.iter().position(|(known,_)|*known==key){return at;}
- let buffers=if bare{loader.bare(renderer,prototype).ok()}else if animation.is_empty(){loader.model(renderer,prototype).ok()}else{loader.posed(renderer,prototype,animation)};
+ let buffers=match shape {
+  Shape::Whole=>loader.model(renderer,prototype).ok(),
+  Shape::Bare=>loader.bare(renderer,prototype).ok(),
+  Shape::Posed(animation)=>loader.posed(renderer,prototype,animation),
+  Shape::HalfBurnt|Shape::Burnt=>loader.burnt(renderer,prototype,matches!(shape,Shape::Burnt)).ok(),
+ };
  // Scripts create many objects that are only there to run commands; their prototype has no model.
  let model=buffers.filter(|(vertices,..)|!vertices.is_empty()).map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;PROPS]));
  kinds.push((key,model));
  kinds.len()-1
 }
+/// Where among `kinds` the model is that a thing shows in place of its own, if it has one for that: burnt as far as it is,
+/// or in the animation scripts gave it, a gate standing open.
+fn changed(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,thing:&Thing)->Option<usize>{
+ let burnt=match thing.burnt(){scripts::BURNT=>Some(Shape::Burnt),scripts::HALF_BURNT=>Some(Shape::HalfBurnt),_=>None};
+ let posed=Some(thing.animation()).filter(|animation|!animation.is_empty()).map(Shape::Posed);
+ burnt.into_iter().chain(posed).find_map(|shape|{
+  let at=kind(renderer,loader,kinds,&thing.prototype,shape);
+  kinds[at].1.map(|_|at)
+ })
+}
 /// Draws an object of scripts where they put it, or takes it away: `thing` is `None` for one that is gone or hidden.
 /// `kinds` holds the models seen so far, see `kind`.
 // shortcut: it stands in nobody's way; block the grid under it once scripts build barriers.
 fn put(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,props:&mut Vec<Prop>,id:u64,thing:Option<&Thing>){
- // It shows in the animation scripts gave it, a gate standing open, if its model has that one.
- let wanted=thing.map(|thing|{
-  let posed=Some(thing.animation()).filter(|animation|!animation.is_empty()).map(|animation|kind(renderer,loader,kinds,&thing.prototype,animation,false));
-  posed.filter(|&at|kinds[at].1.is_some()).unwrap_or_else(||kind(renderer,loader,kinds,&thing.prototype,"",thing.apart()))
- });
+ let wanted=thing.map(|thing|changed(renderer,loader,kinds,thing)
+  .unwrap_or_else(||kind(renderer,loader,kinds,&thing.prototype,if thing.apart(){Shape::Bare}else{Shape::Whole})));
  let mut known=props.iter().position(|p|p.thing==id);
  // One that is gone leaves its place, and so does one that shows as another model now: that follows below.
  if let Some(at)=known.filter(|&at|wanted!=Some(props[at].kind)) {
@@ -1379,9 +1399,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let thing=scripts.stage().thing(id);
        // An object of the map is drawn or not; a vehicle scripts created is in the world while it can be seen.
        if let Some(&(model,instance,transform))=placed.get(&id).filter(|_|!person) {
-        // A gate of the map that scripts opened shows as the model of that animation, in the place of its own.
+        // A gate of the map that scripts opened and a tree that burnt down show as another model, in the place of their own.
         let shown=thing.filter(|thing|!thing.hidden);
-        let posed=shown.filter(|thing|!thing.animation().is_empty()&&{let at=kind(&mut renderer,&mut loader,&mut kinds,&thing.prototype,thing.animation(),false);kinds[at].1.is_some()});
+        let posed=shown.filter(|thing|changed(&mut renderer,&mut loader,&mut kinds,thing).is_some());
         put(&mut renderer,&mut loader,&mut kinds,&mut props,id,posed);
         let stands_in=props.iter().any(|p|p.thing==id);
         renderer.set_instance(model,instance,if shown.is_some()&&!stands_in{transform}else{NOWHERE});

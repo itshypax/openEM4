@@ -167,6 +167,12 @@ pub fn name(bytes:&[u8])->Option<String>{
  let at=bytes.windows(key.len()).rposition(|window|window==key)?;
  value_string(bytes,at+key.len())
 }
+/// The model an object of a prototype shows once it is half burnt down, or with `full` once it is burnt out. Few have one.
+pub fn burnt_model(bytes:&[u8],full:bool)->Option<String>{
+ let key=key(if full{"FullBurnedModelName"}else{"HalfBurnedModelName"});
+ let at=bytes.windows(key.len()).position(|window|window==key)?;
+ value_string(bytes,at+key.len()).filter(|model|!model.is_empty())
+}
 /// The emitter that objects of a prototype of particles show; such a prototype names it where others name their model.
 pub fn particle(bytes:&[u8])->Option<String>{
  let key=key("ModelName");
@@ -300,6 +306,8 @@ mod tests{
    FireChild{name:"NoEffect".into(),position:[-2.0,2.0,3.0],reach:[75.0,190.0],unlinked:true,material:"Car".into(),effects:effects(-2.0)}]);
   let mut bare=key("FireChild");
   strfield("Name","spark",&mut bare);
+  strfield("HalfBurnedModelName","",&mut bare);strfield("FullBurnedModelName","mod:Models/ash.V3O",&mut bare);
+  assert_eq!((burnt_model(&bare,false),burnt_model(&bare,true),burnt_model(&b,true)),(None,Some("mod:Models/ash.V3O".into()),None));
   assert_eq!(fire_children(&bare),vec![FireChild{name:"spark".into(),position:[0.0;3],reach:[0.0;2],unlinked:false,material:String::new(),effects:Vec::new()}]);
   assert!(fire_children(b"no fire here").is_empty());
  }

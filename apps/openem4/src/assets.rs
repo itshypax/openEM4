@@ -243,6 +243,11 @@ pub fn load_static(root:&Path,prototype:&str)->Result<Mesh,String>{
  for (place,wheel) in wheels{append_model(&mut mesh,wheel,Some(&place),false);}
  Ok(mesh)
 }
+/// What an object of a prototype looks like half burnt down, or with `full` burnt out, if it has a model for that.
+pub fn load_burnt(root:&Path,prototype:&str,full:bool)->Result<Mesh,String>{
+ let bytes=resolve_game_ref(root,prototype).and_then(|path|fs::read(path).ok()).ok_or("prototype file not found")?;
+ load_part(root,&e4p_assembly::burnt_model(&bytes,full).ok_or("prototype names no burnt model")?,None)
+}
 /// A prototype that does not move, and apart from it what covers it: the storeys above the floor of a house that
 /// can be entered, placed as they sit on it.
 pub fn load_covered(root:&Path,prototype:&str)->Result<(Mesh,Option<Mesh>),String>{
