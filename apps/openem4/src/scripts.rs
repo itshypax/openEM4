@@ -44,7 +44,25 @@ const NEW_LIST:i64=0;
 /// The bit in the restrictions of a command that makes a click run it at once, on the caller itself.
 /// Scripts join restrictions with `|`, so it lies above every number an unknown name stands for.
 const SELF_EXECUTE:i64=1<<40;
-const PULLS:i64=1<<41;
+/// What the restrictions of a command ask of its target by the flags it has, each a bit above that one, and after those what
+/// they ask of its state. `FREE` are those that nothing here can answer yet, which stop no command.
+const MARKS:[(&str,i64);12]=[("RESTRICT_PULLABLE",PULLABLE),("RESTRICT_CUTABLE",CUTTABLE),("RESTRICT_TRANSPORTABLE",TRANSPORTABLE),("RESTRICT_RECOVERABLE",RECOVERABLE),
+ ("RESTRICT_HASFIREEXT",HAS_EXTINGUISHER),("RESTRICT_HASSHEARS",0x20000),("RESTRICT_HASCHAINSAW",0x40000),("RESTRICT_HASFIREHOSE",0x80000),
+ ("RESTRICT_HASJUMPPAD",0x100000),("RESTRICT_HASROADBLOCK",0x200000),("RESTRICT_HASFLASHGRENADE",0x400000),("RESTRICT_HASFIREAXE",0x800000)];
+const STATES:[&str;7]=["RESTRICT_BURNING","RESTRICT_NOTBURNING","RESTRICT_NOTDESTROYED","RESTRICT_NOTINJURED","RESTRICT_NOTARRESTED","RESTRICT_NOTLINKED","RESTRICT_COOLABLE"];
+const FREE:[&str;5]=["RESTRICT_IDLE","RESTRICT_SHOOTABLE","RESTRICT_USABLE","RESTRICT_FLOTSAM","RESTRICT_BULLDOZABLE"];
+fn restriction(name:&str)->Option<i64>{
+ if name=="RESTRICT_SELFEXECUTE"{return Some(SELF_EXECUTE);}
+ if FREE.contains(&name){return Some(0);}
+ MARKS.iter().map(|(name,_)|name).chain(&STATES).position(|known|*known==name).map(|i|SELF_EXECUTE<<(i+1))
+}
+/// Whether a command wants the hose of who carries one coupled to something, or not.
+const COUPLED:i64=1;
+const UNCOUPLED:i64=2;
+/// What a command asks of who carries it out and of its target, besides what its own script checks. The game's commands
+/// leave to this what mods still have in `CheckPossible`.
+#[derive(Clone,Default)]
+struct Rules {restrictions:i64,equipment:Option<i64>,callers:Option<i64>,hose:i64,source:i64}
 /// What a mission answers to have an action left out.
 const SKIP:i64=1;
 /// How far a thing is burnt down, as scripts compare it with `GetBurningStatus`.
@@ -497,8 +515,7 @@ pub struct Stage {
  named:Vec<(Value,String)>,
  /// Commands whose constructor set an icon, those it made run at once, and the priorities it gave.
  icons:Vec<(Value,String)>,
- direct:Vec<Value>,
- pulling:Vec<Value>,
+ rules:Vec<(Value,Rules)>,
  priorities:Vec<(Value,i64)>,
  /// The kinds of things a command said it takes as its target.
  targets:Vec<(Value,i64)>,
@@ -545,7 +562,7 @@ pub struct Stage {
  command_pos:[f64;3],
  floor:Option<u64>,
  /// What the last method answers through its arguments.
- handed:Option<Vec<f64>>,
+ handed:Option<Vec<Value>>,
  /// The action the mission is asked about: whose it is, its target and its energy.
  asked:Option<(u64,u64,f64)>,
  /// What the mission keeps with the game: its timers, what it wants done, what it added to a count, the triggers it
@@ -947,6 +964,25 @@ impl Stage {
   if let Some(&set)=thing.flags.get(&flag){return set;}
   let (marks,prototype)=(thing.marks,thing.prototype.clone());
   marks.unwrap_or_else(||self.prototype(&prototype).flags)&flag!=0
+ }
+ /// Whether a thing meets the restrictions of a command that is to be aimed at it.
+ fn allowed(&mut self,id:u64,restrictions:i64)->bool{
+  let asked=|name:&str|restriction(name).is_some_and(|bit|restrictions&bit!=0);
+  if MARKS.iter().any(|&(name,flag)|asked(name)&&!self.marked(id,flag)){return false;}
+  if asked("RESTRICT_COOLABLE")&&self.fire_places(id).is_empty(){return false;}
+  let Some(thing)=self.thing(id) else{return true};
+  !(asked("RESTRICT_BURNING")&&!thing.burning()||asked("RESTRICT_NOTBURNING")&&thing.burning()||asked("RESTRICT_NOTDESTROYED")&&thing.burnt==BURNT
+   ||asked("RESTRICT_NOTINJURED")&&thing.hurt.is_some()||asked("RESTRICT_NOTARRESTED")&&thing.arrested||asked("RESTRICT_NOTLINKED")&&thing.leads.or(thing.guard).is_some())
+ }
+ /// Whether a thing can carry out a command as it is: with what it holds, its hose, and where it would fetch something.
+ fn able(&mut self,id:u64,rules:&Rules)->bool{
+  let Some(thing)=self.thing(id) else{return false};
+  if rules.callers.is_some_and(|kinds|kinds&thing.kind==0){return false;}
+  let (person,holds,coupled)=(thing.kind==PERSON,thing.equipment,thing.hose.is_some());
+  if person&&(rules.equipment.is_some_and(|gear|if gear==0{holds!=0}else{gear&holds==0})||rules.hose==UNCOUPLED&&coupled||rules.hose==COUPLED&&holds==HOSE&&!coupled){return false;}
+  if rules.source==0{return true;}
+  let all:Vec<u64>=self.things().filter(|thing|thing.kind==VEHICLE&&thing.visible()).map(|thing|thing.id).collect();
+  all.into_iter().any(|car|self.marked(car,rules.source))
  }
  /// Who is trapped in or under a thing.
  fn trapped(&self,id:u64)->Option<u64>{
@@ -1557,7 +1593,7 @@ impl Stage {
     truth(self.things().any(|thing|thing.kind&kinds!=0&&!thing.hidden&&!thing.seated()&&self.side(thing)==role&&self.within(&text(0),thing.position)))
    },
    "Game::IsMultiplayer"=>Value::Int(0),
-   "Game::GetTime"=>{self.handed=Some(self.clock.unwrap_or([12.0,0.0,0.0]).to_vec());Value::Void},
+   "Game::GetTime"=>{self.handed=Some(self.clock.unwrap_or([12.0,0.0,0.0]).map(Value::Float).to_vec());Value::Void},
    "Game::SetTime"=>{self.clock=Some(std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)));Value::Void},
    // shortcut: the ground is the floor, as nothing stands on a bridge or a platform yet; tell them apart once things do.
    "Game::GetFloorHeight"|"Game::GetGroundHeight"=>Value::Float(self.floor_height(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float)).unwrap_or(0.0)),
@@ -1652,7 +1688,7 @@ impl Stage {
    "Math::RotateVector"=>{
     if let (Some(Value::List(turn)),[x,y,z])=(args.get(3),&args.iter().take(3).map(Value::float).collect::<Vec<f64>>()[..]) {
      let turn:Vec<f64>=turn.borrow().iter().map(Value::float).collect();
-     if turn.len()==9{self.handed=Some((0..3).map(|i|turn[3*i]*x+turn[3*i+1]*y+turn[3*i+2]*z).collect());}
+     if turn.len()==9{self.handed=Some((0..3).map(|i|Value::Float(turn[3*i]*x+turn[3*i+1]*y+turn[3*i+2]*z)).collect());}
     }
     Value::Void
    },
@@ -1730,6 +1766,14 @@ impl Stage {
     let to=args.first().and_then(Value::as_vector).or_else(||self.thing(other?).map(|other|other.position))?;
     return Some(truth(self.in_reach(id,to)));
    },
+   // shortcut: a point on the straight way there, whatever stands on it; look for a free one once cranes get stuck.
+   ("FindReachablePosition",_)=>{
+    let (from,to)=(self.thing(id)?.position,self.thing(other?)?.position);
+    let away=(from[0]-to[0]).hypot(from[1]-to[1]);
+    let part=(0.7*CRANE.0/away.max(1.0)).min(1.0);
+    self.handed=Some(vec![Value::Void,Value::vector([to[0]+(from[0]-to[0])*part,to[1]+(from[1]-to[1])*part,to[2]])]);
+    return Some(truth(true));
+   },
    ("CheckUnloadPossible",_)=>{
     let to=args.get(1).and_then(Value::as_vector)?;
     let load=self.cargo(id);
@@ -1786,7 +1830,7 @@ impl Stage {
      _=>Value::Int(places.len() as i64),
     });
    },
-   ("GetRotation",_)=>{self.handed=Some(self.thing(id)?.rotation.to_vec());return Some(Value::Void);},
+   ("GetRotation",_)=>{self.handed=Some(self.thing(id)?.rotation.map(Value::Float).to_vec());return Some(Value::Void);},
    _=>{},
   }
   // Scripts tell by its parts what a thing is and carries. AUBPlus switches a part on and then asks whether
@@ -2235,20 +2279,29 @@ impl Host for Stage {
    Some(object @ Value::Object(_)) if name=="SetPriority"=>{
     self.priorities.retain(|(set,_)|!same(set,object));
     self.priorities.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
-   Some(object @ Value::Object(_)) if name=="SetRestrictions"=>{
-    if args.first().map_or(0,Value::int)&SELF_EXECUTE!=0{self.direct.push(object.clone());}
-    if args.first().map_or(0,Value::int)&PULLS!=0{self.pulling.push(object.clone());}
+   Some(object @ Value::Object(_)) if ["SetRestrictions","SetPossibleEquipment","SetPossibleCallers","SetNeedsConnectedHose","SetNeedsCarWithFlagSet"].contains(&name)=>{
+    let what=args.first().map_or(0,Value::int);
+    let at=self.rules.iter().position(|(set,_)|same(set,object)).unwrap_or_else(||{self.rules.push((object.clone(),Rules::default()));self.rules.len()-1});
+    let rules=&mut self.rules[at].1;
+    match name {
+     "SetRestrictions"=>rules.restrictions=what,
+     "SetPossibleEquipment"=>rules.equipment=Some(what),
+     "SetPossibleCallers"=>rules.callers=Some(what),
+     "SetNeedsConnectedHose"=>rules.hose=what,
+     _=>rules.source=what,
+    }
     Some(Value::Void)
    },
    _=>None,
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
+  if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("RESTRICT_PULLABLE",PULLS),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
- fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
+ fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
    // All of these are the same thing seen as what it is, as in `Vehicle v(Caller);`.
@@ -2312,8 +2365,7 @@ struct Command {
  picture:Option<PathBuf>,
  /// Whether a click runs it at once; the others ask for a target first.
  direct:bool,
- /// Whether it takes only what can be dragged away.
- pulls:bool,
+ rules:Rules,
  /// The kinds of things it takes as its target, if it said so.
  targets:Option<i64>,
 }
@@ -2349,12 +2401,12 @@ impl Scripts {
    if instance.borrow().native_base()!=Some("CommandScript"){continue;}
    // The game's own scripts name a command by its class, mods by what its constructor says.
    let given=self.interp.host.named.iter().find(|(named,_)|matches!(named,Value::Object(n) if Rc::ptr_eq(n,instance))).map(|(_,name)|name.clone());
-   let is=|list:&[Value]|list.iter().any(|listed|matches!(listed,Value::Object(o) if Rc::ptr_eq(o,instance)));
+   let rules=self.interp.host.rules.iter().find(|(set,_)|same(set,object)).map(|(_,rules)|rules.clone()).unwrap_or_default();
    let name=given.unwrap_or_else(||instance.borrow().class.name.clone());
    let icon=self.interp.host.icons.iter().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|(_,icon)|icon.clone());
    // The game's own commands set no icon: theirs is the picture that is named like the command.
    let picture=self.interp.host.root.as_deref().and_then(|root|assets::resolve_game_ref(root,&format!("UI/Game/Icons/Commands/{}_normal.dds",icon.as_deref().unwrap_or(&name))));
-   let command=Command{object:object.clone(),shown:picture.is_some()||icon.is_some(),picture,direct:is(&self.interp.host.direct),pulls:is(&self.interp.host.pulling),
+   let command=Command{object:object.clone(),shown:picture.is_some()||icon.is_some(),picture,direct:rules.restrictions&SELF_EXECUTE!=0,rules,
     targets:self.interp.host.targets.iter().rev().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|&(_,kinds)|kinds)};
    self.commands.insert(name.to_lowercase(),command);
   }
@@ -2490,14 +2542,34 @@ impl Scripts {
   self.ask_mission(event,vec![Value::text(command),handle(id),target]).is_some_and(|answer|!matches!(answer,Value::Void)&&!answer.truth())
  }
  fn takes(&mut self,id:u64,command:&str,target:u64)->bool{
-  let Some((object,kinds,pulls))=self.commands.get(&command.to_lowercase()).map(|command|(command.object.clone(),command.targets,command.pulls)) else{return false};
-  if pulls&&!self.interp.host.marked(target,PULLABLE){return false;}
+  let Some((object,kinds,restrictions))=self.commands.get(&command.to_lowercase()).map(|command|(command.object.clone(),command.targets,command.rules.restrictions)) else{return false};
+  if !self.interp.host.allowed(target,restrictions){return false;}
   // A street is floor to a command that names only the floor.
   let kind=self.interp.host.thing(target).map_or(0,|thing|if thing.kind==STREET{STREET|FLOOR}else{thing.kind});
   kinds.map_or(true,|kinds|kinds&kind!=0)&&(!self.interp.has_method(&object,"CheckTarget")||match self.interp.call(&object,"CheckTarget",vec![handle(id),handle(target),Value::Int(0)]) {
    Ok(takes)=>takes.truth(),
    Err(error)=>{self.problems.insert(format!("{command}: {error}"));false},
   })
+ }
+ /// Takes in a vehicle the player called, with its crew on its seats, and tells the mission that it is there.
+ pub fn enlist(&mut self,unit:&assets::UnitSpec,position:[f64;3],rotation:[f64;9])->u64{
+  let stage=self.stage();
+  let id=stage.next_id;
+  let seats=stage.prototype(&unit.prototype);
+  let places=[unit.places[0].max(seats.passengers),unit.places[1].max(seats.transports)].map(Some);
+  let mut vehicle=Thing::new(id,&unit.name,&unit.prototype,VEHICLE,position);
+  vehicle.places=places;
+  (vehicle.rotation,vehicle.home,vehicle.blue)=(rotation,Some(position),true);
+  stage.add(vehicle);
+  for prototype in &unit.crew {
+   let person=stage.next_id;
+   let mut rider=Thing::new(person,"Unnamed",prototype,PERSON,position);
+   rider.inside=Some(id);
+   stage.add(rider);
+   if let Some(vehicle)=stage.thing_mut(id){vehicle.passengers.push(person);}
+  }
+  self.ask_mission("OnSquadVehicleArrived",vec![handle(id)]);
+  id
  }
  /// What a right click means to a thing, as in the game: of its commands that take a target, the one with the
  /// highest priority that takes this one. Of equal ones the command a script gave it last comes first.
@@ -2524,12 +2596,13 @@ impl Scripts {
  }
  /// Whether the script of a command holds it possible for a thing now.
  fn possible(&mut self,id:u64,command:&str)->bool{
-  let Some(object)=self.commands.get(&command.to_lowercase()).map(|command|command.object.clone()) else{return false};
+  let Some((object,rules))=self.commands.get(&command.to_lowercase()).map(|command|(command.object.clone(),command.rules.clone())) else{return false};
+  if !self.interp.host.able(id,&rules){return false;}
   !self.interp.has_method(&object,"CheckPossible")||self.interp.call(&object,"CheckPossible",vec![handle(id)]).is_ok_and(|possible|possible.truth())
  }
  /// Has a thing carry out one of its commands on itself, before whatever else it is doing.
  pub fn order(&mut self,id:u64,command:&str){
-  self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target:0,child:0});
+  self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target:id,child:0});
  }
 
  /// Lets the mission look at the game, which it does with every frame.
@@ -2777,6 +2850,8 @@ impl Scripts {
       let done=match stage.thing_mut(patient).filter(|patient|patient.hurt.is_some()&&!patient.dead&&!fast) {
        None=>true,
        Some(patient)=>{
+        // Nothing may be transported that no doctor has looked at, and the game's own commands set this nowhere.
+        patient.classified=true;
         if !hold{patient.life=(patient.life+HEALING*f64::from(passed)).min(WHOLE);}
         let whole=!hold&&patient.life>=WHOLE;
         // One that is whole again waits for its transport and gets no worse.
@@ -3040,6 +3115,7 @@ mod tests {
     if (childID == 1) Caller->PushActionUnload(ACTION_NEWLIST);
     if (childID == 2) Caller->PushActionLiftWithCrane(ACTION_NEWLIST, Target);
     if (childID == 3) Caller->PushActionDropWithCrane(ACTION_NEWLIST, Vector(200.0f, 800.0f, 0.0f));
+    if (childID == 4) { Vector Pos(0.0f, 0.0f, 0.0f); v.FindReachablePosition(&w, Pos); Caller->SetPosition(Pos); }
     if (childID == 9) Caller->SetUserData(Caller->GetCarriedObjects().GetNumObjects() + 10 * Caller->IsCarryingAnything() + 100 * w.IsFlagSet(OF_RECOVERABLE)
      + 1000 * v.CanBeTaken(&w) + 10000 * v.CheckUnloadPossible(&w, Caller->GetTargetPoint(&w, TARGET_UNLOAD))); } };").unwrap();
   let run=|scripts:&mut Scripts,who:u64,child:i64,seconds:usize|{
@@ -3056,6 +3132,11 @@ mod tests {
   assert_eq!(run(&mut scripts,5,9,1).2,1100);
   // That is too far for the crane.
   assert_eq!((run(&mut scripts,6,9,1).2,run(&mut scripts,6,2,1).0),(10100,[-300.0,0.0,0.0]));
+  // Out of its reach it is told where to go, and that is on its side of the load.
+  run(&mut scripts,6,4,1);
+  let crane=scripts.stage().thing_mut(6).unwrap();
+  assert_eq!(crane.position.map(f64::round),[-145.0,465.0,0.0]);
+  crane.position=[0.0,900.0,0.0];
   scripts.stage().thing_mut(7).unwrap().position=[100.0,600.0,0.0];
   // It goes up, over and down again, and is off the hook then.
   assert_eq!(run(&mut scripts,6,2,3).0,[100.0,600.0,150.0]);
@@ -3213,7 +3294,7 @@ mod tests {
   order(&mut scripts,11,12,0);
   scripts.step(2.0);
   let victim=scripts.stage().thing(12).unwrap();
-  assert_eq!((victim.life,victim.health,victim.animation()),(480.0,0.0,LYING));
+  assert_eq!((victim.life,victim.health,victim.animation(),victim.classified),(480.0,0.0,LYING,false));
   // With the medic at work the life comes back; whole again, the victim stays down but loses no more.
   order(&mut scripts,11,12,1);
   assert_eq!(scripts.stage().thing(11).unwrap().animation(),TREATING);
@@ -3221,6 +3302,7 @@ mod tests {
   let stage=scripts.stage();
   let (medic,victim)=(stage.thing(11).unwrap(),stage.thing(12).unwrap());
   assert_eq!((victim.life,victim.drain,victim.hurt.is_some(),victim.animation(),medic.animation()),(WHOLE,0.0,true,LYING,""));
+  assert!(victim.classified);
   // One who only holds the victim keeps it as it is, for as long as it stays.
   order(&mut scripts,11,12,2);
   scripts.step(10.0);
@@ -3573,6 +3655,49 @@ mod tests {
   scripts.stage().push(55,NEW_LIST,Action::Drag(None));
   scripts.step(0.1);
   assert!(!says(&mut scripts,55,"IsPulling"));
+ }
+ #[test] fn a_command_is_held_to_the_conditions_it_declares(){
+  let mut stage=stage();
+  stage.prototypes.insert("shed.e4p".into(),Prototype{fires:vec![Place::default()],..Prototype::default()});
+  for (id,prototype,kind) in [(70,"",PERSON),(71,"shed.e4p",OBJECT),(72,"",OBJECT),(73,"",VEHICLE)]{stage.add(Thing::new(id,"x",prototype,kind,[0.0;3]));}
+  let mut scripts=Scripts::new(stage);
+  let push="void PushActions(GameObject *Caller, Actor *Target, int childID) {}";
+  scripts.add(&format!("object Extinguish : CommandScript {{ Extinguish() {{ SetRestrictions(RESTRICT_BURNING); SetPossibleEquipment(EQUIP_FIREHOSE | EQUIP_FIRE_EXTINGUISHER); SetNeedsConnectedHose(CFN_NEEDED); }} {push} }};
+   object Cool : CommandScript {{ Cool() {{ SetRestrictions(RESTRICT_COOLABLE | RESTRICT_NOTBURNING); SetPossibleCallers(ACTOR_PERSON); }} {push} }};
+   object GetShears : CommandScript {{ GetShears() {{ SetRestrictions(RESTRICT_HASSHEARS | RESTRICT_NOTDESTROYED); SetNeedsCarWithFlagSet(OF_HAS_SHEARS); }} {push} }};
+   object Lift : CommandScript {{ Lift() {{ SetPossibleEquipment(EQUIP_NONE); }} {push} }};")).unwrap();
+  let can=|scripts:&mut Scripts,who:u64|["Extinguish","Cool","GetShears","Lift"].map(|command|scripts.possible(who,command));
+  assert_eq!(can(&mut scripts,70),[false,true,false,true]);
+  // A vehicle holds nothing, so what one would have to hold does not stop it.
+  assert_eq!(can(&mut scripts,73),[true,false,false,true]);
+  let stage=scripts.stage();
+  stage.method(73,"SetFlag",&[stage.constant("OF_HAS_SHEARS").unwrap()]);
+  stage.thing_mut(70).unwrap().equipment=HOSE;
+  assert_eq!(can(&mut scripts,70),[false,true,true,false]);
+  scripts.stage().thing_mut(70).unwrap().hose=Some(73);
+  assert!(scripts.possible(70,"Extinguish"));
+  let takes=|scripts:&mut Scripts|[("Extinguish",71),("Cool",71),("Cool",72),("GetShears",73),("GetShears",72)].map(|(command,target)|scripts.takes(70,command,target));
+  assert_eq!(takes(&mut scripts),[false,true,false,true,false]);
+  scripts.stage().thing_mut(71).unwrap().fires=vec![(true,400.0)];
+  assert_eq!(takes(&mut scripts),[true,false,false,true,false]);
+ }
+ #[test] fn a_called_vehicle_brings_its_crew(){
+  let mut stage=stage();
+  stage.prototypes.insert("medic.e4p".into(),Prototype{role:SQUAD,commands:vec!["Heal".into()],..Prototype::default()});
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object M : MissionScript { void OnSquadVehicleArrived(Vehicle *v) { System::Log(\"%s brings %d\", v->GetName(), v->GetPassengers().GetNumPersons()); } };").unwrap());
+  let turn=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
+  let unit=assets::UnitSpec{name:"RTW".into(),prototype:"rtw.e4p".into(),crew:vec!["medic.e4p".into();2],places:[2,1],..Default::default()};
+  let id=scripts.enlist(&unit,[50.0,60.0,0.0],turn);
+  assert_eq!(scripts.stage().method(id,"GetFreeTransports",&[]).unwrap().int(),1);
+  assert_eq!(scripts.stage().log.last().unwrap(),"RTW brings 2");
+  let crew=scripts.stage().riders(id);
+  scripts.stage().method(crew[1],"PushActionLeaveCar",&[Value::Int(NEW_LIST),handle(id)]);
+  for _ in 0..4{scripts.step(1.0);}
+  let stage=scripts.stage();
+  assert_eq!((stage.riders(id),stage.thing(id).unwrap().rotation),(vec![crew[0]],turn));
+  let out=stage.thing(crew[1]).unwrap();
+  assert!(!out.seated()&&out.position!=[50.0,60.0,0.0]&&out.commands.contains("Heal")&&stage.side(out)==SQUAD);
  }
  #[test] fn contamination_reaches_the_unprotected_and_wears_them_down(){
   let mut scripts=danger();

@@ -94,6 +94,10 @@ A path has the same line of points after the u32 0x105, the 4 bytes and the seco
 
 A spawn point goes on after the bounding box, two u32 zeros in between, with the u32 0x103, a u32 that is 1 where vehicles appear and 0 for persons, the interval in seconds as a float, a second float (5 in the game, 25 to 100 in AUBPlus; not known), 2 bytes, the name of the path as a UTF-16 string with its length in front, 8 zero bytes, the position as 3 floats, a float 100 and the count of prototypes. Each prototype is a UTF-16 string with its length in front, followed by 2 bytes and a float 1. Vehicles appear at the end of the path the direction starts from. Of the 36 spawn points for persons on the base freeplay map 14 name no path.
 
+### Unit files
+
+`Units/Vehicles/<group>/<unit>/unit.xml` (UTF-16) describes a vehicle the player can call, once under `campaign` and once under `freeplay`: `prototype`, `space` (the seats), `loadspace` (how many it takes to hospital or prison) and `personnel` with a `unit` for each kind of person, whose `defaultcount` says how many come along unless the player chooses otherwise. The prototypes of the base game have 0 for `NumPassengers` and `NumTransports`, so these numbers count there; those of AUBPlus fill both in. `Units/Personnel/<group>/<unit>/unit.xml` names the prototypes of a kind of person, one or more for each `level`.
+
 ### EFT
 
 | Field | Type | Notes |

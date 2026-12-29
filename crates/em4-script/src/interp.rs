@@ -90,8 +90,8 @@ pub trait Host {
  fn constant(&self,name:&str)->Option<Value>;
  /// A value of one of the game's types, as in `Vehicle v(Caller);`.
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>;
- /// The numbers the last method answered through its arguments, as `GetRotation(a, b, ...)` does.
- fn handed_back(&mut self)->Option<Vec<f64>>{None}
+ /// What the last method answered through its arguments, as `GetRotation(a, b, ...)` does. `Void` leaves one as it was.
+ fn handed_back(&mut self)->Option<Vec<Value>>{None}
  /// A field of a thing of the game, such as the `Target` of a `MoveResult`.
  fn field(&self,_on:&Value,_name:&str)->Option<Value>{None}
 }
@@ -748,9 +748,7 @@ impl<H:Host> Interp<H> {
      if let [x,y,z]=v[..]{return Ok(Value::vector(if length>0.0{[x/length,y/length,z/length]}else{[0.0;3]}));}
     }
     if let Some(value)=self.host.call(Some(&on),name,&plain(&args)) {
-     for (to,number) in given.iter().zip(self.host.handed_back().unwrap_or_default()) {
-      if let Ok(place)=self.place(to,frame){Self::write(&place,Value::Float(number));}
-     }
+     self.hand_back(given,frame);
      return Ok(value);
     }
     let kind=match &on{Value::Object(i)=>i.borrow().class.name.clone(),Value::Native(kind,_)=>kind.to_string(),Value::Void=>"nothing".into(),_=>"value".into()};
@@ -795,11 +793,7 @@ impl<H:Host> Interp<H> {
     let this=frame.this.clone().map(Value::Object);
     let found=match &this{Some(this)=>self.host.call(Some(this),&name,&args),None=>None};
     let found=found.or_else(||self.host.call(None,&name,&args));
-    if found.is_some() {
-     for (to,number) in given.iter().zip(self.host.handed_back().unwrap_or_default()) {
-      if let Ok(place)=self.place(to,frame){Self::write(&place,Value::Float(number));}
-     }
-    }
+    if found.is_some(){self.hand_back(given,frame);}
     let found=found.or_else(||self.host.construct(&name,&args));
     Ok(found.unwrap_or_else(||{self.unknown.insert(name);Value::Void}))
    },
@@ -807,6 +801,12 @@ impl<H:Host> Interp<H> {
   }
  }
 
+ fn hand_back(&mut self,given:&[Expr],frame:&mut Frame){
+  for (to,value) in given.iter().zip(self.host.handed_back().unwrap_or_default()) {
+   if matches!(value,Value::Void){continue;}
+   if let Ok(place)=self.place(to,frame){Self::write(&place,value);}
+  }
+ }
  /// The functions of C's library that scripts use.
  fn library(&mut self,name:&str,args:&[Value])->Option<Run<Value>>{
   let text=|i:usize|args.get(i).map(Value::to_text).unwrap_or_default();

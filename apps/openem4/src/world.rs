@@ -819,6 +819,11 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[Quad],dt:f32){
   }
  }
 }
+/// Tells the scripts of a vehicle the player called, so that it has a crew and the commands of its prototype.
+fn enlist(scripts:&mut Option<Scripts>,vehicle:&mut Vehicle,unit:&assets::UnitSpec){
+ let Some(scripts)=scripts else{return};
+ vehicle.thing=Some(scripts.enlist(unit,vehicle.unit.position.map(f64::from),vehicle.unit.rotation().map(f64::from)));
+}
 /// Puts a vehicle into the world: on free ground close to `near`, or with `exact` right there.
 fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],spec:&assets::UnitSpec,near:[f32;2],exact:bool)->Result<Vehicle,String>{
  let (body,parts)=loader.parts(&spec.prototype)?;
@@ -962,7 +967,7 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
    lane.pick=pick;
    // A prototype that cannot be built is tried once.
    if failed.contains(prototype){continue;}
-   let spec=assets::UnitSpec{name:String::new(),group:String::new(),prototype:prototype.clone()};
+   let spec=assets::UnitSpec{name:String::new(),group:String::new(),prototype:prototype.clone(),..Default::default()};
    match spawn(renderer,loader,map,grid,&[],&spec,lane.start,true) {
     Ok(vehicle)=>{cars.push(Car{vehicle,lane:index,prototype:prototype.clone(),thing:None});car=Some(cars.len()-1);},
     Err(error)=>{eprintln!("traffic {prototype}: {error}");failed.insert(prototype.clone());},
@@ -1478,8 +1483,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
    if exact{name==wanted.to_lowercase()}else{name.contains(&wanted.to_lowercase())}
   });
   match named(true).or_else(||named(false)) {
-   Some(prototype)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,prototype,[camera.target[0],camera.target[1]],false){
-    Ok(vehicle)=>vehicles.push(vehicle),
+   Some(unit)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,unit,[camera.target[0],camera.target[1]],false){
+    Ok(mut vehicle)=>{enlist(&mut scripts,&mut vehicle,unit);vehicles.push(vehicle);},
     Err(e)=>eprintln!("--call {wanted}: {e}"),
    },
    None=>eprintln!("--call {wanted}: no vehicle of that name"),
@@ -1722,7 +1727,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          }
          let title=scripts.stage().title(id);
          let Some(thing)=scripts.stage().thing(id) else{continue};
-         let spec=assets::UnitSpec{name:title.clone(),group:String::new(),prototype:thing.prototype.clone()};
+         let spec=assets::UnitSpec{name:title.clone(),group:String::new(),prototype:thing.prototype.clone(),..Default::default()};
          match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&spec,[thing.position[0] as f32,thing.position[1] as f32],true) {
           Ok(mut vehicle)=>{
            vehicle.thing=Some(id);
@@ -1832,7 +1837,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&game.incidents,&mut vehicles,i,home);},
        hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&game.incidents,&mut vehicles,unit,game.incidents[i].position);},
        hud::Action::Spawn(i)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false){
-        Ok(vehicle)=>{vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
+        Ok(mut vehicle)=>{enlist(&mut scripts,&mut vehicle,&catalog[i]);vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
         Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",catalog[i].name)),
        },
       }
