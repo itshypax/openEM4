@@ -278,8 +278,10 @@ pub struct Stage {
  pub root:Option<PathBuf>,
  /// What the prototype files read so far say: the type of a vehicle, the commands of its objects and the names of its parts.
  prototypes:HashMap<String,Prototype>,
- /// How hot each material gets, once the file that says it was read.
- materials:Option<HashMap<String,f64>>,
+ /// What each material does in a fire, once the file that says it was read.
+ materials:Option<HashMap<String,Material>>,
+ /// The heat that places which do not burn have taken up from the fires near them, by thing and number of the place.
+ heated:HashMap<(u64,usize),f64>,
  /// The houses that can be entered with the floor of each, once somebody was looked for in them.
  floors:Option<Vec<(u64,Rc<Floor>)>>,
  /// The ground of the map: its size in points and the height at each.
@@ -316,6 +318,14 @@ fn beside(vehicle:&Thing)->[f64;3]{
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
 fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_,id)=>Some(id),_=>None}}
 
+/// What a material does in a fire, as its line in `Specs/materials.xml` says: how hot it gets and in how many seconds, the heat
+/// it takes up before it burns, what it loses of that each second and what it withstands of the heat that reaches it each second.
+#[derive(Debug,Clone,Copy,Default,PartialEq)]
+struct Material {hottest:f64,charge:f64,combustion:f64,cooling:f64,resistance:f64}
+/// A place where the objects of a prototype can burn: its name, where it sits on the model and its material. Its heat
+/// is whole within the first radius of `reach` and gone at the second, and those that are `linked` heat each other.
+#[derive(Clone,Default)]
+struct Place {name:String,at:[f32;3],material:Material,reach:[f64;2],linked:bool}
 /// What a prototype file says that scripts ask for: the type of a vehicle, the commands of its objects,
 /// its named parts with their place on it, and its seats. `other` is the second prototype of a stretcher
 /// team: the one with a patient on the stretcher is named like the empty one with `injured` at the end, as
@@ -324,8 +334,8 @@ fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_
 struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
  /// Its named parts that the game makes objects of their own: name, prototype, place and turn on it.
  own:Vec<(String,String,[f32;3],[f32;9])>,
- /// The places where its objects can burn: name, place on the model and the temperature its material gets to.
- fires:Vec<(String,[f32;3],f64)>,
+ /// The places where its objects can burn.
+ fires:Vec<Place>,
  /// What each of those places shows while it burns: whether it belongs to the fire at its height, the
  /// emitter, its place on the model and how far it is turned about the upright axis, in degrees.
  effects:Vec<Vec<(bool,String,[f32;3],f32)>>,
@@ -364,7 +374,6 @@ fn world(place:[f64;3],turn:&[f64;9],part:[f32;3])->[f64;3]{
  let part=part.map(f64::from);
  std::array::from_fn(|i|place[i]+turn[3*i]*part[0]+turn[3*i+1]*part[1]+turn[3*i+2]*part[2])
 }
-/// How hot each material gets: the `maxtemp` of its line in `Specs/materials.xml`, by its name in small letters.
 /// The place on a line that is nearest to `at`, and the number of the stretch it lies on.
 fn nearest(points:&[[f64;3]],at:[f64;3])->Option<(usize,[f64;3])>{
  let stretch=|i:usize|{
@@ -377,15 +386,18 @@ fn nearest(points:&[[f64;3]],at:[f64;3])->Option<(usize,[f64;3])>{
  };
  (0..points.len().saturating_sub(1).max(points.len().min(1))).map(|i|(i,stretch(i))).min_by(|a,b|a.1.0.total_cmp(&b.1.0)).map(|(i,(_,spot))|(i,spot))
 }
-fn material_temperatures(text:&str)->HashMap<String,f64>{
+/// The materials of `Specs/materials.xml` by their names in small letters.
+fn materials(text:&str)->HashMap<String,Material>{
  let value=|line:&str,key:&str|line.split_once(key).and_then(|(_,rest)|rest.split('"').next().map(str::to_string));
- text.split("<material ").skip(1).filter_map(|line|Some((value(line,"name=\"")?.to_lowercase(),value(line,"maxtemp=\"")?.parse().ok()?))).collect()
+ let number=|line:&str,key:&str|value(line,key).and_then(|number|number.parse().ok());
+ text.split("<material ").skip(1).filter_map(|line|Some((value(line,"name=\"")?.to_lowercase(),Material{hottest:number(line,"maxtemp=\"")?,
+  charge:number(line,"chargetime=\"").unwrap_or(0.0),combustion:number(line,"combustion=\"").unwrap_or(0.0),
+  cooling:number(line,"cooling=\"").unwrap_or(0.0),resistance:number(line,"heatres=\"").unwrap_or(0.0)}))).collect()
 }
-/// Sets a place on fire.
-// shortcut: fire neither grows nor spreads, so one lit cold starts as hot as its material gets; heat it over time once fires spread.
-fn light(fire:&mut (bool,f64),hottest:f64){
+/// Sets a place on fire. One whose material takes time to get hot starts as cold as it is.
+fn light(fire:&mut (bool,f64),material:&Material){
  fire.0=true;
- if fire.1<=0.0{fire.1=hottest;}
+ if fire.1<=0.0&&material.charge<=0.0{fire.1=material.hottest;}
 }
 
 impl Stage {
@@ -401,11 +413,12 @@ impl Stage {
     .filter(|other|self.root.as_ref().is_some_and(|root|assets::resolve_game_ref(root,other).is_some()));
    if self.materials.is_none() {
     let text=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,"Specs/materials.xml")).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
-    self.materials=Some(material_temperatures(&text));
+    self.materials=Some(materials(&text));
    }
    let (fires,effects)=e4p_assembly::fire_children(&bytes).into_iter().map(|fire|{
-    let hottest=self.materials.as_ref().and_then(|materials|materials.get(&fire.material.to_lowercase())).copied().unwrap_or(0.0);
-    ((fire.name,fire.position,hottest),fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
+    let material=self.materials.as_ref().and_then(|materials|materials.get(&fire.material.to_lowercase())).copied().unwrap_or_default();
+    (Place{name:fire.name,at:fire.position,material,reach:fire.reach.map(f64::from),linked:!fire.unlinked},
+     fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
    }).unzip();
    let particle=e4p_assembly::particle(&bytes);
    let lasts=particle.as_ref().and_then(|name|{
@@ -420,7 +433,7 @@ impl Stage {
   &self.prototypes[path]
  }
  /// The places where a thing can burn as its prototype has them; the thing gets one fire for each.
- fn fire_places(&mut self,id:u64)->Vec<(String,[f32;3],f64)>{
+ fn fire_places(&mut self,id:u64)->Vec<Place>{
   let Some(prototype)=self.thing(id).map(|thing|thing.prototype.clone()) else{return Vec::new()};
   let places=self.prototype(&prototype).fires.clone();
   if let Some(thing)=self.thing_mut(id){thing.fires.resize(places.len(),(false,0.0));}
@@ -459,12 +472,12 @@ impl Stage {
  // shortcut: a vehicle is one size and the rest is as wide as its fires lie apart; read the bounds of the model once persons keep out of vehicles.
  fn reach(&mut self,id:u64)->Option<f64>{
   let kind=self.thing(id)?.kind;
-  let fires=self.fire_places(id).iter().map(|fire|f64::from(fire.1[0].hypot(fire.1[1]))).fold(0.0,f64::max);
+  let fires=self.fire_places(id).iter().map(|fire|f64::from(fire.at[0].hypot(fire.at[1]))).fold(0.0,f64::max);
   Some(radius(kind).max(fires)+30.0)
  }
  /// What scripts ask of one place where a thing can burn.
  fn fire(&mut self,id:u64,index:usize,name:&str,args:&[Value])->Option<Value>{
-  let (label,place,hottest)=self.fire_places(id).get(index)?.clone();
+  let Place{name:label,at:place,material,..}=self.fire_places(id).get(index)?.clone();
   let now=self.seconds;
   let thing=self.thing_mut(id)?;
   if name=="Burn"&&!thing.burning(){thing.effect=Some(now);}
@@ -472,13 +485,13 @@ impl Stage {
   let fire=thing.fires.get_mut(index)?;
   Some(match name {
    "IsValid"=>Value::Int(1),
-   "Burn"=>{light(fire,hottest);Value::Void},
+   "Burn"=>{light(fire,&material);Value::Void},
    "Stop"=>{fire.0=false;Value::Void},
    "IsBurning"=>Value::Int(fire.0 as i64),
    "GetTemperature"=>Value::Float(fire.1),
    // Heat alone lights nothing here, scripts call `Burn` for that.
    "SetTemperature"=>{fire.1=args.first().map_or(0.0,Value::float).max(0.0);Value::Void},
-   "GetMaxMaterialTemperature"=>Value::Float(hottest),
+   "GetMaxMaterialTemperature"=>Value::Float(material.hottest),
    "GetName"=>Value::text(&label),
    "GetPosition"=>Value::vector(world(position,&rotation,place)),
    _=>return None,
@@ -487,7 +500,57 @@ impl Stage {
  /// The places of a thing that burn, in the world.
  fn ablaze<'a>(&'a self,thing:&'a Thing)->impl Iterator<Item=[f64;3]>+'a{
   let places=self.prototypes.get(&thing.prototype).map_or(&[][..],|prototype|&prototype.fires[..]);
-  thing.fires.iter().zip(places).filter(|(fire,_)|fire.0).map(|(_,place)|world(thing.position,&thing.rotation,place.1))
+  thing.fires.iter().zip(places).filter(|(fire,_)|fire.0).map(|(_,place)|world(thing.position,&thing.rotation,place.at))
+ }
+ /// Lets what burns get hotter and heat what lies in its reach, and gives the things that caught fire from it.
+ // shortcut: the files name these numbers and nobody has watched what the game does with them. Here a place that burns
+ // gets to its hottest evenly over `chargetime` unless it is fought, and hands on its temperature as heat each second:
+ // all of it within `InnerRadius`, less and less up to `OuterRadius`. A place burns once the heat it took up, less
+ // `heatres` and `cooling` each second, has reached `combustion`; one with `Unlink` set neither gives nor takes.
+ // shortcut: nothing burns down or blows up and heat hurts nobody; read `burntime`, `explode` and the burnt models once fires end by themselves.
+ fn spread(&mut self,dt:f64)->Vec<u64>{
+  let (mut fought,mut cooled)=(Vec::new(),Vec::new());
+  for thing in self.things() {
+   match thing.actions.front() {
+    Some(&Action::Extinguish{target,..})=>fought.push(target),
+    Some(&Action::Cool(target))=>cooled.push(target),
+    _=>{},
+   }
+  }
+  let mut sources=Vec::new();
+  for thing in self.things.iter_mut().filter(|thing|!thing.gone&&!thing.hidden&&thing.burning()) {
+   let Some(prototype)=self.prototypes.get(&thing.prototype) else{continue};
+   for (fire,place) in thing.fires.iter_mut().zip(&prototype.fires).filter(|(fire,_)|fire.0) {
+    let Material{hottest,charge,..}=place.material;
+    if charge>0.0&&!fought.contains(&thing.id){fire.1=fire.1.max((fire.1+hottest/charge*dt).min(hottest));}
+    if place.linked{sources.push((world(thing.position,&thing.rotation,place.at),fire.1,place.reach));}
+   }
+  }
+  if sources.is_empty()&&self.heated.is_empty(){return Vec::new();}
+  let (mut heated,mut lit)=(HashMap::new(),Vec::new());
+  for (index,thing) in self.things.iter().enumerate().filter(|(_,thing)|!thing.gone&&!thing.hidden&&!cooled.contains(&thing.id)) {
+   let Some(prototype)=self.prototypes.get(&thing.prototype) else{continue};
+   for (number,place) in prototype.fires.iter().enumerate().filter(|(number,place)|place.linked&&!thing.fires.get(*number).is_some_and(|fire|fire.0)) {
+    let at=world(thing.position,&thing.rotation,place.at);
+    let reaching:f64=sources.iter().map(|(from,heat,reach)|{
+     let far=(0..3).map(|i|(from[i]-at[i]).powi(2)).sum::<f64>().sqrt();
+     heat*((reach[1]-far)/(reach[1]-reach[0]).max(1e-3)).clamp(0.0,1.0)
+    }).sum();
+    let material=place.material;
+    let taken=(reaching-material.resistance).max(0.0);
+    let has=(self.heated.get(&(thing.id,number)).copied().unwrap_or(0.0)+(taken-material.cooling)*dt).max(0.0);
+    if taken>0.0&&has>=material.combustion{lit.push((index,number,prototype.fires.len(),material));}else if has>0.0{heated.insert((thing.id,number),has);}
+   }
+  }
+  self.heated=heated;
+  let (now,mut caught)=(self.seconds,Vec::new());
+  for (index,number,places,material) in lit {
+   let thing=&mut self.things[index];
+   if !thing.burning(){thing.effect=Some(now);caught.push(thing.id);}
+   if thing.fires.len()<places{thing.fires.resize(places,(false,0.0));}
+   light(&mut thing.fires[number],&material);
+  }
+  caught
  }
  /// Every place that burns, in the world.
  pub fn flames(&self)->Vec<[f64;3]>{
@@ -496,15 +559,15 @@ impl Stage {
  /// What the places that burn, the objects of particles and those who were told to emit some show: a number of its own
  /// for each effect, its emitter, where it sits in the world and how it is turned there, and for how many seconds it has run.
  // shortcut: every place of a fire counts from when its object caught fire, also one lit later or one that went from its
- // large effect to its small one; count for each place once fires grow and spread.
+ // small effect to its large one; count for each place once an effect is seen to start wrong.
  // shortcut: a place shows its large fire while it is more than half as hot as it gets and its small one below,
- // which nobody has watched the game do; set the mark by what it shows once fires grow.
+ // which nobody has watched the game do; set the mark by what the game shows.
  pub fn effects(&self)->Vec<(u64,&str,[f64;3],[f64;9],f64)>{
   let mut found=Vec::new();
   for thing in self.things().filter(|thing|!thing.hidden&&thing.burning()) {
    let Some(prototype)=self.prototypes.get(&thing.prototype) else{continue};
    for (place,((fire,spot),effects)) in thing.fires.iter().zip(&prototype.fires).zip(&prototype.effects).enumerate().filter(|(_,((fire,_),_))|fire.0) {
-    let large=fire.1>spot.2/2.0;
+    let large=fire.1>spot.material.hottest/2.0;
     // A place that has nothing for the fire it is at shows what it has for the other.
     let large=large==effects.iter().any(|effect|effect.0==large);
     for (index,effect) in effects.iter().enumerate().filter(|(_,effect)|effect.0==large) {
@@ -938,12 +1001,12 @@ impl Stage {
     let thing=self.thing_mut(id)?;
     if name=="Burn"&&!thing.burning(){thing.effect=Some(now);}
     return Some(match name {
-     "Burn"=>{for (fire,place) in thing.fires.iter_mut().zip(&places){light(fire,place.2);}Value::Void},
+     "Burn"=>{for (fire,place) in thing.fires.iter_mut().zip(&places){light(fire,&place.material);}Value::Void},
      "StopBurning"=>{for fire in &mut thing.fires{fire.0=false;}Value::Void},
      "IsBurning"=>truth(thing.burning()),
      // Scripts ask for a place by its name or by its number.
      "GetFireChild"=>match args.first() {
-      Some(Value::Text(_))=>places.iter().position(|place|place.0.eq_ignore_ascii_case(&text(0))),
+      Some(Value::Text(_))=>places.iter().position(|place|place.name.eq_ignore_ascii_case(&text(0))),
       Some(number)=>usize::try_from(number.int()).ok().filter(|&index|index<places.len()),
       None=>None,
      }.map_or(Value::Void,|index|Value::Native(Rc::from("Fire"),id*FIRES+index as u64)),
@@ -1497,6 +1560,8 @@ impl Scripts {
   self.interp.host.seconds+=f64::from(dt);
   let now=self.interp.host.seconds;
   self.interp.host.sounds.retain(|_,sound|sound.ends>now);
+  // The game tells the mission of what catches fire.
+  for id in self.interp.host.spread(f64::from(dt)){self.ask_mission("OnStartBurning",vec![handle(id)]);}
   // A hurt person gets worse while nobody treats it.
   // shortcut: nobody dies of waiting, life stops at nothing; let them die once the dead can be dealt with.
   let treated:Vec<u64>=self.interp.host.things().filter_map(|t|match t.actions.front(){Some(&Action::Heal{patient,..})=>Some(patient),_=>None}).collect();
@@ -1570,7 +1635,7 @@ impl Scripts {
       if !out{break;}
       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
      },
-     // shortcut: cooling keeps nothing cold, as fire does not spread yet; it is what a mod's foam hangs on.
+     // Cooling has no end of its own; while it lasts its target takes up no heat.
      Some(Action::Cool(_))=>break,
      Some(&mut Action::Announce{name,target,energy})=>{
       thing.actions.pop_front();
@@ -1660,6 +1725,7 @@ fn strings(xml:&str)->Vec<(String,String)>{
 mod tests {
  use super::*;
 
+ fn place(name:&str,at:[f32;3],hottest:f64)->Place{Place{name:name.into(),at,material:Material{hottest,..Material::default()},..Place::default()}}
  fn stage()->Stage{
   let mut stage=Stage::default();
   stage.add(Thing::new(5,"spawnobject","mod:Prototypes/Objects/dummy.e4p",2,[1.0,2.0,3.0]));
@@ -1961,9 +2027,9 @@ mod tests {
   assert_eq!((victim.life,victim.data),(100.0,111011));
   assert_eq!(scripts.problems,BTreeSet::new());
  }
- #[test] fn materials_say_how_hot_they_get(){
-  let hot=material_temperatures("<Materials>\n <material name=\"Bush Hedge small\" combustion=\"750.00\" maxtemp=\"200.00\" />\n <material name=\"Car\" maxtemp=\"15000.00\" />\n</Materials>");
-  assert_eq!((hot["bush hedge small"],hot["car"],hot.len()),(200.0,15000.0,2));
+ #[test] fn materials_say_what_they_do_in_a_fire(){
+  let found=materials("<Materials>\n <material name=\"Bush Hedge small\" combustion=\"750.00\" maxtemp=\"200.00\" burntime=\"480.00\" chargetime=\"70.00\" cooling=\"5.00\" heatres=\"3.00\" force=\"9.00\" />\n <material name=\"Car\" maxtemp=\"15000.00\" />\n</Materials>");
+  assert_eq!((found["bush hedge small"],found["car"],found.len()),(Material{hottest:200.0,charge:70.0,combustion:750.0,cooling:5.0,resistance:3.0},Material{hottest:15000.0,..Material::default()},2));
  }
  #[test] fn a_thing_follows_a_path_to_its_end_and_is_gone(){
   let mut stage=stage();
@@ -2099,7 +2165,7 @@ mod tests {
  }
  #[test] fn a_place_that_burns_shows_its_large_fire_and_below_half_its_heat_the_small_one(){
   let mut stage=stage();
-  stage.prototypes.insert("shed.e4p".into(),Prototype{fires:vec![("FireObject".into(),[0.0;3],400.0),("Other".into(),[0.0;3],400.0)],
+  stage.prototypes.insert("shed.e4p".into(),Prototype{fires:vec![place("FireObject",[0.0;3],400.0),place("Other",[0.0;3],400.0)],
    effects:vec![vec![(false,"smoke".into(),[10.0,0.0,5.0],0.0),(true,"blaze".into(),[10.0,0.0,5.0],90.0)],vec![(false,"embers".into(),[0.0;3],0.0)]],..Prototype::default()});
   stage.add(Thing::new(61,"shed","shed.e4p",OBJECT,[100.0,200.0,0.0]));
   let quarter=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
@@ -2127,6 +2193,38 @@ mod tests {
   assert_eq!(stage.effects(),vec![(62<<16,"useextinguish",[1.0,2.0,3.0],quarter,0.0)]);
   stage.thing_mut(62).unwrap().hidden=true;
   assert!(stage.effects().is_empty());
+ }
+ #[test] fn a_fire_gets_hotter_and_sets_what_is_linked_and_in_its_reach_on_fire(){
+  let mut stage=stage();
+  let bush=|linked:bool|Prototype{fires:vec![Place{name:"FireObject".into(),material:Material{hottest:200.0,charge:40.0,combustion:750.0,cooling:5.0,resistance:0.0},
+   reach:[50.0,200.0],linked,..Place::default()}],..Prototype::default()};
+  stage.prototypes.insert("bush.e4p".into(),bush(true));
+  stage.prototypes.insert("stone.e4p".into(),bush(false));
+  for (id,prototype,x) in [(71,"bush.e4p",0.0),(72,"bush.e4p",100.0),(73,"bush.e4p",260.0),(74,"stone.e4p",-100.0)]{stage.add(Thing::new(id,"bush",prototype,OBJECT,[x,0.0,0.0]));}
+  stage.method(71,"Burn",&[]);
+  let burning=|stage:&Stage|[71,72,73,74].map(|id|stage.thing(id).unwrap().burning());
+  // It starts cold and is half as hot as it gets after half its time.
+  assert_eq!(stage.thing(71).unwrap().fires,vec![(true,0.0)]);
+  let mut caught=Vec::new();
+  for _ in 0..20{caught.extend(stage.spread(1.0));}
+  assert_eq!((stage.thing(71).unwrap().fires[0].1,burning(&stage),caught.len()),(100.0,[true,false,false,false],0));
+  for _ in 20..23{caught.extend(stage.spread(1.0));}
+  assert_eq!((burning(&stage),&caught[..]),([true,true,false,false],&[72][..]));
+  // The second hands it on to one the first does not reach, and what is not linked stays cold.
+  for _ in 23..70{caught.extend(stage.spread(1.0));}
+  assert_eq!((burning(&stage),caught,stage.thing(71).unwrap().fires[0].1),([true,true,true,false],vec![72,73],200.0));
+  // A fire that is fought gets no hotter, and what is cooled takes up no heat.
+  for (id,kind,at) in [(75,OBJECT,[0.0,5000.0,0.0]),(76,OBJECT,[100.0,5000.0,0.0]),(77,PERSON,[0.0,5100.0,0.0])]{stage.add(Thing::new(id,"bush",if kind==OBJECT{"bush.e4p"}else{"man.e4p"},kind,at));}
+  stage.method(75,"Burn",&[]);
+  stage.thing_mut(77).unwrap().actions.push_back(Action::Extinguish{target:75,energy:0.0});
+  for _ in 0..10{stage.spread(1.0);}
+  assert_eq!(stage.thing(75).unwrap().fires[0].1,0.0);
+  stage.thing_mut(77).unwrap().actions[0]=Action::Cool(76);
+  for _ in 0..60{stage.spread(1.0);}
+  assert_eq!((stage.thing(75).unwrap().fires[0].1,stage.thing(76).unwrap().burning()),(200.0,false));
+  stage.thing_mut(77).unwrap().actions.clear();
+  for _ in 0..10{stage.spread(1.0);}
+  assert!(stage.thing(76).unwrap().burning());
  }
  #[test] fn an_effect_that_ends_is_over_after_its_time_and_scripts_stop_and_start_it(){
   let mut scripts=Scripts::new(stage());
@@ -2157,7 +2255,7 @@ mod tests {
  }
  #[test] fn a_hose_is_taken_coupled_and_used(){
   let mut stage=stage();
-  stage.prototypes.insert("bin.e4p".into(),Prototype{fires:vec![("FireObject".into(),[0.0,90.0,0.0],400.0)],..Prototype::default()});
+  stage.prototypes.insert("bin.e4p".into(),Prototype{fires:vec![place("FireObject",[0.0,90.0,0.0],400.0)],..Prototype::default()});
   stage.prototypes.insert("engine.e4p".into(),Prototype{parts:vec![("connector0".into(),[-160.0,45.0,40.0]),("connector1".into(),[160.0,-45.0,40.0])],..Prototype::default()});
   stage.add(Thing::new(51,"engine","engine.e4p",VEHICLE,[0.0,0.0,0.0]));
   stage.add(Thing::new(52,"bin","bin.e4p",OBJECT,[1000.0,0.0,0.0]));
@@ -2317,7 +2415,7 @@ mod tests {
  }
  #[test] fn a_hose_that_aims_by_itself_fights_what_burns_near_it(){
   let mut stage=stage();
-  stage.prototypes.insert("bin.e4p".into(),Prototype{fires:vec![("FireObject".into(),[0.0;3],400.0)],..Prototype::default()});
+  stage.prototypes.insert("bin.e4p".into(),Prototype{fires:vec![place("FireObject",[0.0;3],400.0)],..Prototype::default()});
   stage.add(Thing::new(51,"engine","",VEHICLE,[0.0,0.0,0.0]));
   for (id,x) in [(52,1000.0),(54,1300.0),(55,3000.0)]{stage.add(Thing::new(id,"bin","bin.e4p",OBJECT,[x,0.0,0.0]));}
   let mut man=Thing::new(53,"man","",PERSON,[900.0,0.0,0.0]);
@@ -2342,7 +2440,7 @@ mod tests {
  }
  #[test] fn a_fire_burns_until_it_is_put_out(){
   let mut stage=stage();
-  stage.prototypes.insert("bag.e4p".into(),Prototype{fires:vec![("FireObject".into(),[10.0,0.0,5.0],200.0),("engine".into(),[0.0;3],600.0)],..Prototype::default()});
+  stage.prototypes.insert("bag.e4p".into(),Prototype{fires:vec![place("FireObject",[10.0,0.0,5.0],200.0),place("engine",[0.0;3],600.0)],..Prototype::default()});
   let mut bag=Thing::new(31,"bag","bag.e4p",OBJECT,[100.0,200.0,0.0]);
   bag.rotation=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
   stage.add(bag);

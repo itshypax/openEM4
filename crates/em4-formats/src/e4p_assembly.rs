@@ -198,9 +198,10 @@ pub fn commands(bytes:&[u8])->Vec<String>{names(bytes,"command")}
 #[derive(Debug,Clone,PartialEq)]
 pub struct FireEffect {pub large:bool,pub name:String,pub position:[f32;3],pub turn:f32}
 /// A place on a prototype where its objects can burn: its name for scripts, where it sits on the
-/// model, the material that says how hot it gets, and what burning there looks like.
+/// model, the material that says how hot it gets, and what burning there looks like. `reach` is its
+/// `InnerRadius` and its `OuterRadius`, and `unlinked` whether its `Unlink` is set.
 #[derive(Debug,Clone,PartialEq)]
-pub struct FireChild {pub name:String,pub position:[f32;3],pub material:String,pub effects:Vec<FireEffect>}
+pub struct FireChild {pub name:String,pub position:[f32;3],pub reach:[f32;2],pub unlinked:bool,pub material:String,pub effects:Vec<FireEffect>}
 /// The places where the objects of a prototype can burn.
 pub fn fire_children(bytes:&[u8])->Vec<FireChild>{
  let find=|from:usize,name:&str|{let key=key(name);bytes.get(from..)?.windows(key.len()).position(|window|window==key).map(|hit|from+hit+key.len())};
@@ -217,6 +218,7 @@ pub fn fire_children(bytes:&[u8])->Vec<FireChild>{
    from=entry;
   }
   found.push(FireChild{name:value_string(bytes,own).unwrap_or_default(),position:[number(own,"PosX"),number(own,"PosY"),number(own,"PosZ")],
+   reach:[number(own,"InnerRadius"),number(own,"OuterRadius")],unlinked:find(own,"Unlink").and_then(|end|value_int(bytes,end))==Some(1),
    material:find(own,"Material").and_then(|end|value_string(bytes,end)).unwrap_or_default(),effects});
   at=own;
  }
@@ -289,14 +291,16 @@ mod tests{
    }
    strfield("Name",name,&mut b);
    floatfield("PosX",x,&mut b);floatfield("PosY",2.0,&mut b);floatfield("PosZ",3.0,&mut b);
+   floatfield("InnerRadius",75.0,&mut b);floatfield("OuterRadius",190.0,&mut b);
    strfield("Material","Car",&mut b);
+   b.extend(key("Unlink"));b.extend([1,u32::from(x<0.0)].into_iter().flat_map(u32::to_le_bytes));
   }
   assert_eq!(fire_children(&b),vec![
-   FireChild{name:"engine".into(),position:[1.5,2.0,3.0],material:"Car".into(),effects:effects(1.5)},
-   FireChild{name:"NoEffect".into(),position:[-2.0,2.0,3.0],material:"Car".into(),effects:effects(-2.0)}]);
+   FireChild{name:"engine".into(),position:[1.5,2.0,3.0],reach:[75.0,190.0],unlinked:false,material:"Car".into(),effects:effects(1.5)},
+   FireChild{name:"NoEffect".into(),position:[-2.0,2.0,3.0],reach:[75.0,190.0],unlinked:true,material:"Car".into(),effects:effects(-2.0)}]);
   let mut bare=key("FireChild");
   strfield("Name","spark",&mut bare);
-  assert_eq!(fire_children(&bare),vec![FireChild{name:"spark".into(),position:[0.0;3],material:String::new(),effects:Vec::new()}]);
+  assert_eq!(fire_children(&bare),vec![FireChild{name:"spark".into(),position:[0.0;3],reach:[0.0;2],unlinked:false,material:String::new(),effects:Vec::new()}]);
   assert!(fire_children(b"no fire here").is_empty());
  }
  fn floatfield(key:&str,val:f32,b:&mut Vec<u8>){
