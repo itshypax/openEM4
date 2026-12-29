@@ -972,6 +972,15 @@ fn beside(vehicle:&Thing)->[f64;3]{
  let (place,turn,along,aside)=(vehicle.position,vehicle.rotation,APART,-BESIDE);
  [place[0]+turn[0]*along+turn[1]*aside,place[1]+turn[3]*along+turn[4]*aside,place[2]]
 }
+/// The script of a map, and whether the map is a mission of the campaign.
+fn script_of(root:&Path,map:&str)->(Option<PathBuf>,bool){
+ let script=|name:String|assets::lookup_in_root(root,&format!("Scripts/Game/Mission/{name}.script"));
+ if let Some(play)=script(format!("fp_{map}")){return (Some(play),false);}
+ // Some missions have a script named like their map too, as maps of the free play do.
+ let mission=assets::mission_script(root,map);
+ let campaign=mission.is_some();
+ (mission.or_else(||script(map.to_string())),campaign)
+}
 fn truth(yes:bool)->Value{Value::Int(yes as i64)}
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
 /// Whether an area lies above or below a place. Wrecks lie under the water those who dive for them swim on.
@@ -4086,9 +4095,8 @@ impl Scripts {
     commands.insert(file.file_name().map(|n|n.to_string_lossy().to_lowercase()).unwrap_or_default(),file);
    }
   }
-  let mission=[format!("fp_{map_name}.script"),format!("{map_name}.script")].iter().find_map(|name|assets::lookup_in_root(root,&format!("Scripts/Game/Mission/{name}")))
-   .or_else(||{scripts.campaign=true;assets::mission_script(root,map_name)});
-  scripts.campaign&=mission.is_some();
+  let (mission,campaign)=script_of(root,map_name);
+  scripts.campaign=campaign;
   if scripts.campaign {
    let mission=assets::campaign(root).into_iter().find(|mission|!mission.tutorial&&Path::new(&mission.map).file_stem().is_some_and(|stem|stem.to_string_lossy().eq_ignore_ascii_case(map_name)));
    if let Some(mission)=mission{scripts.interp.host.brief(&mission.name,mission.index);}
@@ -7185,6 +7193,17 @@ mod tests {
   assert_eq!(stage.briefing,None);
   stage.brief("MISSION01",1);
   assert_eq!(stage.briefing,Some(("Kirche".into(),"Einsturz!\n\nEin Kran.".into())));
+ }
+ #[test] fn a_map_the_campaign_lists_is_a_mission_whatever_its_script_is_called(){
+  let root=std::env::temp_dir().join(format!("openem4-listed-{}",std::process::id()));
+  let missions=root.join("Scripts/Game/Mission");
+  std::fs::create_dir_all(&missions).unwrap();
+  std::fs::create_dir_all(root.join("Specs")).unwrap();
+  for name in ["d01","freeplay"]{std::fs::write(missions.join(format!("{name}.script")),"object Plain : MissionScript { Plain() {} };").unwrap();}
+  std::fs::write(root.join("Specs/campaign.xml"),"<campaign><mission name=\"X\" index=\"23\" order=\"20\" map=\"mod:Maps/d01.e4m\" script=\"mod:Scripts/Game/Mission/d01.script\"/></campaign>").unwrap();
+  let campaign=["d01","freeplay","none"].map(|map|{let (script,campaign)=script_of(&root,map);(campaign,script.is_some())});
+  std::fs::remove_dir_all(&root).ok();
+  assert_eq!(campaign,[(true,true),(false,true),(false,false)]);
  }
  #[test] fn hints_are_spoken_one_after_the_other_and_instructions_at_once(){
   let root=std::env::temp_dir().join(format!("openem4-hints-{}",std::process::id()));
