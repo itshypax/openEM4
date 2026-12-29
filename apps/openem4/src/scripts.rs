@@ -4,7 +4,7 @@
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
-use crate::{assets,film::{above,Film},ladder::{self,Ladder},music::Music};
+use crate::{assets,film::{above,Film},ladder::{self,Ladder},music::Music,weather::Weather};
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -901,6 +901,7 @@ pub struct Stage {
  countdown:Option<f64>,
  /// The scenes the mission shows.
  pub film:Film,
+ pub weather:Weather,
  /// Where the map lets boats land.
  landings:Vec<Landing>,
  /// Where the map lets a bridge be laid.
@@ -2562,8 +2563,7 @@ impl Stage {
    // shortcut: an event is told like a hint and its place is dropped; keep events once there is a list to jump from.
    "Game::ShowEvent"=>{self.tell(text(0));Value::Int(0)},
    "Game::SetEventFinished"=>Value::Void,
-   // shortcut: the sky is clear; measure once there is weather.
-   "Weather::GetRainIntensity"|"Weather::GetFlashIntensity"=>Value::Float(0.0),
+   name if name.starts_with("Weather::")=>self.weather.call(&name[9..],args),
    "Audio::PlaySample"=>Value::Int(self.play(text(0),None,false)),
    "Audio::PlaySample3D"=>Value::Int(self.play(text(0),args.get(1).and_then(Value::as_vector),args.get(2).is_some_and(Value::truth))),
    "Audio::PlaySoundtrack"=>{self.music=self.root.as_ref().and_then(|root|Music::load(root,&text(0),args.get(1).map_or(0.0,Value::float)));Value::Void},
@@ -3766,6 +3766,7 @@ impl Scripts {
   (stage.areas,stage.triggers,stage.liquids)=(map.areas.clone(),map.triggers.clone(),map.liquids.clone());
   stage.landings=map.landings.clone();
   (stage.film.cameras,stage.film.view)=(map.cameras.clone(),map.view.unwrap_or_default());
+  stage.weather=Weather::new(&map.sky);
   stage.spans=map.bridge_points.iter().map(|place|Span{place:place.clone(),by:None,side:1.0,laid:0.0,pieces:0}).collect();
   for area in &map.areas {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
@@ -4015,6 +4016,7 @@ impl Scripts {
   let gone:BTreeSet<u64>=self.interp.host.things.iter().filter(|thing|thing.gone&&thing.hum!=0).map(|thing|thing.id).collect();
   self.interp.host.sounds.retain(|_,sound|sound.ends>now&&!sound.follows.is_some_and(|id|gone.contains(&id)));
   self.interp.host.sound_doors();
+  self.interp.host.weather.step(f64::from(dt));
   self.attend(dt);
   // The mission hears what fire does to things, and may say no to an explosion.
   for (event,id) in self.interp.host.spread(f64::from(dt)) {

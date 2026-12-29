@@ -27,9 +27,32 @@ pub struct Batch {pub indices:Range<u32>,pub texture:TextureId}
 /// Floor texture as the map stores it: `tiles_x * tiles_y` square BC1 tiles, row by row.
 pub struct FloorTiles<'a> {pub tiles_x:u32,pub tiles_y:u32,pub tile_size:u32,pub bc1:&'a [u8]}
 
+/// Rain and snow fill a cube with this side in front of the camera, and repeat beyond it.
+pub const FALL:f32=2400.0;
+/// How many drops and flakes are in that cube when they fall at their heaviest.
+const DROPS:f32=9000.0;
+const FLAKES:f32=9000.0;
+/// How far the camera sees in the thickest fog before two thirds of what is there are gone.
+const SIGHT:f32=3500.0;
+/// What the sky does to the picture. Strengths go from 0 to 1.
+#[derive(Clone,Copy,Default)]
+pub struct Weather {
+ pub fog:f32,pub fog_color:[u8;3],pub rain:f32,pub snow:f32,
+ /// How far the rain and the snow have come, within the cube.
+ pub rain_at:[f32;3],pub snow_at:[f32;3],
+ /// Which way the rain falls, as long as it falls down by 1.
+ pub lean:[f32;3],
+ /// How bright lightning is right now.
+ pub flash:f32,
+}
+
 #[repr(C)]
 #[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
-struct CameraUniform {view_proj:Mat4,terrain:[f32;4]}
+struct CameraUniform {view_proj:Mat4,terrain:[f32;4],
+ /// The colour of the fog and how much of it lies in one unit.
+ fog:[f32;4],
+ /// The eye and the side of the cube, the middle of the cube and how many drops, how far they and the flakes are, and the way the rain falls and the flash.
+ eye:[f32;4],middle:[f32;4],rain:[f32;4],snow:[f32;4],lean:[f32;4]}
 /// How a texture's surfaces are drawn: opaque, opaque with the sky on them, blended with the sky on them, blended over what is behind them, or added to it as light.
 #[derive(Clone,Copy,PartialEq)]
 enum Surface {Solid,Shiny,Glass,Blended,Glow}
@@ -47,7 +70,8 @@ pub struct WorldRenderer {
  camera_buffer:wgpu::Buffer,camera_bind:wgpu::BindGroup,terrain_params:[f32;4],
  texture_layout:wgpu::BindGroupLayout,shiny_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
  solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,glass:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
- smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,
+ smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,fall:wgpu::RenderPipeline,
+ pub weather:Weather,
  textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,terrain:Option<Terrain>,
 }
 
@@ -142,10 +166,11 @@ impl WorldRenderer {
   let glow=pipeline("glowing models",&texture_layout,"vs_model","fs_glow",&model_buffers,light(false),false);
   let terrain_pipeline=pipeline("terrain",&floor_layout,"vs_terrain","fs_terrain",&terrain_buffers,wgpu::BlendState::REPLACE,true);
   let smoke=pipeline("covering particles",&texture_layout,"vs_particle","fs_particle",&particle_buffers,wgpu::BlendState::ALPHA_BLENDING,false);
-  let fire=pipeline("glowing particles",&texture_layout,"vs_particle","fs_particle",&particle_buffers,light(true),false);
+  let fire=pipeline("glowing particles",&texture_layout,"vs_particle","fs_flame",&particle_buffers,light(true),false);
+  let fall=pipeline("rain and snow",&texture_layout,"vs_fall","fs_fall",&[],wgpu::BlendState::ALPHA_BLENDING,false);
   let depth=depth_view(device,&gpu.config);
   Ok(Self{gpu,depth,camera_buffer,camera_bind,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   solid,shiny,glass,blended,glow,terrain_pipeline,smoke,fire,textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
+   solid,shiny,glass,blended,glow,terrain_pipeline,smoke,fire,fall,weather:Weather::default(),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -282,15 +307,24 @@ impl WorldRenderer {
  pub fn format(&self)->wgpu::TextureFormat{self.gpu.config.format}
 
  /// Draws the world, then lets `overlay` add its own passes on top of the same frame, such as a user interface.
- pub fn render(&mut self,view_proj:Mat4,overlay:impl FnOnce(&wgpu::Device,&wgpu::Queue,&mut wgpu::CommandEncoder,&wgpu::TextureView))->Result<(),wgpu::SurfaceError>{
+ pub fn render(&mut self,view_proj:Mat4,eye:[f32;3],ahead:[f32;3],overlay:impl FnOnce(&wgpu::Device,&wgpu::Queue,&mut wgpu::CommandEncoder,&wgpu::TextureView))->Result<(),wgpu::SurfaceError>{
   let frame=self.gpu.surface.get_current_texture()?;
   let view=frame.texture.create_view(&Default::default());
-  self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&CameraUniform{view_proj,terrain:self.terrain_params}));
+  let w=self.weather;
+  let with=|[x,y,z]:[f32;3],last:f32|[x,y,z,last];
+  let color=w.fog_color.map(|part|(f32::from(part)/255.0).powf(2.2));
+  let (drops,flakes)=((w.rain*DROPS) as u32,(w.snow*FLAKES) as u32);
+  self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&CameraUniform{view_proj,terrain:self.terrain_params,
+   fog:with(color,w.fog/SIGHT),eye:with(eye,FALL),middle:with(std::array::from_fn(|i|eye[i]+ahead[i]*FALL*0.5),drops as f32),
+   rain:with(w.rain_at,0.0),snow:with(w.snow_at,0.0),lean:with(w.lean,w.flash)}));
+  // Where nothing is, the fog is thick.
+  let sky=[0.32,0.45,0.62].map(|part:f32|part*(1.0+w.flash));
+  let clear:[f64;3]=std::array::from_fn(|i|f64::from(sky[i]+(color[i]-sky[i])*(1.0-(-w.fog*8.0).exp())));
   let mut encoder=self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("world frame")});
   {
    let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("world pass"),
     color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{
-     load:wgpu::LoadOp::Clear(wgpu::Color{r:0.32,g:0.45,b:0.62,a:1.0}),store:wgpu::StoreOp::Store}})],
+     load:wgpu::LoadOp::Clear(wgpu::Color{r:clear[0],g:clear[1],b:clear[2],a:1.0}),store:wgpu::StoreOp::Store}})],
     depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,
      depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None}),
     timestamp_writes:None,occlusion_query_set:None});
@@ -326,6 +360,11 @@ impl WorldRenderer {
      pass.set_vertex_buffer(0,c.particles.slice(..));
      pass.draw(0..6,0..c.count);
     }
+   }
+   if let Some(texture)=self.textures.first().filter(|_|drops+flakes>0) {
+    pass.set_pipeline(&self.fall);
+    pass.set_bind_group(1,&texture.bind,&[]);
+    pass.draw(0..6,0..drops+flakes);
    }
   }
   overlay(&self.gpu.device,&self.gpu.queue,&mut encoder,&view);

@@ -1,4 +1,7 @@
-struct Camera { view_proj: mat4x4<f32>, terrain: vec4<f32> };
+struct Camera {
+ view_proj: mat4x4<f32>, terrain: vec4<f32>, fog: vec4<f32>,
+ eye: vec4<f32>, middle: vec4<f32>, rain: vec4<f32>, snow: vec4<f32>, lean: vec4<f32>,
+};
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var color_texture: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
@@ -9,8 +12,11 @@ struct Camera { view_proj: mat4x4<f32>, terrain: vec4<f32> };
 fn shade(normal: vec3<f32>) -> f32 {
  let n = normalize(normal + vec3<f32>(0.00001));
  let sun = max(dot(n, normalize(vec3<f32>(0.35, -0.45, 0.82))), 0.0);
- return clamp(0.5 + 0.12 * n.z + 0.42 * sun, 0.0, 1.0);
+ return clamp(0.5 + 0.12 * n.z + 0.42 * sun, 0.0, 1.0) * (1.0 + camera.lean.w);
 }
+// How much of what is seen here the fog leaves. The fourth number of a position on the screen is one over its distance.
+fn left(position: vec4<f32>) -> f32 { return exp(-camera.fog.w / position.w); }
+fn fogged(position: vec4<f32>, color: vec3<f32>) -> vec3<f32> { return mix(camera.fog.rgb, color, left(position)); }
 
 struct ModelIn {
  @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>,
@@ -29,12 +35,12 @@ fn placed(v: ModelIn) -> ModelOut {
 @fragment fn fs_solid(v: ModelOut) -> @location(0) vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
  if (texel.a < 0.5) { discard; }
- return vec4<f32>(texel.rgb * shade(v.normal), 1.0);
+ return vec4<f32>(fogged(v.position, texel.rgb * shade(v.normal)), 1.0);
 }
 @fragment fn fs_blended(v: ModelOut) -> @location(0) vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
  if (texel.a < 0.05) { discard; }
- return vec4<f32>(texel.rgb * shade(v.normal), texel.a);
+ return vec4<f32>(fogged(v.position, texel.rgb * shade(v.normal)), texel.a);
 }
 struct ShinyOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) seen: vec3<f32>, @location(3) facing: vec3<f32> };
 @vertex fn vs_shiny(v: ModelIn) -> ShinyOut {
@@ -61,18 +67,18 @@ fn mirrored(v: ShinyOut, color: vec3<f32>, amount: f32) -> vec3<f32> {
 }
 @fragment fn fs_shiny(v: ShinyOut) -> @location(0) vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
- return vec4<f32>(mirrored(v, texel.rgb, texel.a), 1.0);
+ return vec4<f32>(fogged(v.position, mirrored(v, texel.rgb, texel.a)), 1.0);
 }
 @fragment fn fs_glass(v: ShinyOut) -> @location(0) vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
  let color = mirrored(v, texel.rgb, 1.0);
  if (texel.a < 0.05) { discard; }
- return vec4<f32>(color, texel.a);
+ return vec4<f32>(fogged(v.position, color), texel.a);
 }
 // Coronas add their light to what is behind them.
 @fragment fn fs_glow(v: ModelOut) -> @location(0) vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
- return vec4<f32>(texel.rgb * texel.a, 1.0);
+ return vec4<f32>(texel.rgb * texel.a * left(v.position), 1.0);
 }
 
 struct ParticleIn {
@@ -91,7 +97,48 @@ struct ParticleOut { @builtin(position) position: vec4<f32>, @location(0) uv: ve
  return out;
 }
 @fragment fn fs_particle(v: ParticleOut) -> @location(0) vec4<f32> {
- return textureSample(color_texture, color_sampler, v.uv) * v.tint;
+ let color = textureSample(color_texture, color_sampler, v.uv) * v.tint;
+ return vec4<f32>(fogged(v.position, color.rgb), color.a);
+}
+@fragment fn fs_flame(v: ParticleOut) -> @location(0) vec4<f32> {
+ return textureSample(color_texture, color_sampler, v.uv) * v.tint * left(v.position);
+}
+
+struct FallOut { @builtin(position) position: vec4<f32>, @location(0) across: vec2<f32>, @location(1) @interpolate(flat) flake: f32, @location(2) @interpolate(flat) seen: f32 };
+fn random(n: u32) -> f32 {
+ let a = (n ^ 61u) ^ (n >> 16u);
+ let b = a * 9u;
+ let c = (b ^ (b >> 4u)) * 0x27d4eb2du;
+ return f32((c ^ (c >> 15u)) & 0xffffffu) / 16777216.0;
+}
+// Drops are streaks along their way, flakes small squares. Each has its place in a cube that repeats, so it stays where it is while the camera moves on.
+@vertex fn vs_fall(@builtin(vertex_index) corner: u32, @builtin(instance_index) number: u32) -> FallOut {
+ var corners = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
+ let across = corners[corner];
+ let flake = f32(number) >= camera.middle.w;
+ let start = vec3<f32>(random(number * 3u), random(number * 3u + 1u), random(number * 3u + 2u));
+ let side = camera.eye.w;
+ let gone = select(camera.rain.xyz, camera.snow.xyz, flake);
+ let at = camera.middle.xyz + (fract(start + (gone - camera.middle.xyz) / side) - 0.5) * side;
+ let towards = normalize(camera.eye.xyz - at);
+ var along = normalize(camera.lean.xyz);
+ var size = vec2<f32>(0.9, 32.0);
+ if (flake) { along = vec3<f32>(0.0, 0.0, 1.0); size = vec2<f32>(2.0 + 2.0 * start.x); }
+ let right = normalize(cross(along, towards));
+ var out: FallOut;
+ let up = select(along, cross(towards, right), flake);
+ out.position = camera.view_proj * vec4<f32>(at + right * across.x * size.x + up * across.y * size.y, 1.0);
+ out.across = across;
+ out.flake = select(0.0, 1.0, flake);
+ // What falls right in front of the eye would cover the picture.
+ out.seen = smoothstep(250.0, 1100.0, distance(camera.eye.xyz, at));
+ return out;
+}
+@fragment fn fs_fall(v: FallOut) -> @location(0) vec4<f32> {
+ let drop = vec4<f32>(0.6, 0.66, 0.72, 0.35 * (1.0 - v.across.y * v.across.y));
+ let flake = vec4<f32>(0.95, 0.96, 1.0, clamp(1.6 * (1.0 - length(v.across)), 0.0, 1.0) * 0.9);
+ let color = mix(drop, flake, v.flake);
+ return vec4<f32>(fogged(v.position, color.rgb), color.a * v.seen);
 }
 
 struct TerrainOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) world: vec2<f32> };
@@ -108,5 +155,5 @@ struct TerrainOut { @builtin(position) position: vec4<f32>, @location(0) normal:
  let t = clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * camera.terrain.zw;
  let tile = floor(t);
  let texel = textureSample(floor_texture, floor_sampler, t - tile, i32(tile.y * camera.terrain.z + tile.x));
- return vec4<f32>(texel.rgb * shade(v.normal), 1.0);
+ return vec4<f32>(fogged(v.position, texel.rgb * shade(v.normal)), 1.0);
 }

@@ -67,10 +67,12 @@ impl OrbitCamera {
  }
  /// Unit vectors in the world that point to the right and up on the screen.
  pub fn screen_axes(&self)->([f32;3],[f32;3]){
-  let f=normalize(sub(self.target,self.eye()));
+  let f=self.ahead();
   let s=normalize(cross(f,[0.0,0.0,1.0]));
   (s,cross(s,f))
  }
+ /// Which way the camera looks.
+ pub fn ahead(&self)->[f32;3]{normalize(sub(self.target,self.eye()))}
  /// Unit vectors on the ground pointing away from the camera and to its right.
  pub fn ground_axes(&self)->([f32;2],[f32;2]){
   let forward=[-self.yaw.cos(),-self.yaw.sin()];
