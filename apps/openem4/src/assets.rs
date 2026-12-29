@@ -143,21 +143,20 @@ fn find_textures(path:&Path,mesh:&mut Mesh,shine:Shine){
   surface.texture=found.map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
  }
 }
-/// Default animations that wait for a script to play them, once. All others run over and over: nothing in a
-/// prototype or a model tells the two apart.
+/// Default animations that wait for a script to play them, once, unless they end as they begin. All others run
+/// over and over: nothing in a prototype or a model tells the two apart.
 const ONCE:[&str;2]=["slice","open"];
 /// A model with its textures found, of a prototype with that `shine`, and the frames of `animation` if they run over and over.
 /// A skeletal model stands as the first of them has it.
 fn load_part(root:&Path,model_ref:&str,animation:Option<&str>,shine:Shine)->Result<Mesh,String>{
  let (path,mut mesh,skeleton)=read_model(root,model_ref)?;
- let name=animation.filter(|name|!ONCE.iter().any(|once|name.eq_ignore_ascii_case(once)));
  let mut frames=Vec::new();
  if let Some(skeleton)=skeleton {
   // Some models have no `BindPose`; the first animation of their file starts with one.
   let names:Vec<&str>=animation.into_iter().chain(["BindPose",""]).collect();
   let (found,still)=animation_for(root,model_ref,&skeleton,&mesh,&names).and_then(|found|{let still=found.pose(0.0,&skeleton,&mesh.vertices)?;Some((found,still))})
    .ok_or_else(||format!("{}: no pose for the bones of the model",path.display()))?;
-  if name.is_some_and(|name|found.name.eq_ignore_ascii_case(name)) {
+  if animation.is_some_and(|name|found.name.eq_ignore_ascii_case(name)) {
    frames=found.durations.iter().enumerate().filter_map(|(at,&lasts)|{
     let moved=found.pose(at as f32,&skeleton,&mesh.vertices)?.iter().zip(&still).enumerate().filter(|(_,(to,from))|to.position!=from.position||to.normal!=from.normal)
      .map(|(vertex,(to,from))|(vertex,std::array::from_fn(|axis|to.position[axis]-from.position[axis]),to.normal)).collect();
@@ -165,11 +164,12 @@ fn load_part(root:&Path,model_ref:&str,animation:Option<&str>,shine:Shine)->Resu
    }).collect();
   }
   mesh.vertices=still;
- } else if let Some(name)=name {
+ } else if let Some(name)=animation {
   frames=v3o_mesh::animation(fs::read(&path).ok().and_then(|bytes|v3o_mesh::frames(&bytes).ok()).unwrap_or_default(),name);
   for frame in &mut frames{frame.moved.retain(|&(vertex,..)|vertex<mesh.vertices.len());}
  }
- if v3o_mesh::duration(&frames)>0.0&&frames.iter().any(|frame|!frame.moved.is_empty()){mesh.sways.push(frames);}
+ let once=animation.is_some_and(|name|ONCE.iter().any(|once|name.eq_ignore_ascii_case(once)))&&frames.first().map(|frame|&frame.moved)!=frames.last().map(|frame|&frame.moved);
+ if !once&&v3o_mesh::duration(&frames)>0.0&&frames.iter().any(|frame|!frame.moved.is_empty()){mesh.sways.push(frames);}
  find_textures(&path,&mut mesh,shine);
  Ok(mesh)
 }
@@ -384,12 +384,13 @@ mod tests {
   let house=load_static(&data,"mod:house.e4p").unwrap();
   assert_eq!(house.sways.iter().map(|frames|frames[1].moved.clone()).collect::<Vec<_>>(),[[(4,[0.0,3.0,0.0],[0.0,1.0,0.0])]]);
   assert_eq!(house.vertices[4].position,[1.0,2.0,1.0]);
-  let moving=["rotate","Slice"].map(|name|{
-   fs::write(data.join("Models/Cars/fan.v3o"),[model,&wind.replace("wind",name)].concat()).unwrap();
+  let moving=[("rotate",""),("Slice",""),("open","A, 2, 300, 0, 0, 256, 0, 0\n")].map(|(name,last)|{
+   // The first frame moves nothing, so only `last` can make an animation end elsewhere.
+   fs::write(data.join("Models/Cars/fan.v3o"),[model,&wind.replace("wind",name),last].concat()).unwrap();
    fs::write(data.join("fan.e4p"),[text("ModelName","mod:Models/Cars/fan.v3o"),word("defanim"),vec![0;8],text("name",name)].concat()).unwrap();
    load_static(&data,"mod:fan.e4p").unwrap().sways.len()
   });
-  assert_eq!(moving,[1,0]);
+  assert_eq!(moving,[1,1,0]);
   fs::remove_dir_all(base).unwrap();
  }
  #[test] fn bones_move_a_model_over_and_over_but_not_in_place_of_a_missing_animation(){

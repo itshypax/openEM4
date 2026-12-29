@@ -3,7 +3,7 @@
 use std::{ops::Range,sync::Arc};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
-use crate::camera::Mat4;
+use crate::camera::{in_view,Mat4};
 
 #[repr(C)]
 #[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
@@ -34,7 +34,9 @@ struct CameraUniform {view_proj:Mat4,terrain:[f32;4]}
 #[derive(Clone,Copy,PartialEq)]
 enum Surface {Solid,Shiny,Glass,Blended,Glow}
 struct Texture {view:wgpu::TextureView,bind:wgpu::BindGroup,surface:Surface}
-struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,instances:wgpu::Buffer,instance_count:u32}
+struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,instances:wgpu::Buffer,
+ /// Where each instance stands, and 0 for one that is not drawn.
+ places:Vec<[f32;4]>}
 struct Cloud {texture:TextureId,additive:bool,particles:wgpu::Buffer,room:u32,count:u32}
 struct Terrain {vertices:wgpu::Buffer,indices:wgpu::Buffer,index_count:u32,bind:wgpu::BindGroup}
 
@@ -240,7 +242,7 @@ impl WorldRenderer {
    batches,
    instances:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model instances"),contents:bytemuck::cast_slice(instances),
     usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST}),
-   instance_count:instances.len() as u32});
+   places:instances.iter().map(|place|place[3]).collect()});
   ModelId(self.models.len()-1)
  }
  /// Bends a model, all its instances at once. It takes the vertices the model was added with, elsewhere.
@@ -251,8 +253,14 @@ impl WorldRenderer {
  }
  /// Moves one instance of a model; how many there are is fixed when it is added.
  pub fn set_instance(&mut self,model:ModelId,index:u32,transform:Mat4){
-  let m=&self.models[model.0];
-  if index<m.instance_count{self.gpu.queue.write_buffer(&m.instances,index as u64*64,bytemuck::bytes_of(&transform));}
+  let m=&mut self.models[model.0];
+  let Some(place)=m.places.get_mut(index as usize) else{return};
+  *place=transform[3];
+  self.gpu.queue.write_buffer(&m.instances,index as u64*64,bytemuck::bytes_of(&transform));
+ }
+ /// Whether an instance of a model may be seen, if none reaches farther than `reach` from its place.
+ pub fn in_view(&self,model:ModelId,reach:f32,view_proj:Mat4)->bool{
+  self.models[model.0].places.iter().any(|&[x,y,z,drawn]|drawn!=0.0&&in_view(view_proj,[x,y,z],reach))
  }
 
  /// Room for particles that share one picture. They add their light to what is behind them, or cover it.
@@ -298,7 +306,7 @@ impl WorldRenderer {
    for (pipeline,wanted) in [(&self.solid,Surface::Solid),(&self.shiny,Surface::Shiny),(&self.glass,Surface::Glass),(&self.blended,Surface::Blended),(&self.glow,Surface::Glow)] {
     pass.set_pipeline(pipeline);
     for m in &self.models {
-     if m.instance_count==0||!m.batches.iter().any(|b|self.textures[b.texture.0].surface==wanted){continue;}
+     if m.places.is_empty()||!m.batches.iter().any(|b|self.textures[b.texture.0].surface==wanted){continue;}
      pass.set_vertex_buffer(0,m.vertices.slice(..));
      pass.set_vertex_buffer(1,m.instances.slice(..));
      pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);
@@ -306,7 +314,7 @@ impl WorldRenderer {
       let texture=&self.textures[b.texture.0];
       if texture.surface!=wanted{continue;}
       pass.set_bind_group(1,&texture.bind,&[]);
-      pass.draw_indexed(b.indices.clone(),0,0..m.instance_count);
+      pass.draw_indexed(b.indices.clone(),0,0..m.places.len() as u32);
      }
     }
    }

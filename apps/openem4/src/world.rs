@@ -2,7 +2,7 @@
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
 use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::Attachment,v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
-use em4_render::{camera::{in_view,model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
+use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
  event_loop::{ControlFlow,EventLoop},
@@ -513,7 +513,9 @@ struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureI
  emitters:HashMap<String,Vec<(Layer,CloudId,Vec<Particle>)>>,
  workshop:Workshop,
  /// The pictures the workshop decoded for the prototype that is being built.
- pictures:HashMap<String,Picture>}
+ pictures:HashMap<String,Picture>,
+ /// The models built so far that move all the time.
+ sways:Vec<Swaying>}
 
 impl Loader {
  fn new(renderer:&mut WorldRenderer,root:PathBuf)->Result<Self,String>{
@@ -524,7 +526,7 @@ impl Loader {
    renderer.add_texture(width,height,&pixels)
   };
   let skies=[sky("alpha_spec")?,sky("reflection_spec")?];
-  Ok(Loader{workshop:Workshop::new(root.clone()),pictures:HashMap::new(),skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
+  Ok(Loader{workshop:Workshop::new(root.clone()),pictures:HashMap::new(),sways:Vec::new(),skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
  }
  /// Whether a prototype can be built without reading files. If not, it is read beside the game from now on.
  fn prepared(&mut self,prototype:&str)->bool{self.workshop.ready(prototype,||self.textures.keys().cloned().collect())}
@@ -576,9 +578,9 @@ impl Loader {
   self.textures.insert(key,id);
   id
  }
- fn model(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
+ fn model(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>),String>{
   let mesh=assets::load_static(&self.root,prototype)?;
-  self.buffers(renderer,&mesh)
+  Ok((self.buffers(renderer,&mesh)?,Sway::of(mesh)))
  }
  /// A prototype that does not move, and apart from it what covers a house that can be entered.
  fn covered(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<[Option<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>)>;2],String>{
@@ -586,9 +588,9 @@ impl Loader {
   Ok([Some((self.buffers(renderer,&mesh)?,Sway::of(mesh))),cover.and_then(|cover|Some((self.buffers(renderer,&cover).ok()?,Sway::of(cover))))])
  }
  /// A prototype without the parts that stand in the world as objects of their own.
- fn bare(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
+ fn bare(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>),String>{
   let mesh=assets::load_bare(&self.root,prototype)?;
-  self.buffers(renderer,&mesh)
+  Ok((self.buffers(renderer,&mesh)?,Sway::of(mesh)))
  }
  fn burnt(&mut self,renderer:&mut WorldRenderer,prototype:&str,full:bool)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
   let mesh=assets::load_burnt(&self.root,prototype,full)?;
@@ -648,23 +650,23 @@ impl Sway {
 }
 /// Of the objects of a kind that move all the time, every so-manieth moves in step.
 const STEPS:usize=4;
-/// A model that moves all the time, and the balls its instances stay in.
-struct Swaying {model:ModelId,sway:Sway,places:Vec<[f32;3]>,reach:f32}
+/// A model that moves all the time, and how far its instances reach from their places.
+struct Swaying {model:ModelId,sway:Sway,reach:f32}
 impl Swaying {
+ fn new(model:ModelId,sway:Sway)->Self{let reach=sway.reach();Swaying{model,sway,reach}}
  /// Moves on, an animation starts over at its end. It is drawn anew only where the camera looks.
  fn blow(&mut self,renderer:&mut WorldRenderer,view_proj:Mat4,dt:f32){
   self.sway.pass(dt);
-  if self.places.iter().any(|&place|in_view(view_proj,place,self.reach)){renderer.set_vertices(self.model,&model_vertices(&self.sway.vertices()));}
+  if renderer.in_view(self.model,self.reach,view_proj){renderer.set_vertices(self.model,&model_vertices(&self.sway.vertices()));}
  }
 }
 /// Adds the model of so many objects, and says which instance of what each of them is. Those that move are spread
 /// over a few models, so that they do not all move in step.
-fn add_objects(renderer:&mut WorldRenderer,sways:&mut Vec<Swaying>,(vertices,indices,batches):&(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),sway:Option<Sway>,drawn:&[Mat4],places:&[Mat4])->Vec<(ModelId,u32)>{
+fn add_objects(renderer:&mut WorldRenderer,sways:&mut Vec<Swaying>,(vertices,indices,batches):&(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),sway:Option<Sway>,drawn:&[Mat4])->Vec<(ModelId,u32)>{
  let steps=if sway.is_some(){STEPS.min(drawn.len())}else{1};
  let models:Vec<ModelId>=(0..steps).map(|step|{
-  let every=|all:&[Mat4]|all.iter().skip(step).step_by(steps).copied().collect::<Vec<_>>();
-  let model=renderer.add_model(vertices,indices,batches.clone(),&every(drawn));
-  if let Some(sway)=&sway{sways.push(Swaying{model,sway:sway.ahead(step as f32/steps as f32),reach:sway.reach(),places:every(places).iter().map(|place|[place[3][0],place[3][1],place[3][2]]).collect()});}
+  let model=renderer.add_model(vertices,indices,batches.clone(),&drawn.iter().skip(step).step_by(steps).copied().collect::<Vec<_>>());
+  sways.extend(sway.as_ref().map(|sway|Swaying::new(model,sway.ahead(step as f32/steps as f32))));
   model
  }).collect();
  (0..drawn.len()).map(|n|(models[n%steps],(n/steps) as u32)).collect()
@@ -675,8 +677,6 @@ struct LoadReport {grid:Grid,
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
  /// What covers each house that can be entered, by the id of the house: the model and the instance.
  lids:HashMap<u64,(ModelId,u32)>,
- /// The models that move all the time.
- sways:Vec<Swaying>,
  /// Where incidents may turn up: the vehicles the map comes with.
  sites:Vec<[f32;2]>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
@@ -684,7 +684,7 @@ struct LoadReport {grid:Grid,
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),sways:Vec::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -703,10 +703,10 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
   };
   let drawn:Vec<Mat4>=placed.iter().zip(&transforms).map(|(i,&transform)|if seen(i){transform}else{NOWHERE}).collect();
-  let slots=add_objects(renderer,&mut report.sways,&buffers,sway,&drawn,&transforms);
+  let slots=add_objects(renderer,&mut loader.sways,&buffers,sway,&drawn);
   report.placed.extend(placed.iter().zip(&transforms).zip(slots).map(|((&i,&transform),(model,slot))|(map.objects[i].id as u64,(model,slot,transform))));
   if let Some((buffers,sway))=cover {
-   let slots=add_objects(renderer,&mut report.sways,&buffers,sway,&drawn,&transforms);
+   let slots=add_objects(renderer,&mut loader.sways,&buffers,sway,&drawn);
    report.lids.extend(placed.iter().zip(slots).map(|(&i,slot)|(map.objects[i].id as u64,slot)));
   }
   let (vertices,indices,_)=buffers;
@@ -820,6 +820,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
   if place.category!="wheel" {
    let transform=model_matrix(place.position,&place.rotation);
    let model=renderer.add_model(&vertices,&indices,batches,&[transform]);
+   loader.sways.extend(Sway::of(mesh).map(|sway|Swaying::new(model,sway)));
    // A shut door is part of the body; other parts can be switched off and do not count.
    if place.name.is_empty(){for v in &vertices{let at=transform_point(transform,v.pos);for i in 0..3{bounds.0[i]=bounds.0[i].min(at[i]);bounds.1[i]=bounds.1[i].max(at[i]);}}}
    let door=place.door_axis.map(|axis|Door{purpose:place.purpose.into(),axis,angle:if place.played{0.0}else{place.open_angle.unwrap_or(0.0)},at:0.0,
@@ -855,6 +856,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-bounds.0[2]];
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
+ loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
  let vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false};
  vehicle.show(renderer);
  Ok(vehicle)
@@ -1051,7 +1053,11 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
  let at=known.or_else(||{
   let kind=looks.iter().position(|look|look.prototype==thing.prototype).unwrap_or_else(||{
    // A prototype that cannot be built is tried once, not for every person of it.
-   let still=loader.model(renderer,&thing.prototype).map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;FIGURES]))
+   let still=loader.model(renderer,&thing.prototype).map(|((vertices,indices,batches),sway)|{
+    let model=renderer.add_model(&vertices,&indices,batches,&[NOWHERE;FIGURES]);
+    loader.sways.extend(sway.map(|sway|Swaying::new(model,sway)));
+    model
+   })
     .map_err(|error|eprintln!("script person {}: {error}",thing.prototype)).ok();
    let gait=still.and_then(|_|gait(renderer,loader,&thing.prototype,"walk",FIGURES).ok());
    looks.push(Look{prototype:thing.prototype.clone(),still,gait,moves:Vec::new()});
@@ -1110,12 +1116,18 @@ fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Op
  let key=if let Shape::Own(id)=shape{format!("{prototype}\n{id}")}else{format!("{prototype}\n{shape:?}")};
  if let Some(at)=kinds.iter().position(|(known,_)|*known==key){return at;}
  let buffers=match shape {
-  Shape::Whole|Shape::Own(_)=>loader.model(renderer,prototype).ok(),
+  Shape::Whole=>loader.model(renderer,prototype).ok(),
+  // Scripts have it in an animation, which is not to be mixed with the one it has from the start.
+  Shape::Own(_)=>loader.model(renderer,prototype).ok().map(|(buffers,_)|(buffers,None)),
   Shape::Bare=>loader.bare(renderer,prototype).ok(),
-  Shape::HalfBurnt|Shape::Burnt=>loader.burnt(renderer,prototype,matches!(shape,Shape::Burnt)).ok(),
+  Shape::HalfBurnt|Shape::Burnt=>loader.burnt(renderer,prototype,matches!(shape,Shape::Burnt)).ok().map(|buffers|(buffers,None)),
  };
  // Scripts create many objects that are only there to run commands; their prototype has no model.
- let model=buffers.filter(|(vertices,..)|!vertices.is_empty()).map(|(vertices,indices,batches)|renderer.add_model(&vertices,&indices,batches,&[NOWHERE;PROPS]));
+ let model=buffers.filter(|((vertices,..),_)|!vertices.is_empty()).map(|((vertices,indices,batches),sway)|{
+  let model=renderer.add_model(&vertices,&indices,batches,&[NOWHERE;PROPS]);
+  loader.sways.extend(sway.map(|sway|Swaying::new(model,sway)));
+  model
+ });
  kinds.push((key,model));
  kinds.len()-1
 }
@@ -1341,7 +1353,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   for (prototype,count,error) in report.failed.iter().take(12){eprintln!("  {count}x {prototype}: {error}");}
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
- let (grid,sites,placed,lids,mut sways)=(report.grid,report.sites,report.placed,report.lids,report.sways);
+ let (grid,sites,placed,lids)=(report.grid,report.sites,report.placed,report.lids);
  // The houses whose cover is off.
  let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
@@ -1500,7 +1512,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
     WindowEvent::RedrawRequested=>{
      let dt=last_frame.elapsed().as_secs_f32().min(0.1);last_frame=Instant::now();
      let view_proj=camera.view_proj(renderer.aspect());
-     for sway in &mut sways{sway.blow(&mut renderer,view_proj,dt);}
+     for sway in &mut loader.sways{sway.blow(&mut renderer,view_proj,dt);}
      let down=|keys:&[KeyCode]|keys.iter().any(|k|held.contains(k)) as i32 as f32;
      let ahead=down(&[KeyCode::KeyW,KeyCode::ArrowUp])-down(&[KeyCode::KeyS,KeyCode::ArrowDown]);
      let side=down(&[KeyCode::KeyD,KeyCode::ArrowRight])-down(&[KeyCode::KeyA,KeyCode::ArrowLeft]);
