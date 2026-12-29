@@ -27,6 +27,8 @@ pub struct Batch {pub indices:Range<u32>,pub texture:TextureId}
 /// Floor texture as the map stores it: `tiles_x * tiles_y` square BC1 tiles, row by row.
 pub struct FloorTiles<'a> {pub tiles_x:u32,pub tiles_y:u32,pub tile_size:u32,pub bc1:&'a [u8]}
 
+/// How many colours of the light the shader blends between.
+pub const STEPS:usize=17;
 /// Rain and snow fill a cube with this side in front of the camera, and repeat beyond it.
 pub const FALL:f32=2400.0;
 /// How many drops and flakes are in that cube when they fall at their heaviest.
@@ -52,7 +54,8 @@ struct CameraUniform {view_proj:Mat4,terrain:[f32;4],
  /// The colour of the fog and how much of it lies in one unit.
  fog:[f32;4],
  /// The eye and the side of the cube, the middle of the cube and how many drops, how far they and the flakes are, and the way the rain falls and the flash.
- eye:[f32;4],middle:[f32;4],rain:[f32;4],snow:[f32;4],lean:[f32;4]}
+ eye:[f32;4],middle:[f32;4],rain:[f32;4],snow:[f32;4],lean:[f32;4],
+ light:[[f32;4];STEPS]}
 /// How a texture's surfaces are drawn: opaque, opaque with the sky on them, blended with the sky on them, blended over what is behind them, or added to it as light.
 #[derive(Clone,Copy,PartialEq)]
 enum Surface {Solid,Shiny,Glass,Blended,Glow}
@@ -72,6 +75,8 @@ pub struct WorldRenderer {
  solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,glass:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
  smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,fall:wgpu::RenderPipeline,
  pub weather:Weather,
+ /// The colours of the light, from a side that is turned away from the sun to one that faces it.
+ pub light:[[f32;4];STEPS],
  textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,terrain:Option<Terrain>,
 }
 
@@ -170,7 +175,7 @@ impl WorldRenderer {
   let fall=pipeline("rain and snow",&texture_layout,"vs_fall","fs_fall",&[],wgpu::BlendState::ALPHA_BLENDING,false);
   let depth=depth_view(device,&gpu.config);
   Ok(Self{gpu,depth,camera_buffer,camera_bind,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   solid,shiny,glass,blended,glow,terrain_pipeline,smoke,fire,fall,weather:Weather::default(),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
+   solid,shiny,glass,blended,glow,terrain_pipeline,smoke,fire,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -316,9 +321,10 @@ impl WorldRenderer {
   let (drops,flakes)=((w.rain*DROPS) as u32,(w.snow*FLAKES) as u32);
   self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&CameraUniform{view_proj,terrain:self.terrain_params,
    fog:with(color,w.fog/SIGHT),eye:with(eye,FALL),middle:with(std::array::from_fn(|i|eye[i]+ahead[i]*FALL*0.5),drops as f32),
-   rain:with(w.rain_at,0.0),snow:with(w.snow_at,0.0),lean:with(w.lean,w.flash)}));
+   rain:with(w.rain_at,0.0),snow:with(w.snow_at,0.0),lean:with(w.lean,w.flash),light:self.light}));
   // Where nothing is, the fog is thick.
-  let sky=[0.32,0.45,0.62].map(|part:f32|part*(1.0+w.flash));
+  let lit=self.light[STEPS-1];
+  let sky=[0.32,0.45,0.62].iter().zip(lit).map(|(part,lit)|part*lit.min(1.0)*(1.0+w.flash)).collect::<Vec<f32>>();
   let clear:[f64;3]=std::array::from_fn(|i|f64::from(sky[i]+(color[i]-sky[i])*(1.0-(-w.fog*8.0).exp())));
   let mut encoder=self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("world frame")});
   {

@@ -75,6 +75,8 @@ pub struct Map {
  /// The cameras scenes fly to, by name.
  pub cameras:Vec<(String,View)>,
  pub sky:Sky,
+ /// The picture with the colours of the light through the day, or nothing where none was found.
+ pub light:String,
  pub warnings:Vec<String>,
 }
 /// A place for the camera and how it looks, in degrees: turned from +x towards +y, and down.
@@ -244,7 +246,8 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,view,cameras,sky:scan_sky(rest).unwrap_or_default(),warnings})
+ let (sky,light)=scan_sky(rest).unwrap_or_default();
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,view,cameras,sky,light,warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -497,14 +500,14 @@ fn scan_cameras(bytes:&[u8])->Option<(View,Vec<(String,View)>)>{
  })
 }
 /// The weather stands before the picture that says how light it is at each hour, the only TGA a map names.
-fn scan_sky(bytes:&[u8])->Option<Sky>{
+fn scan_sky(bytes:&[u8])->Option<(Sky,String)>{
  let end=bytes.windows(5).position(|w|w.eq_ignore_ascii_case(b".tga\0"))?+4;
  let start=(4..256).map_while(|chars|end.checked_sub(chars+4).map(|at|(at,chars))).find(|&(at,chars)|u32_at(bytes,at)==Some(chars as u32))?.0;
  let fog_color=bytes.get(start.checked_sub(3)?..start)?.try_into().ok()?;
  let mut strength=[0.0;5];
  for (i,value) in strength.iter_mut().enumerate(){*value=f32_at(bytes,start.checked_sub(23)?+i*4).filter(|v|(0.0..=1.0).contains(v))?;}
  let [rain,fog,storm,snow,flash]=strength;
- Some(Sky{rain,fog,storm,snow,flash,fog_color})
+ Some((Sky{rain,fog,storm,snow,flash,fog_color},String::from_utf8_lossy(&bytes[start+4..end]).into_owned()))
 }
 fn scan_liquids(bytes:&[u8])->Vec<Liquid>{
  records(bytes,LIQUID).into_iter().filter_map(|(name,id,_,body)|{
@@ -567,7 +570,7 @@ mod tests {
  #[test] fn the_weather_is_read(){
   let numbers=[0.5f32,0.25,0.0,1.0,0.125].iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<u8>>();
   let bytes=[vec![9;40],numbers,vec![120,170,160],22u32.to_le_bytes().to_vec(),b"Textures/time/grad.tga\0".to_vec(),vec![7;40]].concat();
-  assert_eq!(scan_sky(&bytes),Some(Sky{rain:0.5,fog:0.25,storm:0.0,snow:1.0,flash:0.125,fog_color:[120,170,160]}));
+  assert_eq!(scan_sky(&bytes),Some((Sky{rain:0.5,fog:0.25,storm:0.0,snow:1.0,flash:0.125,fog_color:[120,170,160]},"Textures/time/grad.tga".into())));
   assert_eq!(scan_sky(&bytes[50..]),None);
  }
  #[test] fn reads_both_header_versions(){

@@ -4,7 +4,7 @@
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
-use crate::{assets,film::{above,Film},ladder::{self,Ladder},music::Music,weather::Weather};
+use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,weather::Weather};
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -872,9 +872,9 @@ pub struct Stage {
  groups:HashMap<i64,Vec<u64>>,
  /// Seconds the game has run.
  seconds:f64,
- /// The time of day as hours, minutes and seconds.
- // shortcut: the day starts at noon and the clock stands unless a script moves it, as AUBPlus does every second; read the hour of the start from the map or the mission once its place there is known.
- clock:Option<[f64;3]>,
+ /// The time of day in seconds after midnight, noon as long as nothing sets it, and how many of them pass in one of the game.
+ clock:Option<f64>,
+ pace:f64,
  /// The samples that sound now, by the number scripts know each by.
  sounds:BTreeMap<i64,Sound>,
  last_sound:i64,
@@ -1997,6 +1997,8 @@ impl Stage {
   HELICOPTERS.iter().find(|heli|heli.0==kind).map(|heli|heli.1)
  }
  /// Moves a helicopter on for so many seconds, and says whether it has done what it was to do.
+ /// The time of day in seconds after midnight.
+ pub fn hour(&self)->f64{self.clock.unwrap_or(daylight::NOON)}
  fn fly(&mut self,id:u64,seconds:f64)->bool{
   let Some(&Action::Fly{to,land,turn,pace,exact,after})=self.thing(id).and_then(|thing|thing.actions.front()) else{return true};
   let Some((mut place,rotation,aloft))=self.thing(id).map(|thing|(thing.position,thing.rotation,thing.aloft)) else{return true};
@@ -2545,8 +2547,14 @@ impl Stage {
     truth(self.things().any(|thing|thing.kind&kinds!=0&&!thing.hidden&&!thing.seated()&&self.side(thing)==role&&self.trips(&text(0),thing.position)))
    },
    "Game::IsMultiplayer"=>Value::Int(0),
-   "Game::GetTime"=>{self.handed=Some(self.clock.unwrap_or([12.0,0.0,0.0]).map(Value::Float).to_vec());Value::Void},
-   "Game::SetTime"=>{self.clock=Some(std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)));Value::Void},
+   // Without places for hours, minutes and seconds it tells how long the game has run.
+   "Game::GetTime" if args.is_empty()=>Value::Float(self.seconds),
+   "Game::GetTime"=>{let now=self.hour().floor();self.handed=Some([now/3600.0,now/60.0%60.0,now%60.0].map(|part|Value::Float(part.floor())).to_vec());Value::Void},
+   // A script that sets the clock moves it from then on, as AUBPlus does every second.
+   "Game::SetTime"=>{
+    let [hours,minutes,seconds]=std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float));
+    (self.clock,self.pace)=(Some((hours*3600.0+minutes*60.0+seconds).rem_euclid(86400.0)),0.0);Value::Void},
+   "Game::SetTimeSpeed"=>{self.pace=args.first().map_or(0.0,Value::float);Value::Void},
    // shortcut: the ground is the floor, as nothing stands on a bridge or a platform yet; tell them apart once things do.
    "Game::GetFloorHeight"|"Game::GetGroundHeight"=>Value::Float(self.floor_height(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float)).unwrap_or(0.0)),
    // Scripts keep the number of a thing and ask for the thing later; it may be gone by then, which `IsValid` tells them.
@@ -3790,6 +3798,8 @@ impl Scripts {
   let mission=[format!("fp_{map_name}.script"),format!("{map_name}.script")].iter().find_map(|name|assets::lookup_in_root(root,&format!("Scripts/Game/Mission/{name}")))
    .or_else(||{scripts.campaign=true;assets::mission_script(root,map_name)});
   scripts.campaign&=mission.is_some();
+  let (clock,pace)=daylight::start(root,map_name,scripts.campaign);
+  (scripts.interp.host.clock,scripts.interp.host.pace)=(Some(clock),pace);
   // No script of the free play puts music on, while the table has some under these two names.
   if !scripts.campaign{
    let name=if map_name.eq_ignore_ascii_case("dfreeplay"){"freeplay_d"}else{"freeplay"};
@@ -4017,6 +4027,7 @@ impl Scripts {
   self.interp.host.sounds.retain(|_,sound|sound.ends>now&&!sound.follows.is_some_and(|id|gone.contains(&id)));
   self.interp.host.sound_doors();
   self.interp.host.weather.step(f64::from(dt));
+  self.interp.host.clock=Some((self.interp.host.hour()+f64::from(dt)*self.interp.host.pace).rem_euclid(86400.0));
   self.attend(dt);
   // The mission hears what fire does to things, and may say no to an explosion.
   for (event,id) in self.interp.host.spread(f64::from(dt)) {
@@ -5189,6 +5200,9 @@ mod tests {
   scripts.stage().push(5,INSERT,Action::Execute{command:"Clock".into(),target:5,child:0});
   scripts.step(0.1);
   assert_eq!(scripts.stage().thing(5).unwrap().data,45302212);
+  scripts.stage().pace=5400.0;
+  for _ in 0..10{scripts.step(0.1);}
+  assert_eq!(scripts.stage().hour().round(),5.0);
  }
  #[test] fn a_house_that_can_be_entered_knows_who_stands_in_it_and_whether_it_opens_to_the_ground(){
   let mut stage=stage();

@@ -8,5 +8,6 @@ pub mod music;
 pub mod nav;
 pub mod scripts;
 pub mod units;
+pub mod daylight;
 pub mod weather;
 pub mod world;

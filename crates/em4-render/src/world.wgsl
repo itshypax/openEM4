@@ -1,6 +1,7 @@
 struct Camera {
  view_proj: mat4x4<f32>, terrain: vec4<f32>, fog: vec4<f32>,
  eye: vec4<f32>, middle: vec4<f32>, rain: vec4<f32>, snow: vec4<f32>, lean: vec4<f32>,
+ light: array<vec4<f32>, 17>,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var color_texture: texture_2d<f32>;
@@ -9,11 +10,15 @@ struct Camera {
 @group(1) @binding(3) var floor_sampler: sampler;
 @group(1) @binding(4) var sky_texture: texture_2d<f32>;
 
-fn shade(normal: vec3<f32>) -> f32 {
+// The colours of the light run from the side that is turned away from the sun to the one that faces it.
+fn shade(normal: vec3<f32>) -> vec3<f32> {
  let n = normalize(normal + vec3<f32>(0.00001));
- let sun = max(dot(n, normalize(vec3<f32>(0.35, -0.45, 0.82))), 0.0);
- return clamp(0.5 + 0.12 * n.z + 0.42 * sun, 0.0, 1.0) * (1.0 + camera.lean.w);
+ let turned = (dot(n, normalize(vec3<f32>(0.35, -0.45, 0.82))) * 0.5 + 0.5) * 15.999;
+ let step = u32(max(turned, 0.0));
+ return mix(camera.light[step].rgb, camera.light[step + 1u].rgb, fract(turned)) * (1.0 + camera.lean.w);
 }
+// What shows light without a side of its own, such as the sky in a window, smoke and rain, darkens with the day.
+fn day() -> vec3<f32> { return min(camera.light[16].rgb, vec3<f32>(1.0)); }
 // How much of what is seen here the fog leaves. The fourth number of a position on the screen is one over its distance.
 fn left(position: vec4<f32>) -> f32 { return exp(-camera.fog.w / position.w); }
 fn fogged(position: vec4<f32>, color: vec3<f32>) -> vec3<f32> { return mix(camera.fog.rgb, color, left(position)); }
@@ -61,7 +66,7 @@ struct ShinyOut { @builtin(position) position: vec4<f32>, @location(0) normal: v
 fn mirrored(v: ShinyOut, color: vec3<f32>, amount: f32) -> vec3<f32> {
  let r = reflect(normalize(v.seen), normalize(v.facing + vec3<f32>(0.00001)));
  let ball = r.xy / (2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0)) + 0.00001) + 0.5;
- let sky = textureSample(sky_texture, color_sampler, ball).rgb;
+ let sky = textureSample(sky_texture, color_sampler, ball).rgb * day();
  let shown = pow(color * shade(v.normal), vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * amount;
  return pow(shown, vec3<f32>(2.2));
 }
@@ -98,7 +103,7 @@ struct ParticleOut { @builtin(position) position: vec4<f32>, @location(0) uv: ve
 }
 @fragment fn fs_particle(v: ParticleOut) -> @location(0) vec4<f32> {
  let color = textureSample(color_texture, color_sampler, v.uv) * v.tint;
- return vec4<f32>(fogged(v.position, color.rgb), color.a);
+ return vec4<f32>(fogged(v.position, color.rgb * day()), color.a);
 }
 @fragment fn fs_flame(v: ParticleOut) -> @location(0) vec4<f32> {
  return textureSample(color_texture, color_sampler, v.uv) * v.tint * left(v.position);
@@ -138,7 +143,7 @@ fn random(n: u32) -> f32 {
  let drop = vec4<f32>(0.6, 0.66, 0.72, 0.35 * (1.0 - v.across.y * v.across.y));
  let flake = vec4<f32>(0.95, 0.96, 1.0, clamp(1.6 * (1.0 - length(v.across)), 0.0, 1.0) * 0.9);
  let color = mix(drop, flake, v.flake);
- return vec4<f32>(fogged(v.position, color.rgb), color.a * v.seen);
+ return vec4<f32>(fogged(v.position, color.rgb * day()), color.a * v.seen);
 }
 
 struct TerrainOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) world: vec2<f32> };
