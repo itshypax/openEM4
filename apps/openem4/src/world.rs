@@ -1585,7 +1585,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    for axis in 0..3{at[3][axis]+=at[0][axis]*ahead+at[1][axis]*aside;}
    let position=[at[3][0],at[3][1],at[3][2]];
    f.unit=Unit::new(position,turn,position[2],PERSON_BOUNDS);
-   let stands=animation(renderer,loader,look,scripts::ARRESTED);
+   let stands=animation(renderer,loader,look,if stage.thing(f.thing).is_some_and(|led|led.animation()==scripts::ARRESTED){scripts::ARRESTED}else{"idle"});
    let gait=if walking{look.gait.as_ref()}else{look.moves[stands].1.as_ref()};
    if !walking{f.since+=dt;}
    let model=gait.map(|gait|pose(gait,if walking{seconds}else{f.since})).or(look.still);

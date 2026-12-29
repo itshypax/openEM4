@@ -515,6 +515,11 @@ impl Stage {
  }
  /// Whether something only happens on another day than this.
  fn out_of_season(&self,event:&str,day:(u32,u32))->bool{self.freeplay.fact(&format!("{event}.IgnoreDate"),1.0)==0.0&&today()!=day}
+ /// A dog has found somebody, who is no longer missing.
+ pub(super) fn noticed(&mut self,id:u64){
+  for incident in self.freeplay.incidents.iter_mut().filter(|incident|incident.kind==MISSED&&incident.things.contains(&id)){incident.helped=true;}
+  self.tell("Der Rettungshund hat eine verletzte Person gefunden.".into());
+ }
  /// Somebody has looked at who was killed, and knows now who did it.
  pub(super) fn examined(&mut self,id:u64){
   let Some(at)=self.freeplay.murdered.iter().position(|&body|body==id) else{return};

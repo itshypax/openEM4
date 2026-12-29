@@ -236,6 +236,19 @@ const METRE:f64=40.0;
 const WORK:[(&str,&str,f64);6]=[("PushActionUse","EActionUse",3.0),("PushActionNegotiate","EActionNegotiate",5.0),("PushActionAskPerson","EActionAskPerson",3.0),
  ("PushActionScoutHouse","EActionScout",5.0),("PushActionCheckVictim","EActionCheckVictim",5.0),("PushActionRepair","EActionRepair",10.0)];
 const BLAST:i64=0;
+/// The dog of a dog team, the animations it searches and barks in, and how loud it does.
+const RESCUE_DOG:&str="mod:Prototypes/Persons/Ambulance/rescuedog.e4p";
+const SNIFFING:&str="snif";
+const BARKING:&str="bark";
+const BARK_SOUND:&str="mod:Audio/FX/animals/dog01.wav";
+/// How far off a dog notices who lies hurt, how far it goes from one place to sniff at to the next, how far the rounds
+/// it makes lie apart, and for how many seconds it sniffs and is quiet between two barks.
+// shortcut: guesses but for the 4000 that mission d02 gives its dogs; watch a dog in the game.
+const SCENT:f64=1500.0;
+const STRAY:f64=1000.0;
+const ROUNDS:f64=2000.0;
+const SNIFFS:f32=2.0;
+const BARKS:f32=3.0;
 /// The kinds of contamination. Each has the number of the injury it leads to, as AUBPlus takes one for the other. Of the
 /// eight resistances the suits against such substances have only the last three, and the light one leaves out the first.
 const CONTAMINATIONS:[(&str,&str,i64);3]=[("CONTAMINATION_ATOMIC","INJUREREASON_CONTAM_ATOM",5),("CONTAMINATION_CHEMICAL","INJUREREASON_CONTAM_CHEM",6),("CONTAMINATION_BIOLOGICAL","INJUREREASON_CONTAM_BIO",7)];
@@ -410,6 +423,11 @@ pub enum Action {
  PutIn(u64),
  /// Lets go of whom it leads.
  Release,
+ /// Looks for hurt people, as a dog does, and barks at the one it found: the seconds until it goes on, whom it found,
+ /// where it began and at how many places it has been.
+ Search{left:f32,found:Option<u64>,from:Option<[f64;3]>,places:u32},
+ /// Goes to the one who called it and is led from then on.
+ Heel(u64),
  /// Takes this onto its bed, as a tow truck does.
  Haul(u64),
  /// Lifts this off the ground with its crane.
@@ -625,6 +643,8 @@ pub struct Thing {
  arrested:bool,
  guard:Option<u64>,
  leads:Option<u64>,
+ /// How far off a dog notices the hurt, if a script says so.
+ scent:Option<f64>,
  /// How scripts want a person to behave, as the number the name stands for, and whether it is to flee.
  // shortcut: only the `HOSTILE` ones act by it; have the others throw stones, guard a door or panic once a mission waits for it.
  behaviour:i64,
@@ -762,7 +782,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -2388,8 +2408,12 @@ impl Stage {
   let Some(rider)=self.thing_mut(person) else{return};
   if enter{rider.inside=Some(vehicle);}else{rider.position=spot;rider.rotation=turn;}
   self.changes.push(Change::Moved(person));
-  if enter{if let Some(vehicle)=self.thing_mut(vehicle){vehicle.passengers.push(person);}}
+  if enter{if let Some(vehicle)=self.thing_mut(vehicle){vehicle.passengers.push(person);}return;}
+  // The dog gets out with the one it belongs to.
+  let dog=self.thing(vehicle).filter(|_|self.handles_dogs(person)).and_then(|vehicle|vehicle.transports.iter().copied().find(|&one|self.rescue_dog(one)));
+  if let Some(dog)=dog{self.transport(dog,None);self.link(person,dog);}
  }
+ fn handles_dogs(&self,person:u64)->bool{self.thing(person).is_some_and(|person|person.commands.iter().any(|command|command.eq_ignore_ascii_case("SendDog")))}
  /// A person and whom it carries or leads.
  fn with_burden(&self,person:u64)->Vec<u64>{
   let held=self.thing(person).and_then(|p|p.carries.or(p.leads));
@@ -2438,10 +2462,29 @@ impl Stage {
   self.transport(other,Some(vehicle));
   Some(other)
  }
- /// Has a person lead another, who is under arrest from then on.
+ /// Whether it is the dog of a dog team.
+ fn rescue_dog(&self,id:u64)->bool{
+  self.thing(id).is_some_and(|thing|thing.prototype.rsplit(['/','\\']).next().is_some_and(|file|file.eq_ignore_ascii_case("rescuedog.e4p")))
+ }
+ /// The nearest dog that nobody has with them.
+ fn stray_dog(&self,at:[f64;3])->Option<u64>{
+  let mut dogs:Vec<(f64,u64)>=self.things().filter(|dog|dog.kind==PERSON&&dog.guard.is_none()&&dog.inside.is_none()&&dog.hurt.is_none()&&!dog.hidden&&self.rescue_dog(dog.id)).map(|dog|(distance(at,dog.position),dog.id)).collect();
+  dogs.sort_by(|a,b|a.0.total_cmp(&b.0));
+  dogs.first().map(|dog|dog.1)
+ }
+ /// Whom a dog finds from where it stands: the nearest one who lies hurt, with nobody of the squad beside.
+ fn scented(&self,dog:u64)->Option<u64>{
+  let (at,reach)=self.thing(dog).map(|dog|(dog.position,dog.scent.unwrap_or(SCENT)))?;
+  let squad:Vec<[f64;3]>=self.things().filter(|one|one.kind==PERSON&&one.role==SQUAD&&one.id!=dog&&!one.hidden&&one.inside.is_none()).map(|one|one.position).collect();
+  self.things().filter(|one|one.kind==PERSON&&one.role!=ANIMAL&&one.hurt.is_some()&&!one.dead&&!one.hidden&&one.inside.is_none()&&one.carrier.is_none())
+   .map(|one|(distance(at,one.position),one)).filter(|(far,one)|*far<reach&&!squad.iter().any(|by|distance(*by,one.position)<2.0*APART))
+   .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,one)|one.id)
+ }
+ /// Has a person lead another, who is under arrest from then on unless it is a dog.
  fn link(&mut self,officer:u64,target:u64){
+  let dog=self.rescue_dog(target);
   if let Some(officer)=self.thing_mut(officer){officer.leads=Some(target);officer.animation.clear();}
-  if let Some(target)=self.thing_mut(target){(target.arrested,target.guard,target.animation,target.acting)=(true,Some(officer),ARRESTED.into(),false);}
+  if let Some(target)=self.thing_mut(target){(target.arrested,target.guard,target.animation,target.acting)=(!dog,Some(officer),if dog{""}else{ARRESTED}.into(),false);}
   self.push(target,NEW_LIST,Action::Wait(0.0));
   self.lead(officer);
  }
@@ -2987,6 +3030,7 @@ impl Stage {
     let dead:Vec<u64>=self.things().filter(|thing|thing.kind==PERSON&&thing.role==ANIMAL&&thing.dead&&!thing.hidden).map(|thing|thing.id).collect();
     truth(dead.into_iter().any(|id|self.marked(id,PULLABLE)))
    },
+   "Game::ExistsFreeRescueDog"=>truth(self.stray_dog([0.0;3]).is_some()),
    "Game::IsHomicideEventRunning"=>truth(!self.freeplay.murdered.is_empty()),
    "Game::ExistsDrowningPerson"=>truth(self.count("drowning")>0),
    "Game::CollectObstaclesOnVirtualObject"|"Game::CollectObstaclesOnTrigger"=>{
@@ -3158,6 +3202,8 @@ impl Stage {
     return Some(Value::Void);
    },
    ("IsVictim",_)=>return Some(truth(self.freeplay.murdered.contains(&id))),
+   // shortcut: of persons the scripts only ask this to tell a dog; read the poses once one asks for more.
+   ("HasAnimation",_) if self.rescue_dog(id)=>return Some(truth(args.first()?.to_text().eq_ignore_ascii_case(BARKING))),
    ("HasAnimation",_)=>{
     let (root,prototype)=(self.root.as_ref()?,&self.thing(id)?.prototype);
     return Some(truth(assets::load_animation(root,prototype,&args.first()?.to_text()).is_ok_and(|found|found.is_some())));
@@ -3736,6 +3782,15 @@ impl Stage {
     Value::Void
    },
    "PushActionPutInCar"=>{if let Some(vehicle)=id_of(args.get(1)){self.push(id,order,Action::PutIn(vehicle));}Value::Void},
+   "PushActionDogSearch"=>{self.push(id,order,Action::Search{left:0.0,found:None,from:None,places:0});Value::Void},
+   "PushActionCallDog"=>{
+    // Who calls without saying which dog means the nearest.
+    let dog=other_arg.filter(|&dog|self.rescue_dog(dog)).or_else(||self.stray_dog(self.thing(id)?.position));
+    if let Some(dog)=dog{self.push(dog,NEW_LIST,Action::Heel(id));}
+    Value::Void
+   },
+   "IsRescueDog"=>truth(self.rescue_dog(id)),
+   "SetDogPerceptionRange"=>{thing.scent=args.first().map(Value::float);Value::Void},
    "PushActionRelease"=>{self.push(id,order,Action::Release);Value::Void},
    "IsEquipped"=>truth(thing.equipment!=0),
    // shortcut: nothing stands inside a house yet, answer with the house once persons can enter one.
@@ -4270,6 +4325,11 @@ impl Scripts {
    rider.inside=Some(id);
    stage.add(rider);
    if let Some(vehicle)=stage.thing_mut(id){vehicle.passengers.push(person);}
+   if stage.handles_dogs(person) {
+    let dog=stage.next_id;
+    stage.add(Thing::new(dog,"Unnamed",RESCUE_DOG,PERSON,position));
+    stage.transport(dog,Some(id));
+   }
   }
   if let Some((prototype,places))=&unit.load {
    let load=stage.next_id;
@@ -4806,6 +4866,44 @@ impl Scripts {
      Some(Action::Release)=>{
       thing.actions.pop_front();
       stage.free(id);
+     },
+     Some(&mut Action::Heel(master))=>{
+      let at=thing.position;
+      let there=stage.thing(master).filter(|master|master.leads.is_none()&&master.inside.is_none()&&master.hurt.is_none()).map(|master|master.position);
+      let Some(there)=there else{if let Some(dog)=stage.thing_mut(id){dog.actions.pop_front();}continue};
+      if distance(at,there)>2.0*APART{stage.push(id,INSERT,Action::Move{to:there,going:false});break;}
+      stage.link(master,id);
+     },
+     Some(&mut Action::Search{ref mut left,found,from,mut places})=>{
+      *left-=passed;
+      if *left>0.0{break;}
+      let (at,barks)=(thing.position,thing.animation==BARKING);
+      let lies=found.and_then(|who|stage.thing(who)).filter(|who|who.hurt.is_some()&&!who.dead&&!who.hidden&&who.inside.is_none()&&who.carrier.is_none()).map(|who|who.position);
+      let from=from.unwrap_or(at);
+      let mut next=None;
+      let (left,found,animation)=if let Some(lies)=lies {
+       stage.face(id,lies);
+       if let Some(who)=found.filter(|_|!barks){stage.noticed(who);}
+       stage.play(BARK_SOUND.into(),Some(at),false);
+       (BARKS,found,BARKING)
+      }else if let Some(who)=stage.scented(id) {
+       // It stops a step short, not on top of who lies there.
+       next=stage.thing(who).map(|who|{let short=1.0-(APART/distance(at,who.position).max(APART));std::array::from_fn(|i|at[i]+(who.position[i]-at[i])*short)});
+       (0.0,Some(who),"")
+      }else{
+       // Round after round further out, so that nothing within the reach of its nose is left out.
+       places+=1;
+       let out=(f64::from(places)*STRAY*ROUNDS/std::f64::consts::PI).sqrt();
+       let turn=std::f64::consts::TAU*out/ROUNDS;
+       next=Some([from[0]+out*turn.cos(),from[1]+out*turn.sin(),at[2]]);
+       (SNIFFS,None,SNIFFING)
+      };
+      if let Some(dog)=stage.thing_mut(id) {
+       (dog.animation,dog.acting)=(animation.into(),true);
+       if let Some(search)=dog.actions.front_mut(){*search=Action::Search{left,found,from:Some(from),places};}
+      }
+      if let Some(to)=next{stage.push(id,INSERT,Action::Move{to,going:false});}
+      break;
      },
      Some(&mut Action::Lift(patient))=>{
       thing.actions.pop_front();
@@ -6532,6 +6630,38 @@ mod tests {
   assert_eq!(takes(&mut scripts),[false,true,false,true,false]);
   scripts.stage().thing_mut(71).unwrap().fires=vec![(true,400.0)];
   assert_eq!(takes(&mut scripts),[true,false,false,true,false]);
+ }
+ #[test] fn a_dog_team_finds_who_lies_hurt(){
+  let mut stage=stage();
+  stage.prototypes.insert("leader.e4p".into(),Prototype{role:SQUAD,commands:vec!["SendDog".into(),"CallDog".into()],..Default::default()});
+  stage.add(Thing::new(80,"victim","",PERSON,[900.0,0.0,0.0]));
+  stage.thing_mut(80).unwrap().fall(0);
+  let mut scripts=Scripts::new(stage);
+  let van=assets::UnitSpec{name:"RHF".into(),prototype:"rhf.e4p".into(),crew:vec!["leader.e4p".into()],places:[1,1],..Default::default()};
+  let car=scripts.enlist(&van,[0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  let leader=scripts.stage().riders(car)[0];
+  let dog=scripts.stage().thing(car).unwrap().transports[0];
+  let ask=|scripts:&mut Scripts,name:&str|scripts.stage().method(leader,name,&[]).unwrap().int();
+  assert!(scripts.stage().stray_dog([0.0;3]).is_none());
+  // The dog gets out with the leader and is no prisoner.
+  scripts.stage().method(leader,"PushActionLeaveCar",&[Value::Int(NEW_LIST),handle(car)]);
+  for _ in 0..30{scripts.step(0.1);}
+  assert_eq!((ask(&mut scripts,"GetArrestedID"),scripts.stage().thing(dog).unwrap().arrested),(dog as i64,false));
+  // Whoever is sent somewhere is there at once.
+  let run=|scripts:&mut Scripts|for _ in 0..100{
+   scripts.step(0.1);
+   if let Some(to)=scripts.stage().goal(dog){scripts.stage().thing_mut(dog).unwrap().position=to;scripts.stage().arrived(dog);}
+  };
+  scripts.stage().method(leader,"PushActionRelease",&[Value::Int(NEW_LIST)]);
+  scripts.stage().method(dog,"PushActionDogSearch",&[Value::Int(NEW_LIST)]);
+  run(&mut scripts);
+  let found=scripts.stage().thing(dog).unwrap();
+  assert_eq!((distance(found.position,[900.0,0.0,0.0]).round(),found.animation()),(APART,BARKING));
+  assert_eq!(scripts.stage().messages.len(),1);
+  // Called back it comes and is led again.
+  scripts.stage().method(leader,"PushActionCallDog",&[Value::Int(NEW_LIST),handle(leader)]);
+  run(&mut scripts);
+  assert_eq!((ask(&mut scripts,"GetArrestedID"),scripts.stage().thing(dog).unwrap().animation()),(dog as i64,""));
  }
  #[test] fn a_called_vehicle_brings_its_crew(){
   let mut stage=stage();
