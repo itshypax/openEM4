@@ -1,0 +1,62 @@
+//! What persons say and cry, by the tables `Specs/audiocommands.xml` and `Specs/audioscreams.xml`, and the sirens.
+use std::collections::HashMap;
+
+/// The samples of each entry of such a table, by its name in small letters.
+pub fn table(text:&str)->HashMap<String,Vec<String>>{
+ let mut found:HashMap<String,Vec<String>>=HashMap::new();
+ let mut name=String::new();
+ for tag in text.split('<') {
+  let value=|key:&str|tag.split_once(key).and_then(|(_,rest)|rest.split('"').next());
+  if tag.starts_with("command ")||tag.starts_with("reason "){name=value("name=\"").unwrap_or_default().to_lowercase();}
+  if tag.starts_with("sample "){if let Some(file)=value("file=\""){found.entry(name.clone()).or_default().push(file.to_string());}}
+ }
+ found
+}
+/// The folder a person has its voice in, by the `Gender` and the `Voice` of its prototype. Animals have none, and neither have some persons.
+pub fn folder(gender:i64,voice:i64)->Option<String>{
+ let kind=["man","woman","child"].get(usize::try_from(gender).ok()?)?;
+ (voice>=0).then(||format!("voices/{kind}/{voice}/"))
+}
+/// The siren of a vehicle by the `Sound` of its prototype, which is -1 for those without one.
+// shortcut: the game has five of them and its vehicles the numbers 0 to 2, so the count is taken to start at the first; compare one with the game.
+pub fn siren(sound:i64)->Option<String>{(sound>=0).then(||format!("mod:Audio/FX/sirens/Emsiren{:02}.wav",sound+1))}
+
+/// How a person is, as far as one can hear it.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum State {Well,Fleeing,Tainted,Hurt,Shot,Treated,Carried,Dead}
+impl State {
+ fn down(self)->bool{!matches!(self,State::Well|State::Fleeing|State::Tainted)}
+ /// What somebody cries who was in this state and is in another now: an entry of `audioscreams.xml`.
+ pub fn cry(self,now:State)->Option<&'static str>{
+  if self==now{return None;}
+  match now {
+   State::Dead=>Some("death"),
+   State::Carried=>Some("carried"),
+   State::Treated=>Some("treated"),
+   State::Shot if !self.down()=>Some("shot"),
+   State::Hurt if !self.down()=>Some("collapse"),
+   State::Tainted if self==State::Well=>Some("contamination"),
+   State::Fleeing=>Some("flee"),
+   _=>None,
+  }
+ }
+ /// What somebody lets hear again and again who stays like this.
+ pub fn moan(self)->Option<&'static str>{
+  match self{State::Hurt|State::Shot=>Some("injured"),State::Tainted=>Some("contamination"),_=>None}
+ }
+}
+
+#[cfg(test)]
+mod tests {
+ use super::*;
+ #[test] fn a_table_gives_each_entry_its_samples(){
+  let found=table("<xml>\r\n <command name=\"MoveTo\" comment=\"Aktion bewege zu\">\r\n  <sample file=\"COMMAND_02.wav\"/>\r\n  <sample file=\"COMMAND_03.wav\"/>\r\n </command><reason name=\"flee\"><sample file=\"flee01.wav\"/></reason></xml>");
+  assert_eq!((found["moveto"].as_slice(),found["flee"].len(),found.len()),(&["COMMAND_02.wav".to_string(),"COMMAND_03.wav".into()][..],1,2));
+ }
+ #[test] fn who_falls_cries_once_and_who_has_no_voice_never(){
+  use State::*;
+  assert_eq!([Well.cry(Hurt),Hurt.cry(Hurt),Hurt.cry(Treated),Treated.cry(Hurt),Well.cry(Shot),Shot.cry(Dead),Hurt.cry(Well)],[Some("collapse"),None,Some("treated"),None,Some("shot"),Some("death"),None]);
+  assert_eq!([folder(0,2),folder(2,1),folder(3,0),folder(1,-1)],[Some("voices/man/2/".into()),Some("voices/child/1/".into()),None,None]);
+  assert_eq!([siren(0),siren(-1)],[Some("mod:Audio/FX/sirens/Emsiren01.wav".into()),None]);
+ }
+}

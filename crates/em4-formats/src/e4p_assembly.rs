@@ -147,6 +147,9 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
 /// What a prototype is to the game, as the number its `TaskType` field holds. For a vehicle it is
 /// the type scripts compare with names such as `VT_AMBULANCE_RTW`.
 pub fn task_type(bytes:&[u8])->Option<u32>{number(bytes,"TaskType")}
+/// The number of the siren of a vehicle (`Sound`), -1 for none, and of a person whether it is a man, a woman, a child or an
+/// animal (`Gender`, from 0) and the number of its voice (`Voice`), -1 for none.
+pub fn sounds(bytes:&[u8])->[i32;3]{["Sound","Gender","Voice"].map(|name|number(bytes,name).map_or(-1,|number|number as i32))}
 /// What a person is to the game: 1 a civilian, 2 one of the services, 3 a gangster, 5 an animal.
 pub fn role(bytes:&[u8])->Option<u32>{number(bytes,"Role")}
 /// Whether an animal is one of the birds in the air: their `AnimalRole` is 7, 8 or 9, and they alone have an animation `flying`.

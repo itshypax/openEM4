@@ -4,7 +4,7 @@
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
-use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},weather::Weather};
+use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -572,6 +572,12 @@ pub struct Thing {
  pub commandable:bool,
  /// Whether a script said it is in the water or is not, however deep that is.
  wet:Option<bool>,
+ /// The number of its siren while that sounds, and 0 else.
+ wail:i64,
+ /// Where it was seen last, and until which second of the game it counts as driving because it had moved.
+ rolled:([f64;3],f64),
+ /// How a person was when it was last listened to, and the second of the game it moans at next.
+ heard:Option<(State,f64)>,
  /// Whether its blue lights are on, and what else scripts switched on of it.
  pub blue:bool,
  pub lights:Lights,
@@ -737,7 +743,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -906,6 +912,9 @@ pub struct Stage {
  /// The samples that sound now, by the number scripts know each by.
  sounds:BTreeMap<i64,Sound>,
  last_sound:i64,
+ /// The samples of `audioscreams.xml` and `audiocommands.xml`, once read, and the number of what was last answered.
+ lines:Option<[HashMap<String,Vec<String>>;2]>,
+ answer:i64,
  pub music:Option<Music>,
  /// Where the player clicked to give the last command, and the thing that stands for the ground there.
  command_pos:[f64;3],
@@ -981,7 +990,10 @@ struct Place {name:String,id:u32,at:[f32;3],material:Material,reach:[f64;2],link
 /// team: the one with a patient on the stretcher is named like the empty one with `injured` at the end, as
 /// the game's own `paramedic` and `paramedicinjured`.
 #[derive(Default)]
-struct Prototype {ladder:Option<Ladder>,name:Option<String>,kind:i64,role:i64,flies:bool,rifle:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
+struct Prototype {ladder:Option<Ladder>,
+ /// Its siren, and the folder with its voice.
+ siren:Option<String>,voice:Option<String>,
+ name:Option<String>,kind:i64,role:i64,flies:bool,rifle:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
  /// Its named parts that the game makes objects of their own: name, prototype, place and turn on it, and whether they cover it.
  own:Vec<(String,String,[f32;3],[f32;9],bool)>,
  /// The places where its objects can burn.
@@ -1104,7 +1116,8 @@ impl Stage {
    let made=e4p_assembly::material(&bytes).and_then(|name|self.materials.as_ref()?.get(&name.to_lowercase())).copied().unwrap_or_default();
    let doors=e4p_assembly::entrances(&bytes);
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
-   self.prototypes.insert(path.to_string(),Prototype{ladder,name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
+   let [siren,gender,voice]=e4p_assembly::sounds(&bytes).map(i64::from);
+   self.prototypes.insert(path.to_string(),Prototype{ladder,siren:voices::siren(siren),voice:voices::folder(gender,voice),name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
     passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),made,doors,hinged,floor});
   }
   &self.prototypes[path]
@@ -1144,6 +1157,81 @@ impl Stage {
   let text=text.split("\\n").map(str::trim).collect::<Vec<_>>().join("\n").trim().to_string();
   self.briefing=Some((self.strings.get(&title.to_lowercase()).cloned().unwrap_or_default(),text));
   self.voice=self.play(format!("mod:Lang/de/Audio/FX/voices/Mission/{key}.wav"),None,false);
+ }
+ /// Reads a line of `audioscreams.xml` or, with 1, of `audiocommands.xml`: one of its samples, `turn` telling which.
+ fn line(&mut self,table:usize,entry:&str,turn:usize)->Option<String>{
+  let root=&self.root;
+  let lines=self.lines.get_or_insert_with(||["audioscreams","audiocommands"].map(|name|{
+   let file=root.as_ref().and_then(|root|assets::resolve_game_ref(root,&format!("Specs/{name}.xml")));
+   voices::table(&file.and_then(|file|assets::read_text(&file).ok()).unwrap_or_default())
+  }));
+  let samples=lines[table].get(&entry.to_lowercase())?;
+  samples.get(turn%samples.len().max(1)).cloned()
+ }
+ /// Has somebody confirm an order of the player, or for a vehicle the one in front. An answer cuts off the one before.
+ pub fn answer(&mut self,id:u64,command:&str){
+  let Some(line)=self.line(1,command,self.last_sound as usize) else{return};
+  let speaker=self.thing(id).filter(|thing|thing.kind!=PERSON).map_or(Some(id),|vehicle|vehicle.passengers.first().copied());
+  let own=speaker.and_then(|id|self.thing(id)).map(|thing|(thing.kind==PERSON,thing.prototype.clone()));
+  let voice=match own {
+   Some((true,prototype))=>match self.prototype(&prototype).voice.clone(){Some(voice)=>voice,None=>return},
+   // Nobody sits in a vehicle whose crew is about, yet it does as it is told.
+   _=>"voices/man/0/".into(),
+  };
+  self.sounds.remove(&self.answer);
+  self.answer=self.play(format!("mod:Lang/de/Audio/FX/{voice}{line}"),None,false);
+ }
+ /// The player picks somebody, who says that he is listening.
+ pub fn select(&mut self,chosen:Option<u64>){
+  let before=std::mem::replace(&mut self.selected,chosen.into_iter().collect());
+  if let Some(id)=chosen.filter(|id|!before.contains(id)&&self.thing(*id).is_some_and(|thing|thing.kind==PERSON)){self.answer(id,"Select");}
+ }
+ /// Lets the sirens sound of those who drive with their blue lights on.
+ // shortcut: a vehicle that stands is silent, which nobody has watched the game do.
+ fn wail(&mut self){
+  let now=self.seconds;
+  let mut turned=Vec::new();
+  for thing in self.things.iter_mut().filter(|thing|thing.kind==VEHICLE&&(thing.blue||thing.wail!=0)) {
+   // The window sends vehicles to incidents by itself, without a move of theirs.
+   if distance(thing.rolled.0,thing.position)>1.0{thing.rolled=(thing.position,now+1.0);}
+   let on=thing.blue&&!thing.gone&&thing.visible()&&(thing.rolled.1>now||matches!(thing.actions.front(),Some(Action::Move{..})));
+   if on!=(thing.wail!=0){turned.push((thing.id,thing.prototype.clone(),std::mem::take(&mut thing.wail)));}
+  }
+  for (id,prototype,before) in turned {
+   if before!=0{self.sounds.remove(&before);continue;}
+   let Some(siren)=self.prototype(&prototype).siren.clone() else{continue};
+   let wail=self.play(siren,None,true);
+   if let Some(sound)=self.sounds.get_mut(&wail){sound.follows=Some(id);}
+   if let Some(thing)=self.thing_mut(id){thing.wail=wail;}
+  }
+ }
+ /// Lets those cry who fall, flee, are treated or die, and those moan who lie about.
+ // shortcut: one moans every 12 to 30 seconds, which is a guess; count it in the game.
+ fn cry(&mut self){
+  let now=self.seconds;
+  let treated:BTreeSet<u64>=self.things().filter_map(|t|match t.actions.front(){Some(&Action::Heal{patient,..})=>Some(patient),_=>None}).collect();
+  let mut cries=Vec::new();
+  for person in self.things.iter_mut().filter(|t|t.kind==PERSON&&!t.gone&&t.role!=ANIMAL) {
+   let state=if person.dead{State::Dead}else if person.hurt.is_some() {
+    if person.carried(){State::Carried}else if treated.contains(&person.id){State::Treated}else if person.hurt==Some(SHOT){State::Shot}else{State::Hurt}
+   }else if person.fleeing{State::Fleeing}else if !person.tainted.is_empty(){State::Tainted}else{State::Well};
+   let turn=person.id.wrapping_mul(7).wrapping_add(now as u64);
+   let next=now+12.0+(turn%18) as f64;
+   // Those a map starts with hurt have cried before the player came.
+   let Some((before,due))=person.heard.replace((state,next)) else{continue};
+   let said=before.cry(state).or_else(||state.moan().filter(|_|due<=now));
+   if said.is_none()&&before==state{person.heard=Some((state,due));}
+   // Nobody hears who sits in a vehicle or is hidden.
+   if let Some(said)=said.filter(|_|!person.hidden&&!person.seated()){cries.push((person.id,person.prototype.clone(),said,turn as usize));}
+  }
+  for (id,prototype,said,turn) in cries {
+   let Some((voice,file))=self.prototype(&prototype).voice.clone().zip(self.line(0,said,turn)) else{continue};
+   // The game has recorded cries for some of the voices only.
+   let first=voice.trim_end_matches('/').rsplit_once('/').map(|(kind,_)|format!("{kind}/0/")).unwrap_or_default();
+   let Some(file)=[voice,first].map(|voice|format!("mod:Audio/FX/{voice}{file}")).into_iter().find(|file|self.root.as_ref().is_some_and(|root|assets::resolve_game_ref(root,file).is_some())) else{continue};
+   let cry=self.play(file,None,false);
+   if let Some(sound)=self.sounds.get_mut(&cry){sound.follows=Some(id);}
+  }
  }
  /// Ends what is being said.
  pub fn hush(&mut self){self.sounds.remove(&self.voice);}
@@ -1990,7 +2078,10 @@ impl Stage {
   // A ladder is the only way out of the house it stands at.
   let house=self.thing(id).and_then(|thing|thing.house).filter(|house|self.things().any(|ladder|ladder.ladder.is_some_and(|stand|stand.house==Some(*house))));
   if house.is_some()&&self.house_at(to)!=house{return;}
-  if self.obeys(id){self.push(id,NEW_LIST,Action::Move{to,going:false});}
+  if self.obeys(id) {
+   self.push(id,NEW_LIST,Action::Move{to,going:false});
+   self.answer(id,"MoveTo");
+  }
  }
  /// Whether a vehicle is a turntable ladder that does not stand as it drives.
  pub fn stands(&self,id:u64)->bool{self.thing(id).is_some_and(|thing|thing.ladder.is_some())}
@@ -4071,7 +4162,10 @@ impl Scripts {
   let ground=self.interp.host.ground(at);
   let target=target.unwrap_or(ground);
   let takes=self.takes(id,command,target)&&!self.refuses("OnCheckCommand",command,id,target);
-  if takes{self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target,child:0});}
+  if takes {
+   self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target,child:0});
+   self.interp.host.answer(id,command);
+  }
   takes
  }
  /// Whether the mission has a say in a command and says no.
@@ -4149,6 +4243,7 @@ impl Scripts {
  /// Has a thing carry out one of its commands on itself, before whatever else it is doing.
  pub fn order(&mut self,id:u64,command:&str){
   self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target:id,child:0});
+  self.interp.host.answer(id,command);
  }
 
  /// Lets the mission look at the game, which it does with every frame.
@@ -4204,6 +4299,8 @@ impl Scripts {
   self.interp.host.sounds.retain(|_,sound|sound.ends>now&&!sound.follows.is_some_and(|id|gone.contains(&id)));
   self.interp.host.speak();
   self.interp.host.sound_doors();
+  self.interp.host.wail();
+  self.interp.host.cry();
   self.interp.host.weather.step(f64::from(dt));
   self.interp.host.signal(dt);
   self.interp.host.run_trains(dt.into());
@@ -7059,6 +7156,46 @@ mod tests {
   assert_eq!(order(2,1.1),(vec![],None));
   assert_eq!((scripts.stage().messages.len(),scripts.stage().thing(5).unwrap().data,scripts.problems.len()),(3,1,0));
   fs::remove_dir_all(&root).unwrap();
+ }
+ #[test] fn sirens_wail_on_the_way_and_who_falls_cries(){
+  let root=std::env::temp_dir().join(format!("openem4-cry-{}",std::process::id()));
+  for folder in ["Specs","Audio/FX/voices/man/0","Lang/de/Audio/FX/voices/man/2"]{fs::create_dir_all(root.join(folder)).unwrap();}
+  let mut wave=Vec::new();
+  for part in [&b"RIFF"[..],&16036u32.to_le_bytes(),b"WAVEfmt ",&16u32.to_le_bytes(),&[1,0,1,0],&8000u32.to_le_bytes(),&16000u32.to_le_bytes(),&[2,0,16,0],b"data",&16000u32.to_le_bytes(),&[0;16000]]{wave.extend_from_slice(part);}
+  for file in ["Audio/FX/voices/man/0/collapse01.wav","Audio/FX/voices/man/0/injured01.wav","Lang/de/Audio/FX/voices/man/2/yes.wav"]{fs::write(root.join(file),&wave).unwrap();}
+  fs::write(root.join("Specs/audioscreams.xml"),"<reason name=\"collapse\"><sample file=\"collapse01.wav\"/></reason><reason name=\"injured\"><sample file=\"injured01.wav\"/></reason>").unwrap();
+  fs::write(root.join("Specs/audiocommands.xml"),"<command name=\"MoveTo\"><sample file=\"yes.wav\"/></command>").unwrap();
+  let mut stage=stage();
+  stage.root=Some(root.clone());
+  stage.prototypes.insert("rtw".into(),Prototype{siren:voices::siren(1),..Default::default()});
+  stage.prototypes.insert("medic".into(),Prototype{voice:voices::folder(0,2),..Default::default()});
+  stage.add(Thing::new(80,"rtw","rtw",VEHICLE,[0.0;3]));
+  stage.add(Thing::new(81,"medic","medic",PERSON,[500.0,0.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  let heard=|scripts:&mut Scripts|{scripts.step(0.1);scripts.stage().sounds().map(|(_,sound,at)|(sound.file.rsplit('/').next().unwrap().to_string(),at.map(|at|at[0]))).collect::<Vec<_>>()};
+  assert!(heard(&mut scripts).is_empty());
+  // The medic takes the order in his own voice and cries in the first one, as there is no cry in his.
+  scripts.stage().send(81,[900.0,0.0,0.0]);
+  assert_eq!(heard(&mut scripts),[("yes.wav".to_string(),None)]);
+  scripts.step(1.0);
+  let stage=scripts.stage();
+  stage.harm(81,FIRE,5000.0,1.0);
+  stage.thing_mut(80).unwrap().blue=true;
+  stage.push(80,NEW_LIST,Action::Move{to:[9000.0,0.0,0.0],going:false});
+  let mut both=heard(&mut scripts);
+  both.sort_by(|a,b|a.0.cmp(&b.0));
+  assert_eq!(both,[("Emsiren02.wav".to_string(),Some(0.0)),("collapse01.wav".to_string(),Some(500.0))]);
+  // It wails too when something else moves it. Without the blue lights it is quiet again, and the medic moans now and then.
+  scripts.step(1.0);
+  scripts.stage().thing_mut(80).unwrap().actions.clear();
+  assert!(heard(&mut scripts).is_empty());
+  scripts.stage().place(80,[50.0,0.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  assert_eq!(heard(&mut scripts).len(),1);
+  scripts.stage().thing_mut(80).unwrap().blue=false;
+  assert!(heard(&mut scripts).is_empty());
+  let moans=(0..60).filter(|_|{scripts.step(1.0);scripts.stage().sounds().count()>0}).count();
+  assert!((2..=5).contains(&moans),"{moans}");
+  fs::remove_dir_all(root).unwrap();
  }
  #[test] fn a_script_plays_samples_and_knows_while_they_sound(){
   // One second of silence as a wave file, in a folder that stands for the game.

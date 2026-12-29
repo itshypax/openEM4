@@ -13,6 +13,7 @@ pub mod rails;
 pub mod scripts;
 pub mod signals;
 pub mod units;
+pub mod voices;
 pub mod daylight;
 pub mod weather;
 pub mod world;

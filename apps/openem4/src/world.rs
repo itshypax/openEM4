@@ -2003,7 +2003,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       // A person is selected while it stands in the world; other things of scripts, such as a hidden dispatch desk, while they exist.
       person=person.filter(|id|figures.iter().any(|f|f.thing==*id)||scripts.stage().thing(*id).is_some_and(|thing|thing.kind!=scripts::PERSON));
       let chosen=person.or(selected.and_then(|i|vehicles[i].thing));
-      scripts.stage().selected=chosen.into_iter().collect();
+      scripts.stage().select(chosen);
       scripts.stage().keys=KEYS.iter().filter(|(_,key)|held.contains(key)).map(|&(call,_)|call).collect();
       if !scripts.stage().film.steers(){scripts.stage().film.view=viewed(&camera);}
       scripts.update();
@@ -2301,7 +2301,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&game.incidents,&mut vehicles,i,home);},
        hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&game.incidents,&mut vehicles,unit,game.incidents[i].position);},
        hud::Action::Spawn(i,crew)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false){
-        Ok(mut vehicle)=>{enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
+        Ok(mut vehicle)=>{enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){scripts.stage().answer(id,"Spawn");}vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
         Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",catalog[i].label)),
        },
       }
