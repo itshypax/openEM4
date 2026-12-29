@@ -143,10 +143,11 @@ fn find_textures(path:&Path,mesh:&mut Mesh,shine:Shine){
   surface.texture=found.map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();
  }
 }
-/// The default animation of what the wind moves.
-const WIND:&str="wind";
+/// Default animations that wait for a script to play them, once. All others run over and over: nothing in a
+/// prototype or a model tells the two apart.
+const ONCE:[&str;2]=["slice","open"];
 /// A model with its textures found, of a prototype with that `shine`. A skeletal model stands as the first frame of `animation` has it,
-/// any other takes its frames along if that is the wind.
+/// any other takes its frames along if they run over and over.
 fn load_part(root:&Path,model_ref:&str,animation:Option<&str>,shine:Shine)->Result<Mesh,String>{
  let (path,mut mesh,skeleton)=read_model(root,model_ref)?;
  if let Some(skeleton)=skeleton {
@@ -154,8 +155,8 @@ fn load_part(root:&Path,model_ref:&str,animation:Option<&str>,shine:Shine)->Resu
   let names:Vec<&str>=animation.into_iter().chain(["BindPose",""]).collect();
   mesh.vertices=animation_for(root,model_ref,&skeleton,&mesh,&names).and_then(|found|found.pose(0.0,&skeleton,&mesh.vertices))
    .ok_or_else(||format!("{}: no pose for the bones of the model",path.display()))?;
- } else if animation.is_some_and(|name|name.eq_ignore_ascii_case(WIND)) {
-  let mut frames=v3o_mesh::animation(fs::read(&path).ok().and_then(|bytes|v3o_mesh::frames(&bytes).ok()).unwrap_or_default(),WIND);
+ } else if let Some(name)=animation.filter(|name|!ONCE.iter().any(|once|name.eq_ignore_ascii_case(once))) {
+  let mut frames=v3o_mesh::animation(fs::read(&path).ok().and_then(|bytes|v3o_mesh::frames(&bytes).ok()).unwrap_or_default(),name);
   for frame in &mut frames{frame.moved.retain(|&(vertex,..)|vertex<mesh.vertices.len());}
   if v3o_mesh::duration(&frames)>0.0{mesh.sways.push(frames);}
  }
@@ -243,10 +244,9 @@ pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)
   let part=resolve_game_ref(root,&child.prototype).and_then(|p|fs::read(p).ok())
    .and_then(|bytes|{
     let d=e4p_assembly::parse(&bytes).ok()?;
-    let wind=e4p_assembly::default_animation(&bytes).filter(|name|name.eq_ignore_ascii_case(WIND));
     // The doors of nearly every car that shines say they do not, and nobody would have built cars with dull doors.
     let shine=if child.category=="door"&&d.shine==Shine::None&&assembly.shine==Shine::Full{Shine::Full}else{d.shine};
-    load_part(root,&d.body_model?,wind.as_deref(),shine).ok()
+    load_part(root,&d.body_model?,e4p_assembly::default_animation(&bytes).as_deref(),shine).ok()
    });
   let Some(mut part)=part else{continue};
   mesh.warnings.append(&mut part.warnings);
@@ -354,7 +354,7 @@ mod tests {
   assert_eq!(found,[[(true,Shine::None);2],alpha,[(false,Shine::Full),(true,Shine::Full)],alpha]);
   fs::remove_dir_all(base).unwrap();
  }
- #[test] fn the_wind_moves_a_model_and_what_is_attached_to_it(){
+ #[test] fn a_default_animation_moves_a_model_and_what_is_attached_to_it(){
   let base=tree("wind");
   let data=base.join("Data");
   let model="[VNUM=1.43]\nSRF, cloth, 0, 0, 0, car.dds, 517, 0, 0, 0, , 0, 0\nD,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,1024,0\nD,0,100,0,0,256,0,0,1024\nP,3,1,2,3,0,0,0,0,1\n";
@@ -374,6 +374,12 @@ mod tests {
   let house=load_static(&data,"mod:house.e4p").unwrap();
   assert_eq!(house.sways.iter().map(|frames|frames[1].moved.clone()).collect::<Vec<_>>(),[[(4,[0.0,3.0,0.0],[0.0,1.0,0.0])]]);
   assert_eq!(house.vertices[4].position,[1.0,2.0,1.0]);
+  let moving=["rotate","Slice"].map(|name|{
+   fs::write(data.join("Models/Cars/fan.v3o"),[model,&wind.replace("wind",name)].concat()).unwrap();
+   fs::write(data.join("fan.e4p"),[text("ModelName","mod:Models/Cars/fan.v3o"),word("defanim"),vec![0;8],text("name",name)].concat()).unwrap();
+   load_static(&data,"mod:fan.e4p").unwrap().sways.len()
+  });
+  assert_eq!(moving,[1,0]);
   fs::remove_dir_all(base).unwrap();
  }
  #[test] fn units_come_from_the_mod_if_it_has_any(){

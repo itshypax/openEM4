@@ -627,11 +627,11 @@ impl Loader {
  }
 }
 
-/// What the wind moves of a model: its vertices when it is calm, and the frames of each part with the seconds it has been in them.
+/// What moves of a model all the time, like a tree in the wind or a fan: its vertices when it is still, and the frames of each part with the seconds it has been in them.
 struct Sway {still:Vec<Vertex>,parts:Vec<(Vec<Frame>,f32)>}
 impl Sway {
  fn of(mesh:Mesh)->Option<Self>{(!mesh.sways.is_empty()).then(||Sway{still:mesh.vertices,parts:mesh.sways.into_iter().map(|frames|(frames,0.0)).collect()})}
- /// The vertices so many seconds later. The wind ends as it begins, so it starts over.
+ /// The vertices so many seconds later. An animation ends as it begins, so it starts over.
  fn blow(&mut self,dt:f32)->Vec<Vertex>{
   self.parts.iter_mut().fold(self.still.clone(),|vertices,(frames,at)|{
    *at=(*at+dt)%v3o_mesh::duration(frames);
@@ -645,8 +645,8 @@ struct LoadReport {grid:Grid,
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
  /// What covers each house that can be entered, by the id of the house: the model and the instance.
  lids:HashMap<u64,(ModelId,u32)>,
- /// The models the wind moves.
- // shortcut: all trees of a kind sway in step; give them models of their own in a few groups if that shows.
+ /// The models that move all the time.
+ // shortcut: all objects of a kind move in step; give them models of their own in a few groups if that shows.
  sways:Vec<(ModelId,Sway)>,
  /// Where incidents may turn up: the vehicles the map comes with.
  sites:Vec<[f32;2]>,

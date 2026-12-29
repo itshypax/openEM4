@@ -20,7 +20,7 @@ pub struct Surface {pub name:String,pub texture:String,pub shine:Shine,
 pub struct Triangle {pub indices:[u32;3],pub surface_index:usize}
 #[derive(Debug,Serialize)]
 pub struct Mesh {pub version:String,pub vertices:Vec<Vertex>,pub triangles:Vec<Triangle>,pub surfaces:Vec<Surface>,pub warnings:Vec<String>,
- /// How the wind moves it: the frames of each model it is made of that has some for that.
+ /// What moves of it all the time: the frames of each model it is made of that has some for that.
  pub sways:Vec<Vec<Frame>>}
 fn number(s:&str)->io::Result<i32>{s.trim().parse().map_err(|_|bad("invalid V3O integer"))}
 fn count(s:&str,tag:&str)->Option<usize>{
