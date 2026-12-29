@@ -146,20 +146,30 @@ fn find_textures(path:&Path,mesh:&mut Mesh,shine:Shine){
 /// Default animations that wait for a script to play them, once. All others run over and over: nothing in a
 /// prototype or a model tells the two apart.
 const ONCE:[&str;2]=["slice","open"];
-/// A model with its textures found, of a prototype with that `shine`. A skeletal model stands as the first frame of `animation` has it,
-/// any other takes its frames along if they run over and over.
+/// A model with its textures found, of a prototype with that `shine`, and the frames of `animation` if they run over and over.
+/// A skeletal model stands as the first of them has it.
 fn load_part(root:&Path,model_ref:&str,animation:Option<&str>,shine:Shine)->Result<Mesh,String>{
  let (path,mut mesh,skeleton)=read_model(root,model_ref)?;
+ let name=animation.filter(|name|!ONCE.iter().any(|once|name.eq_ignore_ascii_case(once)));
+ let mut frames=Vec::new();
  if let Some(skeleton)=skeleton {
   // Some models have no `BindPose`; the first animation of their file starts with one.
   let names:Vec<&str>=animation.into_iter().chain(["BindPose",""]).collect();
-  mesh.vertices=animation_for(root,model_ref,&skeleton,&mesh,&names).and_then(|found|found.pose(0.0,&skeleton,&mesh.vertices))
+  let (found,still)=animation_for(root,model_ref,&skeleton,&mesh,&names).and_then(|found|{let still=found.pose(0.0,&skeleton,&mesh.vertices)?;Some((found,still))})
    .ok_or_else(||format!("{}: no pose for the bones of the model",path.display()))?;
- } else if let Some(name)=animation.filter(|name|!ONCE.iter().any(|once|name.eq_ignore_ascii_case(once))) {
-  let mut frames=v3o_mesh::animation(fs::read(&path).ok().and_then(|bytes|v3o_mesh::frames(&bytes).ok()).unwrap_or_default(),name);
+  if name.is_some_and(|name|found.name.eq_ignore_ascii_case(name)) {
+   frames=found.durations.iter().enumerate().filter_map(|(at,&lasts)|{
+    let moved=found.pose(at as f32,&skeleton,&mesh.vertices)?.iter().zip(&still).enumerate().filter(|(_,(to,from))|to.position!=from.position||to.normal!=from.normal)
+     .map(|(vertex,(to,from))|(vertex,std::array::from_fn(|axis|to.position[axis]-from.position[axis]),to.normal)).collect();
+    Some(Frame{name:found.name.clone(),lasts:lasts as f32/1000.0,moved})
+   }).collect();
+  }
+  mesh.vertices=still;
+ } else if let Some(name)=name {
+  frames=v3o_mesh::animation(fs::read(&path).ok().and_then(|bytes|v3o_mesh::frames(&bytes).ok()).unwrap_or_default(),name);
   for frame in &mut frames{frame.moved.retain(|&(vertex,..)|vertex<mesh.vertices.len());}
-  if v3o_mesh::duration(&frames)>0.0{mesh.sways.push(frames);}
  }
+ if v3o_mesh::duration(&frames)>0.0&&frames.iter().any(|frame|!frame.moved.is_empty()){mesh.sways.push(frames);}
  find_textures(&path,&mut mesh,shine);
  Ok(mesh)
 }
@@ -380,6 +390,30 @@ mod tests {
    load_static(&data,"mod:fan.e4p").unwrap().sways.len()
   });
   assert_eq!(moving,[1,0]);
+  fs::remove_dir_all(base).unwrap();
+ }
+ #[test] fn bones_move_a_model_over_and_over_but_not_in_place_of_a_missing_animation(){
+  let base=tree("bones");
+  let data=base.join("Data");
+  let bone=format!("K, lamp, 0, {}2, 1, 1024, 2, 1024\n","0, ".repeat(32));
+  let model="[VNUM=1.43]\nSRF, glass, 0, 0, 0, car.dds, 517, 0, 0, 0, , 0, 0\nD,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,0,0\nD,0,100,0,0,256,0,0,0\nP,3,1,2,3,0,0,0,0,1\n";
+  fs::write(data.join("Models/Cars/lamp.v3o"),[model,&bone].concat()).unwrap();
+  // Two frames of the one bone, the second turned by a quarter: x becomes y.
+  let mut poses=b"VMOTC\x01".to_vec();
+  poses.extend([1u16.to_le_bytes().to_vec(),2u32.to_le_bytes().to_vec(),1u32.to_le_bytes().to_vec(),b"rotate".to_vec(),vec![0;18],2u16.to_le_bytes().to_vec(),1u16.to_le_bytes().to_vec(),vec![0;48],500u32.to_le_bytes().to_vec(),1u32.to_le_bytes().to_vec(),vec![0;48],b"lamp\0".to_vec()].concat());
+  for row in [[1.0f32,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0],[0.0,-1.0,0.0,0.0],[1.0,0.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]]{poses.extend(row.iter().flat_map(|v|v.to_le_bytes()));}
+  fs::write(data.join("Models/Cars/lamp.vmo"),poses).unwrap();
+  let word=|text:&str|(text.len() as u32).to_le_bytes().into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>();
+  let text=|name:&str,value:&str|[word(name),4u32.to_le_bytes().to_vec(),word(value)].concat();
+  let sways=|animation:&str|{
+   fs::write(data.join("lamp.e4p"),[text("ModelName","mod:Models/Cars/lamp.v3o"),word("defanim"),vec![0;8],text("name",animation)].concat()).unwrap();
+   load_static(&data,"mod:lamp.e4p").unwrap().sways
+  };
+  let found=sways("rotate");
+  assert_eq!((found.len(),found[0][0].lasts,found[0][0].moved.len()),(1,0.5,0));
+  assert_eq!(found[0][1].moved[1],(1,[-1.0,1.0,0.0],[-1.0,0.0,0.0]));
+  // The model stands in the first pose of its file then, which is no reason to play it.
+  assert!(sways("blink").is_empty());
   fs::remove_dir_all(base).unwrap();
  }
  #[test] fn units_come_from_the_mod_if_it_has_any(){
