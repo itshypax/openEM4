@@ -210,7 +210,7 @@ pub fn read_text(path:&Path)->std::io::Result<String>{
 }
 /// The value of attribute `name` in the first `<tag ...>` after byte `from`.
 // shortcut: plain text search, good for the flat unit files; take an XML reader once nested files are read.
-fn attribute<'a>(text:&'a str,from:usize,tag:&str,name:&str)->Option<&'a str>{
+pub(crate) fn attribute<'a>(text:&'a str,from:usize,tag:&str,name:&str)->Option<&'a str>{
  let start=from+text[from..].find(&format!("<{tag} "))?;
  let element=&text[start..start+text[start..].find('>')?];
  let value=&element[element.find(&format!("{name}=\""))?+name.len()+2..];

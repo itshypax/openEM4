@@ -23,6 +23,8 @@ pub struct Options {
  pub scripts:bool,
  /// How loud the samples of scripts are, of 1.
  pub volume:f32,
+ /// How loud the music is beside them, of 1.
+ pub music:f32,
  /// Opens the window without taking the keyboard from the window in use, for tests that run beside other work.
  pub background:bool,
 }
@@ -1523,12 +1525,12 @@ fn loudness(distance:f32)->f32{
 }
 
 /// The voices of the samples scripts play; one that could not be read stays silent.
-struct Speaker {device:rodio::MixerDeviceSink,volume:f32,voices:HashMap<i64,Option<rodio::Player>>}
+struct Speaker {device:rodio::MixerDeviceSink,volume:f32,voices:HashMap<i64,Option<rodio::Player>>,jukebox:crate::music::Jukebox,music:f32}
 impl Speaker {
  /// Starts what scripts started, ends what they ended and sets each as loud as it is heard at `ear`.
  // shortcut: a sample is only louder or quieter, not left or right; pan it once the camera turns with the player.
  fn follow(&mut self,stage:&Stage,ear:[f32;3]){
-  let Speaker{device,volume,voices}=self;
+  let Speaker{device,volume,voices,..}=self;
   for (id,sound,at) in stage.sounds() {
    let voice=voices.entry(id).or_insert_with(||{
     let file=fs::File::open(assets::resolve_game_ref(stage.root.as_deref()?,&sound.file)?).ok()?;
@@ -1557,7 +1559,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // The mission sets the map up before anything is shown: what it hides is never drawn.
  let mut scripts=options.scripts.then(||Scripts::load(&root,&map,&name));
  // Without a sound device the game runs silent.
- let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.volume,voices:HashMap::new()}});
+ let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.volume,voices:HashMap::new(),jukebox:Default::default(),music:options.music}});
  let mut unseen=HashSet::new();
  if let Some(scripts)=&mut scripts {
   scripts.start();
@@ -1809,7 +1811,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       // Scripts select and deselect too: AUBPlus selects the object that starts the shift.
       let wanted=scripts.stage().selected.last().copied();
       if wanted!=chosen{(selected,person)=wanted.map_or((None,None),|id|pick(&vehicles,id));}
-      if let Some(speaker)=&mut speaker{speaker.follow(scripts.stage(),camera.eye());}
+      if let Some(speaker)=&mut speaker{
+       speaker.follow(scripts.stage(),camera.eye());
+       let stage=scripts.stage();
+       speaker.jukebox.follow(&mut stage.music,stage.root.as_deref(),speaker.device.mixer(),speaker.volume*speaker.music,dt);
+      }
       offer_age+=dt;
       if chosen!=offered{armed=None;}
       if chosen!=offered||offer_age>0.5 {

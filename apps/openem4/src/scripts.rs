@@ -4,7 +4,7 @@
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::{e4m::{self,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
-use crate::{assets,ladder::{self,Ladder}};
+use crate::{assets,ladder::{self,Ladder},music::Music};
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -858,6 +858,7 @@ pub struct Stage {
  /// The samples that sound now, by the number scripts know each by.
  sounds:BTreeMap<i64,Sound>,
  last_sound:i64,
+ pub music:Option<Music>,
  /// Where the player clicked to give the last command, and the thing that stands for the ground there.
  command_pos:[f64;3],
  floor:Option<u64>,
@@ -2474,6 +2475,8 @@ impl Stage {
    "Weather::GetRainIntensity"|"Weather::GetFlashIntensity"=>Value::Float(0.0),
    "Audio::PlaySample"=>Value::Int(self.play(text(0),None,false)),
    "Audio::PlaySample3D"=>Value::Int(self.play(text(0),args.get(1).and_then(Value::as_vector),args.get(2).is_some_and(Value::truth))),
+   "Audio::PlaySoundtrack"=>{self.music=self.root.as_ref().and_then(|root|Music::load(root,&text(0),args.get(1).map_or(0.0,Value::float)));Value::Void},
+   "Audio::SetMusicLevel"=>{if let Some(music)=&mut self.music{music.set_level(args.first().map_or(0.0,Value::float));}Value::Void},
    "Audio::StopSample"=>{self.sounds.remove(&args.first().map_or(0,Value::int));Value::Void},
    "Audio::IsPlaying"=>Value::Int(self.sounds.contains_key(&args.first().map_or(0,Value::int)) as i64),
    "Audio::UpdatePos"=>{
@@ -3672,6 +3675,11 @@ impl Scripts {
   let mission=[format!("fp_{map_name}.script"),format!("{map_name}.script")].iter().find_map(|name|assets::lookup_in_root(root,&format!("Scripts/Game/Mission/{name}")))
    .or_else(||{scripts.campaign=true;assets::mission_script(root,map_name)});
   scripts.campaign&=mission.is_some();
+  // No script of the free play puts music on, while the table has some under these two names.
+  if !scripts.campaign{
+   let name=if map_name.eq_ignore_ascii_case("dfreeplay"){"freeplay_d"}else{"freeplay"};
+   scripts.interp.host.music=Music::load(root,name,0.0);
+  }
   for file in commands.values().chain(&mission) {
    let Some(source)=fs::read(file).ok().and_then(|bytes|em4_script::source(&bytes)) else{continue};
    match scripts.add(&source) {
