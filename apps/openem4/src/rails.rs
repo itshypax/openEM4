@@ -75,7 +75,7 @@ impl Rails {
  pub fn new(map:&Map)->Rails{
   let trains=map.paths.iter().filter_map(|path|{
    let mut line:Vec<[f64;2]>=path.points.iter().map(|p|[p[0].into(),p[1].into()]).collect();
-   if path.backwards{line.reverse();}
+   if path.course==em4_formats::e4m::Course::Backward{line.reverse();}
    line.dedup();
    let named=map.objects.iter().filter(|object|object.kind==8&&!path.name.is_empty()&&object.name.eq_ignore_ascii_case(&path.name));
    let mut cars:Vec<Car>=if line.len()<2||path.speed<=0.0{Vec::new()}else{named.map(|object|{

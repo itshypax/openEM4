@@ -40,6 +40,10 @@ pub struct Condition {
  pub burning:Vec<u32>,
  /// The name of the person trapped in this vehicle or under this object.
  pub traps:String,
+ /// The name of the path that a person or a vehicle is on.
+ pub path:String,
+ /// The group of `Talk` a person answers from, nothing for one that has nothing to say, or `None` for what the map has all others say.
+ pub talk:Option<String>,
  pub person:Option<Health>,
 }
 #[derive(Debug,Clone,PartialEq,Serialize)]
@@ -74,6 +78,7 @@ pub struct Map {
  pub view:Option<View>,
  /// The cameras scenes fly to, by name.
  pub cameras:Vec<(String,View)>,
+ pub talk:Talk,
  pub sky:Sky,
  /// Where which sound of the surroundings is heard.
  pub ambience:Vec<Ambience>,
@@ -170,14 +175,29 @@ fn encloses(points:&[[f32;3]],p:[f32;2])->bool{
   (a[1]>p[1])!=(b[1]>p[1])&&p[0]<a[0]+(p[1]-a[1])/(b[1]-a[1])*(b[0]-a[0])
  }).count()%2==1
 }
+/// How a path is followed.
+#[derive(Debug,Clone,Copy,Default,PartialEq,Serialize,Deserialize)]
+pub enum Course {
+ /// From its first point to its last, where who follows it is gone.
+ #[default]
+ Forward,
+ /// The same from its last point to its first.
+ Backward,
+ /// Round and round.
+ Circle,
+ /// To the end, back, and so on.
+ Returns,
+}
+/// What those who are asked can say: groups of keys of texts, and the name of the group for all who have none of their own.
+#[derive(Debug,Clone,Default,PartialEq,Serialize,Deserialize)]
+pub struct Talk {pub groups:Vec<(String,Vec<String>)>,pub default:String}
 /// A line that vehicles or persons follow, such as a lane of the traffic.
 #[derive(Debug,Clone,PartialEq,Serialize)]
 pub struct Path {
  pub name:String,
  pub id:u32,
  pub points:Vec<[f32;3]>,
- /// Whether it is followed from its last point to its first.
- pub backwards:bool,
+ pub course:Course,
  /// How fast what follows it moves: 6 on the roads of the game, 2 where persons walk.
  pub speed:f32,
 }
@@ -270,12 +290,12 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let triggers=scan_triggers(&bytes[r.at.min(bytes.len())..]);
  let rest=&bytes[r.at.min(bytes.len())..];
  let (liquids,paths,spawn_points,bridge_points,landings)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest),scan_landings(rest));
- let (view,cameras)=scan_cameras(rest).map_or((None,Vec::new()),|(view,cameras)|(Some(view),cameras));
+ let (view,cameras,talk)=scan_cameras(rest).map_or((None,Vec::new(),Talk::default()),|(view,cameras,at)|(Some(view),cameras,talk(rest,at).unwrap_or_default()));
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
  let (sky,light)=scan_sky(rest).unwrap_or_default();
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,view,cameras,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,view,cameras,talk,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -352,18 +372,26 @@ fn condition(bytes:&[u8],at:usize)->Option<Condition>{
  let burning=(0..count).filter_map(|i|(bytes.get(fires+i*6+4)==Some(&1)).then(||u32_at(bytes,fires+i*6)).flatten()).collect();
  let (mut traps,at)=text_at(bytes,fires+count*6+2)?;
  let at=at+2;
- let mut person=None;
+ let (mut person,mut path,mut talk)=(None,String::new(),None);
  match u32_at(bytes,at)? {
   // A vehicle names whom it traps behind its path and one more text.
   VEHICLE_PART=>{
-   let (_,path)=text_at(bytes,at+14)?;
-   let (_,other)=text_at(bytes,path+2)?;
+   let end;
+   (path,end)=text_at(bytes,at+14)?;
+   let (_,other)=text_at(bytes,end+2)?;
    traps=text_at(bytes,other+2)?.0;
   },
-  PERSON_PART=>person=Some(Health{state:u32_at(bytes,at+8)?,health:f32_at(bytes,at+12)?,life:f32_at(bytes,at+16)?,reason:u32_at(bytes,at+20)?}),
+  PERSON_PART=>{
+   person=Some(Health{state:u32_at(bytes,at+8)?,health:f32_at(bytes,at+12)?,life:f32_at(bytes,at+16)?,reason:u32_at(bytes,at+20)?});
+   // Behind the path come ten bytes, two numbers that say what role it plays, and whether it says what all others say.
+   if let Some((name,end))=text_at(bytes,at+124) {
+    path=name;
+    if bytes.get(end+21)==Some(&0){talk=narrow_at(bytes,end+22).map(|(group,_)|group);}
+   }
+  },
   _=>{},
  }
- Some(Condition{flags,burnt,burning,traps,person})
+ Some(Condition{flags,burnt,burning,traps,path,talk,person})
 }
 
 const RECORD:u32=0x103;
@@ -465,7 +493,8 @@ fn scan_paths(bytes:&[u8])->Vec<Path>{
   let (points,rest)=line(bytes,body+4)?;
   // The direction, a number for each stretch between two points, and the speed.
   let speed=f32_at(bytes,rest+points.len().checked_sub(1)?*4+4)?;
-  Some(Path{name,id,points,backwards:u32_at(bytes,rest)?==1,speed})
+  let course=match u32_at(bytes,rest)?{1=>Course::Backward,2=>Course::Circle,3=>Course::Returns,_=>Course::Forward};
+  Some(Path{name,id,points,course,speed})
  }).collect()
 }
 fn scan_spawn_points(bytes:&[u8])->Vec<SpawnPoint>{
@@ -511,13 +540,10 @@ fn view_at(bytes:&[u8],at:usize)->Option<View>{
  (x.abs()<20_000.0&&y.abs()<20_000.0&&z>0.0&&z<40_000.0&&yaw.abs()<=360.0&&pitch>0.0&&pitch<=90.0&&roll.abs()<1.0).then_some(View{eye:[x,y,z],yaw,pitch})
 }
 /// The start view and the cameras after it. The block has no mark of its own: a view, a count, that many names each with
-/// a view, a number, and the name of a group of texts. One place in a map is like that, near its end.
-fn scan_cameras(bytes:&[u8])->Option<(View,Vec<(String,View)>)>{
- let name=|at:usize|->Option<(String,usize)>{
-  let end=at+4+u32_at(bytes,at).filter(|n|(1..=64).contains(n))? as usize;
-  let text=bytes.get(at+4..end).filter(|text|text.iter().all(|&b|b>=32&&b!=127)&&bytes.get(end)==Some(&0))?;
-  Some((text.iter().map(|&b|b as char).collect(),end+1))
- };
+/// a view, and the number of groups of texts with the name of the first one. One place in a map is like that, near its end.
+/// Says too where those groups begin.
+fn scan_cameras(bytes:&[u8])->Option<(View,Vec<(String,View)>,usize)>{
+ let name=|at:usize|narrow_at(bytes,at).filter(|(name,_)|!name.is_empty());
  (24..bytes.len().saturating_sub(8)).rev().find_map(|at|{
   if bytes[at]>64||bytes[at+1..at+4]!=[0;3]{return None;}
   let view=view_at(bytes,at-24)?;
@@ -525,8 +551,28 @@ fn scan_cameras(bytes:&[u8])->Option<(View,Vec<(String,View)>)>{
   let mut cameras=Vec::new();
   for _ in 0..bytes[at]{let (own,end)=name(next)?;cameras.push((own,view_at(bytes,end)?));next=end+24;}
   u32_at(bytes,next).filter(|n|*n<=64)?;
-  name(next+4).map(|_|(view,cameras))
+  name(next+4).map(|_|(view,cameras,next))
  })
+}
+/// A name of one byte for a character with its length in front and a zero behind, and where it ends.
+fn narrow_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
+ let end=at+4+u32_at(bytes,at).filter(|&n|n<=64)? as usize;
+ let text=bytes.get(at+4..end).filter(|text|text.iter().all(|&b|b>=32&&b!=127)&&bytes.get(end)==Some(&0))?;
+ Some((text.iter().map(|&b|b as char).collect(),end+1))
+}
+/// The groups of texts behind the cameras: a count, each with its name, a count and the keys, then the name of the group for all others.
+fn talk(bytes:&[u8],at:usize)->Option<Talk>{
+ let (count,mut at)=(u32_at(bytes,at)?,at+4);
+ let mut groups=Vec::new();
+ for _ in 0..count {
+  let (name,next)=narrow_at(bytes,at)?;
+  let texts=u32_at(bytes,next).filter(|&n|n<=1024)?;
+  at=next+4;
+  let mut keys=Vec::new();
+  for _ in 0..texts{let (key,end)=text_at(bytes,at)?;keys.push(key);at=end+2;}
+  groups.push((name,keys));
+ }
+ Some(Talk{groups,default:narrow_at(bytes,at)?.0})
 }
 /// The weather stands before the picture that says how light it is at each hour, the only TGA a map names.
 fn scan_sky(bytes:&[u8])->Option<(Sky,String)>{
@@ -611,8 +657,19 @@ mod tests {
   let name=|text:&str|[(text.len() as u32).to_le_bytes().to_vec(),text.as_bytes().to_vec(),vec![0]].concat();
   let bytes=[vec![9;40],view([1.0,2.0,900.0,-90.0,47.0,0.0]),1u32.to_le_bytes().to_vec(),name("cs1"),view([5.0,6.0,700.0,10.0,40.0,0.0]),
    2u32.to_le_bytes().to_vec(),name("Civil"),vec![7;40]].concat();
-  assert_eq!(scan_cameras(&bytes),Some((View{eye:[1.0,2.0,900.0],yaw:-90.0,pitch:47.0},vec![("cs1".to_string(),View{eye:[5.0,6.0,700.0],yaw:10.0,pitch:40.0})])));
+  assert_eq!(scan_cameras(&bytes),Some((View{eye:[1.0,2.0,900.0],yaw:-90.0,pitch:47.0},vec![("cs1".to_string(),View{eye:[5.0,6.0,700.0],yaw:10.0,pitch:40.0})],100)));
   assert_eq!(scan_cameras(&bytes[..80]),None);
+ }
+ #[test] fn the_answers_of_the_public_are_read(){
+  let mut b=vec![9;3];
+  let name=|text:&str,b:&mut Vec<u8>|{b.extend((text.len() as u32).to_le_bytes());b.extend(text.bytes());b.push(0);};
+  b.extend(2u32.to_le_bytes());
+  name("Civil",&mut b);b.extend(2u32.to_le_bytes());wide("M02_CIVIL01",&mut b);wide("M02_CIVIL02",&mut b);
+  name("Mute",&mut b);b.extend(0u32.to_le_bytes());
+  name("Civil",&mut b);
+  let told=talk(&b,3).unwrap();
+  assert_eq!((told.groups,told.default),(vec![("Civil".to_string(),vec!["M02_CIVIL01".to_string(),"M02_CIVIL02".to_string()]),("Mute".to_string(),Vec::new())],"Civil".to_string()));
+  assert_eq!(talk(&b[..30],3),None);
  }
  #[test] fn a_sound_of_the_surroundings_is_heard_within_its_outline(){
   let wide=|text:&str|[(text.len() as u32).to_le_bytes().to_vec(),text.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat();
@@ -651,13 +708,22 @@ mod tests {
   put(&mut b,&[2,0x1396]);b.extend([1,1]);put(&mut b,&[0x1397]);b.extend([0,1]);
   let head=b.clone();
   b.extend([0,1]);wide("Hurt",&mut b);put(&mut b,&[0x101]);
-  assert_eq!(condition(&b,0),Some(Condition{flags:0x20,burnt:1,burning:vec![0x1396],traps:"Hurt".into(),person:None}));
+  assert_eq!(condition(&b,0),Some(Condition{flags:0x20,burnt:1,burning:vec![0x1396],traps:"Hurt".into(),..Condition::default()}));
   let mut car=head.clone();
   car.extend([0,0]);wide("",&mut car);put(&mut car,&[VEHICLE_PART,0,0]);car.extend([0,1]);wide("Speedway",&mut car);wide("",&mut car);wide("driver",&mut car);
-  assert_eq!(condition(&car,0).unwrap().traps,"driver");
+  let car=condition(&car,0).unwrap();
+  assert_eq!((&car.traps[..],&car.path[..]),("driver","Speedway"));
   let mut man=head;
   man.extend([0,0]);wide("",&mut man);put(&mut man,&[PERSON_PART,0,3,0,650f32.to_bits(),4]);
   assert_eq!(condition(&man,0).unwrap().person,Some(Health{state:3,health:0.0,life:650.0,reason:4}));
+  // Whether he says what all others say, or what he alone has to say.
+  man.extend([0;100]);wide("Market",&mut man);man.extend([0;19]);
+  man.push(1);put(&mut man,&[0]);man.push(0);
+  let well=condition(&man,0).unwrap();
+  assert_eq!((&well.path[..],well.talk),("Market",None));
+  let end=man.len();
+  man[end-6]=0;
+  assert_eq!(condition(&man,0).unwrap().talk,Some(String::new()));
   assert_eq!(condition(&man[..20],0),None);
  }
  #[test] fn finds_what_a_mission_is_scored_by(){
@@ -759,7 +825,7 @@ mod tests {
   let map=parse(&bytes).unwrap();
   assert_eq!(map.landings,[Landing{id:9,truck:true,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],radius:350.0}]);
   assert_eq!(map.bridge_points,[BridgePoint{id:7,half:[300.0,82.0,100.0],position:[5.0,6.0,7.0],rotation:[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]}]);
-  assert_eq!(map.paths,[Path{name:"lane".into(),id:5,points:vec![[0.0,0.0,1.0],[50.0,0.0,1.0],[50.0,80.0,1.0]],backwards:true,speed:6.0}]);
+  assert_eq!(map.paths,[Path{name:"lane".into(),id:5,points:vec![[0.0,0.0,1.0],[50.0,0.0,1.0],[50.0,80.0,1.0]],course:Course::Backward,speed:6.0}]);
   assert_eq!(map.spawn_points,[SpawnPoint{name:"cars".into(),id:6,vehicles:true,interval:14.0,path:"lane".into(),position:[48.0,90.0,1.0],
    prototypes:vec!["mod:a.e4p".into(),"mod:bus.e4p".into()]}]);
  }

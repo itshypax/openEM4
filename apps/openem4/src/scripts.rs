@@ -3,12 +3,15 @@
 //! which the world reads to follow them.
 use serde::{Deserialize,Serialize};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Landing,Liquid,Map,Scoring,Trigger,View},e4p_assembly,emitter};
+use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Landing,Liquid,Map,Scoring,Talk,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{funds::Funds,game::{word,Word}};
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
+mod crowd;
 mod freeplay;
 mod saved;
+pub use crowd::{lane_of,Direct};
+use crowd::Source;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -478,6 +481,10 @@ pub enum Action {
  Pour(bool),
  /// Lets the boat it carries into the water at this landing stage.
  Launch(u32),
+ /// Stands where it is and has the public within this distance do something, until it gets another order.
+ Direct{how:Direct,reach:f64},
+ /// Has everybody within this distance go to a place, once this many seconds are over.
+ SendOff{to:[f64;3],reach:f64,left:f32},
  /// Has everybody aboard go ashore at the landing stage the boat lies at.
  Ashore,
  /// Turns the ladder whose basket it stands in to this thing.
@@ -723,6 +730,10 @@ pub struct Thing {
  path:Option<(usize,bool)>,
  /// Whether it stands on its way along that until a script lets it go on.
  paused:bool,
+ /// Whether a policeman has it stand still on its way.
+ stopped:bool,
+ /// The group of `Stage::talk` it answers from if it is asked, see `Condition::talk`.
+ talk:Option<String>,
  /// Whether the player has it though it is none of the services' vehicles, or it stands on the map from the start.
  yours:bool,
  /// How much a vehicle takes before it blows up, of which its health is what is left.
@@ -796,7 +807,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -807,7 +818,7 @@ impl Thing {
  pub fn passes(&self)->bool{self.line().is_some()&&matches!(self.actions.get(1),Some(Action::Move{..}))}
  /// Whether the player commands it though the services did not send it.
  pub fn yours(&self)->bool{self.yours}
- fn halts(&self)->bool{self.dazed.is_some()||self.paused&&self.line().is_some()}
+ fn halts(&self)->bool{self.dazed.is_some()||(self.paused||self.stopped)&&self.line().is_some()}
  fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
  fn begins(&self,prefix:&str)->bool{self.name.get(..prefix.len()).is_some_and(|start|start.eq_ignore_ascii_case(prefix))}
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
@@ -975,6 +986,8 @@ pub struct Stage {
  /// The lines of the map that persons and vehicles follow, with their names.
  #[serde(skip)]
  pub paths:Vec<(String,Vec<[f64;3]>)>,
+ /// How each of them is followed and how fast, in metres a second.
+ courses:Vec<(Course,f32)>,
  /// The things the player has selected; a script may select one too.
  pub selected:Vec<u64>,
  /// The things scripts put on a number key.
@@ -1016,6 +1029,12 @@ pub struct Stage {
  counted:HashMap<String,i64>,
  asleep:BTreeSet<String>,
  lasting:BTreeSet<usize>,
+ /// What the public answers, and how often somebody was asked.
+ talk:Talk,
+ asked_so_far:usize,
+ /// Where persons appear, and those who did, with the place among these they came from.
+ sources:Vec<Source>,
+ passers:BTreeMap<u64,usize>,
  /// When the countdown the mission shows is up.
  countdown:Option<f64>,
  /// The scenes the mission shows.
@@ -1232,8 +1251,15 @@ impl Stage {
  fn follow(&mut self,id:u64,path:usize,forward:bool,order:i64)->Option<()>{
   let points=&self.paths.get(path)?.1;
   let (stretch,_)=nearest(points,self.thing(id).filter(|thing|!thing.flat)?.position)?;
-  let mut way:Vec<Action>=if forward{points[stretch+1..].to_vec()}else{points[..=stretch].iter().rev().copied().collect()}
-   .into_iter().map(|to|Action::Move{to,going:false}).collect();
+  let mut way=if forward{points[stretch+1..].to_vec()}else{points[..=stretch].iter().rev().copied().collect()};
+  // One without an end comes back to where it began, from where it is followed anew.
+  match self.course(path) {
+   Course::Circle=>way.extend(if forward{points.first()}else{points.last()}),
+   Course::Returns if forward=>way.extend(points.iter().rev().skip(1)),
+   Course::Returns=>way.extend(points.iter().skip(1)),
+   Course::Forward|Course::Backward=>{},
+  }
+  let mut way:Vec<Action>=way.into_iter().map(|to|Action::Move{to,going:false}).collect();
   // The trams of AUBPlus are set on their line and never taken off the map by a script: what reaches the end of its path is gone.
   way.push(Action::Finish(path));
   for (i,action) in way.into_iter().enumerate(){self.push(id,if i==0{order}else{APPEND},action);}
@@ -2223,11 +2249,12 @@ impl Stage {
   id
  }
  /// Forgets such a vehicle once it has left the map. Traffic comes and goes for hours, so nothing of it stays.
- pub fn drive_out(&mut self,id:u64){
-  let Some(at)=self.by_id.remove(&id) else{return};
+ pub fn drive_out(&mut self,id:u64)->Option<Thing>{
+  let at=self.by_id.remove(&id)?;
   self.traffic.remove(&id);
-  self.things.swap_remove(at);
+  let gone=self.things.swap_remove(at);
   if let Some(moved)=self.things.get(at){self.by_id.insert(moved.id,at);}
+  Some(gone)
  }
  /// Where the world shall take a thing whose turn it is to move.
  pub fn goal(&self,id:u64)->Option<[f64;3]>{
@@ -3028,6 +3055,7 @@ impl Stage {
    "Game::GetNumSelectedGameObjects"=>Value::Int(self.selected.iter().filter(|&&id|self.thing(id).is_some()).count() as i64),
    _ if name.starts_with("Input::")&&name.ends_with("Pressed")=>Value::Int(self.keys.contains(&name) as i64),
    "Game::GetRealTime"=>Value::Float(self.seconds),
+   "Game::SetDefaultMessageGroup"=>{self.talk.default=text(0);Value::Void},
    "Game::GetCommandPos"=>Value::vector(self.command_pos),
    "Commands::IsEnterCarPossible"=>truth(id_of(args.first()).and_then(|id|self.thing(id)).is_some_and(|thing|thing.kind==PERSON&&!thing.seated())),
    "Commands::CheckMoveConditions"=>{
@@ -3775,6 +3803,16 @@ impl Stage {
    "GetNumActions"=>Value::Int(thing.actions.len() as i64),
    "HasAnyAction"=>truth(!thing.actions.is_empty()),
    "IsIdle"=>truth(thing.actions.is_empty()),
+   "CanStopAction"=>truth(true),
+   "IsCommandInRange"=>{
+    let (at,to)=(thing.position,self.command_pos);
+    truth((at[0]-to[0]).hypot(at[1]-to[1])<=args.first().map_or(0.0,Value::float))
+   },
+   "CanBeAsked"=>{let person=self.thing(id)?;truth(!person.dead&&!self.answers(person).is_empty())},
+   "SetMessageGroup"=>{thing.talk=Some(text(0));Value::Void},
+   "PushActionHalt"|"PushActionRedirect"=>{self.push(id,order,crowd::direction(name,args));Value::Void},
+   // shortcut: how long the policeman waves is a guess.
+   "PushActionSendPeople"=>{if let Some(to)=args.get(2).and_then(Value::as_vector){self.push(id,order,Action::SendOff{to,reach:args.get(1).map_or(0.0,Value::float),left:2.0});}Value::Void},
    // The game finds a way and then moves along it, which is one action here.
    "IsCurrentAction"=>truth(match thing.actions.front() {
     Some(Action::Move{..})=>text(0)=="EActionMove"||text(0)=="EActionFindPath",
@@ -3783,6 +3821,8 @@ impl Stage {
     Some(Action::Heal{..})=>text(0)=="EActionTreatPerson",
     Some(Action::Extinguish{..})=>text(0)=="EActionExtinguish",
     Some(Action::Cool(_))=>text(0)=="EActionCool",
+    Some(&Action::Direct{how,..})=>text(0)==how.event(),
+    Some(Action::SendOff{..})=>text(0)=="EActionSendPeople",
     Some(Action::Arrest{..})=>text(0)=="EActionArrestPerson",
     Some(Action::Shoot{..})=>text(0)=="EActionShoot",
     Some(&Action::Throw{what,..})=>text(0)==MISSILES[what].event,
@@ -4110,7 +4150,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("BEHAVIOUR_CIVILIAN_PANIC",PANIC),("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("BEHAVIOUR_CIVILIAN_PANIC",PANIC),("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("HALT_PERSONS",1),("HALT_VEHICLES",crowd::HALT_VEHICLES),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -4253,7 +4293,13 @@ impl Scripts {
    stage.begin(object.id as u64,&object.animation,&object.condition);
   }
   stage.ground=Some((map.width,map.height,map.heights.clone()));
+  stage.courses=map.paths.iter().map(|path|(path.course,path.speed)).collect();
+  (stage.sources,stage.talk)=(crowd::sources(map),map.talk.clone());
   stage.paths=map.paths.iter().map(|path|(path.name.clone(),path.points.iter().map(|point|point.map(f64::from)).collect())).collect();
+  for object in map.objects.iter().filter(|object|object.condition.person.as_ref().is_none_or(|person|person.state==0)&&lane_of(map,object).is_none()) {
+   if let Some(person)=stage.thing_mut(object.id.into()){person.talk=object.condition.talk.clone();}
+   stage.set_out(object.id.into(),&object.condition.path);
+  }
   (stage.areas,stage.triggers,stage.liquids)=(map.areas.clone(),map.triggers.clone(),map.liquids.clone());
   stage.landings=map.landings.clone();
   (stage.film.cameras,stage.film.view)=(map.cameras.clone(),map.view.unwrap_or_default());
@@ -4567,6 +4613,8 @@ impl Scripts {
   }
   self.interp.host.attack();
   self.interp.host.scatter();
+  self.interp.host.stream(dt.into());
+  self.interp.host.hold_up();
   for fallen in self.interp.host.sicken(f64::from(dt)){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}
   // A hurt person gets worse while nobody treats it.
   // shortcut: nobody dies of waiting, life stops at nothing; let them die once the dead can be dealt with.
@@ -4583,7 +4631,7 @@ impl Scripts {
   let lost:Vec<u64>=self.interp.host.things.iter().filter(|t|t.leads.is_some()&&(t.gone||t.hurt.is_some())).map(|t|t.id).collect();
   for id in lost{self.interp.host.free(id);}
   // What is set on a path and has nothing else to do follows it.
-  let idle:Vec<(u64,(usize,bool))>=self.interp.host.things().filter(|t|t.actions.is_empty()).filter_map(|t|Some((t.id,t.path?))).collect();
+  let idle:Vec<(u64,(usize,bool))>=self.interp.host.things().filter(|t|t.actions.is_empty()&&!t.hidden&&t.hurt.is_none()&&!t.arrested&&t.guard.is_none()&&!t.seated()&&!t.carried()).filter_map(|t|Some((t.id,t.path?))).collect();
   for (id,(path,forward)) in idle{self.interp.host.follow(id,path,forward,NEW_LIST);}
   // A coupled hose whose holder aims by himself takes on the nearest thing that burns within its reach.
   let stage=&mut self.interp.host;
@@ -4861,10 +4909,10 @@ impl Scripts {
      },
      Some(&mut Action::Work{name,target,ref mut left})=>{
       *left-=passed;
-      if *left>0.0{break;}
+      if *left>0.0{if name==crowd::ANSWERS&&thing.animation!="talkto"{(thing.animation,thing.acting)=("talkto".into(),true);}break;}
       thing.actions.pop_front();
       let at=thing.position;
-      match name{"EActionUse"=>stage.used(target),"EActionNegotiate"=>stage.talked(target),"EActionCheckVictim"=>stage.examined(target),
+      match name{crowd::ANSWERS=>stage.reply(target),"EActionUse"=>stage.used(target),"EActionNegotiate"=>stage.talked(target),"EActionCheckVictim"=>stage.examined(target),
        "EActionRepair"=>if let Some(car)=stage.thing_mut(target).filter(|car|car.kind==VEHICLE&&car.burnt==0){car.health=car.strength;},_=>{}}
       if name!="EActionDive"{self.tell_done(id,target,name);continue;}
       // A diver finds who sits in the wreck below him. Whom a mission has hidden there it brings up itself.
@@ -5145,6 +5193,18 @@ impl Scripts {
      },
      // Cooling has no end of its own; while it lasts its target takes up no heat.
      Some(Action::Cool(_))=>break,
+     Some(&mut Action::Direct{how,..})=>{
+      if thing.animation!=how.animation(){(thing.animation,thing.acting)=(how.animation().into(),true);}
+      break;
+     },
+     Some(&mut Action::SendOff{to,reach,ref mut left})=>{
+      *left-=passed;
+      if *left>0.0{if thing.animation!="sendperson"{(thing.animation,thing.acting)=("sendperson".into(),true);}break;}
+      thing.actions.pop_front();
+      let from=thing.position;
+      stage.send_off(from,reach,to);
+      self.tell_done(id,0,"EActionSendPeople");
+     },
      Some(&mut Action::Announce{name,target,energy})=>{
       thing.actions.pop_front();
       let held=thing.actions.pop_front();
@@ -5186,6 +5246,7 @@ impl Scripts {
      },
      Some(&mut Action::Finish(path))=>{
       thing.actions.pop_front();
+      if matches!(stage.course(path),Course::Circle|Course::Returns){continue;}
       let name=stage.paths[path].0.clone();
       let stays=self.ask_mission("OnPathFinished",vec![Value::text(&name),handle(id)]).is_some_and(|answer|answer.int()==STAY);
       let stage=&mut self.interp.host;

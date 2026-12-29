@@ -31,19 +31,25 @@ impl Scripts {
   let stage=&mut self.interp.host;
   // What was read from files, or was told by constructors that have run again.
   macro_rules! stays{($($field:ident)*)=>{$(std::mem::swap(&mut stage.$field,&mut fresh.$field);)*}}
-  stays!(strings named icons rules priorities targets root prototypes lengths materials extents lows floors ground triggers liquids landings lines paths);
-  // The traffic is the window's own, which lets new cars come.
-  for car in std::mem::take(&mut stage.traffic){stage.drive_out(car);}
+  stays!(strings named icons rules priorities targets root prototypes lengths materials extents lows floors ground triggers liquids landings lines paths courses);
+  // The traffic is the window's own, which lets new cars come. Those the map began with set off from their places again.
+  let mut anew=BTreeSet::new();
+  for car in std::mem::take(&mut stage.traffic) {
+   stage.drive_out(car);
+   if let Some(thing)=fresh.drive_out(car){stage.by_id.insert(car,stage.things.len());stage.things.push(thing);anew.insert(car);}
+  }
   for thing in &mut stage.things {
    for action in &mut thing.actions{if let Action::Move{going,..}=action{*going=false;}}
   }
   for (id,to) in kept.driving{stage.push(id,NEW_LIST,Action::Move{to,going:false});}
   // When it last called out is nothing to see.
   let written=|thing:&mut Thing|{let heard=thing.heard.take();let bytes=rmp_serde::to_vec(thing).ok();thing.heard=heard;bytes};
-  let mut changes:Vec<Change>=stage.things.iter_mut().filter_map(|thing|match fresh.thing_mut(thing.id) {
+  let mut changes:Vec<Change>=stage.things.iter_mut().filter(|thing|!anew.contains(&thing.id)).filter_map(|thing|match fresh.thing_mut(thing.id) {
    Some(before)=>(written(before)!=written(thing)).then_some(Change::Moved(thing.id)),
    None=>(!thing.gone).then_some(Change::Created(thing.id)),
   }).collect();
+  // Cars the map began with that have left it.
+  changes.extend(fresh.things.iter().filter(|thing|stage.thing(thing.id).is_none()).map(|thing|Change::Deleted(thing.id)));
   changes.extend(stage.areas.iter().zip(&fresh.areas).filter(|(now,before)|now!=before).map(|(area,_)|Change::Ground(area.id.into())));
   stage.changes=changes;
   (self.outcome,self.next)=(kept.outcome,kept.next);
@@ -59,6 +65,7 @@ mod tests {
   let mut stage=Stage::default();
   stage.add(Thing::new(1,"house","house",HOUSE,[0.0;3]));
   stage.add(Thing::new(2,"walker","walker",PERSON,[10.0,0.0,0.0]));
+  for id in [4,5]{stage.add(Thing::new(id,"lane","car",VEHICLE,[id as f64,0.0,0.0]));}
   stage.areas.push(Area{name:"road".into(),id:3,min:[0.0;3],max:[1.0;3],terrain:"Road".into(),points:Vec::new()});
   let mut scripts=Scripts::new(stage);
   scripts.add(SCRIPT).unwrap();
@@ -73,6 +80,10 @@ mod tests {
   uses(&mut played);
   let stage=played.stage();
   let car=stage.drive_in("lane","car",[5.0;3]);
+  // Two cars the map began with drove, one of them off the map.
+  for id in [4,5]{assert!(stage.join_traffic(id));}
+  stage.place(4,[800.0,0.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  stage.drive_out(5);
   let id=stage.next_id;
   stage.add(Thing::new(id,"RTW","rtw",VEHICLE,[70.0,0.0,0.0]));
   stage.push(2,NEW_LIST,Action::Move{to:[900.0,0.0,0.0],going:true});
@@ -87,7 +98,8 @@ mod tests {
   again.restore(&saved).unwrap();
   assert_eq!(uses(&mut again),2);
   let stage=again.stage();
-  assert_eq!(stage.changes,[Change::Moved(2),Change::Created(id),Change::Ground(3)]);
+  assert_eq!(stage.changes,[Change::Moved(2),Change::Created(id),Change::Deleted(5),Change::Ground(3)]);
+  assert_eq!((stage.thing(4).unwrap().position,stage.thing(5).is_none()),([4.0,0.0,0.0],true));
   assert!(stage.thing(car).is_none());
   assert_eq!(stage.sounds().count(),1);
   assert!(matches!(stage.thing(2).unwrap().actions.back(),Some(Action::Work{name:"EActionHeal",..})));
