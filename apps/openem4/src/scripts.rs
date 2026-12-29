@@ -134,8 +134,9 @@ pub const ARRESTED:&str="arrestidle";
 /// A person that is neither hurt nor carried nor arrested.
 const NORMAL:i64=0;
 /// What a person loses of its health each second for each degree more than it bears.
-// shortcut: a guess that has a civilian fall after some seven seconds in a burning house, measure it in the game.
-const SCORCHING:f64=0.05;
+// shortcut: a guess. Mission 9 sets a bank on fire opposite five bystanders and is lost if they fall before anybody can
+// drive there; that rules out five times as much. Measure it in the game.
+const SCORCHING:f64=0.01;
 /// How steeply the force of an explosion falls off over its radius: at the edge a twentieth of it is left.
 // shortcut: the manual only says that it falls off exponentially, measure the slope in the game.
 const FALLOFF:f64=3.0;
@@ -3624,7 +3625,7 @@ impl Scripts {
      Some(Action::Delete)=>{
       // The mission hears who leaves while they are still there to be asked about.
       if matches!(thing.kind,PERSON|VEHICLE) {
-       let leaving:Vec<u64>=thing.passengers.iter().chain(&thing.transports).copied().chain([id]).collect();
+       let leaving:Vec<u64>=thing.passengers.iter().chain(&thing.transports).chain(&thing.cargo).copied().chain([id]).collect();
        for who in leaving{self.ask_mission("OnMissionLeft",vec![handle(who)]);}
       }
       let stage=&mut self.interp.host;
@@ -4423,6 +4424,10 @@ mod tests {
   stage.prototypes.insert("medic.e4p".into(),Prototype{role:SQUAD,..Prototype::default()});
   stage.add(Thing::new(80,"dealer","",PERSON,[0.0;3]));
   stage.add(Thing::new(81,"man","",PERSON,[50.0,0.0,0.0]));
+  let mut tow=Thing::new(82,"tow","",VEHICLE,[90.0,0.0,0.0]);
+  tow.cargo=Some(83);
+  stage.add(tow);
+  stage.add(Thing::new(83,"wreck","",VEHICLE,[90.0,0.0,0.0]));
   let mut scripts=Scripts::new(stage);
   scripts.mission=Some(scripts.add("object M : MissionScript { void OnSquadArrived(Person *p) { System::Log(\"comes %d\", p->GetRole()); }
    void OnPersonKilled(Person *p) { System::Log(\"dies %s\", p->GetName()); }
@@ -4433,10 +4438,10 @@ mod tests {
   let stage=scripts.stage();
   stage.method(80,"SetBehaviour",&[gangster]);
   stage.method(81,"Kill",&[]);
-  stage.method(80,"PushActionDeleteOwner",&[Value::Int(NEW_LIST)]);
+  for id in [80,82]{stage.method(id,"PushActionDeleteOwner",&[Value::Int(NEW_LIST)]);}
   for _ in 0..4{scripts.step(0.5);}
   let mut log=scripts.stage().log.clone();log.sort();
-  assert_eq!(log,["comes 2","dies man","leaves dealer 1"]);
+  assert_eq!(log,["comes 2","dies man","leaves dealer 1","leaves tow 0","leaves wreck 0"]);
  }
  #[test] fn a_ladder_takes_a_person_up_to_a_window_and_down_again(){
   let mut stage=stage();
@@ -4751,7 +4756,7 @@ mod tests {
   let state=|scripts:&mut Scripts,id:u64|{let person=scripts.stage().thing(id).unwrap();(person.hurt,person.health,person.data)};
   assert_eq!(state(&mut scripts,62),(None,WHOLE-2710.0*SCORCHING,0));
   scripts.stage().changes.clear();
-  for _ in 0..7{scripts.step(1.0);}
+  for _ in 0..37{scripts.step(1.0);}
   assert_eq!((state(&mut scripts,62),scripts.stage().thing(62).unwrap().animation()),((Some(FIRE),0.0,11),LYING));
   // The walk is over, the burden is down, and the player has nobody to send any more.
   assert!(scripts.stage().changes.iter().any(|change|matches!(change,Change::Sent(62))));
