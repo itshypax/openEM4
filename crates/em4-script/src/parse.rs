@@ -223,6 +223,8 @@ impl Parser {
   self.eat("::");
   let mut name=vec![self.word()?];
   while self.is("::")&&self.word_at(1).is_some(){self.at+=1;name.push(self.word()?);}
+  // A class knows its own name, so scripts of AUBPlus get by with `Game::Game::CreateObject`.
+  while name.len()>2&&name[0]==name[1]{name.remove(0);}
   Ok(name)
  }
 

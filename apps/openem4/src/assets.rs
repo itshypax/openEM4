@@ -300,6 +300,13 @@ pub fn level(root:&Path,prototype:&str)->Vec<[[f32;3];3]>{
   (normal[2]*normal[2]>normal[0]*normal[0]+normal[1]*normal[1]).then_some([a,b,c])
  }).collect()
 }
+/// The ground the model of a prototype covers, without its children: the least and the greatest x and y.
+pub fn extent(root:&Path,prototype:&str)->Option<[f64;4]>{
+ let model=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|assembly.body_model)?;
+ let (_,mesh,_)=read_model(root,&model).ok()?;
+ mesh.vertices.iter().map(|vertex|[f64::from(vertex.position[0]),f64::from(vertex.position[1])]).map(|[x,y]|[x,y,x,y])
+  .reduce(|all,one|[all[0].min(one[0]),all[1].min(one[1]),all[2].max(one[2]),all[3].max(one[3])])
+}
 /// A prototype without the parts that are objects of their own, for where those stand in the world as such.
 pub fn load_bare(root:&Path,prototype:&str)->Result<Mesh,String>{
  let (mut mesh,parts)=load_parts(root,prototype)?;

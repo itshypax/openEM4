@@ -147,6 +147,8 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
 /// What a prototype is to the game, as the number its `TaskType` field holds. For a vehicle it is
 /// the type scripts compare with names such as `VT_AMBULANCE_RTW`.
 pub fn task_type(bytes:&[u8])->Option<u32>{number(bytes,"TaskType")}
+/// What a person is to the game: 1 a civilian, 2 one of the services, 3 a gangster, 5 an animal.
+pub fn role(bytes:&[u8])->Option<u32>{number(bytes,"Role")}
 /// How many persons a vehicle seats (`NumPassengers`) and how many it carries besides them (`NumTransports`).
 pub fn seats(bytes:&[u8])->(u32,u32){(number(bytes,"NumPassengers").unwrap_or(0),number(bytes,"NumTransports").unwrap_or(0))}
 /// A name as it stands in the file in front of its value.

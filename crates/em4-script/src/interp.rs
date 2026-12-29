@@ -1041,7 +1041,7 @@ mod tests {
   assert_eq!(interp.host.said,["GameObject#12.GetID()","GameObject#12.GetID()"]);
  }
  #[test] fn what_nobody_knows_is_nothing_and_is_listed(){
-  let interp=run("GameObjectList all = Game::GetGameObjects(); int n = 0;
+  let interp=run("GameObjectList all = Game::Game::GetGameObjects(); int n = 0;
    for (int i = 0; i < all.GetNumObjects(); i++) n++;
    if (!all.GetObject(0)->IsValid()) System::Log(\"none %d %d %d %.0f\", n, UNKNOWN_FLAG == OTHER_FLAG, all.GetType() == UNKNOWN_FLAG, all.GetObject(0)->GetPosition().x);");
   assert_eq!(interp.host.said,["none 0 0 0 0"]);
