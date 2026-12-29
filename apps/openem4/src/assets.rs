@@ -226,6 +226,20 @@ fn script_of<'a>(text:&'a str,map:&str)->Option<&'a str>{
  let (at,_)=text.match_indices("<mission ").find(|&(at,_)|attribute(text,at,"mission","map").is_some_and(|file|file.to_lowercase().ends_with(&wanted)))?;
  attribute(text,at,"mission","script")
 }
+/// A mission of `Specs/campaign.xml`: the key of its title, the number its briefing goes by, and its map as the file names it.
+#[derive(Clone,Debug,PartialEq)]
+pub struct Mission{pub name:String,pub index:u32,pub map:String,pub tutorial:bool}
+/// The missions of the game or a mod in the order they are played.
+pub fn campaign(root:&Path)->Vec<Mission>{
+ let text=resolve_game_ref(root,"Specs/campaign.xml").and_then(|file|read_text(&file).ok()).unwrap_or_default();
+ let mut found:Vec<(u32,Mission)>=text.match_indices("<mission ").filter_map(|(at,_)|{
+  let field=|name|attribute(&text,at,"mission",name);
+  let number=|name|field(name).and_then(|value|value.parse().ok()).unwrap_or(0);
+  Some((number("order"),Mission{name:field("name")?.into(),index:number("index"),map:field("map")?.into(),tutorial:field("tutorial")==Some("1")}))
+ }).collect();
+ found.sort_by_key(|(order,_)|*order);
+ found.into_iter().map(|(_,mission)|mission).collect()
+}
 /// The animations of persons that `Specs/animationinfo.xml` gives the mode 0, in small letters: falling, sitting down, opening a door.
 // shortcut: nothing says what the modes are; those of mode 0 end somewhere else than they begin, and those of mode 1 go round.
 pub fn single_animations(root:&Path)->HashSet<String>{

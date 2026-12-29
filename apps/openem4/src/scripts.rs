@@ -860,6 +860,8 @@ pub struct Stage {
  pub messages:Vec<String>,
  /// What scripts put up for the player with `ScriptInterface::ShowTutorialInstruction` and have not taken down.
  pub instruction:Option<String>,
+ /// Title and text of what the mission is about.
+ pub briefing:Option<(String,String)>,
  /// The sample of whoever speaks to the player now, and those that wait for their turn.
  voice:i64,
  to_say:VecDeque<String>,
@@ -1133,6 +1135,16 @@ impl Stage {
   if key.is_empty(){return None;}
   VOICES.iter().map(|folder|format!("mod:{folder}/{key}.wav")).find(|file|assets::resolve_game_ref(root,file).is_some())
  }
+ /// Reads the player the briefing of mission `index`, as the game does while it loads.
+ fn brief(&mut self,title:&str,index:u32){
+  let key=format!("ID_{index:02}");
+  let Some(text)=self.strings.get(&key.to_lowercase()) else{return};
+  let text=text.split("\\n").map(str::trim).collect::<Vec<_>>().join("\n").trim().to_string();
+  self.briefing=Some((self.strings.get(&title.to_lowercase()).cloned().unwrap_or_default(),text));
+  self.voice=self.play(format!("mod:Lang/de/Audio/FX/voices/Mission/{key}.wav"),None,false);
+ }
+ /// Ends what is being said.
+ pub fn hush(&mut self){self.sounds.remove(&self.voice);}
  /// Has the next voice speak once the one before is done.
  fn speak(&mut self){
   if self.sounds.contains_key(&self.voice){return;}
@@ -3949,6 +3961,10 @@ impl Scripts {
   let mission=[format!("fp_{map_name}.script"),format!("{map_name}.script")].iter().find_map(|name|assets::lookup_in_root(root,&format!("Scripts/Game/Mission/{name}")))
    .or_else(||{scripts.campaign=true;assets::mission_script(root,map_name)});
   scripts.campaign&=mission.is_some();
+  if scripts.campaign {
+   let mission=assets::campaign(root).into_iter().find(|mission|!mission.tutorial&&Path::new(&mission.map).file_stem().is_some_and(|stem|stem.to_string_lossy().eq_ignore_ascii_case(map_name)));
+   if let Some(mission)=mission{scripts.interp.host.brief(&mission.name,mission.index);}
+  }
   let (clock,pace)=daylight::start(root,map_name,scripts.campaign);
   (scripts.interp.host.clock,scripts.interp.host.pace)=(Some(clock),pace);
   // No script of the free play puts music on, while the table has some under these two names.
@@ -6993,6 +7009,14 @@ mod tests {
   // The ambulance and the walker are within reach, the crew is not; the walker is the one civilian.
   assert_eq!(order(0),(110112,vec![8],Some(8),vec!["Notruf".to_string()],0));
   assert_eq!(order(1),(110112,vec![],None,vec!["Notruf".to_string()],0));
+ }
+ #[test] fn a_mission_is_briefed_from_the_texts(){
+  let mut stage=stage();
+  stage.strings.extend([("mission01".into(),"Kirche".into()),("id_01".into(),"Einsturz!\\n \\nEin Kran. \\n".into())]);
+  stage.brief("MISSION02",2);
+  assert_eq!(stage.briefing,None);
+  stage.brief("MISSION01",1);
+  assert_eq!(stage.briefing,Some(("Kirche".into(),"Einsturz!\n\nEin Kran.".into())));
  }
  #[test] fn hints_are_spoken_one_after_the_other_and_instructions_at_once(){
   let root=std::env::temp_dir().join(format!("openem4-hints-{}",std::process::id()));

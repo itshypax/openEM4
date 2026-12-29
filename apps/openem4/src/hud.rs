@@ -29,12 +29,16 @@ pub struct View<'a> {
  pub objectives:Vec<(&'a str,bool)>,
  pub countdown:Option<f64>,
  pub outcome:Option<(bool,&'a str)>,
+ /// Whether the game waits, whether it has not begun yet, and title and text of the mission.
+ pub paused:bool,
+ pub fresh:bool,
+ pub briefing:Option<(&'a str,&'a str)>,
  /// How much of its half of the picture each black bar of a scene covers.
  pub bars:f32,
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
-pub enum Action {Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Command(usize),
+pub enum Action {Pause,Menu,Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew.
  Spawn(usize,Vec<String>)}
 
@@ -84,6 +88,22 @@ fn commands(ui:&mut egui::Ui,view:&View,actions:&mut Vec<Action>){
   if ui.add(button.selected(view.armed==Some(command.as_str()))).on_hover_text(format!("{command}\n{hint}")).clicked(){actions.push(Action::Command(c));}
  });
 }
+/// The window of a game that waits, which also says what the mission is about.
+fn pause(ctx:&egui::Context,view:&View,actions:&mut Vec<Action>){
+ let screen=ctx.screen_rect();
+ ctx.layer_painter(egui::LayerId::background()).rect_filled(screen,0.0,Color32::from_black_alpha(140));
+ let title=view.briefing.map(|(title,_)|title).filter(|title|!title.is_empty()).unwrap_or("Pause");
+ egui::Window::new(title).id(egui::Id::new("pause")).anchor(Align2::CENTER_CENTER,[0.0,0.0]).resizable(false).collapsible(false).default_width(520.0).show(ctx,|ui|{
+  if let Some((_,text))=view.briefing {
+   egui::ScrollArea::vertical().max_height(screen.height()*0.6).show(ui,|ui|ui.label(RichText::new(text).strong()));
+   ui.add_space(8.0);
+  }
+  ui.horizontal(|ui|{
+   if ui.button(if view.fresh{"Einsatz beginnen"}else{"Weiterspielen"}).on_hover_text("Esc").clicked(){actions.push(Action::Pause);}
+   if ui.button("Zum Hauptmenü").clicked(){actions.push(Action::Menu);}
+  });
+ });
+}
 fn status_look(status:u8)->(Color32,&'static str){
  match status {
   2=>(Color32::from_rgb(70,170,90),"Einsatzbereit auf Wache"),
@@ -96,7 +116,7 @@ fn status_look(status:u8)->(Color32,&'static str){
 impl Hud {
  pub fn draw(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
   // A scene has the picture to itself, but for what is said in it.
-  let actions=if view.bars<=0.0||view.outcome.is_some(){self.windows(ctx,view)}else{
+  let mut actions=if view.bars<=0.0||view.outcome.is_some(){self.windows(ctx,view)}else{
    let screen=ctx.screen_rect();
    let (black,high)=(ctx.layer_painter(egui::LayerId::background()),screen.height()/2.0*view.bars);
    for bar in [screen.with_max_y(screen.top()+high),screen.with_min_y(screen.bottom()-high)]{black.rect_filled(bar,0.0,Color32::BLACK);}
@@ -112,6 +132,7 @@ impl Hud {
     });
    });
   }
+  if view.paused{pause(ctx,view,&mut actions);}
   actions
  }
  fn windows(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
@@ -121,6 +142,7 @@ impl Hud {
     let (text,colour)=if won{("Mission erfüllt",Color32::from_rgb(110,200,120))}else{("Mission gescheitert",Color32::from_rgb(235,120,100))};
     ui.label(RichText::new(text).heading().color(colour));
     if !reason.is_empty(){ui.label(reason);}
+    if ui.button("Zum Hauptmenü").clicked(){actions.push(Action::Menu);}
     ui.separator();
    }
    if let Some(left)=view.countdown{ui.label(RichText::new(format!("Noch {}:{:02}",left as u64/60,left as u64%60)).strong());}
@@ -150,6 +172,7 @@ impl Hud {
     ui.separator();
    }
    if view.objectives.is_empty(){ui.label(format!("Abgeschlossen: {}",view.finished));}
+   if ui.small_button("Pause").on_hover_text("Esc").clicked(){actions.push(Action::Pause);}
   });
   egui::Window::new("Fahrzeuge").anchor(Align2::RIGHT_TOP,[-12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
    if ui.button("Fahrzeug rufen").clicked(){self.calling=!self.calling;}
@@ -213,7 +236,7 @@ mod tests {
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into()),("Taucher".into(),"diver.e4p".into())],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
-  let view=View{bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some((false,"Zu viele Opfer!")),messages:vec!["Status 3"]};
+  let view=View{paused:false,fresh:false,briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some((false,"Zu viele Opfer!")),messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{

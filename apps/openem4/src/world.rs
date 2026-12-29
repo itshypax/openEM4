@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,daylight::{Daylight,NOON},game::{self,Game},hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},nav::{self,Grid},scripts::{self,Change,Scripts,Stage,Thing},signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
+use crate::{assets,daylight::{Daylight,NOON},game::{self,Game},hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
 
 #[derive(Default)]
 pub struct Options {
@@ -1727,6 +1727,11 @@ impl Speaker {
  }
 }
 
+/// Has the game wait or go on. The voice of the briefing falls silent once the player begins.
+fn resume(paused:&mut bool,fresh:&mut bool,scripts:&mut Option<Scripts>){
+ *paused=!*paused;
+ if std::mem::take(fresh){if let Some(scripts)=scripts{scripts.stage().hush();}}
+}
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let started=Instant::now();
  let root=assets::data_root(map_path)?;
@@ -1800,11 +1805,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let bank_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None);BANKS]);
  let incident_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:red}],&[ring_matrix(None);game::MAX_INCIDENTS]);
 
- let interface=egui::Context::default();
- // The default text is small next to a whole city; the system's display scaling still applies on top.
- interface.set_zoom_factor(1.2);
- let mut input=egui_winit::State::new(interface.clone(),egui::ViewportId::ROOT,&*window,Some(window.scale_factor() as f32),None);
- let mut painter=egui_wgpu::Renderer::new(renderer.device(),renderer.format(),None,1);
+ let mut overlay=Overlay::new(&window,renderer.device(),renderer.format());
  let mut hud=Hud::new(options.call.is_empty()&&scripts.is_none());
  let mut game=Game::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|d|d.as_nanos() as u64));
  let mut vehicles:Vec<Vehicle>=Vec::new();
@@ -1855,11 +1856,16 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut held:HashSet<KeyCode>=HashSet::new();
  let (mut rotating,mut cursor)=(false,(0.0f64,0.0f64));
  let (started,mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),Instant::now(),0u32);
+ // The player reads what the mission is about before it begins.
+ let mut fresh=!options.background&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
+ let (mut paused,mut noted)=(fresh,false);
+ if !fresh{if let Some(scripts)=&mut scripts{scripts.stage().hush();}}
+ let map_path=map_path.to_path_buf();
  event_loop.set_control_flow(ControlFlow::Poll);
  event_loop.run(move |event,target|match event {
   Event::WindowEvent{window_id,event} if window_id==window.id()=>{
    // The interface sees every event first; what its windows use must not reach the map below them.
-   let used=input.on_window_event(&window,&event).consumed;
+   let used=overlay.takes(&window,&event);
    match event {
     WindowEvent::CloseRequested=>target.exit(),
     WindowEvent::Resized(size)=>renderer.resize(size.width,size.height),
@@ -1867,6 +1873,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      // Keys already down when the window gains focus belong to another program.
      if event.state==ElementState::Pressed{if !is_synthetic&&!used{held.insert(code);}}else{held.remove(&code);}
      let pressed=event.state==ElementState::Pressed&&!is_synthetic&&!used;
+     if pressed&&code==KeyCode::Escape{resume(&mut paused,&mut fresh,&mut scripts);}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let grouped=DIGITS.iter().position(|&key|key==code).filter(|_|pressed).and_then(|key|scripts.as_mut()?.stage().group(key as i64));
      if let Some(id)=grouped{(selected,person)=pick(&vehicles,id);}
@@ -1886,8 +1893,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
     WindowEvent::MouseInput{state,button,..}=>{
      // Releases always count, so a drag that ends over a window does not keep turning the camera.
      // A window under the pointer takes the press even if the interface has not seen the pointer there yet.
-     let scale=interface.pixels_per_point();
-     let over=interface.layer_id_at(egui::pos2(cursor.0 as f32/scale,cursor.1 as f32/scale)).is_some_and(|layer|layer.order!=egui::Order::Background);
+     let scale=overlay.context.pixels_per_point();
+     let over=overlay.context.layer_id_at(egui::pos2(cursor.0 as f32/scale,cursor.1 as f32/scale)).is_some_and(|layer|layer.order!=egui::Order::Background);
      let pressed=state==ElementState::Pressed&&!used&&!over;
      let (w,h)=renderer.size();
      let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
@@ -1979,7 +1986,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(-half[1],half[1]);
      camera.target=sight(&map,&grid,[x,y]);
      // Slow motion is for the world and not for the player: the missions reckon their timers in it.
-     let dt=scripts.as_mut().map_or(dt,|scripts|dt*scripts.stage().film.pace() as f32);
+     let dt=if paused{0.0}else{scripts.as_mut().map_or(dt,|scripts|dt*scripts.stage().film.pace() as f32)};
      if let Some(scripts)=&mut scripts {
       for v in &mut vehicles {
        let Some(id)=v.thing else{continue};
@@ -2019,7 +2026,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        for (name,_) in &offers {
         if pictures.contains_key(name){continue;}
         let picture=scripts.picture(name).and_then(|path|assets::decode_image(path).ok()).map(|(width,height,pixels)|
-         interface.load_texture(name.as_str(),egui::ColorImage::from_rgba_unmultiplied([width as usize,height as usize],&pixels),egui::TextureOptions::LINEAR));
+         overlay.context.load_texture(name.as_str(),egui::ColorImage::from_rgba_unmultiplied([width as usize,height as usize],&pixels),egui::TextureOptions::LINEAR));
         pictures.insert(name.clone(),picture);
        }
       }
@@ -2263,7 +2270,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let first=messages.len().saturating_sub(MESSAGES);
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|(thing.name.clone(),thing.kind==scripts::PERSON)));
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
-     let view=hud::View{bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&game.incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+     let view=hud::View{paused,fresh,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&game.incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref().map(|outcome|(outcome.won,outcome.reason.as_str())),
       finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
@@ -2271,10 +2278,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,own:v.own,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&game.incidents)}).collect()};
      let mut actions=Vec::new();
-     let output=interface.run(input.take_egui_input(&window),|ctx|actions=hud.draw(ctx,&view));
-     input.handle_platform_output(&window,output.platform_output);
+     let drawn=overlay.lay_out(&window,|ctx|actions=hud.draw(ctx,&view));
+     if !noted&&outcome.as_ref().is_some_and(|outcome|outcome.won) {
+      noted=true;
+      if let Err(error)=menu::remember_won(&map_path){eprintln!("the won mission is not remembered: {error}");}
+     }
      for action in actions {
       match action {
+       hud::Action::Pause=>resume(&mut paused,&mut fresh,&mut scripts),
+       hud::Action::Menu=>match menu::open(None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
        hud::Action::Select(i)=>(selected,person)=(Some(i),None),
        hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some((command,direct)))=(&mut scripts,offered,offers.get(c)) {
         // A second click on a command that waits for its target takes it back.
@@ -2307,25 +2319,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       renderer.set_instance(incident_rings,slot as u32,ring_matrix(place));
      }
 
-     let shapes=interface.tessellate(output.shapes,output.pixels_per_point);
-     let (width,height)=renderer.size();
-     let screen=egui_wgpu::ScreenDescriptor{size_in_pixels:[width,height],pixels_per_point:output.pixels_per_point};
-     let textures=output.textures_delta;
+     let size=renderer.size();
      renderer.weather=scripts.as_mut().map_or_else(||Weather::new(&map.sky).drawn(),|scripts|scripts.stage().weather.drawn());
      let hour=scripts.as_mut().map_or(NOON,|scripts|scripts.stage().hour());
      if let Some(daylight)=&daylight{renderer.light=daylight.at(hour);}
      renderer.night=lamps::night(hour);
-     let drawn=renderer.render(camera.view_proj(renderer.aspect()),camera.eye(),camera.ahead(),|device,queue,encoder,frame|{
-      for (id,delta) in &textures.set{painter.update_texture(device,queue,*id,delta);}
-      painter.update_buffers(device,queue,encoder,&shapes,&screen);
-      let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("interface"),
-       color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:frame,resolve_target:None,
-        ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],
-       depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
-      painter.render(&mut pass,&shapes,&screen);
-     });
-     for id in &textures.free{painter.free_texture(id);}
-     match drawn {
+     let shown=renderer.render(camera.view_proj(renderer.aspect()),camera.eye(),camera.ahead(),|device,queue,encoder,frame|overlay.paint(&drawn,size,device,queue,encoder,frame));
+     match shown {
       Ok(())=>{},
       Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{let s=window.inner_size();renderer.resize(s.width,s.height);},
       Err(wgpu::SurfaceError::OutOfMemory)=>target.exit(),
