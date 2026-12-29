@@ -102,6 +102,19 @@ const DAT_SPECIAL:i64=3;
 /// The doors of a vehicle one means: the one of this name in small letters, or all for a purpose.
 #[derive(Debug,Clone,PartialEq,Eq,Hash)]
 enum Doors {Named(String),For(i64)}
+/// Doors that are open from one second of the game until another, and whether they were heard opening.
+struct Ajar {from:f64,until:f64,heard:bool}
+/// A door of a vehicle as its prototype has it: its name, what it is for and the samples it opens and shuts with.
+struct Hinged {name:String,purpose:i64,sounds:[String;2]}
+/// Where the samples of vehicles lie, and what a door shuts with that names none when somebody has boarded by it.
+// shortcut: nothing in the data of the game names this sample and yet mods replace it, some by silence, so the engine is taken to play it; listen for when it does in the game.
+const VEHICLE_SAMPLES:&str="mod:Audio/FX/Vehicles/";
+const DOOR_SHUTS:&str="CarDoorClose";
+/// The file of a sample a prototype names, which it does without the ending and mostly without the folder.
+fn sample(name:&str)->String{
+ let file=if name.contains(['/','\\']){name.to_string()}else{format!("{VEHICLE_SAMPLES}{name}")};
+ if file.to_lowercase().ends_with(".wav"){file}else{file+".wav"}
+}
 
 #[derive(Debug,Clone,PartialEq)]
 pub enum Action {
@@ -162,8 +175,8 @@ pub struct Thing {
  pub commands:BTreeSet<String>,
  /// The parts a script switched on or off, by name.
  pub children:HashMap<String,bool>,
- /// The seconds of the game from when until when doors of it are open.
- ajar:HashMap<Doors,(f64,f64)>,
+ /// The doors of it that are open or were until just now.
+ ajar:HashMap<Doors,Ajar>,
  pub hidden:bool,
  /// Deleted things keep their place, so that the others keep theirs.
  pub gone:bool,
@@ -396,8 +409,8 @@ struct Prototype {name:Option<String>,kind:i64,commands:Vec<String>,parts:Vec<(S
  made:Material,
  /// Where its doors that lead outside sit on it, and its floor: what a house that can be entered has.
  doors:Vec<[f32;3]>,
- /// What the doors of a vehicle are for, one number for each.
- purposes:Vec<i64>,
+ /// The doors of a vehicle.
+ hinged:Vec<Hinged>,
  floor:Option<Rc<Floor>>}
 /// The floor of a house that can be entered: the triangles of its model one can stand on and the box around them on the ground.
 struct Floor {low:[f32;2],high:[f32;2],triangles:Vec<[[f32;3];3]>}
@@ -459,7 +472,7 @@ impl Stage {
   if !self.prototypes.contains_key(path) {
    let bytes=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
    let attached=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments);
-   let purposes=attached.iter().filter(|part|part.door_axis.is_some()).map(|part|part.purpose.into()).collect();
+   let hinged=attached.iter().filter(|part|part.door_axis.is_some()).map(|part|Hinged{name:part.name.to_lowercase(),purpose:part.purpose.into(),sounds:part.sounds.clone()}).collect();
    let named:Vec<_>=attached.into_iter().filter(|part|!part.name.is_empty()).collect();
    let own=named.iter().filter(|part|part.own).map(|part|(part.name.clone(),part.prototype.clone(),part.position,part.rotation)).collect();
    let parts=named.into_iter().map(|part|(part.name,part.position)).collect();
@@ -485,7 +498,7 @@ impl Stage {
    let doors=e4p_assembly::entrances(&bytes);
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),made,doors,purposes,floor});
+    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),made,doors,hinged,floor});
   }
   &self.prototypes[path]
  }
@@ -856,7 +869,7 @@ impl Stage {
  /// Whether a door of a vehicle, told by its name and by what it is for, is to be open now.
  pub fn door_open(&self,vehicle:u64,name:&str,purpose:i64)->bool{
   let Some(thing)=self.thing(vehicle).filter(|thing|!thing.ajar.is_empty()) else{return false};
-  let open=|doors:&Doors|thing.ajar.get(doors).is_some_and(|&(_,until)|self.seconds<until);
+  let open=|doors:&Doors|thing.ajar.get(doors).is_some_and(|ajar|self.seconds<ajar.until);
   open(&Doors::For(purpose))||!name.is_empty()&&open(&Doors::Named(name.to_lowercase()))
  }
  /// Opens the door of a vehicle a person boards or leaves by, the one for stretchers if it carries somebody, and says whether it
@@ -865,13 +878,35 @@ impl Stage {
   let now=self.seconds;
   let carrying=self.thing(person).is_some_and(|p|p.carries.is_some());
   let Some(prototype)=self.thing(vehicle).map(|v|v.prototype.clone()) else{return false};
-  let purposes=&self.prototype(&prototype).purposes;
-  let Some(purpose)=[DAT_SPECIAL,DAT_PERSON].into_iter().skip(usize::from(!carrying)).find(|purpose|purposes.contains(purpose)) else{return false};
+  let hinged=&self.prototype(&prototype).hinged;
+  let Some(purpose)=[DAT_SPECIAL,DAT_PERSON].into_iter().skip(usize::from(!carrying)).find(|&purpose|hinged.iter().any(|door|door.purpose==purpose)) else{return false};
   let Some(v)=self.thing_mut(vehicle) else{return false};
-  let (from,until)=v.ajar.entry(Doors::For(purpose)).or_insert((now,now));
-  if *until<now{*from=now;}
-  *until=until.max(now+2.0*DOOR_TIME);
-  now-*from<DOOR_TIME
+  let ajar=v.ajar.entry(Doors::For(purpose)).or_insert(Ajar{from:now,until:now,heard:false});
+  if ajar.until<now{(ajar.from,ajar.heard)=(now,false);}
+  ajar.until=ajar.until.max(now+2.0*DOOR_TIME);
+  now-ajar.from<DOOR_TIME
+ }
+ /// Has the doors be heard that began to open or have shut since the last step.
+ fn sound_doors(&mut self){
+  let now=self.seconds;
+  let mut moved=Vec::new();
+  for thing in self.things.iter_mut().filter(|thing|!thing.gone&&!thing.ajar.is_empty()) {
+   for (doors,ajar) in &mut thing.ajar{if !std::mem::replace(&mut ajar.heard,true){moved.push((thing.id,thing.prototype.clone(),thing.position,doors.clone(),0));}}
+   for (doors,_) in thing.ajar.extract_if(|_,ajar|ajar.until+DOOR_TIME<=now){moved.push((thing.id,thing.prototype.clone(),thing.position,doors,1));}
+  }
+  for (id,prototype,at,doors,shut) in moved {
+   let mut files:Vec<String>=self.prototype(&prototype).hinged.iter().filter(|door|match &doors{Doors::Named(name)=>door.name==*name,Doors::For(purpose)=>door.purpose==*purpose})
+    .map(|door|&door.sounds[shut]).filter(|name|!name.is_empty()).map(|name|sample(name)).collect();
+   // Both wings of a door are one sound.
+   files.sort();
+   files.dedup();
+   // Scripts that move a door by its name play a sample of their own.
+   if files.is_empty()&&shut==1&&matches!(doors,Doors::For(_)){files.push(sample(DOOR_SHUTS));}
+   for file in files {
+    let voice=self.play(file,Some(at),false);
+    if let Some(sound)=self.sounds.get_mut(&voice){sound.follows=Some(id);}
+   }
+  }
  }
  fn board(&mut self,person:u64,vehicle:u64,enter:bool){
   let Some((spot,turn))=self.thing(vehicle).map(|v|(beside(v),v.rotation)) else{return};
@@ -1317,7 +1352,11 @@ impl Stage {
    "SetChildEnabled"=>{thing.children.insert(text(0),args.get(1).is_some_and(Value::truth));change=Some(Change::Child(id));Value::Void},
    "PlayAnimOpenDoor"|"PlayAnimCloseDoor"=>{
     let doors=if let Some(Value::Text(_))=args.first(){Doors::Named(text(0).to_lowercase())}else{Doors::For(flag)};
-    if name=="PlayAnimOpenDoor"{thing.ajar.insert(doors,(now,f64::INFINITY));}else{thing.ajar.remove(&doors);}
+    if name=="PlayAnimOpenDoor" {
+     let ajar=thing.ajar.entry(doors).or_insert(Ajar{from:now,until:now,heard:false});
+     if ajar.until<now{(ajar.from,ajar.heard)=(now,false);}
+     ajar.until=f64::INFINITY;
+    } else if let Some(ajar)=thing.ajar.get_mut(&doors){ajar.until=ajar.until.min(now);}
     Value::Void
    },
    "StartParticleEffect"=>{thing.effect=Some(now);Value::Void},
@@ -1727,6 +1766,7 @@ impl Scripts {
   self.interp.host.seconds+=f64::from(dt);
   let now=self.interp.host.seconds;
   self.interp.host.sounds.retain(|_,sound|sound.ends>now);
+  self.interp.host.sound_doors();
   // The mission hears what fire does to things, and may say no to an explosion.
   for (event,id) in self.interp.host.spread(f64::from(dt)) {
    let refused=self.ask_mission(event,vec![handle(id)]).is_some_and(|answer|!answer.truth());
@@ -2893,7 +2933,7 @@ mod tests {
   let mut stage=stage();
   stage.add(Thing::new(5,"rtw","p",VEHICLE,[0.0;3]));
   for id in [9,10]{stage.add(Thing::new(id,"fm","",PERSON,[0.0;3]));}
-  stage.prototypes.insert("p".into(),Prototype{purposes:vec![DAT_PERSON,0],..Default::default()});
+  stage.prototypes.insert("p".into(),Prototype{hinged:[("",DAT_PERSON),("g_1",0)].map(|(name,purpose)|Hinged{name:name.into(),purpose,sounds:Default::default()}).into(),..Default::default()});
   stage.push(9,APPEND,Action::Board(5,true));
   let mut scripts=Scripts::new(stage);
   let state=|scripts:&mut Scripts|{let stage=scripts.stage();(stage.riders(5),stage.door_open(5,"",DAT_PERSON),stage.door_open(5,"G_1",0))};
@@ -2920,6 +2960,39 @@ mod tests {
   scripts.order(5,"Shut");
   scripts.step(0.5);
   assert_eq!((state(&mut scripts),scripts.problems.len()),((vec![9,10],true,false),0));
+ }
+ #[test] fn doors_are_heard_as_their_prototype_says_and_shut_with_a_slam_where_it_says_nothing(){
+  // A tenth of a second of silence stands for every sample.
+  let root=std::env::temp_dir().join(format!("openem4-doors-{}",std::process::id()));
+  let folder=root.join("Audio/FX/Vehicles");
+  fs::create_dir_all(&folder).unwrap();
+  let mut wave=Vec::new();
+  for part in [&b"RIFF"[..],&1636u32.to_le_bytes(),b"WAVEfmt ",&16u32.to_le_bytes(),&[1,0,1,0],&8000u32.to_le_bytes(),&16000u32.to_le_bytes(),&[2,0,16,0],b"data",&1600u32.to_le_bytes(),&[0;1600]]{wave.extend_from_slice(part);}
+  for name in ["CarDoorClose","tuer_auf","tuer_zu"]{fs::write(folder.join(format!("{name}.wav")),&wave).unwrap();}
+  let mut stage=stage();
+  stage.root=Some(root.clone());
+  let door=|name:&str,purpose,open:&str,shut:&str|Hinged{name:name.into(),purpose,sounds:[open.into(),shut.into()]};
+  stage.prototypes.insert("plain".into(),Prototype{hinged:vec![door("",DAT_PERSON,"","")],..Default::default()});
+  // The two wings name the same sample, one of them with its folder.
+  stage.prototypes.insert("loud".into(),Prototype{hinged:vec![door("",DAT_PERSON,"tuer_auf","tuer_zu"),door("",DAT_PERSON,"mod:Audio/FX/Vehicles/tuer_auf","tuer_zu"),door("g_1",0,"","")],..Default::default()});
+  for (id,prototype) in [(5,"plain"),(6,"loud")]{stage.add(Thing::new(id,prototype,prototype,VEHICLE,[id as f64,0.0,0.0]));}
+  for (id,vehicle) in [(9,5),(10,6)]{stage.add(Thing::new(id,"fm","",PERSON,[0.0;3]));stage.push(id,APPEND,Action::Board(vehicle,true));}
+  let mut scripts=Scripts::new(stage);
+  let mut heard=Vec::new();
+  let mut listen=|scripts:&mut Scripts,steps|{
+   for _ in 0..steps{scripts.step(0.25);heard.extend(scripts.stage().sounds().map(|(_,sound,at)|(sound.file.rsplit('/').next().unwrap().to_string(),at.unwrap()[0])));}
+   heard.sort_by(|a,b|a.partial_cmp(b).unwrap());
+   std::mem::take(&mut heard)
+  };
+  assert_eq!(listen(&mut scripts,8),[("tuer_auf.wav".to_string(),6.0)]);
+  assert_eq!(listen(&mut scripts,20),[("CarDoorClose.wav".to_string(),5.0),("tuer_zu.wav".to_string(),6.0)]);
+  // A door scripts open by its name makes no sound of the engine's.
+  scripts.add("object Turn : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    Vehicle v(Caller); v.PlayAnimOpenDoor(\"G_1\", 1.0f, NULL); v.PlayAnimCloseDoor(\"G_1\", 1.0f, NULL); } };").unwrap();
+  scripts.order(6,"Turn");
+  assert!(listen(&mut scripts,8).is_empty());
+  assert!(scripts.stage().thing(6).unwrap().ajar.is_empty());
+  fs::remove_dir_all(root).unwrap();
  }
  #[test] fn a_vehicle_tells_its_free_seats_and_where_its_doors_are(){
   let mut stage=stage();

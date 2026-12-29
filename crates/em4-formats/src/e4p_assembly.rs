@@ -15,7 +15,9 @@ pub struct Attachment {
  /// Whether a door plays the animations `open` and `close` of its model; any other turns on its axis.
  pub played:bool,
  /// What a door is for, the way scripts count it (`ActionType`): 2 for persons, 3 for special use. 0 for most.
- pub purpose:u32
+ pub purpose:u32,
+ /// The samples a door plays when it opens and when it shuts, as the prototype names them (`OpenSound`, `CloseSound`); empty for nearly all.
+ pub sounds:[String;2]
 }
 #[derive(Debug,Serialize)]
 pub struct Assembly {
@@ -54,7 +56,7 @@ fn scan(bytes:&[u8])->Vec<(usize,String,usize)>{
  while at+8<=bytes.len(){
   if let Some((name,end))=word(bytes,at){
    // only recognize known keys, so other bytes are not interpreted as values
-   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"Name"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"|"Type"|"ActionType"|"Instantiate"|"Children"|"Ceiling"|"Walls"){
+   if matches!(name.as_str(),"ModelName"|"Filename"|"PosX"|"PosY"|"PosZ"|"Rotation"|"Child"|"Name"|"VehicleWheel"|"Steering"|"Doors"|"Wheels"|"Door"|"AxisX"|"AxisY"|"AxisZ"|"OpenAngle"|"Type"|"ActionType"|"OpenSound"|"CloseSound"|"Instantiate"|"Children"|"Ceiling"|"Walls"){
     result.push((at,name,end));at=end;continue;
    }
   }
@@ -100,7 +102,7 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
   let ceiling=tokens[..i].iter().rev().find(|(_,k,_)|matches!(k.as_str(),"Children"|"Ceiling"|"Walls"|"Doors")).is_some_and(|(_,k,_)|k=="Ceiling");
   let category=if wheel.is_some()||filename.to_ascii_lowercase().contains("wheel"){"wheel"}else if ceiling{"ceiling"}
    else if filename.to_ascii_lowercase().contains("door"){"door"}else{"child"};
-  let mut door_axis=None;let mut open_angle=None;let mut played=None;let mut purpose=0;
+  let mut door_axis=None;let mut open_angle=None;let mut played=None;let mut purpose=0;let mut sounds=<[String;2]>::default();
   if category=="door" {
    if let Some(j)=(0..i).rev().find(|&j|tokens[j].1=="Door") {
     let intervening=tokens[j+1..i].iter().any(|(_,key,_)|
@@ -115,6 +117,8 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
        // The part the door is has a `Type` as well, after that of the door.
        "Type"=>played=played.or(value_int(bytes,*end)),
        "ActionType"=>purpose=value_int(bytes,*end).unwrap_or(0),
+       "OpenSound"=>sounds[0]=value_string(bytes,*end).unwrap_or_default(),
+       "CloseSound"=>sounds[1]=value_string(bytes,*end).unwrap_or_default(),
        "OpenAngle"=>open_angle=value_float(bytes,*end).filter(|v|v.abs()<=360.0),
        _=>{}
       }
@@ -131,7 +135,7 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
   attachments.push(Attachment{name,prototype:filename,
    position:[pos[0].unwrap(),pos[1].unwrap(),pos[2].unwrap()],
    rotation:rotation.unwrap_or([1.,0.,0.,0.,1.,0.,0.,0.,1.]),
-   category:category.to_string(),door_axis,open_angle,steering,own,played:played==Some(1),purpose});
+   category:category.to_string(),door_axis,open_angle,steering,own,played:played==Some(1),purpose,sounds});
  }
  let mut warnings=Vec::new();
  if body_model.is_none(){warnings.push("Could not locate ModelName V3O reference".into());}
@@ -368,10 +372,12 @@ mod tests{
   floatfield("AxisZ",0.,&mut b);floatfield("OpenAngle",-125.,&mut b);
   // The first `Type` is the door's, the second that of the part it is.
   for (name,value) in [("Type",1u32),("ActionType",3),("Type",0)]{b.extend([key(name),1u32.to_le_bytes().to_vec(),value.to_le_bytes().to_vec()].concat());}
+  strfield("OpenSound","tuer_auf",&mut b);
   strfield("Filename","mod:Prototypes/car_door.e4p",&mut b);
   floatfield("PosX",1.,&mut b);floatfield("PosY",2.,&mut b);floatfield("PosZ",3.,&mut b);
   let result=parse(&b).unwrap();
   assert_eq!(result.attachments[0].door_axis,Some([0.,1.,0.]));
+  assert_eq!(result.attachments[0].sounds,["tuer_auf",""]);
   assert_eq!((result.attachments[0].played,result.attachments[0].purpose),(true,3));
   assert_eq!(result.attachments[0].open_angle,Some(-125.));
  }
