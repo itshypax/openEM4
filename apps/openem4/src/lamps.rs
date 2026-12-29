@@ -1,6 +1,7 @@
 //! What lights up at night: the windows of the houses, and what the lamps of a map throw on what is below them.
 use em4_formats::e4p_lights::Light;
 pub use em4_formats::e4p_lights::BEACON;
+use crate::signals::{GREEN,YELLOW};
 use em4_render::{camera::{transform_point,Mat4},world::{Spot,LOWEST}};
 
 /// What a light is for. The colours and places of the lights of 1400 vehicles tell; 5 to 7 are the colours of a traffic light.
@@ -28,6 +29,17 @@ pub fn night(seconds:f64)->f32{
 pub fn windows(lights:&[Light],kind:usize)->impl Iterator<Item=(&[[f32;3]],u32,bool)>{
  lights.iter().enumerate().filter(move |(n,light)|light.light_type==PLAIN&&(light.visibility!=SOMETIMES||(n+kind)%4<2))
   .flat_map(|(_,light)|light.windows.iter().map(|(outline,colour)|(outline.as_slice(),*colour,light.visibility==ALWAYS)))
+}
+
+/// The surfaces of a traffic light that shine when it shows `signal`.
+// shortcut: AUBPlus and the lights for pedestrians give white, which brightens the picture below; that is drawn as a plain colour until lit surfaces keep their texture.
+pub fn signal(lights:&[Light],signal:u32)->impl Iterator<Item=(&[[f32;3]],u32,bool)>{
+ let plain=match signal{GREEN=>0xff00ff00,YELLOW=>0xffffff00,_=>0xffff0000};
+ lights.iter().filter(move |light|light.light_type==signal)
+  .flat_map(move |light|light.windows.iter().map(move |(outline,colour)|{
+   let [blue,green,red,_]=colour.to_le_bytes();
+   (outline.as_slice(),if red==green&&green==blue{plain}else{*colour},true)
+  }))
 }
 
 /// What a light of a thing that stands at `place` throws down right now.

@@ -8,6 +8,7 @@ pub mod lamps;
 pub mod music;
 pub mod nav;
 pub mod scripts;
+pub mod signals;
 pub mod units;
 pub mod daylight;
 pub mod weather;

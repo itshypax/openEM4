@@ -4,7 +4,7 @@
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
-use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,weather::Weather};
+use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,signals::{self,Crossing},weather::Weather};
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -525,6 +525,7 @@ const SHOVEL_AHEAD:f32=200.0;
 const ON_TRUCK:[&str;3]=["rl","rl1","rl2"];
 /// The boat on its truck, and as it slides off.
 const BOAT_ON_TRUCK:[&str;3]=["fmb","fmb1","fmb2"];
+const SIGNALS:[(&str,i64);4]=[("TLT_NONE",signals::DARK as i64),("TLT_GREEN",signals::GREEN as i64),("TLT_YELLOW",signals::YELLOW as i64),("TLT_RED",signals::RED as i64)];
 /// Which indicators blink, a bit for each side.
 const BLINKERS:[(&str,i64);4]=[("BLT_NONE",0),("BLT_LEFT",BLINKS_LEFT),("BLT_RIGHT",BLINKS_RIGHT),("BLT_BOTH",BLINKS_LEFT|BLINKS_RIGHT)];
 pub const BLINKS_LEFT:i64=1;
@@ -568,6 +569,8 @@ pub struct Thing {
  /// Whether its blue lights are on, and what else scripts switched on of it.
  pub blue:bool,
  pub lights:Lights,
+ /// What it shows as a traffic light, one of `signals`.
+ pub signal:u32,
  /// Whether the player may select it.
  pub selectable:bool,
  /// Whether a script took it off the ground, so that it stays at the height the script gives it.
@@ -726,7 +729,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -912,6 +915,8 @@ pub struct Stage {
  /// The scenes the mission shows.
  pub film:Film,
  pub weather:Weather,
+ /// The crossings whose traffic lights the map switches.
+ crossings:Vec<Crossing>,
  /// Where the map lets boats land.
  landings:Vec<Landing>,
  /// Where the map lets a bridge be laid.
@@ -2454,6 +2459,17 @@ impl Stage {
   self.push(id,order,first);
   self.push(id,if order==INSERT{INSERT}else{APPEND},second);
  }
+ /// Switches the traffic lights of the map.
+ fn signal(&mut self,dt:f32){
+  let mut crossings=std::mem::take(&mut self.crossings);
+  for (lights,areas,shows) in crossings.iter_mut().flat_map(|crossing|crossing.step(dt)) {
+   for area in self.areas.iter_mut().filter(|area|areas.contains(&area.id.into())){area.terrain=if shows==signals::GREEN{"Road"}else{signals::STOP}.into();}
+   for &light in lights {
+    if let Some(thing)=self.thing_mut(light){thing.signal=shows;self.changes.push(Change::Child(light));}
+   }
+  }
+  self.crossings=crossings;
+ }
  fn push(&mut self,id:u64,order:i64,action:Action){
   let Some(thing)=self.thing_mut(id) else{return};
   // Nobody gets far on cut tyres.
@@ -3353,6 +3369,7 @@ impl Stage {
    },
    "IsSpecialLightEnabled"=>truth(thing.lights.special),
    "EnableBlinker"=>{thing.lights.blinker=args.first().map_or(0,Value::int);change=Some(Change::Child(id));Value::Void},
+   "EnableTrafficLight"=>{thing.signal=args.first().map_or(0,Value::int) as u32;change=Some(Change::Child(id));Value::Void},
    "GetBlinkerStatus"=>Value::Int(thing.lights.blinker),
    // Scripts compare this with the number of a vehicle, which is never negative.
    "GetEnteredCarID"=>Value::Int(thing.inside.map_or(-1,|vehicle|vehicle as i64)),
@@ -3653,7 +3670,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&THROUGH).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -3797,6 +3814,7 @@ impl Scripts {
   stage.landings=map.landings.clone();
   (stage.film.cameras,stage.film.view)=(map.cameras.clone(),map.view.unwrap_or_default());
   stage.weather=Weather::new(&map.sky);
+  stage.crossings=signals::crossings(map);
   stage.ambience=map.ambience.iter().map(|sound|(sound.clone(),1.0)).collect();
   stage.spans=map.bridge_points.iter().map(|place|Span{place:place.clone(),by:None,side:1.0,laid:0.0,pieces:0}).collect();
   for area in &map.areas {
@@ -4050,6 +4068,7 @@ impl Scripts {
   self.interp.host.sounds.retain(|_,sound|sound.ends>now&&!sound.follows.is_some_and(|id|gone.contains(&id)));
   self.interp.host.sound_doors();
   self.interp.host.weather.step(f64::from(dt));
+  self.interp.host.signal(dt);
   self.interp.host.clock=Some((self.interp.host.hour()+f64::from(dt)*self.interp.host.pace).rem_euclid(86400.0));
   self.attend(dt);
   // The mission hears what fire does to things, and may say no to an explosion.
@@ -5209,6 +5228,19 @@ mod tests {
   scripts.stage().paths=vec![("Way 1".into(),vec![[7.0,0.0,0.0]]),("road".into(),Vec::new())];
   assert_eq!(ask(&mut scripts,&format!("ActorList all(ACTOR_PATH); Path way(all.GetActor(0)); {put}(all.GetNumActors() * 100 + way.HasNamePrefix(\"way\") * 10 + way.GetStartPosition().x);")),217);
   assert_eq!(ask(&mut scripts,&format!("ActorList all(ACTOR_VIRTUAL); {put}(all.GetNumActors());")),3);
+ }
+ #[test] fn scripts_switch_traffic_lights_and_close_what_cars_wait_at(){
+  let mut stage=stage();
+  stage.areas=vec![Area{name:"stop".into(),id:70,min:[0.0;3],max:[100.0,50.0,50.0],terrain:"Road".into(),points:Vec::new()}];
+  stage.add(Thing::new(70,"stop","",VIRTUAL,[50.0,25.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Red : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    Caller->EnableTrafficLight(TLT_RED); ActorList a(\"stop\"); a.GetActor(0)->SetVirtualObjectTerrain(\"TLRed\"); } };").unwrap();
+  scripts.stage().push(5,INSERT,Action::Execute{command:"Red".into(),target:5,child:0});
+  assert_eq!(signals::closed(&scripts.stage().areas[0]),None);
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(5).unwrap().signal,signals::RED);
+  assert_eq!(signals::closed(&scripts.stage().areas[0]),Some([[0.0,0.0],[100.0,0.0],[100.0,50.0],[0.0,50.0]]));
  }
  #[test] fn scripts_switch_the_lights_of_a_vehicle(){
   let mut scripts=Scripts::new(stage());

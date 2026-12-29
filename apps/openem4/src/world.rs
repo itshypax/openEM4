@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,daylight::{Daylight,NOON},game::{self,Game},hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},nav::{self,Grid},scripts::{self,Change,Scripts,Stage,Thing},units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
+use crate::{assets,daylight::{Daylight,NOON},game::{self,Game},hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},nav::{self,Grid},scripts::{self,Change,Scripts,Stage,Thing},signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
 
 #[derive(Default)]
 pub struct Options {
@@ -859,6 +859,8 @@ struct LoadReport {grid:Grid,
  lids:HashMap<u64,(ModelId,u32)>,
  /// What shines of each object by itself: the model and the instance.
  shining:HashMap<u64,(ModelId,u32)>,
+ /// What shines of a traffic light for each thing it can show, by the id of the object.
+ signals:HashMap<u64,Vec<(u32,ModelId,u32)>>,
  /// Where incidents may turn up: the vehicles the map comes with.
  sites:Vec<[f32;2]>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
@@ -886,7 +888,7 @@ fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),shining:HashMap::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),shining:HashMap::new(),signals:HashMap::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -922,6 +924,12 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
     if indices.is_empty(){continue;}
     let model=renderer.add_model(&vertices,&indices,batches,&drawn.iter().skip(kind).step_by(STEPS).copied().collect::<Vec<_>>());
     report.shining.extend(placed.iter().skip(kind).step_by(STEPS).enumerate().map(|(slot,&i)|(map.objects[i].id as u64,(model,slot as u32))));
+   }
+   for shows in [signals::GREEN,signals::YELLOW,signals::RED] {
+    let (vertices,indices,batches)=loader.windows(renderer,lamps::signal(&lights,shows));
+    if indices.is_empty(){continue;}
+    let model=renderer.add_model(&vertices,&indices,batches,&vec![NOWHERE;placed.len()]);
+    for (slot,&i) in placed.iter().enumerate(){report.signals.entry(map.objects[i].id as u64).or_default().push((shows,model,slot as u32));}
    }
    for light in lights.iter().filter(|light|light.radiates) {
     let picture=pictures.entry(light.lightmap.to_lowercase()).or_insert_with_key(|name|assets::resolve_game_ref(&loader.root,&format!("Textures/Lightmaps/{name}")).and_then(|file|assets::decode_image(&file).ok()));
@@ -1191,10 +1199,15 @@ fn held_up(cars:&[Car],lanes:&[Lane],units:&[Quad])->Vec<(bool,bool)>{
   held
  }).collect()
 }
+/// Whether a red light is ahead. Who has crossed the line already drives on.
+fn stopped(unit:&Unit,closed:&[Quad])->bool{
+ let (lane,body)=(unit.lane(),unit.body(0.0));
+ closed.iter().any(|line|overlap(&lane,line)&&!overlap(&body,line))
+}
 /// Runs the traffic for a frame: sends cars down the lanes, stops those with something ahead and takes
 /// those that reached the end of their path off the road.
 #[allow(clippy::too_many_arguments)]
-fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],cars:&mut Vec<Car>,units:&[Quad],failed:&mut HashSet<String>,dt:f32){
+fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],cars:&mut Vec<Car>,units:&[Quad],closed:&[Quad],failed:&mut HashSet<String>,dt:f32){
  let ground=|x:f32,y:f32|float_z(map,grid,x,y);
  for (index,lane) in lanes.iter_mut().enumerate() {
   lane.due-=dt;
@@ -1230,7 +1243,7 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   if !v.unit.moving(){continue;}
   // Two paths that block each other where they cross must not stand for good.
   v.wait=if crossed{v.wait+dt}else{0.0};
-  v.unit.hold=queued||crossed&&v.wait<PATIENCE;
+  v.unit.hold=queued||crossed&&v.wait<PATIENCE||stopped(&v.unit,closed);
   v.unit.step(dt,ground);
   if v.unit.moving(){v.show(renderer);}else{v.remove(renderer);}
  }
@@ -1705,7 +1718,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
  let mut woken:HashSet<u64>=HashSet::new();
- let (mut grid,sites,mut placed,lids,shining)=(report.grid,report.sites,report.placed,report.lids,report.shining);
+ let (mut grid,sites,mut placed,lids,shining,lights)=(report.grid,report.sites,report.placed,report.lids,report.shining,report.signals);
  // The houses whose cover is off.
  let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
@@ -2024,6 +2037,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,posed);
         let stands_in=props.iter().any(|p|p.thing==id);
         renderer.set_instance(model,instance,if shown.is_some()&&!stands_in{transform}else{NOWHERE});
+        let shows=shown.map_or(signals::DARK,|thing|thing.signal);
+        for &(kind,model,slot) in lights.get(&id).into_iter().flatten(){renderer.set_instance(model,slot,if kind==shows&&!stands_in{transform}else{NOWHERE});}
         if let Some(&(lit,slot))=shining.get(&id){renderer.set_instance(lit,slot,if shown.is_some()&&!stands_in{transform}else{NOWHERE});}
         if let Some(&(lid,slot))=lids.get(&id){renderer.set_instance(lid,slot,if shown.is_some()&&!stands_in&&!open.contains(&id){transform}else{NOWHERE});}
         continue;
@@ -2116,7 +2131,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       v.whirl(&mut renderer,dt);
      }
      let units:Vec<Quad>=vehicles.iter().map(Vehicle::body).collect();
-     drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&mut reported,dt);
+     let closed:Vec<Quad>=scripts.as_mut().map(|scripts|scripts.stage().areas.iter().filter_map(signals::closed).collect()).unwrap_or_default();
+     drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&closed,&mut reported,dt);
      if let Some(scripts)=&mut scripts {
       for car in report_traffic(scripts.stage(),&lanes,&mut cars){cars[car].vehicle.unit.send(Vec::new());cars[car].vehicle.remove(&mut renderer);}
      }
@@ -2429,6 +2445,21 @@ mod tests {
   stage.drive_out(second);
   assert_eq!(report_traffic(&mut stage,&lanes,&mut cars),[1]);
   assert_eq!((stage.thing(first).is_none(),cars[0].thing,cars[1].thing),(true,None,None));
+ }
+ #[test] fn a_car_waits_at_a_red_light_but_not_on_the_line(){
+  let mut car=truck([0.0,0.0]).unit;
+  car.send(vec![[3000.0,0.0]]);
+  let line:Quad=[[1000.0,-100.0],[1100.0,-100.0],[1100.0,100.0],[1000.0,100.0]];
+  let mut drive=|closed:&[Quad],seconds:u32|{
+   for _ in 0..seconds*60{car.hold=stopped(&car,closed);car.step(1.0/60.0,|_,_|0.0);}
+   (car.position[0]+150.0,car.speed)
+  };
+  let (nose,speed)=drive(&[line],20);
+  assert!((900.0..1000.0).contains(&nose)&&speed<1.0,"{nose} {speed}");
+  let (nose,_)=drive(&[],2);
+  assert!(nose>1000.0,"{nose}");
+  assert_eq!(drive(&[line],20).1,0.0);
+  assert!(drive(&[line],0).0>3000.0);
  }
  #[test] fn cars_queue_and_give_way_where_paths_cross(){
   let lane=|path:u32|Lane{name:String::new(),path,start:[0.0;2],route:Vec::new(),speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0};
