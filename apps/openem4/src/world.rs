@@ -1765,7 +1765,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
  if let Some((width,height,pixels))=assets::resolve_game_ref(&root,&format!("Textures/Lightmaps/{}",lamps::BEAM)).and_then(|file|assets::decode_image(&file).ok()){renderer.set_beam(width,height,&pixels);}
- let catalog=assets::units(&root);
+ let catalog=scripts.as_ref().filter(|scripts|scripts.campaign).and_then(|_|assets::mission(&root,&map_path.file_stem()?.to_string_lossy())).map_or_else(||assets::units(&root),|mission|assets::mission_units(&root,mission.index));
  let mut loader=Loader::new(&mut renderer,root)?;
  // shortcut: a hose is a straight grey band on the ground; lay it around corners once it matters where it lies.
  let mut water=Vec::new();
@@ -2277,7 +2277,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
      let view=hud::View{paused,fresh,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref().map(|outcome|(outcome.won,outcome.reason.as_str())),
-      finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
+      finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).chain(mission.and_then(|stage|stage.instruction.as_deref()).filter(|shown|messages[first..].iter().all(|(text,_)|text!=shown))).collect(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,own:v.own,
@@ -2301,9 +2301,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::ShowIncident(i)=>{let p=incidents[i].at;camera.target=sight(&map,&grid,[p[0],p[1]]);},
        hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&incidents,&mut vehicles,i,home);},
        hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&incidents,&mut vehicles,unit,incidents[i].position);},
-       hud::Action::Spawn(i,crew)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false){
-        Ok(mut vehicle)=>{enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){scripts.stage().answer(id,"Spawn");}vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
-        Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",catalog[i].label)),
+       hud::Action::Buy(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){problem=funds.buy(&catalog[i]).err();},
+       hud::Action::Sell(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){funds.sell(&catalog[i]);},
+       hud::Action::Spawn(i,crew)=>match scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_ref()).map_or(Ok(()),|funds|funds.sends(&catalog[i],&crew)).and_then(|()|spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false).map_err(|e|format!("{} lässt sich nicht rufen ({e}).",catalog[i].label))){
+        Ok(mut vehicle)=>{
+         let sent=crew.clone();
+         enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){scripts.stage().answer(id,"Spawn");if let Some(funds)=&mut scripts.stage().freeplay.funds{funds.sent(id,&catalog[i],&sent);}}vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
+        Err(e)=>problem=Some(e),
        },
       }
      }

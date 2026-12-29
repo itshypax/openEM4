@@ -1,6 +1,6 @@
 //! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
 use egui::{Align2,Color32,RichText};
-use crate::{assets::UnitSpec,game::{Incident,SERVICES}};
+use crate::{assets::UnitSpec,funds::Funds,game::{Incident,SERVICES}};
 
 /// A vehicle of the world; `own` if it is one the player commands, the others are not listed.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8,pub own:bool}
@@ -12,6 +12,8 @@ pub struct View<'a> {
  pub incidents:&'a [Incident],pub finished:u32,pub units:Vec<UnitRow<'a>>,pub selected:Option<usize>,
  /// The vehicles that can be called.
  pub catalog:&'a [UnitSpec],
+ /// The money and the points, and which of these vehicles are there, where they count.
+ pub funds:Option<&'a Funds>,
  /// Why the last call for a vehicle failed.
  pub problem:Option<&'a str>,
  /// The name of what is selected in place of a vehicle, and whether it is a person: scripts also
@@ -40,7 +42,7 @@ pub struct View<'a> {
 /// What the player asked for; the numbers index the lists of the `View`.
 pub enum Action {Pause,Menu,Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew.
- Spawn(usize,Vec<String>)}
+ Spawn(usize,Vec<String>),Buy(usize),Sell(usize)}
 
 /// `shown` is the selected vehicle the list has already brought into view, `staffed` the one of the catalog whose crew
 /// the player puts together, with how many he wants of each he can choose.
@@ -55,7 +57,7 @@ impl Hud {
   let seats=unit.places[0] as usize;
   ui.separator();
   ui.label(RichText::new(format!("Besatzung: {}",unit.label)).strong());
-  for (c,(name,_)) in unit.choices.iter().enumerate() {
+  for (c,(name,..)) in unit.choices.iter().enumerate() {
    let taken:usize=counts.iter().sum();
    ui.horizontal(|ui|{
     if ui.add_enabled(counts[c]>0,egui::Button::new("-").min_size(egui::vec2(24.0,0.0))).on_hover_text(format!("{name} weglassen")).clicked(){counts[c]-=1;}
@@ -65,11 +67,14 @@ impl Hud {
    });
   }
   ui.horizontal(|ui|{
-   if ui.button("Rufen").clicked() {
-    let crew=unit.choices.iter().zip(counts.iter()).flat_map(|((_,prototype),&count)|std::iter::repeat(prototype.clone()).take(count)).collect();
+   if ui.add_enabled(view.funds.is_none_or(|funds|funds.offer(unit).ready>0),egui::Button::new("Rufen")).clicked() {
+    let crew=unit.choices.iter().zip(counts.iter()).flat_map(|((_,prototype,_),&count)|std::iter::repeat(prototype.clone()).take(count)).collect();
     actions.push(Action::Spawn(*i,crew));
    }
    ui.label(format!("{} von {seats} Plätzen besetzt",counts.iter().sum::<usize>()));
+   if view.funds.is_some() {
+    ui.label(format!("{} Credits",unit.price+unit.choices.iter().zip(counts.iter()).map(|(choice,&count)|choice.2*count as i64).sum::<i64>()));
+   }
   });
  }
 }
@@ -172,9 +177,11 @@ impl Hud {
     ui.separator();
    }
    if view.objectives.is_empty(){ui.label(format!("Abgeschlossen: {}",view.finished));}
+   if let Some(funds)=view.funds.filter(|funds|funds.trades()){ui.label(format!("Punkte: {}",funds.points));}
    if ui.small_button("Pause").on_hover_text("Esc").clicked(){actions.push(Action::Pause);}
   });
   egui::Window::new("Fahrzeuge").anchor(Align2::RIGHT_TOP,[-12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
+   if let Some(funds)=view.funds{ui.label(RichText::new(format!("Budget: {} Credits",funds.budget)).strong());}
    if ui.button("Fahrzeug rufen").clicked(){self.calling=!self.calling;}
    if let Some(problem)=view.problem{ui.colored_label(Color32::from_rgb(235,120,100),problem);}
    if !view.units.iter().any(|unit|unit.own){ui.label("Noch kein Fahrzeug im Dienst.");}
@@ -205,7 +212,7 @@ impl Hud {
    }
   });
   let mut open=self.calling;
-  egui::Window::new("Fahrzeug rufen").open(&mut open).default_width(340.0).default_pos([300.0,60.0]).show(ctx,|ui|{
+  egui::Window::new("Fahrzeug rufen").open(&mut open).default_width(if view.funds.is_some(){560.0}else{340.0}).default_pos([300.0,60.0]).show(ctx,|ui|{
    ui.label("Das Fahrzeug erscheint in der Bildmitte, dort ist dann seine Wache.");
    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Suchen").desired_width(f32::INFINITY));
    let wanted=self.search.to_lowercase();
@@ -216,9 +223,18 @@ impl Hud {
     for &i in &rows[range] {
      ui.horizontal(|ui|{
       let unit=&view.catalog[i];
-      if ui.button(&unit.label).on_hover_text(&unit.group).clicked(){actions.push(Action::Spawn(i,unit.crew.clone()));}
+      let offer=view.funds.map(|funds|(funds.offer(unit),funds.budget));
+      if ui.add_enabled(offer.is_none_or(|(offer,budget)|offer.ready>0&&offer.sending<=budget),egui::Button::new(&unit.label)).on_hover_text(&unit.group).clicked(){actions.push(Action::Spawn(i,unit.crew.clone()));}
       if unit.places[0]>0&&unit.choices.len()>1&&ui.small_button("Besatzung").on_hover_text("Selbst wählen, wer mitfährt.").clicked() {
-       self.staffed=Some((i,unit.choices.iter().map(|(_,prototype)|unit.crew.iter().filter(|rider|*rider==prototype).count()).collect()));
+       self.staffed=Some((i,unit.choices.iter().map(|(_,prototype,_)|unit.crew.iter().filter(|rider|*rider==prototype).count()).collect()));
+      }
+      if let Some((offer,budget))=offer {
+       ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+        if !view.funds.is_some_and(Funds::trades){ui.weak(format!("{} Credits",offer.sending));return;}
+        if ui.add_enabled(offer.ready>0,egui::Button::new("Verkaufen").small()).on_hover_text(format!("Bringt {} Credits.",offer.value)).clicked(){actions.push(Action::Sell(i));}
+        if ui.add_enabled(offer.price<=budget,egui::Button::new("Kaufen").small()).on_hover_text(format!("Kostet {} Credits.",offer.price)).on_disabled_hover_text(format!("Kostet {} Credits, das Budget reicht nicht.",offer.price)).clicked(){actions.push(Action::Buy(i));}
+        ui.weak(format!("{} bereit, {} Credits",offer.ready,offer.sending));
+       });
       }
      });
     }
@@ -235,8 +251,8 @@ mod tests {
  use super::*;
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
-  let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into()),("Taucher".into(),"diver.e4p".into())],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
-  let view=View{paused:false,fresh:false,briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some((false,"Zu viele Opfer!")),messages:vec!["Status 3"]};
+  let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
+  let view=View{paused:false,fresh:false,briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some((false,"Zu viele Opfer!")),messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{

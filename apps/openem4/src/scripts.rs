@@ -4,6 +4,7 @@
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
+use crate::funds::Funds;
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
 mod freeplay;
 
@@ -4117,8 +4118,11 @@ impl Scripts {
   let (mission,campaign)=script_of(root,map_name);
   scripts.campaign=campaign;
   if scripts.campaign {
-   let mission=assets::campaign(root).into_iter().find(|mission|!mission.tutorial&&Path::new(&mission.map).file_stem().is_some_and(|stem|stem.to_string_lossy().eq_ignore_ascii_case(map_name)));
-   if let Some(mission)=mission{scripts.interp.host.brief(&mission.name,mission.index);}
+   if let Some(mission)=assets::mission(root,map_name) {
+    scripts.interp.host.brief(&mission.name,mission.index);
+    // shortcut: the missions with 0 place no vehicles, so 0 is taken as no limit; watch the game for it.
+    if mission.budget>0{scripts.interp.host.freeplay.funds=Some(Funds::mission(mission.budget));}
+   }
   }
   let (clock,pace)=daylight::start(root,map_name,scripts.campaign);
   (scripts.interp.host.clock,scripts.interp.host.pace)=(Some(clock),pace);
@@ -4982,6 +4986,8 @@ impl Scripts {
        for who in leaving{self.ask_mission("OnMissionLeft",vec![handle(who)]);}
       }
       let stage=&mut self.interp.host;
+      let saved=stage.thing(id).map_or(0,|thing|thing.transports.iter().filter(|&&who|stage.thing(who).is_some_and(|who|who.hurt.is_some()&&!who.dead)).count());
+      if let Some(funds)=&mut stage.freeplay.funds{for _ in 0..saved{funds.saved();}}
       let Some(thing)=stage.thing_mut(id) else{break};
       thing.gone=true;
       // Who sits or lies in a vehicle goes with it, and so does its load.

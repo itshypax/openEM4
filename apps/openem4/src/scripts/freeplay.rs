@@ -168,6 +168,8 @@ pub struct FreePlay {
  skies:HashMap<String,i64>,
  pub incidents:Vec<Incident>,
  pub finished:u32,
+ /// Mods whose events do not happen here have no money to earn.
+ pub funds:Option<Funds>,
 }
 impl FreePlay {
  /// Reads the file of the events.
@@ -224,8 +226,10 @@ impl Stage {
  pub(super) fn freeplay(&mut self,map:&str){
   let text=|file:&str|plain(&self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,file)).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default());
   let (own,common)=(text(&format!("Specs/fp_params_endless{}.xml",if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})),text("Specs/freeplayparameters.xml"));
+  let funds=Funds::read(&own,&common,&text(&format!("Specs/freeplaybase{}.xml",if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})));
   self.play_events(FreePlay::read(&own));
   self.rails.cycle=[&own,&common].into_iter().find_map(|text|assets::attribute(text,0,"TrainCycle","value")?.trim().parse().ok());
+  self.freeplay.funds=funds.filter(|_|!self.freeplay.rates.is_empty());
   let seed=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|since|since.as_nanos() as u64);
   // Spread over all bits: two starts a moment apart would else begin alike.
   let seed=seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)|1;
@@ -265,6 +269,7 @@ impl Stage {
   self.act();
   self.look_after();
   let (lightning,hour)=(self.weather.lightning(),self.hour());
+  self.account(hour);
   let play=&mut self.freeplay;
   play.last+=dt;
   play.calm=if play.incidents.is_empty(){play.calm+dt}else{0.0};
@@ -281,6 +286,19 @@ impl Stage {
    self.tell(told);
    return;
   }
+ }
+ /// Which vehicles are back at the station, and the money of a new day.
+ fn account(&mut self,hour:f64){
+  let Some(mut funds)=self.freeplay.funds.take() else{return};
+  funds.out.retain(|id,_|self.thing(*id).is_some_and(|thing|!thing.gone));
+  if let Some(money)=funds.tick(hour){self.tell_filled("ID_FREEPLAY_EARNING",&[&money.to_string()]);}
+  self.freeplay.funds=Some(funds);
+ }
+ /// Tells a text of the game with what goes into its gaps.
+ fn tell_filled(&mut self,key:&str,gaps:&[&str]){
+  let Some(mut text)=self.strings.get(&key.to_lowercase()).cloned() else{return};
+  for gap in gaps{if let Some(at)=text.find("%d").into_iter().chain(text.find("%s")).min(){text.replace_range(at..at+2,gap);}}
+  self.tell(text);
  }
  /// Passers-by who have nothing to do with any incident yet.
  fn passers(&self)->Vec<u64>{
@@ -785,6 +803,11 @@ impl Stage {
    (needs!=0).then_some((id,needs))
   }).collect()
  }
+ /// Whether an incident ended badly: somebody died, or what burnt is gone.
+ fn lost(&self,incident:&Incident)->bool{
+  let fire=EVENTS.iter().any(|event|event.1==incident.kind&&matches!(event.2,Kind::Fire(..)));
+  incident.things.iter().filter_map(|&id|self.by_id.get(&id)).map(|&at|&self.things[at]).any(|thing|thing.kind==PERSON&&thing.dead&&thing.role!=GANGSTER_ROLE&&thing.role!=ANIMAL||fire&&thing.kind!=PERSON&&thing.burnt==BURNT)
+ }
  fn look_after(&mut self){
   let now=self.seconds;
   let mut incidents=std::mem::take(&mut self.freeplay.incidents);
@@ -795,16 +818,23 @@ impl Stage {
    let near=incidents.iter().enumerate().filter_map(|(i,incident)|Some((i,incident.things.iter().filter_map(|&id|Some(distance(at,self.thing(id)?.position))).min_by(f64::total_cmp)?))).filter(|near|near.1<REACH).min_by(|a,b|a.1.total_cmp(&b.1));
    if let Some((i,_))=near{incidents[i].things.push(id);}
   }
-  let mut escaped=false;
+  let (mut escaped,mut solved)=(false,Vec::new());
   for incident in &mut incidents {
    let open=self.needs(incident);
+   incident.helped|=self.things().any(|thing|thing.yours&&!thing.hidden&&thing.inside.is_none()&&incident.things.iter().any(|&id|self.thing(id).is_some_and(|part|distance(thing.position,part.position)<=NEAR)));
    incident.needs=open.iter().fold(0,|all,need|all|need.1);
    incident.progress=1.0-open.len() as f32/incident.things.len().max(1) as f32;
    if let Some(thing)=open.first().and_then(|need|self.thing(need.0)){incident.at=[thing.position[0] as f32,thing.position[1] as f32];}
-   escaped|=open.is_empty()&&incident.things.iter().filter_map(|id|self.by_id.get(id)).any(|&at|{let thing=&self.things[at];thing.gone&&thing.role==GANGSTER_ROLE&&!thing.arrested&&!thing.dead&&thing.inside.is_none_or(|car|self.thing(car).is_none())});
+   let fled=open.is_empty()&&incident.things.iter().filter_map(|id|self.by_id.get(id)).any(|&at|{let thing=&self.things[at];thing.gone&&thing.role==GANGSTER_ROLE&&!thing.arrested&&!thing.dead&&thing.inside.is_none_or(|car|self.thing(car).is_none())});
+   escaped|=fled;
+   if open.is_empty()&&incident.helped&&!fled&&!self.lost(incident){solved.push(incident.kind);}
    if open.is_empty()&&!incident.scene.is_empty(){self.freeplay.litter.push((now+LITTER,std::mem::take(&mut incident.scene)));}
   }
   if escaped{self.tell("Der Täter ist entkommen.".into());}
+  for kind in solved {
+   let points=EVENTS.iter().find(|event|event.1==kind).and_then(|event|Some(self.freeplay.funds.as_mut()?.solved(event.0))).unwrap_or(0);
+   if points>0{self.tell_filled("ID_FREEPLAY_POINTS",&[&points.to_string(),kind]);}
+  }
   let all=incidents.len();
   incidents.retain(|incident|incident.needs!=0);
   self.freeplay.finished+=(all-incidents.len()) as u32;
@@ -911,6 +941,31 @@ mod tests {
   stage.thing_mut(who).unwrap().arrested=true;
   pass(&mut stage,30);
   assert_eq!((down(&stage),stage.freeplay.culprits.len()),(2,0));
+ }
+ #[test] fn points_come_for_who_was_saved_and_not_for_who_died(){
+  let ends=|helped:bool,how:fn(&mut Thing)|{
+   let mut stage=crowded();
+   stage.add(Thing::new(30,"stw","",VEHICLE,[0.0;3]));
+   stage.thing_mut(30).unwrap().yours=helped;
+   stage.strings.insert("id_freeplay_points".into(),"%d Punkte: %s".into());
+   stage.freeplay.funds=Funds::read("<StartBudget value=\"0\"/>","<ScoreRowdy value=\"2000\"/>","");
+   stage.happen(event("EFPRowdy")).unwrap();
+   let who=stage.freeplay.incidents[0].things[0];
+   pass(&mut stage,4);
+   stage.look_after();
+   let hurt=stage.things().find(|thing|thing.kind==PERSON&&!thing.hidden&&thing.hurt.is_some()).unwrap().id;
+   how(stage.thing_mut(hurt).unwrap());
+   stage.thing_mut(who).unwrap().arrested=true;
+   stage.thing_mut(who).unwrap().inside=Some(5);
+   stage.look_after();
+   (stage.freeplay.incidents.len(),stage.freeplay.funds.as_ref().unwrap().points,stage.messages.last().cloned())
+  };
+  assert_eq!(ends(true,|person|person.hurt=None),(0,2000,Some("2000 Punkte: Randalierer".into())));
+  // What ends by itself brings nothing.
+  assert_eq!(ends(false,|person|person.hurt=None).1,0);
+  let (open,points,told)=ends(true,|person|person.dead=true);
+  assert_eq!((open,points),(0,0));
+  assert!(told.is_none_or(|told|!told.contains("Punkte")));
  }
  #[test] fn a_bomb_ticks_until_somebody_sees_to_it(){
   let mut stage=crowded();

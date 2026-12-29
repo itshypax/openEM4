@@ -31,7 +31,9 @@ pub struct Incident {pub kind:&'static str,
  /// The services it takes for the rest, and those of them that are not there.
  pub needs:u8,pub missing:u8,
  /// The things of the game it is about, those of them that are wrecks to be taken away, and what else shows where it was.
- pub things:Vec<u64>,pub wrecks:Vec<u64>,pub scene:Vec<u64>}
+ pub things:Vec<u64>,pub wrecks:Vec<u64>,pub scene:Vec<u64>,
+ /// Whether anybody of the player's was ever there.
+ pub helped:bool}
 
 /// Says which services each incident still waits for, by the places and services of the vehicles that stand.
 pub fn attend(incidents:&mut [Incident],parked:&[([f32;2],u8)]){
