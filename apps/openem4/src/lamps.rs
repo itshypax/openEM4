@@ -1,0 +1,114 @@
+//! What lights up at night: the windows of the houses, and what the lamps of a map throw on what is below them.
+use em4_formats::e4p_lights::Light;
+use em4_render::{camera::{transform_point,Mat4},world::LOWEST};
+
+/// Lights with a purpose of their own, such as a beacon or the green of a traffic light, are not of this type.
+const PLAIN:u32=0;
+/// When a light of a prototype shows: always, at night, or at night in some of the houses.
+// shortcut: what the numbers mean is told by which lights have them; compare with the game at night.
+const ALWAYS:u32=0;
+const SOMETIMES:u32=2;
+
+/// How much the lamps are on so many seconds after midnight. AUBPlus has its vehicles switch theirs on from 20 to 6 o'clock.
+pub fn night(seconds:f64)->f32{
+ let from_noon=(seconds/3600.0).rem_euclid(24.0)-13.0;
+ (from_noon.abs()-6.5).clamp(0.0,1.0) as f32
+}
+
+/// What shines of a prototype itself: the outline, the colour, and whether by day too. Of the lights that are not on
+/// in every house each of the 4 `kinds` of house shows another half.
+pub fn windows(lights:&[Light],kind:usize)->impl Iterator<Item=(&[[f32;3]],u32,bool)>{
+ lights.iter().enumerate().filter(move |(n,light)|light.light_type==PLAIN&&(light.visibility!=SOMETIMES||(n+kind)%4<2))
+  .flat_map(|(_,light)|light.windows.iter().map(|(outline,colour)|(outline.as_slice(),*colour,light.visibility==ALWAYS)))
+}
+
+/// The light of all lamps as seen from above: its colour, and as the alpha how high its lamp hangs, as nothing above that is lit.
+pub struct Lamps {half:[f32;2],pub pixels:Vec<u8>}
+impl Lamps {
+ /// How many pixels the picture has on a side. On a map of 820 metres one is 40 centimetres.
+ pub const SIDE:usize=2048;
+ pub fn new(half:[f32;2])->Self{Lamps{half,pixels:vec![0;Self::SIDE*Self::SIDE*4]}}
+ /// Adds what a light of a thing that stands at `place` throws down, `picture` being its shape as RGBA.
+ pub fn shine(&mut self,light:&Light,place:Mat4,(width,height,picture):(u32,u32,&[u8])){
+  let side=Self::SIDE as f32;
+  let Ok([a,b,c,d])=<[[f32;3];4]>::try_from(light.points.as_slice()) else{return};
+  if !light.radiates||light.light_type!=PLAIN||width==0||height==0{return;}
+  let corners=[a,b,c,d].map(|p|transform_point(place,p));
+  let top=corners.iter().fold(f32::MIN,|top,p|top.max(p[2]));
+  let height_of=((top+LOWEST)/(2.0*LOWEST)*255.0).clamp(1.0,255.0).ceil() as u8;
+  let at=corners.map(|p|[(p[0]+self.half[0])/(2.0*self.half[0])*side,(self.half[1]-p[1])/(2.0*self.half[1])*side]);
+  let uv=[[0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0f32]];
+  for corners in [[0,1,2],[0,2,3]] {
+   let [p,q,r]=corners.map(|i:usize|at[i]);
+   let area=(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
+   if !area.is_normal(){continue;}
+   let range=|axis:usize|{
+    let (low,high)=(p[axis].min(q[axis]).min(r[axis]),p[axis].max(q[axis]).max(r[axis]));
+    low.clamp(0.0,side) as usize..high.ceil().clamp(0.0,side) as usize
+   };
+   for y in range(1) {
+    for x in range(0) {
+     let s=[x as f32+0.5,y as f32+0.5];
+     let v=((s[0]-p[0])*(r[1]-p[1])-(s[1]-p[1])*(r[0]-p[0]))/area;
+     let w=((q[0]-p[0])*(s[1]-p[1])-(q[1]-p[1])*(s[0]-p[0]))/area;
+     // A pixel on the line between the two halves belongs to the first.
+     if v<0.0||w<0.0||v+w>1.0||corners[1]==2&&w==0.0{continue;}
+     let spot:[f32;2]=std::array::from_fn(|i|uv[corners[0]][i]*(1.0-v-w)+uv[corners[1]][i]*v+uv[corners[2]][i]*w);
+     let texel=sample(width as usize,height as usize,picture,spot);
+     if texel==[0.0;3]{continue;}
+     let pixel=&mut self.pixels[(y*Self::SIDE+x)*4..][..4];
+     for i in 0..3 {
+      let part=(light.color>>(16-8*i)&255) as f32/255.0;
+      pixel[i]=pixel[i].saturating_add((texel[i]*part).round() as u8);
+     }
+     pixel[3]=pixel[3].max(height_of);
+    }
+   }
+  }
+ }
+}
+/// The colour of a picture between its pixels. They have few, a lamp would throw squares.
+fn sample(width:usize,height:usize,picture:&[u8],[u,v]:[f32;2])->[f32;3]{
+ let place=|at:f32,size:usize|{let at=(at*size as f32-0.5).clamp(0.0,(size-1) as f32);(at as usize,(at as usize+1).min(size-1),at.fract())};
+ let ((left,right,across),(upper,lower,down))=(place(u,width),place(v,height));
+ std::array::from_fn(|i|{
+  let at=|x:usize,y:usize|f32::from(picture[(y*width+x)*4+i]);
+  let row=|y:usize|at(left,y)*(1.0-across)+at(right,y)*across;
+  row(upper)*(1.0-down)+row(lower)*down
+ })
+}
+
+#[cfg(test)]
+mod tests {
+ use super::*;
+ fn light(visibility:u32)->Light{
+  Light{points:vec![[-100.0,-100.0,200.0],[100.0,-100.0,200.0],[100.0,100.0,200.0],[-100.0,100.0,200.0]],windows:vec![(vec![[0.0;3];4],0xff010203)],
+   radiates:true,visibility,color:0xff804000,light_type:PLAIN,..Default::default()}
+ }
+ #[test]
+ fn lamps_are_on_at_night(){
+  assert_eq!([0.0,5.0,7.0,12.0,19.0,21.0,23.0].map(|hour|night(hour*3600.0)),[1.0,1.0,0.0,0.0,0.0,1.0,1.0]);
+  assert_eq!(night(20.0*3600.0),0.5);
+ }
+ #[test]
+ fn a_lamp_lights_what_is_below_it(){
+  let mut lamps=Lamps::new([1024.0,1024.0]);
+  let place=[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[512.0,256.0,0.0,1.0]];
+  lamps.shine(&light(1),place,(1,1,&[255;4]));
+  let at=|x:f32,y:f32|&lamps.pixels[((1024.0-y) as usize*Lamps::SIDE+(x+1024.0) as usize)*4..][..4];
+  assert_eq!(at(512.0,256.0)[..3],[128,64,0]);
+  assert_eq!(at(700.0,256.0),[0;4]);
+  // The lamp hangs 200 above the ground, and one step of the alpha is 16.
+  let height=f32::from(at(512.0,256.0)[3])/255.0*2.0*LOWEST-LOWEST;
+  assert!((200.0..=217.0).contains(&height),"{height}");
+  // Where the two halves of the outline meet it is no brighter.
+  assert!(lamps.pixels.chunks_exact(4).all(|p|p[0]==0||p[0]==128));
+ }
+ #[test]
+ fn some_windows_are_dark(){
+  let lights=[light(1),light(SOMETIMES),light(SOMETIMES),light(ALWAYS),light(SOMETIMES)];
+  let lit=|kind|windows(&lights,kind).map(|(_,_,always)|always).collect::<Vec<_>>();
+  assert_eq!((lit(0).len(),lit(1).len(),lit(2).len(),lit(3).len()),(4,3,3,4));
+  assert_eq!(lit(0).iter().filter(|always|**always).count(),1);
+ }
+}

@@ -4,6 +4,7 @@ pub mod film;
 pub mod game;
 pub mod hud;
 pub mod ladder;
+pub mod lamps;
 pub mod music;
 pub mod nav;
 pub mod scripts;

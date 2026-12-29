@@ -59,6 +59,10 @@ The integer field `TaskType` near the end of a prototype says what kind of vehic
 
 `AnimalRole` tells the animals apart. In the prototypes of the base game 7, 8 and 9 are the three gulls, the only ones with an animation `flying`; maps place them about 800 units above the ground. The sitting dove is 11.
 
+The section `Lights` of a prototype holds one `light` for each light. `points` is the outline of what it lights, four corners at the height the light starts from; what is below gets it if `radiate` is 1, in the shape of the picture `lightmap` (under `Textures/Lightmaps`) and the colour `color` (0xAARRGGBB). After `polydata` come the surfaces of the model that shine themselves, each a `litpolygon` with its corners and a `litpolycolor`: windows, signs, the glass of a lamp. All points are in the space of the model. `corona` 1 adds a glow at `offset` that faces the camera.
+
+`lighttype` is 0 for a plain light, 2 for a beacon; traffic lights use 5 to 7. `lightvis` is 0 for signal lamps and neon signs, 1 for street lamps and advertisements, and 2 for nearly all windows of houses. openEM4 takes that as always, at night, and at night in some of the houses. `burnstatus` seems to be a mask of the conditions 1, 2 and 4 in which the light is on.
+
 ## Maps: E4M and EFT
 
 Both layouts were worked out from the map files themselves: the 28 maps of the original game, its `default.e4m` and the maps of two mods. All values are little-endian.

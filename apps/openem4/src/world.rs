@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,daylight::{Daylight,NOON},game::{self,Game},hud::{self,Hud},ladder::{Ladder,Pose},nav::{self,Grid},scripts::{self,Change,Scripts,Stage,Thing},units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
+use crate::{assets,daylight::{Daylight,NOON},game::{self,Game},hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},nav::{self,Grid},scripts::{self,Change,Scripts,Stage,Thing},units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
 
 #[derive(Default)]
 pub struct Options {
@@ -666,6 +666,25 @@ impl Loader {
   self.textures.insert(key,id);
   Some(id)
  }
+ /// What shines of a prototype in a house of each kind.
+ fn windows(&mut self,renderer:&mut WorldRenderer,lights:&[e4p_lights::Light],kind:usize)->(Vec<ModelVertex>,Vec<u32>,Vec<Batch>){
+  let (mut vertices,mut indices,mut batches)=(Vec::new(),Vec::new(),Vec::<Batch>::new());
+  for (outline,colour,always) in lamps::windows(lights,kind) {
+   let key=format!("lamp:{colour:x}:{always}");
+   let texture=match self.textures.get(&key){Some(&id)=>id,None=>{
+    let Ok(id)=renderer.add_lamp_texture(colour,always) else{continue};
+    self.textures.insert(key,id);id
+   }};
+   let (first,start)=(vertices.len() as u32,indices.len() as u32);
+   vertices.extend(outline.iter().map(|&pos|ModelVertex{pos,normal:[0.0,0.0,1.0],uv:[0.5;2]}));
+   indices.extend((1..outline.len() as u32-1).flat_map(|i|[first,first+i,first+i+1]));
+   match batches.last_mut().filter(|batch|batch.texture==texture) {
+    Some(batch)=>batch.indices.end=indices.len() as u32,
+    None=>batches.push(Batch{indices:start..indices.len() as u32,texture}),
+   }
+  }
+  (vertices,indices,batches)
+ }
  /// The layers of an effect by the name of its emitter. One the game has no file for has none.
  fn emitter(&mut self,renderer:&mut WorldRenderer,name:&str)->&mut Vec<(Layer,CloudId,Vec<Particle>)>{
   if !self.emitters.contains_key(name) {
@@ -813,6 +832,8 @@ struct LoadReport {grid:Grid,
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
  /// What covers each house that can be entered, by the id of the house: the model and the instance.
  lids:HashMap<u64,(ModelId,u32)>,
+ /// What shines of each object by itself: the model and the instance.
+ shining:HashMap<u64,(ModelId,u32)>,
  /// Where incidents may turn up: the vehicles the map comes with.
  sites:Vec<[f32;2]>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
@@ -840,7 +861,7 @@ fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),shining:HashMap::new(),sites:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -850,6 +871,9 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  }
  // Decks go first: what stands under a bridge must not block the road on top of it.
  order.sort_by_key(|key|!is_deck(key));
+ // shortcut: what a lamp throws is there for the whole game, so it stays when the lamp is gone; draw it anew once many burn down.
+ let mut lamps=Lamps::new(map.half_extent());
+ let mut pictures:HashMap<String,Option<(u32,u32,Vec<u8>)>>=HashMap::new();
  for key in &order {
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
@@ -864,6 +888,21 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
   if let Some((buffers,sway))=cover {
    let slots=add_objects(renderer,&mut loader.sways,&buffers,sway,&drawn);
    report.lids.extend(placed.iter().zip(slots).map(|(&i,slot)|(map.objects[i].id as u64,slot)));
+  }
+  // shortcut: what stands on a map has its lights on at night, but no headlights and no coronas; add them with the vehicles that drive at night.
+  if !key.contains("/persons/")&&!key.contains("/vehicles/") {
+   let lights=assets::resolve_game_ref(&loader.root,prototype).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_lights::parse(&bytes)).unwrap_or_default();
+   for kind in 0..STEPS.min(drawn.len()) {
+    let (vertices,indices,batches)=loader.windows(renderer,&lights,kind);
+    if indices.is_empty(){continue;}
+    let model=renderer.add_model(&vertices,&indices,batches,&drawn.iter().skip(kind).step_by(STEPS).copied().collect::<Vec<_>>());
+    report.shining.extend(placed.iter().skip(kind).step_by(STEPS).enumerate().map(|(slot,&i)|(map.objects[i].id as u64,(model,slot as u32))));
+   }
+   for light in lights.iter().filter(|light|light.radiates) {
+    let picture=pictures.entry(light.lightmap.to_lowercase()).or_insert_with_key(|name|assets::resolve_game_ref(&loader.root,&format!("Textures/Lightmaps/{name}")).and_then(|file|assets::decode_image(&file).ok()));
+    let Some((width,height,pixels))=picture else{continue};
+    for (_,&transform) in placed.iter().zip(&transforms).filter(|(i,_)|seen(i)){lamps.shine(light,transform,(*width,*height,pixels));}
+   }
   }
   let (vertices,indices,_)=buffers;
   let (placed,transforms):(Vec<usize>,Vec<Mat4>)=placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(&i,&t)|(i,t)).unzip();
@@ -894,6 +933,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
   }
   report.models+=1;report.objects+=transforms.len();
  }
+ renderer.set_lamps(Lamps::SIDE as u32,&lamps.pixels);
  let water=waterways(map,&report.grid);
  block_slopes(&mut report.grid,map);
  block_water(&mut report.grid,map);
@@ -1634,7 +1674,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
  let mut woken:HashSet<u64>=HashSet::new();
- let (mut grid,sites,mut placed,lids)=(report.grid,report.sites,report.placed,report.lids);
+ let (mut grid,sites,mut placed,lids,shining)=(report.grid,report.sites,report.placed,report.lids,report.shining);
  // The houses whose cover is off.
  let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
@@ -1953,6 +1993,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,posed);
         let stands_in=props.iter().any(|p|p.thing==id);
         renderer.set_instance(model,instance,if shown.is_some()&&!stands_in{transform}else{NOWHERE});
+        if let Some(&(lit,slot))=shining.get(&id){renderer.set_instance(lit,slot,if shown.is_some()&&!stands_in{transform}else{NOWHERE});}
         if let Some(&(lid,slot))=lids.get(&id){renderer.set_instance(lid,slot,if shown.is_some()&&!stands_in&&!open.contains(&id){transform}else{NOWHERE});}
         continue;
        }
@@ -2143,7 +2184,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let screen=egui_wgpu::ScreenDescriptor{size_in_pixels:[width,height],pixels_per_point:output.pixels_per_point};
      let textures=output.textures_delta;
      renderer.weather=scripts.as_mut().map_or_else(||Weather::new(&map.sky).drawn(),|scripts|scripts.stage().weather.drawn());
-     if let Some(daylight)=&daylight{renderer.light=daylight.at(scripts.as_mut().map_or(NOON,|scripts|scripts.stage().hour()));}
+     let hour=scripts.as_mut().map_or(NOON,|scripts|scripts.stage().hour());
+     if let Some(daylight)=&daylight{renderer.light=daylight.at(hour);}
+     renderer.night=lamps::night(hour);
      let drawn=renderer.render(camera.view_proj(renderer.aspect()),camera.eye(),camera.ahead(),|device,queue,encoder,frame|{
       for (id,delta) in &textures.set{painter.update_texture(device,queue,*id,delta);}
       painter.update_buffers(device,queue,encoder,&shapes,&screen);
