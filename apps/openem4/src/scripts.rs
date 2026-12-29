@@ -8,7 +8,7 @@ use crate::{assets,ladder::{self,Ladder}};
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
-const KINDS:[(&str,i64);13]=[("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",OBJECT),("ACTOR_HOUSE",HOUSE),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",PERSON),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",OPEN_HOUSE),
+const KINDS:[(&str,i64);14]=[("ACTOR_PATH",PATH),("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",OBJECT),("ACTOR_HOUSE",HOUSE),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",PERSON),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",OPEN_HOUSE),
  ("TYPE_OBJECT",OBJECT),("TYPE_HOUSE",HOUSE),("TYPE_VEHICLE",VEHICLE),("TYPE_PERSON",PERSON),("TYPE_OPEN_HOUSE",OPEN_HOUSE)];
 pub const OBJECT:i64=2;
 pub const VEHICLE:i64=8;
@@ -28,6 +28,8 @@ const LONGEST:f64=500.0;
 const FLOOR:i64=1;
 const STREET:i64=1<<20;
 const VIRTUAL:i64=64;
+/// The lines of a map are no things. The number is this engine's own.
+const PATH:i64=0x7005;
 /// Where a new action goes in the list of a thing. Scripts only pass these names on, so the numbers are free.
 const ORDERS:[(&str,i64);3]=[("ACTION_NEWLIST",NEW_LIST),("ACTION_APPEND",APPEND),("ACTION_INSERT",INSERT)];
 const APPEND:i64=1;
@@ -175,6 +177,12 @@ const WINDOW_PARKING:i64=0x7004;
 /// the basket stops, and the seconds it takes to stand on its supports and to get the basket up.
 // shortcut: guesses from the length of the vehicle; measure them in the game.
 const LADDER:(f64,f64,f64,f32,f32)=(330.0,190.0,60.0,4.0,10.0);
+/// How a helicopter flies: how high above the ground and what it hovers over, how fast it goes at most, gains speed, gains
+/// height and turns, each in a second, and the seconds somebody is on its rope.
+// shortcut: guesses, and it goes straight through what is higher than it flies; measure them in the game.
+const FLIGHT:(f64,f64,f64,f64,f64,f32)=(500.0,600.0,200.0,150.0,1.2,8.0);
+/// How far from a helicopter that lands no vehicle and no house may stand.
+const LANDING:f64=350.0;
 /// How far a crane reaches, how high it lifts a load and how fast it moves one, in units and in units a second.
 // shortcut: AUBPlus says itself that beyond 700 a load is too far; height and speed are guesses, measure them in the game.
 const CRANE:(f64,f64,f64)=(700.0,150.0,80.0);
@@ -314,6 +322,15 @@ pub enum Action {
  Mount(u64),
  /// Gets out of the basket, into the house or onto the ground, and goes there.
  Dismount(Option<[f64;3]>),
+ /// Flies there and hovers, or lands. `pace` is how fast it goes, `exact` flies at just this height, and with `after` it
+ /// stays above that thing for as long as nothing else is ordered.
+ Fly{to:[f64;3],land:bool,turn:Option<f64>,pace:f64,exact:bool,after:Option<u64>},
+ /// Pulls this person up on the rope of a helicopter, the hurt on a stretcher.
+ Winch{person:u64,stretcher:bool,left:f32},
+ /// Lets its engineer down on the rope.
+ LetDown(f32),
+ /// Takes whom it has on its stretcher off that.
+ Unfasten,
  Delete,
  /// Has come to the end of this path of the map.
  Finish(usize),
@@ -339,6 +356,8 @@ const TRANSITION:f64=3.0;
 /// base game's prototypes; each name is matched to the prototype whose file is called like its ending.
 /// The types that go on water: the fire boat and the multi-purpose boat.
 pub const BOATS:[u32;2]=[10,12];
+/// The vehicle types that fly, and the sample of the rotor of each.
+const HELICOPTERS:[(i64,&str);4]=[(16,"sekrotor02"),(22,"Rotor02"),(29,"Rotor02"),(102,"ThwRotor02")];
 const VEHICLE_TYPES:[(&str,i64);33]=[("VT_NOSQUAD",0),("VT_THW_FGRR_BKF",1),("VT_THW_FGRB_BLF",2),("VT_THW_FGRI_EKW",3),
  ("VT_FIREFIGHTERS_ASF",4),("VT_FIREFIGHTERS_DEKONP",5),("VT_FIREFIGHTERS_DLK",6),("VT_FIREFIGHTERS_RW",7),("VT_FIREFIGHTERS_TLF",8),
  ("VT_FIREFIGHTERS_LF",9),("VT_FIREFIGHTERS_FLB",10),("VT_FIREFIGHTERS_LPF",11),("VT_FIREFIGHTERS_FMB",12),("VT_FIREFIGHTERS_TFMB",13),
@@ -462,6 +481,11 @@ pub struct Thing {
  ladder:Option<Stand>,
  /// Whether it stands in the basket of the vehicle it is in.
  basket:bool,
+ /// In the air: how high above the ground its origin is when it stands. The rotor is heard as this sample.
+ aloft:Option<f64>,
+ hum:i64,
+ /// Whom a helicopter has on its stretcher.
+ stretcher:Option<u64>,
  /// When the effect it shows started: when it came into the world or caught fire, or when a script started it.
  /// An object of particles whose effect a script stopped has none.
  effect:Option<f64>,
@@ -473,7 +497,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
@@ -499,6 +523,8 @@ impl Thing {
  }
  /// The animations it stands and walks in for what it holds, or in the air.
  pub fn stance(&self)->Option<(&'static str,&'static str)>{if self.free&&self.role==ANIMAL{return Some(("flying","flying"));}self.gear().map(|gear|(gear.3,gear.4))}
+ /// Whether it is a helicopter in the air.
+ pub fn aloft(&self)->bool{self.aloft.is_some()}
  /// Whether it sits in a vehicle. Who stands in the basket of a ladder is out in the open.
  pub fn seated(&self)->bool{self.inside.is_some()&&!self.basket}
  /// What its hose is coupled to.
@@ -835,6 +861,13 @@ impl Stage {
   let ground=self.floor_height(at[0],at[1]).unwrap_or(f64::MIN);
   self.liquids.iter().any(|water|water.points.first().is_some_and(|p|ground<f64::from(p[2]))&&water.covers([at[0] as f32,at[1] as f32]))
  }
+ /// The animations a diver swims on the spot and on in, if he is in the water and not on a bridge over it.
+ pub fn swims(&self,id:u64)->Option<(&'static str,&'static str)>{
+  let diver=self.thing(id).filter(|thing|self.dives(id)&&!thing.free&&thing.house.is_none()&&self.is_water(thing.position))?;
+  Some(if diver.carries.is_some(){("swimpersonidle","swimperson")}else{("swimidle","swim")})
+ }
+ /// Whether a person swims where others would sink.
+ pub fn dives(&self,id:u64)->bool{self.thing(id).is_some_and(|thing|thing.kind==PERSON&&thing.commands.iter().any(|command|command.eq_ignore_ascii_case("Dive")))}
  /// The area somebody can dive in at this place.
  fn dive_area(&self,at:[f64;3])->Option<usize>{self.areas.iter().position(|area|area.terrain==DIVING&&spans(area,at))}
  /// The timers that are up, each with the seconds since it was started.
@@ -861,6 +894,10 @@ impl Stage {
   Some(match name {
    "IsValid"=>Value::Int(1),
    "GetName"=>Value::text(label),
+   "HasName"=>truth(label.eq_ignore_ascii_case(&args.first()?.to_text())),
+   "HasNamePrefix"=>truth(label.to_lowercase().starts_with(&args.first()?.to_text().to_lowercase())),
+   "GetID"=>Value::Int(index as i64),
+   "GetStartPosition"=>points.first().map_or(Value::Void,|&point|Value::vector(point)),
    "GetNumPoints"=>Value::Int(points.len() as i64),
    "GetPoint"=>usize::try_from(args.first()?.int()).ok().and_then(|i|points.get(i)).map_or(Value::Void,|&point|Value::vector(point)),
    "GetNearestPoint"=>nearest(points,args.first()?.as_vector()?).map_or(Value::Void,|(_,spot)|Value::vector(spot)),
@@ -1383,6 +1420,70 @@ impl Stage {
   });
   Some((ladder,pose))
  }
+ /// The sample of the rotor of a helicopter, `None` for anything else.
+ pub fn flies(&mut self,id:u64)->Option<&'static str>{
+  let prototype=self.thing(id).filter(|thing|thing.kind==VEHICLE)?.prototype.clone();
+  let kind=self.prototype(&prototype).kind;
+  HELICOPTERS.iter().find(|heli|heli.0==kind).map(|heli|heli.1)
+ }
+ /// Moves a helicopter on for so many seconds, and says whether it has done what it was to do.
+ fn fly(&mut self,id:u64,seconds:f64)->bool{
+  let Some(&Action::Fly{to,land,turn,pace,exact,after})=self.thing(id).and_then(|thing|thing.actions.front()) else{return true};
+  let Some((mut place,rotation,aloft))=self.thing(id).map(|thing|(thing.position,thing.rotation,thing.aloft)) else{return true};
+  let to=match after{Some(target)=>match self.thing(target).filter(|thing|!thing.hidden){Some(thing)=>thing.position,None=>return true},None=>to};
+  if !(to.iter().chain(&place).chain(&rotation).all(|v|v.is_finite())){return true;}
+  let floor=self.floor_height(place[0],place[1]).unwrap_or(0.0);
+  let below=floor.max(self.floor_height(to[0],to[1]).unwrap_or(0.0)).max(to[2]);
+  let rest=aloft.unwrap_or(if (place[2]-floor).abs()<=STEP{place[2]-floor}else{0.0});
+  if aloft.is_none() {
+   let hum=self.flies(id).map_or(0,|sample|self.play(format!("mod:Audio/FX/Vehicles/{sample}.wav"),None,true));
+   if let Some(sound)=self.sounds.get_mut(&hum){sound.follows=Some(id);}
+   if let Some(thing)=self.thing_mut(id){(thing.aloft,thing.free,thing.hum)=(Some(rest),true,hum);}
+  }
+  let (dx,dy)=(to[0]-place[0],to[1]-place[1]);
+  let far=dx.hypot(dy);
+  // It goes nowhere before it is off the ground, and slows down in time.
+  let top=if exact||place[2]>=floor+FLIGHT.0/2.0{FLIGHT.1}else{0.0};
+  let pace=(pace+FLIGHT.2*seconds).min(top).min((FLIGHT.2*far).sqrt().max(20.0));
+  let way=(pace*seconds).min(far);
+  if far>0.0{place[0]+=dx/far*way;place[1]+=dy/far*way;}
+  let there=far-way<1.0;
+  if there{(place[0],place[1])=(to[0],to[1]);}
+  let now=rotation[3].atan2(rotation[0]);
+  let wanted=if far>LANDING/2.0{dy.atan2(dx)}else{turn.unwrap_or(now)};
+  use std::f64::consts::PI;
+  let off=(wanted-now+PI).rem_euclid(2.0*PI)-PI;
+  let turned=off.abs()<=FLIGHT.4*seconds;
+  let (sin,cos)=if turned{wanted}else{now+off.signum()*FLIGHT.4*seconds}.sin_cos();
+  let height=if exact{to[2]}else if land&&there&&turned{to[2].max(floor)+rest}else{below+FLIGHT.0};
+  let climb=height-place[2];
+  let level=climb.abs()<=FLIGHT.3*seconds;
+  place[2]=if level{height}else{place[2]+climb.signum()*FLIGHT.3*seconds};
+  let done=there&&turned&&level&&after.is_none();
+  let Some(thing)=self.thing_mut(id) else{return true};
+  (thing.position,thing.rotation)=(place,[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0]);
+  if let Some(Action::Fly{pace:now,..})=thing.actions.front_mut(){*now=pace;}
+  if done&&land {
+   (thing.aloft,thing.free)=(None,false);
+   let hum=std::mem::take(&mut thing.hum);
+   self.sounds.remove(&hum);
+  }
+  self.changes.push(Change::Moved(id));
+  done
+ }
+ /// Pushes the flight of a helicopter to a place, over which it hovers.
+ fn hover(to:[f64;3])->Action{Action::Fly{to,land:false,turn:None,pace:0.0,exact:false,after:None}}
+ /// Whom a helicopter has on its stretcher.
+ fn stretched(&self,heli:u64)->Option<u64>{self.thing(heli)?.stretcher.filter(|&person|self.thing(person).is_some_and(|person|person.inside==Some(heli)))}
+ /// The engineer aboard a helicopter: who can repair.
+ fn engineer(&self,heli:u64)->Option<u64>{
+  self.riders(heli).into_iter().find(|&rider|self.thing(rider).is_some_and(|rider|rider.commands.iter().any(|command|command.eq_ignore_ascii_case("Repair"))))
+ }
+ /// Somebody on the rope of a helicopter whose orders changed is let go again.
+ fn unwinch(&mut self,person:u64){
+  if let Some(person)=self.thing_mut(person).filter(|person|person.free&&person.inside.is_none()){person.free=false;}
+  self.changes.push(Change::Moved(person));
+ }
  /// Takes whoever stands in the basket to where that is now.
  fn hoist_basket(&mut self,ladder:u64){
   let Some(person)=self.in_basket(ladder) else{return};
@@ -1501,7 +1602,7 @@ impl Stage {
   if enter{self.put_in(person,vehicle);}
   let spot=self.free_spot(person,spot,4.0*APART).unwrap_or(spot);
   let Some(rider)=self.thing_mut(person) else{return};
-  if let Some(old)=rider.inside.take(){if let Some(old)=self.thing_mut(old){old.passengers.retain(|&p|p!=person);}}
+  if let Some(old)=rider.inside.take(){if let Some(old)=self.thing_mut(old){old.passengers.retain(|&p|p!=person);old.transports.retain(|&p|p!=person);}}
   let Some(rider)=self.thing_mut(person) else{return};
   if enter{rider.inside=Some(vehicle);}else{rider.position=spot;rider.rotation=turn;}
   self.changes.push(Change::Moved(person));
@@ -1650,6 +1751,7 @@ impl Stage {
  fn list(&self,which:Option<&Value>,actors:bool)->Value{
   // A number asks for a kind, a text for a name.
   let (name,kind)=match which.map(Value::plain){Some(Value::Int(kind))=>(None,Some(kind)),other=>(other.as_ref().map(Value::to_text),None)};
+  if actors&&kind==Some(PATH){return Value::List(Rc::new((0..self.paths.len() as u64).map(|path|Value::Native(Rc::from("Path"),path)).collect::<Vec<_>>().into()));}
   Value::List(Rc::new(self.things().filter(|t|(actors||t.kind!=VIRTUAL)&&t.kind!=FLOOR&&name.as_ref().is_none_or(|n|t.is_named(n))&&kind.is_none_or(|k|t.kind==k))
    .map(|t|handle(t.id)).collect::<Vec<_>>().into()))
  }
@@ -1671,9 +1773,11 @@ impl Stage {
   let Some(thing)=self.thing_mut(id) else{return};
   // A move the world is carrying out ends with the list it stood in.
   let dropped=order==NEW_LIST&&thing.actions.iter().any(|action|matches!(action,Action::Move{going:true,..}));
+  let roped=match thing.actions.front(){Some(&Action::Winch{person,..}) if order==NEW_LIST=>Some(person),_=>None};
   if order==NEW_LIST{thing.actions.clear();}
   if order==INSERT{thing.actions.push_front(action);}else{thing.actions.push_back(action);}
   if dropped{self.changes.push(Change::Sent(id));}
+  if let Some(person)=roped{self.unwinch(person);}
  }
 
  fn global(&mut self,name:&str,args:&[Value])->Option<Value>{
@@ -1779,6 +1883,7 @@ impl Stage {
    _ if name.starts_with("Input::")&&name.ends_with("Pressed")=>Value::Int(self.keys.contains(&name) as i64),
    "Game::GetRealTime"=>Value::Float(self.seconds),
    "Game::GetCommandPos"=>Value::vector(self.command_pos),
+   "Commands::IsEnterCarPossible"=>truth(id_of(args.first()).and_then(|id|self.thing(id)).is_some_and(|thing|thing.kind==PERSON&&!thing.seated())),
    "Commands::CheckMoveConditions"=>Value::Native(Rc::from("MoveResult"),id_of(args.get(1)).unwrap_or(0)),
    "Game::HasNamePrefix"=>Value::Int(text(0).starts_with(&text(1)) as i64),
    // A key without a text stands for itself, as the game shows it.
@@ -1857,10 +1962,12 @@ impl Stage {
    },
    // The point comes as a vector or as three numbers. The game's own scripts look at the height themselves to tell a bridge
    // from the water under it, so the height does not count here.
-   // shortcut: the switch behind the vector is left out, its meaning is not known.
+   // The switch behind a vector is taken to ask for the height after all: with `false` the helicopter of mission 8 lifts
+   // people off roofs in the flood.
    "Game::IsWater"|"Game::IsSubmergible"=>{
     let at=args.first().and_then(Value::as_vector).unwrap_or_else(||std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)));
-    truth(if name=="Game::IsWater"{self.is_water(at)}else{self.dive_area(at).is_some()})
+    let above=args.first().and_then(Value::as_vector).is_some()&&args.get(1).is_some_and(|switch|!switch.truth())&&self.liquids.iter().any(|water|water.covers([at[0] as f32,at[1] as f32])&&water.points.first().is_some_and(|p|at[2]>f64::from(p[2])+STEP/2.0));
+    truth(if name=="Game::IsWater"{self.is_water(at)&&!above}else{self.dive_area(at).is_some()})
    },
    "Game::ExistsDiveArea"=>truth(self.areas.iter().any(|area|area.terrain==DIVING)),
    "Game::ExistsDrowningPerson"=>truth(self.count("drowning")>0),
@@ -2073,10 +2180,55 @@ impl Stage {
    return Some(truth(self.marked(id,flag)));
   }
   if name=="HasEnclosedPerson"||name=="HasBlockedPerson"{return Some(truth(self.trapped(id).is_some()));}
+  match name {
+   "HasEngineerOnBoard"=>return Some(truth(self.engineer(id).is_some())),
+   // shortcut: no boat ever lies at a landing stage, one gets aboard from the water; read the stages of the map once boats are to bring people ashore.
+   "IsInLandingStage"=>return Some(Value::Int(-1)),
+   "HasTransportOnStretcher"=>return Some(truth(self.stretched(id).is_some())),
+   "GetFollowTarget"=>return Some(match self.thing(id)?.actions.front(){Some(&Action::Fly{after:Some(target),..})=>handle(target),_=>Value::Void}),
+   "IsValidEngineerDropPosition"=>return Some(truth(args.get(1).and_then(Value::as_vector).is_some_and(|at|!self.is_water(at)))),
+   // The direction it hands out is the one it has, so a landing helicopter need not turn.
+   "GetValidLandingAngle"=>{
+    let at=args.get(1).and_then(Value::as_vector)?;
+    let blocked=self.is_water(at)||self.things().any(|thing|thing.id!=id&&!thing.hidden&&matches!(thing.kind,VEHICLE|HOUSE|OPEN_HOUSE)&&thing.aloft.is_none()&&(thing.position[0]-at[0]).hypot(thing.position[1]-at[1])<LANDING);
+    let slope=[[1.0,0.0],[-1.0,0.0],[0.0,1.0],[0.0,-1.0]].iter().filter_map(|way|self.floor_height(at[0]+way[0]*LANDING/2.0,at[1]+way[1]*LANDING/2.0))
+     .fold((f64::MAX,f64::MIN),|(low,high),z|(low.min(z),high.max(z)));
+    let turn=self.thing(id)?.rotation;
+    return Some(Value::Float(if blocked||slope.1-slope.0>STEP/2.0{-1.0}else{turn[3].atan2(turn[0]).rem_euclid(std::f64::consts::TAU)}));
+   },
+   // It goes to a place, given as a vector or as three numbers, or along a path at the height of that.
+   // shortcut: the points a script picks of a path are not looked at, it flies all of it; read them once a scene needs a part.
+   "PushActionFlyTo"=>{
+    let order=args.first()?.int();
+    if let Some(path)=args.get(1).and_then(|to|match to.plain(){Value::Native(kind,path) if &*kind=="Path"=>Some(path),_=>None}) {
+     let points=self.paths.get(path as usize)?.1.clone();
+     for (i,to) in points.into_iter().enumerate(){self.push(id,if i==0{order}else{APPEND},Action::Fly{to,land:false,turn:None,pace:0.0,exact:true,after:None});}
+     return Some(Value::Void);
+    }
+    let (to,rest)=match args.get(1)?.as_vector(){Some(to)=>(to,2),None=>([1,2,3].map(|i|args.get(i).map_or(0.0,Value::float)),4)};
+    let turn=args.get(rest+1).map(Value::float).filter(|&turn|turn>=0.0);
+    self.push(id,order,Action::Fly{to,land:args.get(rest).is_some_and(Value::truth),turn,pace:0.0,exact:false,after:None});
+    return Some(Value::Void);
+   },
+   "PushActionHeliFollow"=>{
+    if let Some(target)=id_of(args.get(1)){self.push(id,args.first()?.int(),Action::Fly{to:[0.0;3],land:false,turn:None,pace:0.0,exact:false,after:Some(target)});}
+    return Some(Value::Void);
+   },
+   "PushActionLiftWithRope"|"PushActionEvacuatePerson"=>{
+    let stretcher=name=="PushActionLiftWithRope";
+    if let Some(person)=id_of(args.get(1)) {
+     self.push_asked(id,args.first()?.int(),if stretcher{"EActionLiftWithRope"}else{"EActionEvacuatePerson"},person,0.0,Action::Winch{person,stretcher,left:FLIGHT.5});
+    }
+    return Some(Value::Void);
+   },
+   "PushActionLetDownEngineer"=>{self.push(id,args.first()?.int(),Action::LetDown(FLIGHT.5));return Some(Value::Void);},
+   "PushActionUnfastenPerson"=>{self.push(id,args.first()?.int(),Action::Unfasten);return Some(Value::Void);},
+   _=>{},
+  }
   if name=="GetFreePassengers"||name=="GetFreeTransports" {
    let (prototype,places)=self.thing(id).map(|thing|(thing.prototype.clone(),thing.places))?;
    let (passengers,transports)={let seats=self.prototype(&prototype);(places[0].unwrap_or(seats.passengers),places[1].unwrap_or(seats.transports))};
-   return Some(Value::Int(if name=="GetFreeTransports"{transports-self.patients(id).len() as i64}else{passengers-self.riders(id).len() as i64}.max(0)));
+   return Some(Value::Int(if name=="GetFreeTransports"{transports-self.patients(id).iter().filter(|&&patient|self.stretched(id)!=Some(patient)).count() as i64}else{passengers-self.riders(id).len() as i64}.max(0)));
   }
   // A sample goes with the thing it is attached to, and stays where the thing was when it is let go.
   if name=="AttachSound"||name=="UnattachSound" {
@@ -2098,7 +2250,10 @@ impl Stage {
    return Some(truth(self.things().any(|thing|thing.id!=id&&matches!(thing.kind,PERSON|VEHICLE)&&!thing.hidden&&!thing.seated()&&self.side(thing)==SQUAD&&(thing.position[0]-at[0]).hypot(thing.position[1]-at[1])<=range)));
   }
   if name=="SetObjectPath"||name=="SetStandardPath" {
-   let path=self.paths.iter().position(|path|path.0.eq_ignore_ascii_case(&text(0)));
+   let path=match args.first().map(Value::plain) {
+    Some(Value::Native(kind,path)) if &*kind=="Path"=>Some(path as usize),
+    _=>self.paths.iter().position(|path|path.0.eq_ignore_ascii_case(&text(0))),
+   };
    self.thing_mut(id)?.path=path.map(|path|(path,args.get(2).is_none_or(Value::truth)));
    return Some(Value::Void);
   }
@@ -2283,6 +2438,8 @@ impl Stage {
    "IsInstalled"=>truth(thing.ladder.is_some_and(|stand|stand.out>=1.0)),
    "IsUplifted"=>truth(thing.ladder.is_some_and(|stand|stand.up>=1.0)),
    "IsUplifting"=>truth(matches!(thing.actions.front(),Some(Action::Basket(_)))||thing.ladder.is_some_and(|stand|stand.up>0.0&&stand.up<1.0)),
+   "IsOnGround"=>truth(thing.aloft.is_none()),
+   "GetHeliSound"=>Value::Int(thing.hum),
    "PushActionDeinstall"=>{self.push(id,order,Action::Deinstall);Value::Void},
    "PushActionBasketUp"|"PushActionBasketDown"=>{self.push(id,order,Action::Basket(name=="PushActionBasketUp"));Value::Void},
    "GetEquipment"=>Value::Int(thing.equipment),
@@ -2543,7 +2700,7 @@ impl Host for Stage {
      let kind=match ty{"VehicleList"=>VEHICLE,"PersonList"=>PERSON,_=>OPEN_HOUSE};
      Value::List(Rc::new(self.things().filter(|t|t.kind==kind&&t.is_named(&name.to_text())).map(|t|handle(t.id)).collect::<Vec<_>>().into()))
     },
-    [name @ Value::Text(_)]=>self.list(Some(name),ty=="ActorList"),
+    [which @ (Value::Text(_)|Value::Int(_))] if ty!="PersonList"=>self.list(Some(which),ty=="ActorList"),
     // A list made of a list is that list, as in `GameObjectList near(p.GetObjectsInRange(...))`.
     [list @ Value::List(_)]=>list.clone(),
     [role] if ty=="PersonList"=>Value::List(Rc::new(self.things().filter(|t|t.kind==PERSON&&t.role==role.int()).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
@@ -2848,7 +3005,8 @@ impl Scripts {
  pub fn step(&mut self,dt:f32){
   self.interp.host.seconds+=f64::from(dt);
   let now=self.interp.host.seconds;
-  self.interp.host.sounds.retain(|_,sound|sound.ends>now);
+  let gone:BTreeSet<u64>=self.interp.host.things.iter().filter(|thing|thing.gone&&thing.hum!=0).map(|thing|thing.id).collect();
+  self.interp.host.sounds.retain(|_,sound|sound.ends>now&&!sound.follows.is_some_and(|id|gone.contains(&id)));
   self.interp.host.sound_doors();
   self.attend();
   // The mission hears what fire does to things, and may say no to an explosion.
@@ -2899,9 +3057,59 @@ impl Scripts {
    let mut passed=dt;
    for _ in 0..ACTIONS_PER_STEP {
     let stage=&mut self.interp.host;
+    let flies=matches!(stage.thing(id).and_then(|thing|thing.actions.front()),Some(Action::Move{..}))&&stage.flies(id).is_some();
     let Some(thing)=stage.thing_mut(id) else{break};
     match thing.actions.front_mut() {
      None=>break,
+     Some(&mut Action::Move{to,..}) if flies=>{thing.actions[0]=Stage::hover(to);},
+     Some(&mut Action::Fly{after,..})=>{
+      if !stage.fly(id,passed.into()){break;}
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+      self.tell_done(id,after.unwrap_or(0),"EActionFlyTo");
+      break;
+     },
+     // The first half of the time the rope goes down, in the second it comes up with the person.
+     Some(&mut Action::Winch{person,stretcher,ref mut left})=>{
+      let before=*left;
+      *left-=passed;
+      let (left,place)=(*left,thing.position);
+      let free=!stretcher||stage.stretched(id).is_none();
+      let Some(lifted)=stage.thing_mut(person).filter(|person|free&&person.inside.is_none()&&!person.carried()&&!person.dead) else{
+       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+       stage.unwinch(person);
+       continue;
+      };
+      if left>0.0 {
+       if left<FLIGHT.5/2.0 {
+        lifted.free=true;
+        for i in 0..3{lifted.position[i]+=(place[i]-lifted.position[i])*f64::from(passed/before);}
+        stage.changes.push(Change::Moved(person));
+       }
+       break;
+      }
+      (lifted.free,lifted.house)=(false,None);
+      lifted.actions.clear();
+      stage.transport(person,Some(id));
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();if stretcher{thing.stretcher=Some(person);}}
+      self.tell_done(id,person,if stretcher{"EActionLiftWithRope"}else{"EActionEvacuatePerson"});
+     },
+     Some(Action::LetDown(left))=>{
+      *left-=passed;
+      if *left>0.0{break;}
+      thing.actions.pop_front();
+      let place=thing.position;
+      let Some(engineer)=stage.engineer(id) else{continue};
+      stage.board(engineer,id,false);
+      let floor=stage.floor_height(place[0],place[1]).unwrap_or(0.0);
+      if let Some(engineer)=stage.thing_mut(engineer){engineer.position=[place[0],place[1],floor.max(place[2]-FLIGHT.0)];}
+      self.tell_done(id,engineer,"EActionLetDownEngineer");
+     },
+     Some(Action::Unfasten)=>{
+      thing.actions.pop_front();
+      let Some(person)=stage.stretched(id) else{continue};
+      stage.board(person,id,false);
+      self.tell_done(id,person,"EActionUnfastenPerson");
+     },
      Some(Action::Wait(left)|Action::Emit(_,left,_))=>{
       *left-=passed;
       if *left>0.0{break;}
@@ -3732,6 +3940,11 @@ mod tests {
   assert_eq!(ask(&mut scripts,&format!("ActorList v(\"Festplatz\"); Vector in(10, 10, 0); Vector out(110, 10, 0); {put}(v.GetActor(0)->IsInsideVirtualObject(in) * 10 + v.GetActor(0)->IsInsideVirtualObject(out));")),10);
   // The ground is at -10: the first water lies over it, the second under it.
   assert_eq!(ask(&mut scripts,&format!("Vector wet(20, 20, 0); {put}(Game::IsWater(wet, false) * 10 + Game::IsWater(320, 320, 0));")),10);
+  // On a roof over the water one is in it by default, and is not where a script asks for the height.
+  assert_eq!(ask(&mut scripts,&format!("Vector roof(20, 20, 300); {put}(Game::IsWater(roof) * 10 + Game::IsWater(roof, false));")),10);
+  scripts.stage().paths=vec![("Way 1".into(),vec![[7.0,0.0,0.0]]),("road".into(),Vec::new())];
+  assert_eq!(ask(&mut scripts,&format!("ActorList all(ACTOR_PATH); Path way(all.GetActor(0)); {put}(all.GetNumActors() * 100 + way.HasNamePrefix(\"way\") * 10 + way.GetStartPosition().x);")),217);
+  assert_eq!(ask(&mut scripts,&format!("ActorList all(ACTOR_VIRTUAL); {put}(all.GetNumActors());")),3);
  }
  #[test] fn scripts_read_the_time_of_day_and_set_it(){
   let mut scripts=Scripts::new(stage());
@@ -4098,6 +4311,67 @@ mod tests {
   assert!(matches!(stage.thing(60).unwrap().actions.front(),Some(Action::Move{going:true,..})));
   assert_eq!(stage.log,["EActionInstall","EActionEnterBasket","EActionBasketUp","before EActionBasketDown 60","EActionBasketDown","EActionEnterHouse",
    "EActionEnterBasket","EActionLinkPerson","EActionBasketDown","EActionDeinstall"]);
+ }
+ #[test] fn a_helicopter_takes_people_off_a_roof_and_brings_them_down(){
+  let mut stage=stage();
+  stage.ground=Some((65,65,vec![32512;65*65]));
+  stage.prototypes.insert("fgrt.e4p".into(),Prototype{kind:102,passengers:1,transports:1,..Prototype::default()});
+  stage.add(Thing::new(60,"fgrt","fgrt.e4p",VEHICLE,[-1000.0,0.0,10.0]));
+  for (id,name,x) in [(80,"engineer",-1000.0),(81,"hurt",1000.0),(82,"guest",1040.0)]{stage.add(Thing::new(id,name,"",PERSON,[x,0.0,if id==80{0.0}else{300.0}]));}
+  stage.thing_mut(80).unwrap().commands.insert("repair".into());
+  stage.thing_mut(81).unwrap().hurt=Some(1);
+  stage.thing_mut(81).unwrap().life=1000.0;
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object M : MissionScript {
+   ActionCallbackResult OnPreAction(const char *a, ActionCallback *d) { System::Log(\"before %s %d\", a, d->Parameters[0].iValue); }
+   ActionCallbackResult OnPostAction(const char *a, ActionCallback *d) { System::Log(\"%s\", a); } };").unwrap());
+  let ask=|scripts:&mut Scripts,name:&str,args:&[Value]|scripts.stage().method(60,name,args).unwrap();
+  let pass=|scripts:&mut Scripts,seconds:f32|for _ in 0..(seconds*10.0) as usize{scripts.step(0.1);};
+  let (new,then)=(Value::Int(NEW_LIST),Value::Int(APPEND));
+  assert!(ask(&mut scripts,"IsOnGround",&[]).truth()&&!ask(&mut scripts,"HasEngineerOnBoard",&[]).truth());
+  scripts.stage().board(80,60,true);
+  assert!(ask(&mut scripts,"HasEngineerOnBoard",&[]).truth());
+  let roof=Value::vector([1000.0,0.0,300.0]);
+  ask(&mut scripts,"PushActionFlyTo",&[new.clone(),roof,Value::Int(0),Value::Float(-1.0)]);
+  ask(&mut scripts,"PushActionLiftWithRope",&[then.clone(),handle(81)]);
+  // It rises before it goes anywhere.
+  pass(&mut scripts,1.0);
+  let place=scripts.stage().thing(60).unwrap().position;
+  assert!(place[0]==-1000.0&&place[2]>100.0&&!ask(&mut scripts,"IsOnGround",&[]).truth());
+  pass(&mut scripts,20.0);
+  let stage=scripts.stage();
+  assert_eq!((stage.thing(60).unwrap().position,stage.patients(60)),([1000.0,0.0,300.0+FLIGHT.0],vec![81]));
+  assert!(ask(&mut scripts,"HasTransportOnStretcher",&[]).truth());
+  // The stretcher takes no seat. New orders let go of who is on the rope.
+  assert_eq!(ask(&mut scripts,"GetFreeTransports",&[]).int(),1);
+  ask(&mut scripts,"PushActionEvacuatePerson",&[new.clone(),handle(82)]);
+  pass(&mut scripts,FLIGHT.5-1.0);
+  assert!(scripts.stage().thing(82).unwrap().position[2]>400.0);
+  ask(&mut scripts,"PushActionEvacuatePerson",&[new.clone(),handle(82)]);
+  assert!(!scripts.stage().thing(82).unwrap().free);
+  pass(&mut scripts,FLIGHT.5+0.5);
+  assert_eq!((scripts.stage().patients(60),ask(&mut scripts,"GetFreeTransports",&[]).int()),(vec![81,82],0));
+  // Beside the houses and vehicles there is room to land.
+  let field=Value::vector([-500.0,400.0,0.0]);
+  let turn=ask(&mut scripts,"GetValidLandingAngle",&[Value::Void,field.clone()]);
+  assert!(turn.float()>=0.0);
+  scripts.stage().add(Thing::new(61,"car","",VEHICLE,[-400.0,900.0,0.0]));
+  assert_eq!(ask(&mut scripts,"GetValidLandingAngle",&[Value::Void,Value::vector([-400.0,800.0,0.0])]).float(),-1.0);
+  ask(&mut scripts,"PushActionFlyTo",&[new.clone(),field,Value::Int(1),turn]);
+  ask(&mut scripts,"PushActionUnfastenPerson",&[then]);
+  pass(&mut scripts,25.0);
+  let heli=scripts.stage().thing(60).unwrap();
+  assert_eq!((heli.position,heli.free,heli.aloft),([-500.0,400.0,10.0],false,None));
+  assert!(!ask(&mut scripts,"HasTransportOnStretcher",&[]).truth()&&!scripts.stage().thing(81).unwrap().seated());
+  assert_eq!(scripts.stage().patients(60),[82]);
+  // Sent like any vehicle it flies, and the engineer goes down where it hovers.
+  scripts.stage().send(60,[500.0,400.0,0.0]);
+  ask(&mut scripts,"PushActionLetDownEngineer",&[Value::Int(APPEND)]);
+  pass(&mut scripts,30.0);
+  let man=scripts.stage().thing(80).unwrap();
+  assert_eq!((man.position,man.seated()),([500.0,400.0,0.0],false));
+  assert_eq!(scripts.stage().log,["EActionFlyTo","before EActionLiftWithRope 81","EActionLiftWithRope","before EActionEvacuatePerson 82","before EActionEvacuatePerson 82",
+   "EActionEvacuatePerson","EActionFlyTo","EActionUnfastenPerson","EActionFlyTo","EActionLetDownEngineer"]);
  }
  #[test] fn who_is_trapped_at_the_start_comes_free_by_shears_or_by_dragging(){
   let mut stage=stage();

@@ -236,7 +236,9 @@ fn water_mesh(liquid:&Liquid)->(Vec<ModelVertex>,Vec<u32>){
 struct Wheel {model:ModelId,position:[f32;3],rotation:[f32;9],radius:f32,steering:bool}
 
 /// A child of a vehicle that scripts switch on and off by its name.
-struct Part {name:String,model:ModelId,position:[f32;3],rotation:[f32;9],shown:bool,door:Option<Door>}
+struct Part {name:String,model:ModelId,position:[f32;3],rotation:[f32;9],shown:bool,door:Option<Door>,
+ /// The rotor of a helicopter: the seconds it has turned, its vertices and the frames of a turn.
+ rotor:Option<(f32,Vec<Vertex>,Vec<Frame>)>}
 /// What makes a part a door: what it is for, and the axis it turns about by so many degrees until it is open. `at` is how
 /// far it is open, from 0 to 1.
 struct Door {purpose:i64,axis:[f32;3],angle:f32,at:f32,
@@ -357,11 +359,24 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  blue:bool,
  /// Whether it goes on water, and there only.
  boat:bool,
+ /// Whether it flies, over whatever is on the ground.
+ aloft:bool,
  /// Its turntable ladder and how that stands, once it has been moved.
  ladder:Option<(Ladder,Pose)>}
 impl Vehicle {
  /// Where the vehicle is for the game: at its incident if it has one.
  fn post(&self)->[f32;2]{self.job.unwrap_or(self.unit.place())}
+ /// The ground it takes up, which is far off for one in the air.
+ fn body(&self)->Quad{if self.aloft{[[1e9;2];4]}else{self.unit.body(0.0)}}
+ /// Turns the rotor on for a frame.
+ fn whirl(&mut self,renderer:&mut WorldRenderer,dt:f32){
+  if !self.aloft{return;}
+  for p in &mut self.parts {
+   let Some((at,still,frames))=&mut p.rotor else{continue};
+   *at=(*at+dt)%v3o_mesh::duration(frames);
+   renderer.set_vertices(p.model,&model_vertices(&v3o_mesh::pose(still,frames,*at)));
+  }
+ }
  /// Moves the body and the wheels to where the unit is.
  fn show(&self,renderer:&mut WorldRenderer){
   let body=model_matrix(self.unit.position,&self.unit.rotation());
@@ -409,7 +424,7 @@ impl Vehicle {
  fn keel(&self)->f32{if self.boat{0.0}else{self.unit.bounds.0[2]}}
  fn follow(&mut self,thing:&Thing,placed:bool,ground:impl Fn(f32,f32)->f32){
   for p in &mut self.parts{p.shown=thing.children.get(&p.name.to_lowercase()).copied().unwrap_or(true);}
-  self.blue=thing.blue;
+  (self.blue,self.aloft)=(thing.blue,thing.aloft());
   if !placed{return;}
   let (x,y)=(thing.position[0] as f32,thing.position[1] as f32);
   let heading=(thing.rotation[3] as f32).atan2(thing.rotation[0] as f32);
@@ -805,7 +820,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
 /// The free spot closest to `goal` where a vehicle of this radius, whichever way it ends up facing, touches
 /// none of the others, neither where they stand nor where they are heading.
 fn parking(grid:&Grid,vehicles:&[Vehicle],except:Option<usize>,goal:[f32;2],radius:f32)->Option<[f32;2]>{
- grid.free_near(goal,|p|vehicles.iter().enumerate().filter(|(i,_)|Some(*i)!=except).all(|(_,v)|v.unit.clearance(p)>radius+PARKING_GAP))
+ grid.free_near(goal,|p|vehicles.iter().enumerate().filter(|(i,_)|Some(*i)!=except).all(|(_,v)|v.aloft||v.unit.clearance(p)>radius+PARKING_GAP))
 }
 /// Points that cover a rectangle, no further apart than half a grid cell.
 fn fill(quad:&Quad)->Vec<[f32;2]>{
@@ -824,7 +839,7 @@ fn length(from:[f32;2],path:&[[f32;2]])->f32{
 fn route(grid:&Grid,vehicles:&[Vehicle],index:usize,goal:[f32;2])->Option<Vec<[f32;2]>>{
  let unit=&vehicles[index].unit;
  let direct=grid.path(unit.place(),goal)?;
- let standing:Vec<&Unit>=vehicles.iter().enumerate().filter(|(i,v)|*i!=index&&v.unit.speed<=STANDING_SPEED).map(|(_,v)|&v.unit).collect();
+ let standing:Vec<&Unit>=vehicles.iter().enumerate().filter(|(i,v)|*i!=index&&!v.aloft&&v.unit.speed<=STANDING_SPEED).map(|(_,v)|&v.unit).collect();
  if standing.is_empty(){return Some(direct);}
  let mut around=grid.clone();
  for other in standing {for p in fill(&other.body(unit.side()+PASSING_GAP)){around.block(p);}}
@@ -858,7 +873,7 @@ fn order(grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:us
 }
 /// Holds every vehicle that has another one, or a car of the traffic, in the lane ahead of it.
 fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[Quad],dt:f32){
- let bodies:Vec<Quad>=vehicles.iter().map(|v|v.unit.body(0.0)).collect();
+ let bodies:Vec<Quad>=vehicles.iter().map(Vehicle::body).collect();
  for i in 0..vehicles.len() {
   let lane=vehicles[i].unit.lane();
   let ahead:Vec<usize>=if vehicles[i].unit.moving(){(0..bodies.len()).filter(|&j|j!=i&&overlap(&lane,&bodies[j])).collect()}else{Vec::new()};
@@ -890,13 +905,15 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
   let Ok((vertices,indices,batches))=loader.buffers(renderer,&mesh) else{continue};
   if place.category!="wheel" {
    let transform=model_matrix(place.position,&place.rotation);
+   let rotor=place.prototype.to_lowercase().contains("rotor").then(||assets::load_animation(&loader.root,&place.prototype,"fly").ok().flatten()).flatten()
+    .map(|(mut still,frames)|{still.truncate(vertices.len());(0.0,still,frames)});
    let model=renderer.add_model(&vertices,&indices,batches,&[transform]);
    loader.sways.extend(Sway::of(mesh).map(|sway|Swaying::new(model,sway)));
    // A shut door is part of the body; other parts can be switched off and do not count.
    if place.name.is_empty(){for v in &vertices{let at=transform_point(transform,v.pos);for i in 0..3{bounds.0[i]=bounds.0[i].min(at[i]);bounds.1[i]=bounds.1[i].max(at[i]);}}}
    let door=place.door_axis.map(|axis|Door{purpose:place.purpose.into(),axis,angle:if place.played{0.0}else{place.open_angle.unwrap_or(0.0)},at:0.0,
     played:place.played.then_some((place.prototype,vertices.len())),open:false,playing:None});
-   named.push(Part{name:place.name,model,position:place.position,rotation:place.rotation,shown:true,door});
+   named.push(Part{name:place.name,model,position:place.position,rotation:place.rotation,shown:true,door,rotor});
    continue;
   }
   let radius=vertices.iter().fold(1.0f32,|r,v|r.max(v.pos[2].abs()));
@@ -929,7 +946,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
- let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false,boat,ladder:None};
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false,boat,aloft:false,ladder:None};
  vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
  renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
@@ -1275,7 +1292,7 @@ fn due(cycles:f32,count:usize,once:bool)->usize{
 /// Walks the persons scripts sent somewhere, and tells scripts where they are and when they are there.
 /// The others stand in the animation scripts gave them.
 // shortcut: they walk through each other and through vehicles, like the persons on the paths.
-fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look],figures:&mut [Figure],stage:&mut Stage,ground:impl Fn(f32,f32,f32)->f32,dt:f32){
+fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look],figures:&mut [Figure],stage:&mut Stage,ground:impl Fn(f32,f32,f32)->f32,water:impl Fn(f32,f32)->f32,dt:f32){
  // Who has somebody over the shoulder walks and stands with it, and the one carried hangs there in the pose that goes
  // with his: the animations of the game come in such pairs. It is where he was a frame ago.
  let carried:Vec<(u64,u64)>=figures.iter().filter_map(|f|Some((stage.thing(f.thing)?.shouldered()?,f.thing))).collect();
@@ -1314,10 +1331,12 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
   if f.sent {
    let feet=f.unit.position[2];
    let free=stage.thing(f.thing).is_some_and(|thing|thing.free);
-   f.unit.step(dt,|x,y|if free{feet}else{ground(x,y,feet)});
+   let dives=stage.dives(f.thing);
+   f.unit.step(dt,|x,y|if free{feet}else if dives{ground(x,y,feet).max(water(x,y))}else{ground(x,y,feet)});
    let walking=f.unit.moving();
    stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));
-   let burdened=bears.then(||animation(renderer,loader,look,"walkinjured"));
+   let swims=stage.swims(f.thing).map(|(_,swim)|animation(renderer,loader,look,swim));
+   let burdened=swims.or_else(||bears.then(||animation(renderer,loader,look,"walkinjured")));
    let laden=burdened.or_else(||stage.thing(f.thing).and_then(Thing::stance).map(|(_,walk)|animation(renderer,loader,look,walk)));
    let gait=laden.and_then(|at|look.moves[at].1.as_ref()).or(look.gait.as_ref());
    // The legs go as far as the person has come, as on the paths.
@@ -1328,7 +1347,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    continue;
   }
   let name=stage.thing(f.thing).map_or("",|thing|match thing.animation(){"" =>thing.stance().map_or("",|(stand,_)|stand),name=>name});
-  let name=if bears{"idleinjured"}else{name};
+  let name=match stage.swims(f.thing){Some((idle,_)) if name.is_empty()||bears=>idle,_ if bears=>"idleinjured",_=>name};
   let playing=(!name.is_empty()).then(||animation(renderer,loader,look,name));
   if playing!=f.playing{f.playing=playing;f.since=0.0;}
   let model=match playing.and_then(|at|look.moves[at].1.as_ref()) {
@@ -1635,7 +1654,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
           (None,Some(scripts),Some((id,but)))=>if scripts.default_command(id,hit(but).or(other),p.map(f64::from)).is_none() {
            match (but,hit(None)) {
             // A ladder is taken in before it drives, which the script side sees to.
-            (Some(_),_) if scripts.stage().stands(id)=>scripts.stage().send(id,p.map(f64::from)),
+            (Some(_),_) if scripts.stage().stands(id)||scripts.stage().flies(id).is_some()=>scripts.stage().send(id,p.map(f64::from)),
             (Some(i),_)=>order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]),
             (None,Some(vehicle))=>scripts.stage().enter(id,vehicle),
             (None,None)=>scripts.stage().send(id,p.map(f64::from)),
@@ -1765,7 +1784,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         continue;
        }
        if thing.is_some_and(|thing|thing.kind==scripts::PERSON)||figures.iter().any(|f|f.thing==id) {
-        let walked=stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,thing.filter(seen),|x,y,z|standing(&map,&grid,x,y,z));
+        let dives=scripts.stage().dives(id);
+        let thing=scripts.stage().thing(id);
+        let walked=stand(&mut renderer,&mut loader,&mut looks,&mut figures,id,thing.filter(seen),|x,y,z|{
+         let feet=standing(&map,&grid,x,y,z);
+         if dives{feet.max(surface_z(&map,grid.under(true),x,y))}else{feet}
+        });
         if walked{scripts.stage().arrived(id);}
         continue;
        }
@@ -1826,7 +1850,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if !stage.stands(id){vehicle.ladder=None;}
        }
       }
-      walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y,z|footing(&map,&grid,x,y,z),dt);
+      walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y,z|footing(&map,&grid,x,y,z),|x,y|surface_z(&map,grid.under(true),x,y),dt);
       // The cover of a house is off while somebody of the squad is in it, so that the player sees them at work.
       let entered=scripts.stage().entered();
       for house in entered.symmetric_difference(&open) {
@@ -1840,8 +1864,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for v in vehicles.iter_mut() {
       let ground=grid.under(v.boat);
       if v.unit.step(dt,|x,y|surface_z(&map,ground,x,y)){v.show(&mut renderer);}
+      v.whirl(&mut renderer,dt);
      }
-     let units:Vec<Quad>=vehicles.iter().map(|v|v.unit.body(0.0)).collect();
+     let units:Vec<Quad>=vehicles.iter().map(Vehicle::body).collect();
      drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&mut reported,dt);
      if let Some(scripts)=&mut scripts {
       for car in report_traffic(scripts.stage(),&lanes,&mut cars){cars[car].vehicle.unit.send(Vec::new());cars[car].vehicle.remove(&mut renderer);}
@@ -2056,7 +2081,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false,boat:false,ladder:None}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false,boat:false,aloft:false,ladder:None}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
@@ -2149,7 +2174,7 @@ mod tests {
  }
  #[test] fn a_vehicle_follows_what_a_script_set_unless_it_makes_no_sense(){
   let mut vehicle=truck([0.0,0.0]);
-  vehicle.parts.push(Part{name:"adi".into(),model:ModelId::default(),position:[0.0;3],rotation:[0.0;9],shown:true,door:None});
+  vehicle.parts.push(Part{name:"adi".into(),model:ModelId::default(),position:[0.0;3],rotation:[0.0;9],shown:true,door:None,rotor:None});
   let mut thing=Thing::new(1,"1_RTW_1","rtw.e4p",scripts::VEHICLE,[300.0,-200.0,0.0]);
   thing.rotation=[0.0,-1.0,0.0, 1.0,0.0,0.0, 0.0,0.0,1.0];
   thing.children.insert("adi".into(),false);
