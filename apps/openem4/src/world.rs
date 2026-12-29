@@ -1948,7 +1948,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         continue;
        }
        if thing.is_some_and(|thing|thing.kind==scripts::OBJECT)||props.iter().any(|p|p.thing==id) {
-        put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,thing.filter(|thing|thing.visible()));
+        put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,thing.filter(|thing|thing.visible()&&!thing.covers().is_some_and(|house|open.contains(&house))));
         continue;
        }
        let wanted=thing.filter(|thing|thing.kind==scripts::VEHICLE&&thing.visible());
@@ -2013,6 +2013,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for house in entered.symmetric_difference(&open) {
        let shown=scripts.stage().thing(*house).is_some_and(|thing|!thing.hidden)&&!entered.contains(house);
        if let (Some(&(lid,slot)),Some(&(_,_,transform)))=(lids.get(house),placed.get(house)){renderer.set_instance(lid,slot,if shown{transform}else{NOWHERE});}
+       waiting.extend(scripts.stage().things().filter(|part|part.covers()==Some(*house)).map(|part|Change::Hidden(part.id)));
       }
       open=entered;
      }

@@ -253,6 +253,10 @@ const BERTH:(f64,f64)=(0.7,0.4);
 /// how far from its end the vehicle stands meanwhile.
 // shortcut: the pieces lie end to end and a little into each other, and all but the first number is a guess; watch the game lay one.
 const PONTOON:(&str,f32,f32,f64,f64)=("mod:Prototypes/Vehicles/TEC/fgrb_ponton_super.e4p",112.6,1.0,120.0,260.0);
+/// What a thing that falls may pass through: everything, or the ground alone. The numbers are our own.
+const THROUGH:[(&str,i64);2]=[("PHYSIC_COLLISION_NONE",0x7101),("PHYSIC_COLLISION_NOWORLD",0x7102)];
+/// How far below the ground what falls through it is let go.
+const ABYSS:f64=2000.0;
 /// The seconds of a step of the physics, as mission 8 counts them, and how much faster what falls gets each second.
 const PHYSICS:(f64,f64)=(1.0/30.0,392.0);
 /// How far from the wall the ladder parks and how far in front of it one gets into the basket, how far from the window
@@ -654,6 +658,10 @@ pub struct Thing {
  part:Option<(u64,[f32;3],[f32;9])>,
  /// Whether parts of it stand in the world as objects of their own.
  apart:bool,
+ /// Whether it is such a part and belongs to what covers a house that can be entered.
+ cover:bool,
+ /// Whether scripts took off what covers it.
+ bare:bool,
 /// How a turntable ladder stands: the house it is to reach, how far its supports are out and its basket is up, 0 to 1.
  ladder:Option<Stand>,
  /// Whether it stands in the basket of the vehicle it is in.
@@ -690,9 +698,10 @@ pub struct Thing {
  flight:Option<Flight>,
  /// How fast it goes from thing to thing, in the steps of `PACE`.
  speed:Option<f64>,
- /// How fast it falls, and whether water carries it.
+ /// How fast it falls while it is left to its weight, whether water carries it, and whether the ground does not.
  falling:Option<f64>,
  floats:bool,
+ sinks:bool,
  /// Who went into it to be decontaminated, and the seconds left.
  washing:Vec<(u64,f32)>,
  /// When the effect it shows started: when it came into the world or caught fire, or when a script started it.
@@ -709,7 +718,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -757,6 +766,8 @@ impl Thing {
  pub fn hose(&self)->Option<u64>{self.hose}
  /// Whether parts of it stand in the world as objects of their own, so that its model is to be drawn without them.
  pub fn apart(&self)->bool{self.apart}
+ /// The house whose cover it is a part of.
+ pub fn covers(&self)->Option<u64>{self.part.filter(|_|self.cover).map(|of|of.0)}
  /// Whether it is on fire.
  pub fn burning(&self)->bool{self.fires.iter().any(|fire|fire.0)}
  /// How far it is burnt down: not, `HALF_BURNT` or `BURNT`.
@@ -843,6 +854,8 @@ pub struct Stage {
  heated:HashMap<(u64,usize),f64>,
  /// The ground vehicles of a prototype cover, as far as somebody asked: the least and the greatest x and y.
  extents:HashMap<String,Option<[f64;4]>>,
+ /// How far below its origin the model of each prototype begins that has fallen, see `assets::lowest`.
+ lows:HashMap<String,f64>,
  /// The houses that can be entered with the floor of each, once somebody was looked for in them.
  floors:Option<Vec<(u64,Rc<Floor>)>>,
  /// The ground of the map: its size in points and the height at each.
@@ -935,8 +948,8 @@ struct Place {name:String,id:u32,at:[f32;3],material:Material,reach:[f64;2],link
 /// the game's own `paramedic` and `paramedicinjured`.
 #[derive(Default)]
 struct Prototype {ladder:Option<Ladder>,name:Option<String>,kind:i64,role:i64,flies:bool,rifle:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
- /// Its named parts that the game makes objects of their own: name, prototype, place and turn on it.
- own:Vec<(String,String,[f32;3],[f32;9])>,
+ /// Its named parts that the game makes objects of their own: name, prototype, place and turn on it, and whether they cover it.
+ own:Vec<(String,String,[f32;3],[f32;9],bool)>,
  /// The places where its objects can burn.
  fires:Vec<Place>,
  /// What each of those places shows while it burns: whether it belongs to the fire at its height, the
@@ -1034,7 +1047,7 @@ impl Stage {
    let hinged=attached.iter().filter(|part|part.door_axis.is_some()).map(|part|Hinged{name:part.name.to_lowercase(),purpose:part.purpose.into(),sounds:part.sounds.clone()}).collect();
    let ladder=Ladder::new(&attached);
    let named:Vec<_>=attached.into_iter().filter(|part|!part.name.is_empty()).collect();
-   let own=named.iter().filter(|part|part.own).map(|part|(part.name.clone(),part.prototype.clone(),part.position,part.rotation)).collect();
+   let own=named.iter().filter(|part|part.own).map(|part|(part.name.clone(),part.prototype.clone(),part.position,part.rotation,part.category=="ceiling")).collect();
    let parts=named.into_iter().map(|part|(part.name,part.position)).collect();
    let (passengers,transports)=e4p_assembly::seats(&bytes);
    let stem=path.strip_suffix(".e4p").unwrap_or(path);
@@ -1344,14 +1357,21 @@ impl Stage {
  /// Lets things fall whose physics a script switched on, to the ground or, what is buoyant, onto the water.
  // shortcut: they fall straight down by their origin and neither turn nor push each other; simulate bodies once a scene depends on it.
  fn fall(&mut self,dt:f64){
-  let falling:Vec<(u64,[f64;3],bool)>=self.things.iter().filter(|t|t.falling.is_some()&&!t.gone).map(|t|(t.id,t.position,t.floats)).collect();
-  for (id,at,floats) in falling {
+  let falling:Vec<(u64,[f64;3],String,bool,bool)>=self.things.iter().filter(|t|t.falling.is_some()&&!t.gone).map(|t|(t.id,t.position,t.prototype.clone(),t.floats,t.sinks)).collect();
+  for (id,at,prototype,floats,sinks) in falling {
    let ground=self.floor_height(at[0],at[1]).unwrap_or(at[2]);
-   let rest=if floats{self.water_level(at).map_or(ground,|level|level.max(ground))}else{ground};
+   // The parts of a house have their origin on its floor, however high up they are.
+   let low=match self.lows.get(&prototype) {
+    Some(&low)=>low,
+    None=>{let low=self.root.as_ref().and_then(|root|assets::lowest(root,&prototype)).unwrap_or(0.0);self.lows.insert(prototype,low);low},
+   };
+   // shortcut: it comes down upright and nothing on its way stops it, so a heap is as high as its highest piece; that takes real physics.
+   let rest=if sinks{ground-low-ABYSS}else if floats{self.water_level(at).map_or(ground-low,|level|level.max(ground-low))}else{ground-low};
    let Some(thing)=self.thing_mut(id) else{continue};
    let speed=thing.falling.unwrap_or(0.0)+PHYSICS.1*dt;
    thing.position[2]=(at[2]-speed*dt).max(rest.min(at[2]));
-   thing.falling=(thing.position[2]>rest).then_some(speed);
+   // It stays left to its weight: once the ground no longer holds it, it goes on.
+   thing.falling=if thing.position[2]>rest{Some(speed)}else if sinks{None}else{Some(0.0)};
    if thing.position!=at{self.changes.push(Change::Moved(id));}
   }
  }
@@ -1758,6 +1778,19 @@ impl Stage {
   self.by_id.insert(thing.id,self.things.len());
   self.things.push(thing);
  }
+ /// Makes objects of the parts of a thing that the game has as such, the roof of a house or its windows, under their own names.
+ // shortcut: not for parts of parts, and for vehicles they stay in the model.
+ fn divide(&mut self,id:u64){
+  let Some(prototype)=self.thing(id).filter(|whole|matches!(whole.kind,OBJECT|HOUSE|OPEN_HOUSE)).map(|whole|whole.prototype.clone()) else{return};
+  for (name,prototype,place,turn,cover) in self.prototype(&prototype).own.clone() {
+   let mut part=Thing::new(self.next_id,&name,&prototype,OBJECT,[0.0;3]);
+   (part.part,part.cover)=(Some((id,place,turn)),cover);
+   self.changes.push(Change::Created(part.id));
+   self.add(part);
+   if let Some(whole)=self.thing_mut(id){whole.apart=true;}
+  }
+  self.settle(id);
+ }
  /// Puts the parts of a thing that are objects of their own where it has them now.
  // shortcut: they follow where scripts put the thing, not where it drives or is carried; move them with every step once such a thing moves.
  fn settle(&mut self,id:u64){
@@ -1813,7 +1846,7 @@ impl Stage {
   if before!=house{self.crossed.extend(before.map(|left|(id,left,false)).into_iter().chain(house.map(|new|(id,new,true))));}
  }
  /// The houses that can be entered in which somebody of the squad stands.
- pub fn entered(&self)->BTreeSet<u64>{self.things().filter(|thing|thing.kind==PERSON&&thing.role==SQUAD&&!thing.seated()).filter_map(|thing|thing.house).collect()}
+ pub fn entered(&self)->BTreeSet<u64>{self.things().filter(|thing|thing.bare).map(|thing|thing.id).chain(self.things().filter(|thing|thing.kind==PERSON&&thing.role==SQUAD&&!thing.seated()).filter_map(|thing|thing.house)).collect()}
  /// The doors a person goes through on its way: out of the house it stands in and into the one its goal lies in.
  // shortcut: one door for each house, the one that keeps the way shortest as the crow flies, and the walls between rooms do not count. The world keeps a walker on the ground, so nobody gets into a flat upstairs; walk the rooms and the stairs once persons have a grid of their own.
  pub fn doors(&mut self,from:[f64;3],to:[f64;3])->Vec<[f64;3]>{
@@ -2581,18 +2614,7 @@ impl Stage {
     thing.parking=kind==VEHICLE&&CIVIL_CARS.contains(&self.prototype(&text(0)).kind);
     self.add(thing);
     self.changes.push(Change::Created(id));
-    // The roof of a house that can burn is an object of its own, which comes into the world with the house under its own name.
-    // shortcut: only for objects scripts create, and not for parts of parts; the houses of the map keep such parts in their model.
-    if kind==OBJECT {
-     for (name,prototype,place,turn) in self.prototype(&text(0)).own.clone() {
-      let mut part=Thing::new(self.next_id,&name,&prototype,OBJECT,[0.0;3]);
-      part.part=Some((id,place,turn));
-      self.changes.push(Change::Created(part.id));
-      self.add(part);
-      if let Some(whole)=self.thing_mut(id){whole.apart=true;}
-     }
-     self.settle(id);
-    }
+    self.divide(id);
     handle(id)
    },
    "Game::RemoveGameObject"=>{
@@ -3221,7 +3243,10 @@ impl Stage {
    "SetSightAngle"=>{thing.sight=args.first().map(Value::float);Value::Void},
    "SetPlacementNone"=>{thing.free=true;Value::Void},
    // shortcut: persons and vehicles stay where they are; let them fall once a scene shows it.
-   "EnablePhysicsSimulation" if thing.kind==OBJECT=>{thing.falling=Some(0.0);Value::Void},
+   "EnablePhysicsSimulation"|"UnfreezePhysics" if matches!(thing.kind,OBJECT|HOUSE|OPEN_HOUSE)=>{thing.falling.get_or_insert(0.0);Value::Void},
+   "SetCollisionMode"=>{thing.sinks=THROUGH.iter().any(|mode|mode.1==flag);Value::Void},
+   // shortcut: all that covers a house comes off together; the other two numbers may be for its walls and doors.
+   "ShowCeiling"=>{thing.bare=!args.first().is_none_or(Value::truth);Value::Void},
    "DisablePhysicsSimulation"|"FreezePhysics"=>{thing.falling=None;Value::Void},
    "SetFloatage"=>{thing.floats=args.first().is_some_and(|much|much.float()>1.0);Value::Void},
    "SetSelectable"=>{thing.selectable=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
@@ -3253,7 +3278,13 @@ impl Stage {
    "SetSmokeLevelDuration"=>{thing.smoulder=args.first().map_or(SMOULDER,Value::float);Value::Void},
    "StartParticleEffect"=>{thing.effect=Some(now);Value::Void},
    "StopParticleEffect"=>{thing.effect=None;Value::Void},
-   "Hide"|"Show"=>{thing.hidden=name=="Hide";change=Some(Change::Hidden(id));Value::Void},
+   "Hide"|"Show"=>{
+    let hidden=name=="Hide";
+    thing.hidden=hidden;
+    change=Some(Change::Hidden(id));
+    for part in self.things.iter_mut().filter(|part|part.part.is_some_and(|of|of.0==id)){part.hidden=hidden;self.changes.push(Change::Hidden(part.id));}
+    Value::Void
+   },
    "IsHidden"=>truth(thing.hidden),
    "SetParking"=>{thing.parking=args.first().is_some_and(Value::truth);Value::Void},
    "IsParking"=>truth(thing.parking&&thing.path.is_none()),
@@ -3591,7 +3622,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&THROUGH).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -3739,6 +3770,7 @@ impl Scripts {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
    stage.add(Thing::new(area.id as u64,&area.name,"",VIRTUAL,centre));
   }
+  for object in &map.objects{stage.divide(object.id as u64);}
   let mut scripts=Scripts::new(stage);
   let bases=[assets::base_data(root).filter(|base|base!=root),Some(root.to_path_buf())];
   for base in bases.iter().flatten() {
@@ -4975,7 +5007,7 @@ mod tests {
  }
  #[test] fn the_parts_of_an_object_that_are_objects_of_their_own_come_with_it_and_follow_it(){
   let mut stage=stage();
-  stage.prototypes.insert("house.e4p".into(),Prototype{own:vec![("roof1".into(),"roof.e4p".into(),[10.0,0.0,50.0],[-1.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,1.0])],..Prototype::default()});
+  stage.prototypes.insert("house.e4p".into(),Prototype{own:vec![("roof1".into(),"roof.e4p".into(),[10.0,0.0,50.0],[-1.0,0.0,0.0,0.0,-1.0,0.0,0.0,0.0,1.0],true)],..Prototype::default()});
   let mut scripts=Scripts::new(stage);
   scripts.add("object House : CommandScript {
     void PushActions(GameObject *Caller, Actor *Target, int childID) {
@@ -4990,9 +5022,12 @@ mod tests {
   let stage=scripts.stage();
   let (house,roof)=(stage.things().find(|thing|thing.name=="house").unwrap(),stage.things().find(|thing|thing.name=="roof1").unwrap());
   assert_eq!((house.apart(),roof.prototype.as_str(),roof.position,roof.rotation),(true,"roof.e4p",[100.0,210.0,50.0],[0.0,1.0,0.0,-1.0,0.0,0.0,0.0,0.0,1.0]));
-  assert_eq!(stage.thing(5).unwrap().data,1);
-  let first=roof.id;
+  assert_eq!((stage.thing(5).unwrap().data,roof.covers()),(1,Some(house.id)));
+  let (first,whole)=(roof.id,house.id);
   assert!(stage.changes.contains(&Change::Created(first))&&stage.changes.contains(&Change::Moved(first)));
+  stage.method(whole,"ShowCeiling",&[Value::Int(0)]);
+  stage.method(whole,"Hide",&[]);
+  assert!(stage.entered().contains(&whole)&&stage.thing(first).unwrap().hidden);
   scripts.stage().push(5,INSERT,Action::Execute{command:"House".into(),target:5,child:1});
   scripts.step(0.1);
   let stage=scripts.stage();
@@ -6153,6 +6188,19 @@ mod tests {
   for _ in 0..60{scripts.step(0.1);}
   let stage=scripts.stage();
   assert_eq!([81,82,83].map(|id|stage.thing(id).unwrap().position[2]),[-100.0,-50.0,-200.0]);
+  // The wall of an upper storey comes down by the height it begins at, stays where it is while frozen, and then goes through the ground.
+  stage.lows.insert("wall.e4p".into(),150.0);
+  stage.add(Thing::new(84,"wall","wall.e4p",OBJECT,[20.0,20.0,-100.0]));
+  for call in ["EnablePhysicsSimulation","FreezePhysics"]{stage.method(84,call,&[]);}
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(84).unwrap().position[2],-100.0);
+  scripts.stage().method(84,"UnfreezePhysics",&[]);
+  for _ in 0..60{scripts.step(0.1);}
+  assert_eq!(scripts.stage().thing(84).unwrap().position[2],-250.0);
+  let none=scripts.stage().constant("PHYSIC_COLLISION_NONE").unwrap();
+  scripts.stage().method(84,"SetCollisionMode",&[none]);
+  for _ in 0..60{scripts.step(0.1);}
+  assert_eq!(scripts.stage().thing(84).unwrap().position[2],-250.0-ABYSS);
  }
  #[test] fn heat_hurts_those_who_bear_less_and_they_drop_what_they_do(){
   let mut scripts=danger();

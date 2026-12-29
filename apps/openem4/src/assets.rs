@@ -346,13 +346,13 @@ pub fn load_burnt(root:&Path,prototype:&str,full:bool)->Result<Mesh,String>{
  load_part(root,&e4p_assembly::burnt_model(&bytes,full).ok_or("prototype names no burnt model")?,None,e4p_assembly::parse(&bytes).map(|assembly|assembly.shine).unwrap_or_default())
 }
 /// A prototype that does not move, and apart from it what covers it: the storeys above the floor of a house that
-/// can be entered, placed as they sit on it.
+/// can be entered, placed as they sit on it. Both without the parts that are objects of their own.
 pub fn load_covered(root:&Path,prototype:&str)->Result<(Mesh,Option<Mesh>),String>{
  let (mut mesh,parts)=load_parts(root,prototype)?;
  let mut cover:Option<Mesh>=None;
  for (place,part) in parts {
   let onto=if place.category=="ceiling"{cover.get_or_insert_with(||Mesh{version:String::new(),vertices:Vec::new(),triangles:Vec::new(),surfaces:Vec::new(),warnings:Vec::new(),sways:Vec::new()})}else{&mut mesh};
-  append_model(onto,part,Some(&place),false);
+  if !(place.own&&!place.name.is_empty()){append_model(onto,part,Some(&place),false);}
  }
  Ok((mesh,cover))
 }
@@ -377,6 +377,12 @@ pub fn extent(root:&Path,prototype:&str)->Option<[f64;4]>{
  mesh.vertices.iter().map(|vertex|[f64::from(vertex.position[0]),f64::from(vertex.position[1])]).map(|[x,y]|[x,y,x,y])
   .reduce(|all,one|[all[0].min(one[0]),all[1].min(one[1]),all[2].max(one[2]),all[3].max(one[3])])
 }
+/// How far below its origin the model of a prototype reaches, or how far above it begins.
+pub fn lowest(root:&Path,prototype:&str)->Option<f64>{
+ let model=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|assembly.body_model)?;
+ let (_,mesh,_)=read_model(root,&model).ok()?;
+ mesh.vertices.iter().map(|vertex|f64::from(vertex.position[2])).reduce(f64::min)
+}
 /// The names of the parts of a prototype, in small letters.
 pub fn part_names(root:&Path,prototype:&str)->Vec<String>{
  let assembly=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok());
@@ -386,7 +392,7 @@ pub fn part_names(root:&Path,prototype:&str)->Vec<String>{
 /// objects of their own, for where they stand in the world as such.
 pub fn load_less(root:&Path,prototype:&str,apart:bool,off:&[String])->Result<Mesh,String>{
  let (mut mesh,parts)=load_parts(root,prototype)?;
- for (place,part) in parts{if !(apart&&place.own||off.contains(&place.name.to_lowercase())){append_model(&mut mesh,part,Some(&place),false);}}
+ for (place,part) in parts{if !(apart&&place.own&&!place.name.is_empty()||off.contains(&place.name.to_lowercase())){append_model(&mut mesh,part,Some(&place),false);}}
  Ok(mesh)
 }
 /// An animation the model of a prototype brings itself, a garage door that opens, and the vertices it moves: those of
