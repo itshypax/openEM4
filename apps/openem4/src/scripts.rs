@@ -69,6 +69,21 @@ const TRANSPORTABLE:i64=0x10;
 const RECOVERABLE:i64=0x800;
 const CARRIED:[(&str,i64);8]=[("OF_HAS_FIRE_EXTINGUISHER",HAS_EXTINGUISHER),("OF_HAS_SHEARS",0x20000),("OF_HAS_CHAINSAW",0x40000),("OF_HAS_HOSE",0x80000),
  ("OF_HAS_JUMPPAD",0x100000),("OF_HAS_ROADBLOCK",0x200000),("OF_HAS_FLASHGRENADE",0x400000),("OF_HAS_FIREAXE",0x800000)];
+/// Within which distance a person takes hold of another, for how many seconds it has to until that one is under arrest, and for
+/// how many if the other fights back.
+// shortcut: guesses, and the police always win; measure them in the game and let the weaker side lose once persons fight on their own.
+const GRASP:f64=90.0;
+const ARREST:(f32,f32)=(2.0,5.0);
+/// How often one follows who walks away from an arrest before giving up.
+const CHASES:u8=20;
+/// How far behind the one who leads it an arrested person walks: it stretches an arm out to him.
+// shortcut: read off that pose, measure it in the game.
+pub const LED_BEHIND:f32=45.0;
+/// The animations of an arrest: who makes it and who suffers it, without a fight and with one, and an arrested person standing.
+const ARRESTING:[(&str,&str);2]=[("arrest",ARRESTED),("fistfightpol","fistfight")];
+pub const ARRESTED:&str="arrestidle";
+/// A person that is neither hurt nor carried nor arrested.
+const NORMAL:i64=0;
 /// What a person loses of its health each second for each degree more than it bears.
 // shortcut: a guess that has a civilian fall after some seven seconds in a burning house, measure it in the game.
 const SCORCHING:f64=0.05;
@@ -145,6 +160,12 @@ pub enum Action {
  Lift(u64),
  /// Puts down what it carries: a person the one on its arms, a vehicle its load.
  Unload,
+ /// Puts this person under arrest, who may fight back: the seconds that takes from now on, and how often it is still followed.
+ Arrest{target:u64,fight:bool,left:f32,chases:u8},
+ /// Puts whom it leads or carries into this vehicle.
+ PutIn(u64),
+ /// Lets go of whom it leads.
+ Release,
  /// Takes this onto its bed, as a tow truck does.
  Haul(u64),
  /// Lifts this off the ground with its crane.
@@ -218,6 +239,14 @@ pub struct Thing {
  cargo:Option<u64>,
  /// Whether the one who carries it has it over the shoulder, with no stretcher.
  shoulder:bool,
+ /// Whether a person is under arrest, who leads it, and for that one whom it leads.
+ arrested:bool,
+ guard:Option<u64>,
+ leads:Option<u64>,
+ /// How scripts want a person to behave, as the number the name stands for, and whether it is to flee.
+ // shortcut: kept for the scripts that ask, and nobody acts by it; have them flee and attack once persons do so on their own.
+ behaviour:i64,
+ fleeing:bool,
  /// Whether triage has put a hurt person in a category.
  classified:bool,
  /// The places where it can burn, in the order of its prototype: whether each burns and how hot it is.
@@ -274,7 +303,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0)}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0)}
  }
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
  fn fall(&mut self,reason:i64){
@@ -298,6 +327,8 @@ impl Thing {
   let file=self.prototype.rsplit(['/','\\']).next().unwrap_or_default().to_ascii_lowercase();
   file.strip_prefix("hydrant").is_some_and(|rest|rest.starts_with(|c:char|c.is_ascii_digit()))
  }
+ /// Who leads it, if it is under arrest.
+ pub fn guard(&self)->Option<u64>{self.guard}
  /// Whether it stands in the world to be seen; what a tow truck has taken in does not.
  pub fn visible(&self)->bool{!self.hidden&&!self.carried()}
  /// The house that can be entered in which it stands.
@@ -800,6 +831,7 @@ impl Stage {
  pub fn place(&mut self,id:u64,position:[f64;3],rotation:[f64;9]){
   if let Some(thing)=self.thing_mut(id){thing.position=position;thing.rotation=rotation;}
   self.rehouse(id);
+  self.lead(id);
  }
  /// The house that can be entered on whose floor a place lies.
  fn house_at(&mut self,at:[f64;3])->Option<u64>{
@@ -939,7 +971,7 @@ impl Stage {
  fn board(&mut self,person:u64,vehicle:u64,enter:bool){
   let Some((spot,turn))=self.thing(vehicle).map(|v|(beside(v),v.rotation)) else{return};
   // One who carries a hurt person takes it along, and it lies in the vehicle from then on.
-  if enter{if let Some(patient)=self.unload(person){self.transport(patient,Some(vehicle));}}
+  if enter{self.put_in(person,vehicle);}
   let spot=self.free_spot(person,spot,4.0*APART).unwrap_or(spot);
   let Some(rider)=self.thing_mut(person) else{return};
   if let Some(old)=rider.inside.take(){if let Some(old)=self.thing_mut(old){old.passengers.retain(|&p|p!=person);}}
@@ -947,6 +979,35 @@ impl Stage {
   if enter{rider.inside=Some(vehicle);}else{rider.position=spot;rider.rotation=turn;}
   self.changes.push(Change::Moved(person));
   if enter{if let Some(vehicle)=self.thing_mut(vehicle){vehicle.passengers.push(person);}}
+ }
+ /// Whom a person carries or leads comes into the vehicle, and it says who that was.
+ fn put_in(&mut self,person:u64,vehicle:u64)->Option<u64>{
+  let other=self.unload(person).or_else(||self.let_go(person))?;
+  self.transport(other,Some(vehicle));
+  Some(other)
+ }
+ /// Has a person lead another, who is under arrest from then on.
+ fn link(&mut self,officer:u64,target:u64){
+  if let Some(officer)=self.thing_mut(officer){officer.leads=Some(target);officer.animation.clear();}
+  if let Some(target)=self.thing_mut(target){(target.arrested,target.guard,target.animation,target.acting)=(true,Some(officer),ARRESTED.into(),false);}
+  self.push(target,NEW_LIST,Action::Wait(0.0));
+  self.lead(officer);
+ }
+ /// Keeps whom a person leads behind it.
+ fn lead(&mut self,officer:u64){
+  let Some((target,at,turn,house))=self.thing(officer).and_then(|o|Some((o.leads?,world(o.position,&o.rotation,[-LED_BEHIND,0.0,0.0]),o.rotation,o.house))) else{return};
+  if let Some(target)=self.thing_mut(target){(target.position,target.rotation,target.house)=(at,turn,house);}
+ }
+ /// Has a person let go of whom it leads, who stays under arrest, and says who that was.
+ fn let_go(&mut self,officer:u64)->Option<u64>{
+  let target=self.things.iter_mut().find(|thing|thing.id==officer)?.leads.take()?;
+  self.thing_mut(target)?.guard=None;
+  self.changes.push(Change::Moved(target));
+  Some(target)
+ }
+ /// Has a person let go of whom it leads, who is free again.
+ fn free(&mut self,officer:u64){
+  if let Some(target)=self.let_go(officer).and_then(|target|self.thing_mut(target)){target.arrested=false;target.animation.clear();}
  }
  /// Has a person take up a hurt one.
  // shortcut: the patient is up at once; play `getinjuredup` and `paramedicget` once the taking up is to be seen.
@@ -1027,6 +1088,7 @@ impl Stage {
   let (sin,cos)=(to[1]-thing.position[1]).atan2(to[0]-thing.position[0]).sin_cos();
   thing.rotation=[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0];
   self.changes.push(Change::Moved(id));
+  self.lead(id);
  }
  /// Those who sit in a vehicle and are still in the game.
  fn riders(&self,vehicle:u64)->Vec<u64>{
@@ -1065,9 +1127,13 @@ impl Stage {
    .map(|t|handle(t.id)).collect::<Vec<_>>().into()))
  }
  /// Has a thing put water on another: until its fire is out, or with `cool` for as long as it is left to.
- // shortcut: the mission hears of these two actions alone before they start; announce every action once a mod steers by the others.
  fn fight(&mut self,id:u64,order:i64,target:u64,energy:f64,cool:bool){
   let (name,action)=if cool{("EActionCool",Action::Cool(target))}else{("EActionExtinguish",Action::Extinguish{target,energy})};
+  self.push_asked(id,order,name,target,energy,action);
+ }
+ /// Queues an action the mission is asked about before it starts.
+ // shortcut: water, foam and arrests are all it hears of; announce every action once a mod steers by the others.
+ fn push_asked(&mut self,id:u64,order:i64,name:&'static str,target:u64,energy:f64,action:Action){
   let asks=Action::Announce{name,target,energy};
   // An insert goes to the front, so what comes second there is put in first.
   let (first,second)=if order==INSERT{(action,asks)}else{(asks,action)};
@@ -1492,6 +1558,8 @@ impl Stage {
     Some(Action::Heal{..})=>text(0)=="EActionTreatPerson",
     Some(Action::Extinguish{..})=>text(0)=="EActionExtinguish",
     Some(Action::Cool(_))=>text(0)=="EActionCool",
+    Some(Action::Arrest{..})=>text(0)=="EActionArrestPerson",
+    Some(Action::PutIn(_))=>text(0)=="EActionPutInCar",
     _=>false,
    }),
    "EnableBlueLights"=>{thing.blue=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
@@ -1511,8 +1579,25 @@ impl Stage {
    },
    "IsCurrentAnimation"=>truth(thing.animation().eq_ignore_ascii_case(&text(0))),
    "PushActionSwitchAnim"=>{self.push(id,order,Action::Animate(text(1)));Value::Void},
-   // shortcut: nothing takes damage, is arrested or enters a house yet.
-   "IsLinkedWithPerson"=>truth(false),
+   "IsLinkedWithPerson"=>truth(thing.leads.or(thing.guard).is_some()),
+   "IsArrested"=>truth(thing.arrested),
+   "GetArrested"=>handle(thing.leads.unwrap_or(0)),
+   // Scripts compare this with -1 for nobody.
+   "GetArrestedID"=>Value::Int(thing.leads.map_or(-1,|other|other as i64)),
+   // shortcut: the names of the other states are not known, scripts only ask for this one.
+   "GetState"=>Value::Int(if thing.hurt.is_none()&&!thing.arrested&&thing.carrier.is_none(){NORMAL}else{-1}),
+   "SetBehaviour"=>{thing.behaviour=flag;Value::Void},
+   "GetBehaviour"=>Value::Int(thing.behaviour),
+   "SetFleeing"=>{thing.fleeing=args.first().is_some_and(Value::truth);Value::Void},
+   "IsFleeing"=>truth(thing.fleeing),
+   "PushActionArrest"=>{
+    let fight=args.get(2).is_some_and(Value::truth);
+    let left=if fight{ARREST.1}else{ARREST.0};
+    if let Some(target)=id_of(args.get(1)){self.push_asked(id,order,"EActionArrestPerson",target,f64::from(u8::from(fight)),Action::Arrest{target,fight,left,chases:CHASES});}
+    Value::Void
+   },
+   "PushActionPutInCar"=>{if let Some(vehicle)=id_of(args.get(1)){self.push(id,order,Action::PutIn(vehicle));}Value::Void},
+   "PushActionRelease"=>{self.push(id,order,Action::Release);Value::Void},
    "IsEquipped"=>truth(thing.equipment!=0),
    // shortcut: nothing stands inside a house yet, answer with the house once persons can enter one.
    "GetParentHouseID"=>Value::Int(-1),
@@ -1536,8 +1621,6 @@ impl Stage {
     if let Some(target)=id_of(args.get(1)){self.fight(id,order,target,args.get(2).map_or(0.0,Value::float),name=="PushActionCool");}
     Value::Void
    },
-   // Scripts compare this with -1 for nobody.
-   "GetArrestedID"=>Value::Int(-1),
    // shortcut: what it was doing goes on, as scripts tell it what to do before they hurt it; stop its walk once one is seen to slide.
    "Injure"=>{thing.fall(flag);change=Some(Change::Child(id));Value::Void},
    "Kill"=>{thing.fall(flag);thing.dead=true;thing.life=0.0;change=Some(Change::Child(id));Value::Void},
@@ -1609,7 +1692,7 @@ impl Stage {
    },
    _=>return None,
   };
-  if let Some(Change::Moved(id))=change{self.settle(id);self.rehouse(id);}
+  if let Some(Change::Moved(id))=change{self.settle(id);self.rehouse(id);self.lead(id);}
   self.changes.extend(change);
   Some(value)
  }
@@ -1644,7 +1727,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1682,6 +1765,7 @@ impl Host for Stage {
     ("ActionCallback","Owner")=>Some(handle(owner)),
     ("ActionCallback","Parameters")=>Some(Value::List(Rc::new((0..2).map(|n|Value::Native(Rc::from("ActionParameter"),n)).collect::<Vec<_>>().into()))),
     ("ActionParameter","iValue")=>Some(Value::Int(if *target==0{aim as i64}else{energy as i64})),
+    ("ActionParameter","bValue")=>Some(Value::Int(i64::from(*target==0||energy!=0.0))),
     ("ActionParameter","fValue")=>Some(Value::Float(if *target==0{aim as f64}else{energy})),
     _=>None,
    };
@@ -1881,6 +1965,13 @@ impl Scripts {
  /// Lets the mission look at the game, which it does with every frame.
  pub fn update(&mut self){self.tell_mission("Update");}
 
+ /// Tells the mission that a thing has done something to another.
+ // shortcut: only arrests and putting somebody in a vehicle are told; tell the others once a mission steers by them.
+ fn tell_done(&mut self,id:u64,target:u64,name:&str){
+  self.interp.host.asked=Some((id,target,0.0));
+  self.ask_mission("OnPostAction",vec![Value::text(name),Value::Native(Rc::from("ActionCallback"),0)]);
+  self.interp.host.asked=None;
+ }
  /// Works through the actions scripts gave to things: waits pass, commands run, owners are deleted.
  pub fn step(&mut self,dt:f32){
   self.interp.host.seconds+=f64::from(dt);
@@ -1904,6 +1995,9 @@ impl Scripts {
   // shortcut: nobody dies of waiting, life stops at nothing; let them die once the dead can be dealt with.
   let treated:Vec<u64>=self.interp.host.things().filter_map(|t|match t.actions.front(){Some(&Action::Heal{patient,..})=>Some(patient),_=>None}).collect();
   for thing in self.interp.host.things.iter_mut().filter(|t|t.hurt.is_some()&&!t.gone&&!treated.contains(&t.id)){thing.life=(thing.life-thing.drain*f64::from(dt)).max(0.0);}
+  // Who is led by one that falls or is no more gets away.
+  let lost:Vec<u64>=self.interp.host.things.iter().filter(|t|t.leads.is_some()&&(t.gone||t.hurt.is_some())).map(|t|t.id).collect();
+  for id in lost{self.interp.host.free(id);}
   // What is set on a path and has nothing else to do follows it.
   // shortcut: `SetPausePath` is not known, so nothing halts on its path; add it with the stops of the trams.
   let idle:Vec<(u64,(usize,bool))>=self.interp.host.things().filter(|t|t.actions.is_empty()).filter_map(|t|Some((t.id,t.path?))).collect();
@@ -1932,6 +2026,8 @@ impl Scripts {
       passed=0.0;
       thing.actions.pop_front();
      },
+     // One that is led goes where it is led.
+     Some(Action::Move{..}) if thing.guard.is_some()=>{thing.actions.pop_front();},
      // The world drives, and the list waits until it reports the arrival.
      Some(Action::Move{going,..})=>{
       // A walk ends what the person was doing on the spot.
@@ -1947,6 +2043,47 @@ impl Scripts {
      Some(&mut Action::Turn(to))=>{
       thing.actions.pop_front();
       stage.face(id,to);
+     },
+     Some(&mut Action::Arrest{target,fight,left,chases})=>{
+      let (at,free)=(thing.position,thing.leads.is_none()&&thing.carries.is_none());
+      let there=stage.thing(target).filter(|t|free&&t.hurt.is_none()&&!t.arrested&&t.inside.is_none()).map(|t|t.position);
+      let there=there.filter(|_|chases>0);
+      let Some(to)=there else{
+       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+       continue;
+      };
+      let far=(at[0]-to[0]).hypot(at[1]-to[1]);
+      let first=left==if fight{ARREST.1}else{ARREST.0};
+      if first&&far>GRASP {
+       if let Some(Action::Arrest{chases,..})=stage.thing_mut(id).and_then(|thing|thing.actions.front_mut()){*chases-=1;}
+       let share=APART/far;
+       stage.push(id,INSERT,Action::Move{to:[to[0]+(at[0]-to[0])*share,to[1]+(at[1]-to[1])*share,to[2]],going:false});
+       continue;
+      }
+      if first {
+       // Who is held stops whatever it was doing.
+       if let Some(target)=stage.thing_mut(target){target.path=None;}
+       stage.push(target,NEW_LIST,Action::Wait(left));
+       stage.face(id,to);
+       stage.face(target,at);
+       let (mine,its)=ARRESTING[usize::from(fight)];
+       for (who,what) in [(id,mine),(target,its)]{if let Some(thing)=stage.thing_mut(who){(thing.animation,thing.acting)=(what.into(),true);}}
+      }
+      let left=left-passed;
+      if let Some(Action::Arrest{left:kept,..})=stage.thing_mut(id).and_then(|thing|thing.actions.front_mut()){*kept=left;}
+      if left>0.0{break;}
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+      stage.link(id,target);
+      self.tell_done(id,target,"EActionLinkPerson");
+     },
+     Some(&mut Action::PutIn(vehicle))=>{
+      if stage.at_door(id,vehicle){break;}
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+      if stage.thing(vehicle).is_some()&&stage.put_in(id,vehicle).is_some(){self.tell_done(id,vehicle,"EActionPutInCar");}
+     },
+     Some(Action::Release)=>{
+      thing.actions.pop_front();
+      stage.free(id);
      },
      Some(&mut Action::Lift(patient))=>{
       thing.actions.pop_front();
@@ -2048,11 +2185,13 @@ impl Scripts {
      Some(Action::Delete)=>{
       thing.gone=true;
       // Who sits or lies in a vehicle goes with it, and so does its load.
+      let guard=thing.guard;
       let inside:Vec<u64>=thing.passengers.iter().chain(&thing.transports).chain(&thing.cargo).copied().collect();
       for id in inside.into_iter().chain([id]){
        if let Some(thing)=stage.thing_mut(id){thing.gone=true;}
        stage.changes.push(Change::Deleted(id));
       }
+      if let Some(guard)=guard.and_then(|guard|stage.thing_mut(guard)){guard.leads=None;}
       break;
      },
      Some(&mut Action::Hide(hide))=>{
@@ -2869,6 +3008,62 @@ mod tests {
   scripts.stage().push(5,INSERT,Action::Execute{command:"Count".into(),target:5,child:0});
   scripts.step(0.1);
   assert_eq!((scripts.stage().thing(5).unwrap().data,scripts.stage().thing(first).is_none(),scripts.stage().thing(second).map(|t|t.name.clone())),(101,true,Some("CivilCar7".into())));
+ }
+ #[test] fn a_person_is_arrested_led_away_and_put_into_a_car(){
+  let mut stage=stage();
+  stage.prototypes.insert("stw.e4p".into(),Prototype{passengers:2,transports:1,..Prototype::default()});
+  stage.add(Thing::new(11,"pp","",PERSON,[0.0;3]));
+  stage.add(Thing::new(12,"thief","",PERSON,[500.0,0.0,0.0]));
+  stage.add(Thing::new(13,"stw","stw.e4p",VEHICLE,[900.0,0.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("namespace fp {
+    ActionCallbackResult OnPreAction(const char *Action, ActionCallback *Data) {
+     if (Action == \"EActionArrestPerson\" && Data->Parameters[1].bValue) Data->Owner->SetUserData(1);
+     return ACTION_CONTINUE; }
+    ActionCallbackResult OnPostAction(const char *Action, ActionCallback *Data) {
+     Data->Owner->SetUserData(Data->Owner->GetUserData() + 10 * (Action == \"EActionLinkPerson\" && Data->Parameters[0].iValue == 12) + 100 * (Action == \"EActionPutInCar\"));
+     return ACTION_CONTINUE; } }
+   object Police : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     Person p(Caller); Person t(&Game::GetActor(12)); Vehicle v(Target);
+     if (childID == 0) p.PushActionArrest(ACTION_NEWLIST, &t, true);
+     if (childID == 1) p.SetUserData(p.IsLinkedWithPerson() + 10 * (p.GetArrestedID() == 12) + 100 * p.GetArrested().IsArrested() + 1000 * (p.GetArrested().GetState() == PERSONSTATE_NORMAL)
+      + 10000 * (p.GetState() == PERSONSTATE_NORMAL));
+     if (childID == 2) p.PushActionPutInCar(ACTION_NEWLIST, &v);
+     if (childID == 3) p.SetUserData(p.IsLinkedWithPerson() + 10 * (p.GetArrestedID() == -1) + 100 * v.GetNumTransported() + 1000 * v.GetTransports().GetPerson(0).IsArrested());
+     if (childID == 4) p.PushActionRelease(ACTION_NEWLIST); } };").unwrap());
+  let order=|scripts:&mut Scripts,child|{scripts.stage().push(11,INSERT,Action::Execute{command:"Police".into(),target:13,child});scripts.step(0.1);};
+  let data=|scripts:&mut Scripts|scripts.stage().thing(11).unwrap().data;
+  // The thief is too far away to be held, so the officer goes there first.
+  order(&mut scripts,0);
+  assert_eq!((scripts.stage().goal(11),data(&mut scripts)),(Some([460.0,0.0,0.0]),1));
+  scripts.stage().place(11,[460.0,0.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  scripts.stage().arrived(11);
+  for _ in 0..40{scripts.step(0.1);}
+  assert!(!scripts.stage().thing(12).unwrap().arrested);
+  for _ in 0..15{scripts.step(0.1);}
+  assert_eq!((scripts.stage().thing(12).unwrap().guard(),data(&mut scripts)),(Some(11),11));
+  order(&mut scripts,1);
+  assert_eq!(data(&mut scripts),10111);
+  // It goes where the officer goes, and may not go by itself.
+  scripts.stage().place(11,[800.0,0.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  scripts.stage().send(12,[0.0;3]);
+  scripts.step(0.1);
+  assert_eq!((scripts.stage().thing(12).unwrap().position,scripts.stage().goal(12)),([755.0,0.0,0.0],None));
+  order(&mut scripts,2);
+  order(&mut scripts,3);
+  assert_eq!((data(&mut scripts),scripts.stage().thing(12).unwrap().seated()),(1110,true));
+  // One that is let go is free.
+  scripts.stage().transport(12,None);
+  scripts.stage().link(11,12);
+  order(&mut scripts,4);
+  let thief=scripts.stage().thing(12).unwrap();
+  assert_eq!((thief.arrested,thief.guard(),thief.animation()),(false,None,""));
+  // So is one whose guard falls.
+  scripts.stage().link(11,12);
+  scripts.stage().thing_mut(11).unwrap().fall(FIRE);
+  scripts.step(0.1);
+  assert_eq!((scripts.stage().thing(12).unwrap().arrested,scripts.stage().thing(11).unwrap().leads),(false,None));
+  assert_eq!(scripts.problems,BTreeSet::new());
  }
  #[test] fn a_vehicle_carries_what_the_flags_of_its_prototype_say(){
   let mut stage=stage();

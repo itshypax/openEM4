@@ -1194,6 +1194,9 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
  let carried:Vec<(u64,u64)>=figures.iter().filter_map(|f|Some((stage.thing(f.thing)?.shouldered()?,f.thing))).collect();
  let bearers:Vec<(u64,Mat4,bool,f32)>=figures.iter().filter(|f|carried.iter().any(|pair|pair.0==f.thing))
   .map(|f|(f.thing,model_matrix(f.unit.position,&f.unit.rotation()),f.sent,if f.sent{f.unit.rolled/f.unit.top_speed}else{f.since})).collect();
+ // Who is under arrest walks behind the one who leads it, in step with him.
+ let guards:Vec<(u64,Mat4,[f32;9],bool,f32)>=figures.iter().filter(|f|figures.iter().any(|led|stage.thing(led.thing).and_then(|led|led.guard())==Some(f.thing)))
+  .map(|f|(f.thing,model_matrix(f.unit.position,&f.unit.rotation()),f.unit.rotation(),f.sent,f.unit.rolled/f.unit.top_speed)).collect();
  for f in figures.iter_mut() {
   let look=&mut looks[f.kind];
   let place=|f:&Figure|model_matrix(f.unit.position,&f.unit.rotation());
@@ -1202,6 +1205,19 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    for axis in 0..3{at[3][axis]+=at[0][axis]*scripts::BURDEN_AHEAD;}
    let hangs=animation(renderer,loader,look,if walking{"walkinjured02"}else{"idleinjured02"});
    let model=look.moves[hangs].1.as_ref().map(|gait|pose(gait,seconds)).or(look.still);
+   f.show(renderer,model,at);
+   f.playing=None;
+   continue;
+  }
+  let guard=stage.thing(f.thing).and_then(|thing|thing.guard());
+  if let Some(&(_,mut at,turn,walking,seconds))=guard.and_then(|guard|guards.iter().find(|known|known.0==guard)) {
+   for axis in 0..3{at[3][axis]-=at[0][axis]*scripts::LED_BEHIND;}
+   let position=[at[3][0],at[3][1],at[3][2]];
+   f.unit=Unit::new(position,turn,position[2],PERSON_BOUNDS);
+   let stands=animation(renderer,loader,look,scripts::ARRESTED);
+   let gait=if walking{look.gait.as_ref()}else{look.moves[stands].1.as_ref()};
+   if !walking{f.since+=dt;}
+   let model=gait.map(|gait|pose(gait,if walking{seconds}else{f.since})).or(look.still);
    f.show(renderer,model,at);
    f.playing=None;
    continue;
