@@ -324,6 +324,8 @@ pub struct Stage {
  /// The kinds of things a command said it takes as its target.
  targets:Vec<(Value,i64)>,
  pub changes:Vec<Change>,
+ /// The calls that ask for a key, `Input::LCtrlPressed`, whose key is down.
+ pub keys:Vec<&'static str>,
  /// What scripts wrote with `System::Log`.
  pub log:Vec<String>,
  /// What scripts told the player with `Game::ShowHelpTextWindow`.
@@ -1069,6 +1071,8 @@ impl Stage {
    "Game::GetActors"=>self.list(args.first(),true),
    "Game::GetGameObjectsWithPrefix"=>Value::List(Rc::new(self.things().filter(|t|t.kind!=VIRTUAL&&t.kind!=FLOOR&&t.name.starts_with(&text(0))).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
    "Game::GetSelectedGameObjects"=>Value::List(Rc::new(self.selected.iter().filter(|&&id|self.thing(id).is_some()).map(|&id|handle(id)).collect::<Vec<_>>().into())),
+   "Game::GetNumSelectedGameObjects"=>Value::Int(self.selected.iter().filter(|&&id|self.thing(id).is_some()).count() as i64),
+   _ if name.starts_with("Input::")&&name.ends_with("Pressed")=>Value::Int(self.keys.contains(&name) as i64),
    "Game::GetRealTime"=>Value::Float(self.seconds),
    "Game::GetCommandPos"=>Value::vector(self.command_pos),
    "Commands::CheckMoveConditions"=>Value::Native(Rc::from("MoveResult"),id_of(args.get(1)).unwrap_or(0)),
@@ -1525,7 +1529,9 @@ impl Host for Stage {
    },
    Some(object @ Value::Object(_)) if name=="SetIcon"=>{self.icons.push((object.clone(),args.first().map(Value::to_text).unwrap_or_default()));Some(Value::Void)},
    Some(object @ Value::Object(_)) if name=="SetValidTargets"=>{self.targets.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
-   Some(object @ Value::Object(_)) if name=="SetPriority"=>{self.priorities.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
+   Some(object @ Value::Object(_)) if name=="SetPriority"=>{
+    self.priorities.retain(|(set,_)|!same(set,object));
+    self.priorities.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
    Some(object @ Value::Object(_)) if name=="SetRestrictions"=>{
     if args.first().map_or(0,Value::int)&SELF_EXECUTE!=0{self.direct.push(object.clone());}
     Some(Value::Void)
@@ -1588,6 +1594,9 @@ impl Host for Stage {
 }
 
 /// A command as its script defines it.
+/// Whether two values are the same object of a script.
+fn same(a:&Value,b:&Value)->bool{matches!((a,b),(Value::Object(a),Value::Object(b)) if Rc::ptr_eq(a,b))}
+
 struct Command {
  object:Value,
  /// Whether it shows among the commands of a thing: those without a picture only mark what a thing has.
@@ -1596,8 +1605,6 @@ struct Command {
  picture:Option<PathBuf>,
  /// Whether a click runs it at once; the others ask for a target first.
  direct:bool,
- /// Which of the commands that take a target a right click means: the highest.
- priority:i64,
  /// The kinds of things it takes as its target, if it said so.
  targets:Option<i64>,
 }
@@ -1633,9 +1640,7 @@ impl Scripts {
    let icon=self.interp.host.icons.iter().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|(_,icon)|icon.clone());
    // The game's own commands set no icon: theirs is the picture that is named like the command.
    let picture=self.interp.host.root.as_deref().and_then(|root|assets::resolve_game_ref(root,&format!("UI/Game/Icons/Commands/{}_normal.dds",icon.as_deref().unwrap_or(&name))));
-   // A constructor may set the priority more than once, the last time counts.
-   let priority=self.interp.host.priorities.iter().rev().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map_or(0,|&(_,priority)|priority);
-   let command=Command{object:object.clone(),shown:picture.is_some()||icon.is_some(),picture,direct:is(&self.interp.host.direct),priority,
+   let command=Command{object:object.clone(),shown:picture.is_some()||icon.is_some(),picture,direct:is(&self.interp.host.direct),
     targets:self.interp.host.targets.iter().rev().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|&(_,kinds)|kinds)};
    self.commands.insert(name.to_lowercase(),command);
   }
@@ -1725,28 +1730,39 @@ impl Scripts {
  /// `false` if the script of the command does not take that target.
  pub fn aim(&mut self,id:u64,command:&str,target:Option<u64>,at:[f64;3])->bool{
   if !self.interp.host.obeys(id){return false;}
-  let Some((object,kinds))=self.commands.get(&command.to_lowercase()).map(|command|(command.object.clone(),command.targets)) else{return false};
   let ground=self.interp.host.ground(at);
   let target=target.unwrap_or(ground);
-  // A street is floor to a command that names only the floor.
-  let kind=self.interp.host.thing(target).map_or(0,|thing|if thing.kind==STREET{STREET|FLOOR}else{thing.kind});
-  let takes=kinds.map_or(true,|kinds|kinds&kind!=0)&&(!self.interp.has_method(&object,"CheckTarget")||match self.interp.call(&object,"CheckTarget",vec![handle(id),handle(target),Value::Int(0)]) {
-   Ok(takes)=>takes.truth(),
-   Err(error)=>{self.problems.insert(format!("{command}: {error}"));false},
-  });
+  let takes=self.takes(id,command,target);
   if takes{self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target,child:0});}
   takes
+ }
+ fn takes(&mut self,id:u64,command:&str,target:u64)->bool{
+  let Some((object,kinds))=self.commands.get(&command.to_lowercase()).map(|command|(command.object.clone(),command.targets)) else{return false};
+  // A street is floor to a command that names only the floor.
+  let kind=self.interp.host.thing(target).map_or(0,|thing|if thing.kind==STREET{STREET|FLOOR}else{thing.kind});
+  kinds.map_or(true,|kinds|kinds&kind!=0)&&(!self.interp.has_method(&object,"CheckTarget")||match self.interp.call(&object,"CheckTarget",vec![handle(id),handle(target),Value::Int(0)]) {
+   Ok(takes)=>takes.truth(),
+   Err(error)=>{self.problems.insert(format!("{command}: {error}"));false},
+  })
  }
  /// What a right click means to a thing, as in the game: of its commands that take a target, the one with the
  /// highest priority that takes this one. Gives the thing that command and returns its name.
  pub fn default_command(&mut self,id:u64,target:Option<u64>,at:[f64;3])->Option<String>{
+  let ground=self.interp.host.ground(at);
   let thing=self.interp.host.thing(id)?;
-  let mut candidates:Vec<(i64,String)>=thing.commands.iter().filter(|name|!thing.disabled.contains(&name.to_lowercase())).filter_map(|name|{
+  let candidates:Vec<(Value,String)>=thing.commands.iter().filter(|name|!thing.disabled.contains(&name.to_lowercase())).filter_map(|name|{
    let command=self.commands.get(&name.to_lowercase()).filter(|command|!command.direct)?;
-   self.interp.has_method(&command.object,"CheckTarget").then(||(command.priority,name.clone()))
+   self.interp.has_method(&command.object,"CheckTarget").then(||(command.object.clone(),name.clone()))
   }).collect();
-  candidates.sort_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.cmp(&b.1)));
-  candidates.into_iter().map(|(_,name)|name).find(|name|self.possible(id,name)&&self.aim(id,name,target,at))
+  // All of them are asked before the highest is picked: `CheckTarget` sets the priority too, by the target and the keys held.
+  let mut willing=Vec::new();
+  for (object,name) in candidates {
+   if !self.possible(id,&name)||!self.takes(id,&name,target.unwrap_or(ground)){continue;}
+   let priority=self.interp.host.priorities.iter().find(|(set,_)|same(set,&object)).map_or(0,|&(_,priority)|priority);
+   willing.push((std::cmp::Reverse(priority),name));
+  }
+  willing.sort();
+  willing.into_iter().map(|(_,name)|name).find(|name|self.aim(id,name,target,at))
  }
  /// Whether the script of a command holds it possible for a thing now.
  fn possible(&mut self,id:u64,command:&str)->bool{
@@ -2095,6 +2111,22 @@ mod tests {
   // A command a script switched off is passed over, and with none left the click means nothing.
   scripts.stage().thing_mut(9).unwrap().disabled.extend(["fetch","enter"].map(String::from));
   assert_eq!((scripts.default_command(9,Some(5),[0.0;3]),scripts.problems.len()),(None,0));
+ }
+ #[test] fn a_key_that_is_held_changes_what_commands_mean(){
+  let mut stage=stage();
+  stage.add(Thing::new(9,"fm","",PERSON,[0.0;3]));
+  stage.thing_mut(9).unwrap().commands.extend(["Walk","Run","Call"].map(String::from));
+  stage.selected=vec![9];
+  let mut scripts=Scripts::new(stage);
+  let push="void PushActions(GameObject *Caller, Actor *Target, int childID) {} };";
+  scripts.add(&format!("object Walk : CommandScript {{ Walk() {{ SetPriority(100); }} bool CheckTarget(GameObject *Caller, Actor *Target, int childID) {{ return true; }} {push}
+   object Run : CommandScript {{ bool CheckTarget(GameObject *Caller, Actor *Target, int childID) {{ SetPriority(50); if (Input::LShiftPressed()) SetPriority(200); return true; }} {push}
+   object Call : CommandScript {{ Call() {{ SetIcon(\"call\"); }} bool CheckPossible(GameObject *Caller) {{ return Input::LCtrlPressed() && Game::GetNumSelectedGameObjects() < 2; }} {push}")).unwrap();
+  let mut with=|keys:&[&'static str]|{scripts.stage().keys=keys.to_vec();(scripts.default_command(9,None,[0.0;3]),scripts.offers(9).len())};
+  assert_eq!(with(&[]),(Some("Walk".into()),0));
+  assert_eq!(with(&["Input::LShiftPressed"]),(Some("Run".into()),0));
+  assert_eq!(with(&["Input::LCtrlPressed"]),(Some("Walk".into()),1));
+  assert_eq!(scripts.problems.len(),0);
  }
  #[test] fn a_person_works_on_an_object_with_what_it_holds(){
   let mut stage=stage();

@@ -306,6 +306,11 @@ fn band(a:[f32;3],b:[f32;3],half:f32)->Mat4{
  [[along[0],along[1],along[2],0.0],[-along[1]*across,along[0]*across,0.0,0.0],[0.0,0.0,1.0,0.0],[(a[0]+b[0])/2.0,(a[1]+b[1])/2.0,(a[2]+b[2])/2.0,1.0]]
 }
 
+/// The keys scripts ask for, by the call they do it with.
+// shortcut: that Alt is the priority key is a guess, scripts only show that it is neither Ctrl nor Shift; correct it once somebody tries it in the game.
+const KEYS:[(&str,KeyCode);6]=[("Input::LCtrlPressed",KeyCode::ControlLeft),("Input::RCtrlPressed",KeyCode::ControlRight),
+ ("Input::LShiftPressed",KeyCode::ShiftLeft),("Input::RShiftPressed",KeyCode::ShiftRight),
+ ("Input::PriorityKeyPressed",KeyCode::AltLeft),("Input::PriorityKeyPressed",KeyCode::AltRight)];
 const DIGITS:[KeyCode;10]=[KeyCode::Digit0,KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3,KeyCode::Digit4,KeyCode::Digit5,KeyCode::Digit6,KeyCode::Digit7,KeyCode::Digit8,KeyCode::Digit9];
 
 /// What is selected once a thing of scripts is: the vehicle that shows it if the player commands that, else the thing itself.
@@ -1532,6 +1537,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       person=person.filter(|id|figures.iter().any(|f|f.thing==*id)||scripts.stage().thing(*id).is_some_and(|thing|thing.kind!=scripts::PERSON));
       let chosen=person.or(selected.and_then(|i|vehicles[i].thing));
       scripts.stage().selected=chosen.into_iter().collect();
+      scripts.stage().keys=KEYS.iter().filter(|(_,key)|held.contains(key)).map(|&(call,_)|call).collect();
       scripts.update();
       scripts.step(dt);
       // Scripts select and deselect too: AUBPlus selects the object that starts the shift.
