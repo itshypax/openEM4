@@ -17,6 +17,14 @@ pub fn transform_point(m:Mat4,p:[f32;3])->[f32;4]{
  for (r,v) in out.iter_mut().enumerate(){*v=m[0][r]*p[0]+m[1][r]*p[1]+m[2][r]*p[2]+m[3][r];}
  out
 }
+/// Whether a ball may be seen in a view: false only for one that lies wholly beyond an edge of the picture or behind the camera.
+pub fn in_view(view_proj:Mat4,centre:[f32;3],radius:f32)->bool{
+ let row=|r:usize|[0,1,2,3].map(|c|view_proj[c][r]);
+ let (x,y,w)=(row(0),row(1),row(3));
+ let sum=|side:[f32;4],sign:f32|[0,1,2,3].map(|i|w[i]+side[i]*sign);
+ [sum(x,1.0),sum(x,-1.0),sum(y,1.0),sum(y,-1.0),w].iter()
+  .all(|p|p[0]*centre[0]+p[1]*centre[1]+p[2]*centre[2]+p[3]>=-radius*(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]).sqrt())
+}
 /// Right-handed projection with depth 0..1.
 pub fn perspective(fov_y:f32,aspect:f32,near:f32,far:f32)->Mat4{
  let f=1.0/(fov_y/2.0).tan();
@@ -72,6 +80,14 @@ impl OrbitCamera {
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn a_ball_is_out_of_view_only_when_all_of_it_is(){
+  // The camera looks along -x from 500 away; 40 degrees show 182 to either side of the target.
+  let view=OrbitCamera{target:[0.0;3],yaw:0.0,pitch:0.0,distance:500.0}.view_proj(1.0);
+  let seen=|centre,radius|in_view(view,centre,radius);
+  assert!(seen([0.0;3],1.0)&&seen([0.0,170.0,0.0],1.0)&&seen([0.0,0.0,-170.0],1.0));
+  assert!(!seen([0.0,250.0,0.0],20.0)&&!seen([0.0,0.0,250.0],20.0)&&seen([0.0,250.0,0.0],100.0));
+  assert!(!seen([900.0,0.0,0.0],20.0));
+ }
  #[test] fn target_lands_in_screen_centre(){
   let cam=OrbitCamera{target:[100.0,-50.0,7.0],yaw:0.7,pitch:0.9,distance:800.0};
   let p=transform_point(cam.view_proj(16.0/9.0),cam.target);

@@ -22,6 +22,7 @@ pub struct CloudId(usize);
 #[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
 pub struct Particle {pub transform:Mat4,pub tint:[f32;4]}
 /// A run of indices drawn with one texture.
+#[derive(Clone)]
 pub struct Batch {pub indices:Range<u32>,pub texture:TextureId}
 /// Floor texture as the map stores it: `tiles_x * tiles_y` square BC1 tiles, row by row.
 pub struct FloorTiles<'a> {pub tiles_x:u32,pub tiles_y:u32,pub tile_size:u32,pub bc1:&'a [u8]}

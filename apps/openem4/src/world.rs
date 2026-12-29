@@ -2,7 +2,7 @@
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
 use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::Attachment,v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
-use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
+use em4_render::{camera::{in_view,model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
  event_loop::{ControlFlow,EventLoop},
@@ -628,16 +628,46 @@ impl Loader {
 }
 
 /// What moves of a model all the time, like a tree in the wind or a fan: its vertices when it is still, and the frames of each part with the seconds it has been in them.
-struct Sway {still:Vec<Vertex>,parts:Vec<(Vec<Frame>,f32)>}
+#[derive(Clone)]
+struct Sway {still:Vec<Vertex>,parts:Vec<(Arc<Vec<Frame>>,f32)>}
 impl Sway {
- fn of(mesh:Mesh)->Option<Self>{(!mesh.sways.is_empty()).then(||Sway{still:mesh.vertices,parts:mesh.sways.into_iter().map(|frames|(frames,0.0)).collect()})}
- /// The vertices so many seconds later. An animation ends as it begins, so it starts over.
- fn blow(&mut self,dt:f32)->Vec<Vertex>{
-  self.parts.iter_mut().fold(self.still.clone(),|vertices,(frames,at)|{
-   *at=(*at+dt)%v3o_mesh::duration(frames);
-   v3o_mesh::pose(&vertices,frames,*at)
-  })
+ fn of(mesh:Mesh)->Option<Self>{(!mesh.sways.is_empty()).then(||Sway{still:mesh.vertices,parts:mesh.sways.into_iter().map(|frames|(Arc::new(frames),0.0)).collect()})}
+ /// The same, so far ahead in every animation: 0.5 is half of it.
+ fn ahead(&self,share:f32)->Self{
+  let mut sway=self.clone();
+  for (frames,at) in &mut sway.parts{*at=share*v3o_mesh::duration(frames);}
+  sway
  }
+ /// How far from its place the model reaches at most.
+ fn reach(&self)->f32{
+  let longest=|all:&mut dyn Iterator<Item=[f32;3]>|all.map(|[x,y,z]|x*x+y*y+z*z).fold(0.0,f32::max).sqrt();
+  longest(&mut self.still.iter().map(|vertex|vertex.position))+longest(&mut self.parts.iter().flat_map(|(frames,_)|frames.iter()).flat_map(|frame|&frame.moved).map(|moved|moved.1))
+ }
+ fn pass(&mut self,dt:f32){for (frames,at) in &mut self.parts{*at=(*at+dt)%v3o_mesh::duration(frames);}}
+ fn vertices(&self)->Vec<Vertex>{self.parts.iter().fold(self.still.clone(),|vertices,(frames,at)|v3o_mesh::pose(&vertices,frames,*at))}
+}
+/// Of the objects of a kind that move all the time, every so-manieth moves in step.
+const STEPS:usize=4;
+/// A model that moves all the time, and the balls its instances stay in.
+struct Swaying {model:ModelId,sway:Sway,places:Vec<[f32;3]>,reach:f32}
+impl Swaying {
+ /// Moves on, an animation starts over at its end. It is drawn anew only where the camera looks.
+ fn blow(&mut self,renderer:&mut WorldRenderer,view_proj:Mat4,dt:f32){
+  self.sway.pass(dt);
+  if self.places.iter().any(|&place|in_view(view_proj,place,self.reach)){renderer.set_vertices(self.model,&model_vertices(&self.sway.vertices()));}
+ }
+}
+/// Adds the model of so many objects, and says which instance of what each of them is. Those that move are spread
+/// over a few models, so that they do not all move in step.
+fn add_objects(renderer:&mut WorldRenderer,sways:&mut Vec<Swaying>,(vertices,indices,batches):&(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),sway:Option<Sway>,drawn:&[Mat4],places:&[Mat4])->Vec<(ModelId,u32)>{
+ let steps=if sway.is_some(){STEPS.min(drawn.len())}else{1};
+ let models:Vec<ModelId>=(0..steps).map(|step|{
+  let every=|all:&[Mat4]|all.iter().skip(step).step_by(steps).copied().collect::<Vec<_>>();
+  let model=renderer.add_model(vertices,indices,batches.clone(),&every(drawn));
+  if let Some(sway)=&sway{sways.push(Swaying{model,sway:sway.ahead(step as f32/steps as f32),reach:sway.reach(),places:every(places).iter().map(|place|[place[3][0],place[3][1],place[3][2]]).collect()});}
+  model
+ }).collect();
+ (0..drawn.len()).map(|n|(models[n%steps],(n/steps) as u32)).collect()
 }
 
 struct LoadReport {grid:Grid,
@@ -646,8 +676,7 @@ struct LoadReport {grid:Grid,
  /// What covers each house that can be entered, by the id of the house: the model and the instance.
  lids:HashMap<u64,(ModelId,u32)>,
  /// The models that move all the time.
- // shortcut: all objects of a kind move in step; give them models of their own in a few groups if that shows.
- sways:Vec<(ModelId,Sway)>,
+ sways:Vec<Swaying>,
  /// Where incidents may turn up: the vehicles the map comes with.
  sites:Vec<[f32;2]>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
@@ -668,20 +697,19 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  for key in &order {
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
-  let (((vertices,indices,batches),sway),cover)=match loader.covered(renderer,prototype){
+  let ((buffers,sway),cover)=match loader.covered(renderer,prototype){
    Ok([Some(model),cover])=>(model,cover),
    Ok(_)=>continue,
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
   };
   let drawn:Vec<Mat4>=placed.iter().zip(&transforms).map(|(i,&transform)|if seen(i){transform}else{NOWHERE}).collect();
-  let model=renderer.add_model(&vertices,&indices,batches,&drawn);
-  report.placed.extend(placed.iter().zip(&transforms).enumerate().map(|(n,(&i,&transform))|(map.objects[i].id as u64,(model,n as u32,transform))));
-  report.sways.extend(sway.map(|sway|(model,sway)));
-  if let Some(((vertices,indices,batches),sway))=cover {
-   let lid=renderer.add_model(&vertices,&indices,batches,&drawn);
-   report.sways.extend(sway.map(|sway|(lid,sway)));
-   report.lids.extend(placed.iter().enumerate().map(|(n,&i)|(map.objects[i].id as u64,(lid,n as u32))));
+  let slots=add_objects(renderer,&mut report.sways,&buffers,sway,&drawn,&transforms);
+  report.placed.extend(placed.iter().zip(&transforms).zip(slots).map(|((&i,&transform),(model,slot))|(map.objects[i].id as u64,(model,slot,transform))));
+  if let Some((buffers,sway))=cover {
+   let slots=add_objects(renderer,&mut report.sways,&buffers,sway,&drawn,&transforms);
+   report.lids.extend(placed.iter().zip(slots).map(|(&i,slot)|(map.objects[i].id as u64,slot)));
   }
+  let (vertices,indices,_)=buffers;
   let (placed,transforms):(Vec<usize>,Vec<Mat4>)=placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(&i,&t)|(i,t)).unzip();
   if is_deck(key) {
    for &transform in &transforms {raise_deck(&mut report.grid,&vertices,&indices,transform);}
@@ -1471,7 +1499,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
     },
     WindowEvent::RedrawRequested=>{
      let dt=last_frame.elapsed().as_secs_f32().min(0.1);last_frame=Instant::now();
-     for (model,sway) in &mut sways{renderer.set_vertices(*model,&model_vertices(&sway.blow(dt)));}
+     let view_proj=camera.view_proj(renderer.aspect());
+     for sway in &mut sways{sway.blow(&mut renderer,view_proj,dt);}
      let down=|keys:&[KeyCode]|keys.iter().any(|k|held.contains(k)) as i32 as f32;
      let ahead=down(&[KeyCode::KeyW,KeyCode::ArrowUp])-down(&[KeyCode::KeyS,KeyCode::ArrowDown]);
      let side=down(&[KeyCode::KeyD,KeyCode::ArrowRight])-down(&[KeyCode::KeyA,KeyCode::ArrowLeft]);
@@ -2059,8 +2088,10 @@ mod tests {
  #[test] fn the_wind_starts_over_and_every_part_has_its_own_time(){
   let frames=|vertex,lasts|vec![(lasts,0.0),(lasts,4.0),(0.001,0.0)].into_iter().map(|(lasts,by)|Frame{name:"wind".into(),lasts,moved:vec![(vertex,[by,0.0,0.0],[0.0;3])]}).collect::<Vec<_>>();
   let still=vec![Vertex{position:[0.0;3],normal:[0.0;3],uv:[0.0;2]};2];
-  let mut sway=Sway{still,parts:vec![(frames(0,1.0),0.0),(frames(1,2.0),0.0)]};
-  let mut after=|dt|sway.blow(dt).iter().map(|vertex|vertex.position[0]).collect::<Vec<_>>();
+  let mut sway=Sway{still,parts:vec![(Arc::new(frames(0,1.0)),0.0),(Arc::new(frames(1,2.0)),0.0)]};
+  assert_eq!(sway.reach(),4.0);
+  assert_eq!(sway.ahead(0.25).vertices().iter().map(|vertex|vertex.position[0]).collect::<Vec<_>>(),[2.0,2.0]);
+  let mut after=|dt|{sway.pass(dt);sway.vertices().iter().map(|vertex|vertex.position[0]).collect::<Vec<_>>()};
   assert_eq!(after(1.0),[4.0,2.0]);
   assert_eq!(after(1.5),[2.0,3.0]);
  }
