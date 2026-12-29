@@ -1,7 +1,7 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::Arc,time::Instant};
-use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},v3o_mesh::{Mesh,Shine,Surface}};
+use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
@@ -46,9 +46,10 @@ pub fn terrain_mesh(map:&Map)->(Vec<TerrainVertex>,Vec<u32>){
  (vertices,indices)
 }
 
+fn model_vertices(vertices:&[Vertex])->Vec<ModelVertex>{vertices.iter().map(|v|ModelVertex{pos:v.position,normal:v.normal,uv:v.uv}).collect()}
 /// Vertex and index data with the triangles grouped into one index run per surface.
 pub fn model_buffers(mesh:&Mesh)->(Vec<ModelVertex>,Vec<u32>,Vec<(Range<u32>,usize)>){
- let vertices=mesh.vertices.iter().map(|v|ModelVertex{pos:v.position,normal:v.normal,uv:v.uv}).collect();
+ let vertices=model_vertices(&mesh.vertices);
  let mut order:Vec<usize>=(0..mesh.triangles.len()).collect();
  order.sort_by_key(|&i|mesh.triangles[i].surface_index);
  let mut indices=Vec::with_capacity(order.len()*3);
@@ -502,11 +503,6 @@ impl Loader {
   let mesh=assets::load_burnt(&self.root,prototype,full)?;
   self.buffers(renderer,&mesh)
  }
- /// A prototype at the end of an animation of its model, or nothing if the model has none of that name.
- fn posed(&mut self,renderer:&mut WorldRenderer,prototype:&str,animation:&str)->Option<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>)>{
-  let mesh=assets::load_posed(&self.root,prototype,animation).ok()??;
-  self.buffers(renderer,&mesh).ok()
- }
  /// The mesh as the renderer takes it, with its textures loaded.
  fn buffers(&mut self,renderer:&mut WorldRenderer,mesh:&Mesh)->Result<(Vec<ModelVertex>,Vec<u32>,Vec<Batch>),String>{
   self.warnings.extend(mesh.warnings.iter().cloned());
@@ -934,19 +930,42 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
 const PROPS:usize=64;
 /// An object scripts created: which model shows it and which instance of that.
 struct Prop {thing:u64,kind:usize,slot:u32}
-/// How an object of a prototype shows: as it is, without the parts that are objects of their own, at the end of an animation
-/// of its model, half burnt down, or burnt out.
+/// How an object of a prototype shows: as it is, without the parts that are objects of their own, as a model only the thing
+/// with this id shows as, because it moves, half burnt down, or burnt out.
 #[derive(Debug,Clone,Copy)]
-enum Shape<'a> {Whole,Bare,Posed(&'a str),HalfBurnt,Burnt}
+enum Shape {Whole,Bare,Own(u64),HalfBurnt,Burnt}
+/// A thing in an animation of its model, a gate that opens: `at` is the seconds it has been in it, `kind` the model it
+/// shows as meanwhile, or nothing if its model has no such animation. `frames` is empty once it has come to its end.
+struct Swing {prototype:String,animation:String,at:f32,kind:Option<usize>,still:Vec<Vertex>,frames:Vec<Frame>}
+/// Where among `kinds` the model is that a thing shows as while scripts have it in an animation. A new one starts here.
+fn swing(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,swings:&mut HashMap<u64,Swing>,thing:&Thing)->Option<usize>{
+ let name=thing.animation();
+ if name.is_empty(){swings.remove(&thing.id);return None;}
+ // The world hears of every change of a thing; a gate that stands open does not open again for that.
+ if let Some(known)=swings.get(&thing.id).filter(|swing|swing.animation==name&&swing.prototype==thing.prototype){return known.kind;}
+ let (still,frames)=assets::load_animation(&loader.root,&thing.prototype,name).ok().flatten().unwrap_or_default();
+ let kind=(!frames.is_empty()).then(||kind(renderer,loader,kinds,&thing.prototype,Shape::Own(thing.id))).filter(|&at|kinds[at].1.is_some());
+ swings.insert(thing.id,Swing{prototype:thing.prototype.clone(),animation:name.into(),at:0.0,kind,still,frames});
+ kind
+}
+/// Moves on all that is in an animation, and leaves it in the last frame.
+// shortcut: one that ends as it began, a wave of water, runs once as well; repeat those once it is known which the game repeats.
+fn swing_on(renderer:&mut WorldRenderer,kinds:&[(String,Option<ModelId>)],swings:&mut HashMap<u64,Swing>,dt:f32){
+ for swing in swings.values_mut().filter(|swing|!swing.frames.is_empty()) {
+  let Some(model)=swing.kind.and_then(|at|kinds[at].1) else{continue};
+  swing.at+=dt;
+  renderer.set_vertices(model,&model_vertices(&v3o_mesh::pose(&swing.still,&swing.frames,swing.at)));
+  if swing.at>=v3o_mesh::duration(&swing.frames){swing.frames.clear();swing.still.clear();}
+ }
+}
 /// Where among `kinds` a prototype in this shape is. It is built when first asked for, with `PROPS` instances, and is
 /// nothing for a prototype that has no model for it.
 fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,prototype:&str,shape:Shape)->usize{
- let key=format!("{prototype}\n{shape:?}");
+ let key=if let Shape::Own(id)=shape{format!("{prototype}\n{id}")}else{format!("{prototype}\n{shape:?}")};
  if let Some(at)=kinds.iter().position(|(known,_)|*known==key){return at;}
  let buffers=match shape {
-  Shape::Whole=>loader.model(renderer,prototype).ok(),
+  Shape::Whole|Shape::Own(_)=>loader.model(renderer,prototype).ok(),
   Shape::Bare=>loader.bare(renderer,prototype).ok(),
-  Shape::Posed(animation)=>loader.posed(renderer,prototype,animation),
   Shape::HalfBurnt|Shape::Burnt=>loader.burnt(renderer,prototype,matches!(shape,Shape::Burnt)).ok(),
  };
  // Scripts create many objects that are only there to run commands; their prototype has no model.
@@ -955,20 +974,17 @@ fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Op
  kinds.len()-1
 }
 /// Where among `kinds` the model is that a thing shows in place of its own, if it has one for that: burnt as far as it is,
-/// or in the animation scripts gave it, a gate standing open.
-fn changed(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,thing:&Thing)->Option<usize>{
+/// or in the animation scripts gave it, see `Swing`.
+fn changed(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,swings:&mut HashMap<u64,Swing>,thing:&Thing)->Option<usize>{
  let burnt=match thing.burnt(){scripts::BURNT=>Some(Shape::Burnt),scripts::HALF_BURNT=>Some(Shape::HalfBurnt),_=>None};
- let posed=Some(thing.animation()).filter(|animation|!animation.is_empty()).map(Shape::Posed);
- burnt.into_iter().chain(posed).find_map(|shape|{
-  let at=kind(renderer,loader,kinds,&thing.prototype,shape);
-  kinds[at].1.map(|_|at)
- })
+ burnt.map(|shape|kind(renderer,loader,kinds,&thing.prototype,shape)).filter(|&at|kinds[at].1.is_some())
+  .or_else(||swing(renderer,loader,kinds,swings,thing))
 }
 /// Draws an object of scripts where they put it, or takes it away: `thing` is `None` for one that is gone or hidden.
 /// `kinds` holds the models seen so far, see `kind`.
 // shortcut: it stands in nobody's way; block the grid under it once scripts build barriers.
-fn put(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,props:&mut Vec<Prop>,id:u64,thing:Option<&Thing>){
- let wanted=thing.map(|thing|changed(renderer,loader,kinds,thing)
+fn put(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,swings:&mut HashMap<u64,Swing>,props:&mut Vec<Prop>,id:u64,thing:Option<&Thing>){
+ let wanted=thing.map(|thing|changed(renderer,loader,kinds,swings,thing)
   .unwrap_or_else(||kind(renderer,loader,kinds,&thing.prototype,if thing.apart(){Shape::Bare}else{Shape::Whole})));
  let mut known=props.iter().position(|p|p.thing==id);
  // One that is gone leaves its place, and so does one that shows as another model now: that follows below.
@@ -1205,7 +1221,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut lanes,mut cars)=(spawn_lanes(&map,true),Vec::<Car>::new());
  let (mut walks,mut gaits,mut walkers)=(spawn_lanes(&map,false),Vec::new(),Vec::<Walker>::new());
  let (mut looks,mut figures)=(Vec::<Look>::new(),Vec::<Figure>::new());
- let (mut kinds,mut props)=(Vec::new(),Vec::<Prop>::new());
+ let (mut kinds,mut swings,mut props)=(Vec::new(),HashMap::new(),Vec::<Prop>::new());
  // The person of scripts the player has selected, in place of a vehicle.
  let mut person:Option<u64>=None;
  println!("{} lanes of traffic, {} of persons",lanes.len(),walks.len());
@@ -1418,8 +1434,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if let Some(&(model,instance,transform))=placed.get(&id).filter(|_|!person) {
         // A gate of the map that scripts opened and a tree that burnt down show as another model, in the place of their own.
         let shown=thing.filter(|thing|!thing.hidden);
-        let posed=shown.filter(|thing|changed(&mut renderer,&mut loader,&mut kinds,thing).is_some());
-        put(&mut renderer,&mut loader,&mut kinds,&mut props,id,posed);
+        let posed=shown.filter(|thing|changed(&mut renderer,&mut loader,&mut kinds,&mut swings,thing).is_some());
+        put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,posed);
         let stands_in=props.iter().any(|p|p.thing==id);
         renderer.set_instance(model,instance,if shown.is_some()&&!stands_in{transform}else{NOWHERE});
         if let Some(&(lid,slot))=lids.get(&id){renderer.set_instance(lid,slot,if shown.is_some()&&!stands_in&&!open.contains(&id){transform}else{NOWHERE});}
@@ -1431,7 +1447,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         continue;
        }
        if thing.is_some_and(|thing|thing.kind==scripts::OBJECT)||props.iter().any(|p|p.thing==id) {
-        put(&mut renderer,&mut loader,&mut kinds,&mut props,id,thing.filter(|thing|!thing.hidden));
+        put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,thing.filter(|thing|!thing.hidden));
         continue;
        }
        let wanted=thing.filter(|thing|thing.kind==scripts::VEHICLE&&!thing.hidden);
@@ -1467,6 +1483,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         (None,None)=>{},
        }
       }
+      swing_on(&mut renderer,&kinds,&mut swings,dt);
       walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y|surface_z(&map,&grid,x,y),dt);
       // The cover of a house is off while somebody of the squad is in it, so that the player sees them at work.
       let entered=scripts.stage().entered();

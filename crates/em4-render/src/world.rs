@@ -227,7 +227,8 @@ impl WorldRenderer {
  pub fn add_model(&mut self,vertices:&[ModelVertex],indices:&[u32],batches:Vec<Batch>,instances:&[Mat4])->ModelId{
   let device=&self.gpu.device;
   self.models.push(Model{
-   vertices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model vertices"),contents:bytemuck::cast_slice(vertices),usage:wgpu::BufferUsages::VERTEX}),
+   vertices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model vertices"),contents:bytemuck::cast_slice(vertices),
+    usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST}),
    indices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model indices"),contents:bytemuck::cast_slice(indices),usage:wgpu::BufferUsages::INDEX}),
    batches,
    instances:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model instances"),contents:bytemuck::cast_slice(instances),
@@ -235,8 +236,13 @@ impl WorldRenderer {
    instance_count:instances.len() as u32});
   ModelId(self.models.len()-1)
  }
- /// Moves existing instances; the instance count of a model is fixed when it is added.
- /// Moves one instance of a model.
+ /// Bends a model, all its instances at once. It takes the vertices the model was added with, elsewhere.
+ pub fn set_vertices(&mut self,model:ModelId,vertices:&[ModelVertex]){
+  let bytes=bytemuck::cast_slice(vertices);
+  let buffer=&self.models[model.0].vertices;
+  if bytes.len() as u64==buffer.size(){self.gpu.queue.write_buffer(buffer,0,bytes);}
+ }
+ /// Moves one instance of a model; how many there are is fixed when it is added.
  pub fn set_instance(&mut self,model:ModelId,index:u32,transform:Mat4){
   let m=&self.models[model.0];
   if index<m.instance_count{self.gpu.queue.write_buffer(&m.instances,index as u64*64,bytemuck::bytes_of(&transform));}

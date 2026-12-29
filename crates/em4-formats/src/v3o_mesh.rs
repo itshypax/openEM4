@@ -3,7 +3,7 @@
 use std::io::{self,ErrorKind};
 use serde::Serialize;
 fn bad(s:&str)->io::Error {io::Error::new(ErrorKind::InvalidData,s.to_owned())}
-#[derive(Debug,Serialize)]
+#[derive(Clone,Debug,Serialize)]
 pub struct Vertex {pub position:[f32;3],pub normal:[f32;3],pub uv:[f32;2]}
 /// How the sky shows on a surface. The prototype says so, a model alone does not.
 #[derive(Clone,Copy,Debug,Default,PartialEq,Serialize)]
@@ -83,9 +83,9 @@ pub fn parse(bytes:&[u8])->io::Result<Mesh>{
  Ok(Mesh{version,vertices,triangles,surfaces,warnings})
 }
 /// One frame of an animation a model brings itself, as doors and gates do: the vertices it moves, each with how far
-/// from where the model has it and with the normal it has there.
+/// from where the model has it and with the normal it has there. `lasts` is the seconds to the next frame.
 #[derive(Debug)]
-pub struct Frame {pub name:String,pub moved:Vec<(usize,[f32;3],[f32;3])>}
+pub struct Frame {pub name:String,pub lasts:f32,pub moved:Vec<(usize,[f32;3],[f32;3])>}
 /// The frames of a model in the order of its file. They are named after their animation and numbered: `open0`, `open1`, `opened0`.
 pub fn frames(bytes:&[u8])->io::Result<Vec<Frame>>{
  let unpacked=crate::v3o_packed::unpack(bytes)?;
@@ -94,7 +94,7 @@ pub fn frames(bytes:&[u8])->io::Result<Vec<Frame>>{
  for line in s.lines() {
   let parts:Vec<_>=line.split(',').map(str::trim).collect();
   match parts[0] {
-   "M" if parts.len()>=2=>frames.push(Frame{name:parts[1].into(),moved:Vec::new()}),
+   "M" if parts.len()>=2=>frames.push(Frame{name:parts[1].into(),lasts:parts.get(2).and_then(|ms|ms.parse::<f32>().ok()).unwrap_or(0.0)/1000.0,moved:Vec::new()}),
    "A" if parts.len()>=8=>{
     let mut n=[0i32;7];for (i,v) in n.iter_mut().enumerate(){*v=number(parts[i+1])?;}
     if n[0]<=0{return Err(bad("V3O indices must be 1-based positive"));}
@@ -106,21 +106,48 @@ pub fn frames(bytes:&[u8])->io::Result<Vec<Frame>>{
  }
  Ok(frames)
 }
-/// The frame an animation ends in.
-pub fn last_frame<'a>(frames:&'a [Frame],animation:&str)->Option<&'a Frame>{
- frames.iter().rev().find(|frame|frame.name.get(..animation.len()).is_some_and(|name|name.eq_ignore_ascii_case(animation))
-  &&frame.name.len()>animation.len()&&frame.name[animation.len()..].bytes().all(|b|b.is_ascii_digit()))
+/// The frames of one animation. Some models leave the number off where there is only one.
+pub fn animation(mut frames:Vec<Frame>,name:&str)->Vec<Frame>{
+ frames.retain(|frame|frame.name.get(..name.len()).is_some_and(|start|start.eq_ignore_ascii_case(name))
+  &&frame.name[name.len()..].bytes().all(|b|b.is_ascii_digit()));
+ frames
+}
+/// Seconds from the first frame of an animation to its last.
+pub fn duration(frames:&[Frame])->f32{frames.iter().rev().skip(1).map(|frame|frame.lasts).sum()}
+/// The vertices of a model so many seconds into an animation: on the straight line from one frame to the next, and at
+/// the end in the last one. `still` is how the model has them.
+pub fn pose(still:&[Vertex],frames:&[Frame],mut seconds:f32)->Vec<Vertex>{
+ let mut vertices=still.to_vec();
+ let mut at=0;
+ while at+1<frames.len()&&seconds>=frames[at].lasts{seconds-=frames[at].lasts;at+=1;}
+ let part=if at+1<frames.len(){seconds/frames[at].lasts}else{0.0};
+ for (frame,weight) in frames.iter().skip(at).zip([1.0-part,part]) {
+  for &(i,by,normal) in &frame.moved {
+   let Some((vertex,still))=vertices.get_mut(i).zip(still.get(i)) else{continue};
+   for axis in 0..3 {
+    vertex.position[axis]+=by[axis]*weight;
+    vertex.normal[axis]+=(normal[axis]-still.normal[axis])*weight;
+   }
+  }
+ }
+ vertices
 }
 #[cfg(test)]
 mod tests {
  use super::*;
- #[test] fn a_door_ends_its_animation_in_the_last_frame_of_that_name(){
-  let s=b"[VNUM=1.43]\nD,0,0,0,0,256,0,0,0\nM, open0, 250\nM, open1, 250\nA, 1, 100, 0, 50, 0, 0, 256\nM, opened0, 250\nA, 1, 200, 0, 75, 256, 0, 0\nM, close0, 250\n";
-  let frames=frames(s).unwrap();
-  assert_eq!(frames.len(),4);
-  assert_eq!(last_frame(&frames,"OPEN").map(|f|(f.name.as_str(),f.moved.clone())),Some(("open1",vec![(0,[1.0,0.0,0.5],[0.0,0.0,1.0])])));
-  assert_eq!(last_frame(&frames,"opened").map(|f|f.moved[0].1),Some([2.0,0.0,0.75]));
-  assert!(last_frame(&frames,"ope").is_none()&&last_frame(&frames,"shut").is_none());
+ #[test] fn a_door_swings_from_frame_to_frame_and_stays_in_the_last(){
+  let s=b"[VNUM=1.43]\nM, open0, 500\nM, open1, 250\nA, 1, 100, 0, 50, 0, 0, 256\nM, open2, 9000\nA, 1, 200, 0, 50, 256, 0, 0\nM, opened, 250\nA, 1, 200, 0, 75, 256, 0, 0\nM, close0, 250\n";
+  let of=|name|animation(frames(s).unwrap(),name);
+  let still=[Vertex{position:[10.0,0.0,0.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]},Vertex{position:[7.0;3],normal:[0.0,0.0,1.0],uv:[0.0,0.0]}];
+  let open=of("OPEN");
+  assert_eq!((open.len(),duration(&open),of("opened").len(),of("ope").len(),of("shut").len()),(3,0.75,1,0,0));
+  let at=|seconds|{let v=&pose(&still,&open,seconds)[0];(v.position,v.normal)};
+  assert_eq!(at(0.0),([10.0,0.0,0.0],[0.0,0.0,1.0]));
+  assert_eq!(at(0.25),([10.5,0.0,0.25],[0.0,0.0,1.0]));
+  assert_eq!(at(0.625),([11.5,0.0,0.5],[0.5,0.0,0.5]));
+  assert_eq!((at(0.75),at(99.0)),(([12.0,0.0,0.5],[1.0,0.0,0.0]),at(0.75)));
+  assert_eq!(pose(&still,&open,0.625)[1].position,[7.0;3]);
+  assert_eq!(pose(&still,&of("opened"),0.0)[0].position,[12.0,0.0,0.75]);
   assert!(super::frames(b"A, 1, 0, 0, 0, 0, 0, 0\n").is_err());
  }
  #[test] fn parses_triangle(){

@@ -1,6 +1,6 @@
 //! Locating and loading game assets below `Data/` or `Mods/<name>/`. Never writes.
 use std::{fs,path::{Path,PathBuf}};
-use em4_formats::{e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Mesh,Shine,Vertex}};
+use em4_formats::{e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Frame,Mesh,Shine,Vertex}};
 
 fn is_mod_root(root:&Path)->bool{
  root.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods"))
@@ -287,23 +287,16 @@ pub fn load_bare(root:&Path,prototype:&str)->Result<Mesh,String>{
  for (place,part) in parts{if !place.own{append_model(&mut mesh,part,Some(&place),false);}}
  Ok(mesh)
 }
-/// A prototype as it stands at the end of an animation its model brings itself, a garage with its door open. Nothing for
-/// a model without that animation.
-// shortcut: the last frame at once, as nothing shows the frames before it; go through them once a door is to be seen opening.
-pub fn load_posed(root:&Path,prototype:&str,animation:&str)->Result<Option<Mesh>,String>{
+/// An animation the model of a prototype brings itself, a garage door that opens, and the vertices it moves: those of
+/// `load_static`. Nothing for a model without that animation.
+pub fn load_animation(root:&Path,prototype:&str,animation:&str)->Result<Option<(Vec<Vertex>,Vec<Frame>)>,String>{
  let model=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|assembly.body_model)
   .and_then(|model|resolve_game_ref(root,&model)).ok_or("prototype names no model")?;
  let frames=fs::read(&model).ok().and_then(|bytes|v3o_mesh::frames(&bytes).ok()).unwrap_or_default();
- let Some(frame)=v3o_mesh::last_frame(&frames,animation) else{return Ok(None)};
- let mut mesh=load_static(root,prototype)?;
- // The body comes first in the mesh, so its vertices have the numbers the frame names.
- for &(vertex,by,normal) in &frame.moved {
-  if let Some(vertex)=mesh.vertices.get_mut(vertex){
-   for axis in 0..3{vertex.position[axis]+=by[axis];}
-   vertex.normal=normal;
-  }
- }
- Ok(Some(mesh))
+ let frames=v3o_mesh::animation(frames,animation);
+ if frames.is_empty(){return Ok(None);}
+ // The body comes first in the mesh, so its vertices have the numbers the frames name.
+ Ok(Some((load_static(root,prototype)?.vertices,frames)))
 }
 
 #[cfg(test)]
