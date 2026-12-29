@@ -134,6 +134,8 @@ impl Value {
   match self{Value::List(l)=>Value::List(shared(l.borrow().iter().map(Value::copied).collect())),other=>other.clone()}
  }
  /// The value itself, or what the variable it points to holds.
+ /// The address of a new variable, for a script to write to.
+ pub fn place(value:Value)->Value{Value::Ref(Rc::new(RefCell::new(Var{kind:Kind::Any,value})))}
  pub fn plain(&self)->Value{match self{Value::Ref(cell)=>cell.borrow().value.plain(),other=>other.clone()}}
  pub fn float(&self)->f64{
   match self.plain(){Value::Int(v)=>v as f64,Value::Float(v)=>v,_=>0.0}
