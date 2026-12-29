@@ -528,6 +528,8 @@ const BOAT_ON_TRUCK:[&str;3]=["fmb","fmb1","fmb2"];
 const SIGNALS:[(&str,i64);4]=[("TLT_NONE",signals::DARK as i64),("TLT_GREEN",signals::GREEN as i64),("TLT_YELLOW",signals::YELLOW as i64),("TLT_RED",signals::RED as i64)];
 /// What a level crossing sounds like while its gates are down.
 const BELL:&str="mod:Audio/FX/misc/railcrossing01.wav";
+/// Where the recordings of the hints lie; some mods have theirs in the second folder.
+const VOICES:[&str;3]=["Lang/de/Audio/FX/voices/Hints","Audio/FX/voices/Hints","Lang/de/tutorial"];
 /// Which indicators blink, a bit for each side.
 const BLINKERS:[(&str,i64);4]=[("BLT_NONE",0),("BLT_LEFT",BLINKS_LEFT),("BLT_RIGHT",BLINKS_RIGHT),("BLT_BOTH",BLINKS_LEFT|BLINKS_RIGHT)];
 pub const BLINKS_LEFT:i64=1;
@@ -856,6 +858,11 @@ pub struct Stage {
  pub log:Vec<String>,
  /// What scripts told the player with `Game::ShowHelpTextWindow`.
  pub messages:Vec<String>,
+ /// What scripts put up for the player with `ScriptInterface::ShowTutorialInstruction` and have not taken down.
+ pub instruction:Option<String>,
+ /// The sample of whoever speaks to the player now, and those that wait for their turn.
+ voice:i64,
+ to_say:VecDeque<String>,
  next_id:u64,
  /// Where the prototypes of the map are found: the folder of the mod or of the game.
  pub root:Option<PathBuf>,
@@ -1119,6 +1126,17 @@ impl Stage {
  /// Tells the player something, by the key of its text or in plain words.
  fn tell(&mut self,text:String){
   if !text.is_empty(){self.messages.push(self.strings.get(&text.to_lowercase()).cloned().unwrap_or(text));}
+ }
+ /// The recording of a text by the key of that text.
+ fn recording(&self,key:&str)->Option<String>{
+  let root=self.root.as_ref()?;
+  if key.is_empty(){return None;}
+  VOICES.iter().map(|folder|format!("mod:{folder}/{key}.wav")).find(|file|assets::resolve_game_ref(root,file).is_some())
+ }
+ /// Has the next voice speak once the one before is done.
+ fn speak(&mut self){
+  if self.sounds.contains_key(&self.voice){return;}
+  if let Some(file)=self.to_say.pop_front(){self.voice=self.play(file,None,false);}
  }
  /// How many seconds the countdown of the mission has left.
  pub fn countdown(&self)->Option<f64>{self.countdown.map(|due|(due-self.seconds).max(0.0))}
@@ -2553,7 +2571,23 @@ impl Stage {
   let text=|i:usize|args.get(i).map(Value::to_text).unwrap_or_default();
   Some(match name {
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
-   "Game::ShowHelpTextWindow"|"Mission::PlayHint"|"Lang::PlayHint"|"Mission::PlayComment"|"Lang::PlayComment"=>{self.tell(text(0));Value::Void},
+   "Game::ShowHelpTextWindow"|"Mission::PlayComment"|"Lang::PlayComment"=>{self.tell(text(0));Value::Void},
+   "Mission::PlayHint"|"Lang::PlayHint"=>{
+    self.to_say.extend(self.recording(&text(0)));
+    self.speak();
+    self.tell(text(0));Value::Void
+   },
+   // It takes the place of the one before, whose voice the tutorial hands over; the rest says where the window goes.
+   "ScriptInterface::ShowTutorialInstruction"=>{
+    let key=text(0);
+    self.sounds.remove(&self.voice);
+    self.to_say=self.recording(&key).into_iter().collect();
+    self.voice=0;
+    self.speak();
+    self.instruction=Some(self.strings.get(&key.to_lowercase()).cloned().unwrap_or(key));
+    Value::Int(self.voice)
+   },
+   "ScriptInterface::CloseTutorialInstruction"=>{self.instruction=None;Value::Void},
    // One that runs already starts anew.
    "Mission::StartSingleTimer"|"Mission::StartIntervalTimer"=>{
     let (name_of,seconds,started)=(text(0),args.get(1).map_or(0.0,Value::float),self.seconds);
@@ -4142,6 +4176,7 @@ impl Scripts {
   let now=self.interp.host.seconds;
   let gone:BTreeSet<u64>=self.interp.host.things.iter().filter(|thing|thing.gone&&thing.hum!=0).map(|thing|thing.id).collect();
   self.interp.host.sounds.retain(|_,sound|sound.ends>now&&!sound.follows.is_some_and(|id|gone.contains(&id)));
+  self.interp.host.speak();
   self.interp.host.sound_doors();
   self.interp.host.weather.step(f64::from(dt));
   self.interp.host.signal(dt);
@@ -6958,6 +6993,29 @@ mod tests {
   // The ambulance and the walker are within reach, the crew is not; the walker is the one civilian.
   assert_eq!(order(0),(110112,vec![8],Some(8),vec!["Notruf".to_string()],0));
   assert_eq!(order(1),(110112,vec![],None,vec!["Notruf".to_string()],0));
+ }
+ #[test] fn hints_are_spoken_one_after_the_other_and_instructions_at_once(){
+  let root=std::env::temp_dir().join(format!("openem4-hints-{}",std::process::id()));
+  let mut wave=Vec::new();
+  for part in [&b"RIFF"[..],&16036u32.to_le_bytes(),b"WAVEfmt ",&16u32.to_le_bytes(),&[1,0,1,0],&8000u32.to_le_bytes(),&16000u32.to_le_bytes(),&[2,0,16,0],b"data",&16000u32.to_le_bytes(),&[0;16000]]{wave.extend_from_slice(part);}
+  for (folder,name) in [(VOICES[0],"H_A"),(VOICES[0],"H_B"),(VOICES[2],"TUT")]{fs::create_dir_all(root.join(folder)).unwrap();fs::write(root.join(folder).join(format!("{name}.wav")),&wave).unwrap();}
+  let mut stage=stage();
+  stage.root=Some(root.clone());
+  stage.strings.insert("tut".into(),"Do this".into());
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Talk : CommandScript {
+    void PushActions(GameObject *Caller, Actor *Target, int childID) {
+     if (childID == 0) { Mission::PlayHint(\"H_A\"); Mission::PlayHint(\"H_B\"); Mission::PlayHint(\"H_NONE\"); }
+     if (childID == 1) Caller->SetUserData(Audio::IsPlaying(ScriptInterface::ShowTutorialInstruction(\"TUT\", -1)));
+     if (childID == 2) ScriptInterface::CloseTutorialInstruction(); } };").unwrap();
+  let mut order=|child:i64,dt:f32|{scripts.stage().push(5,INSERT,Action::Execute{command:"Talk".into(),target:0,child});scripts.step(dt);
+   let stage=scripts.stage();(stage.sounds().map(|(_,sound,_)|sound.file.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>(),stage.instruction.clone())};
+  assert_eq!(order(0,0.1),(vec!["H_A.wav".to_string()],None));
+  assert_eq!(order(9,1.1),(vec!["H_B.wav".to_string()],None));
+  assert_eq!(order(1,0.1),(vec!["TUT.wav".to_string()],Some("Do this".to_string())));
+  assert_eq!(order(2,1.1),(vec![],None));
+  assert_eq!((scripts.stage().messages.len(),scripts.stage().thing(5).unwrap().data,scripts.problems.len()),(3,1,0));
+  fs::remove_dir_all(&root).unwrap();
  }
  #[test] fn a_script_plays_samples_and_knows_while_they_sound(){
   // One second of silence as a wave file, in a folder that stands for the game.

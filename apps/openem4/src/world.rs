@@ -2267,7 +2267,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref().map(|outcome|(outcome.won,outcome.reason.as_str())),
       finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
-      messages:messages[first..].iter().map(|(text,_)|text.as_str()).collect(),
+      messages:messages[first..].iter().map(|(text,_)|text.as_str()).chain(mission.and_then(|stage|stage.instruction.as_deref()).filter(|shown|messages[first..].iter().all(|(text,_)|text!=shown))).collect(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,own:v.own,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&game.incidents)}).collect()};
      let mut actions=Vec::new();

@@ -106,8 +106,9 @@ impl Hud {
    // Not interactable, so a click on the map behind it still reaches the map.
    egui::Area::new(egui::Id::new("messages")).anchor(Align2::CENTER_BOTTOM,[0.0,-16.0]).interactable(false).show(ctx,|ui|{
     egui::Frame::popup(ui.style()).show(ui,|ui|for message in &view.messages {
+     let text=egui::RichText::new(*message).strong();
      // The comments of the missions are whole sentences.
-     if message.chars().count()>100{ui.set_min_width(680.0);ui.add(egui::Label::new(*message).wrap());}else{ui.add(egui::Label::new(*message).extend());}
+     if message.chars().count()>100{ui.set_min_width(680.0);ui.add(egui::Label::new(text).wrap());}else{ui.add(egui::Label::new(text).extend());}
     });
    });
   }
