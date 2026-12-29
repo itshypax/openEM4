@@ -310,19 +310,20 @@ impl Parser {
   self.expect("{")?;
   let mut statements=Vec::new();
   while !self.eat("}") {
-   let start=self.at;
-   match self.statement() {
-    Ok(statement)=>statements.push(statement),
-    // The game reads a statement when it runs it, so one that makes no sense fails only there.
-    Err(error)=>{
-     self.at=start;
-     if !self.skip_statement(){return Err(error);}
-     statements.push(Stmt::Broken(error.to_string()));
-     self.warnings.push(error);
-    },
-   }
+   statements.push(self.sound()?);
   }
   Ok(statements)
+ }
+ /// The game reads a statement when it runs it, so one that makes no sense fails only there.
+ fn sound(&mut self)->Parsed<Stmt>{
+  let start=self.at;
+  self.statement().or_else(|error|{
+   self.at=start;
+   if !self.skip_statement(){return Err(error);}
+   let broken=Stmt::Broken(error.to_string());
+   self.warnings.push(error);
+   Ok(broken)
+  })
  }
  /// Passes over a statement that could not be read: up to its `;`, to the end of a block it opens, or to
  /// the end of the block it stands in. Round brackets that do not match must not cost that block its end,
@@ -415,7 +416,7 @@ impl Parser {
        // Labels that follow each other share what comes after them.
        match last {Some((labels,body)) if body.is_empty()=>labels.push(label),_=>arms.push((vec![label],Vec::new()))}
       },
-      (None,Some((_,body)))=>body.push(self.statement()?),
+      (None,Some((_,body)))=>body.push(self.sound()?),
       // What stands before the first label never runs.
       (None,None)=>{self.statement()?;},
      }
@@ -447,6 +448,8 @@ impl Parser {
  fn simple(&mut self)->Parsed<Stmt>{
   if self.declares(){let ty=self.ty()?;return Ok(Stmt::Variables(self.variables(ty)?));}
   let value=self.expression()?;
+  // The ninth mission of the game has `a = (B*)c);`.
+  while self.eat(")"){}
   self.expect(";")?;
   Ok(Stmt::Expr(value))
  }
@@ -646,6 +649,12 @@ mod tests {
  #[test] fn a_switch_groups_its_labels(){
   let Stmt::Switch(_,arms)=&body("switch (x) { case 1: case 2: a(); break; default: b(); }")[0] else{panic!()};
   assert_eq!(arms.iter().map(|(labels,body)|(labels.len(),body.len())).collect::<Vec<_>>(),[(2,2),(1,1)]);
+ }
+ #[test] fn slips_of_the_games_own_missions_cost_nothing_else(){
+  assert!(matches!(&body("a = (B*)c); d();")[..],[Stmt::Expr(_),Stmt::Expr(_)]));
+  // A label that lacks its `case` stands behind a `break`, so it never runs.
+  let Stmt::Switch(_,arms)=&body("switch (x) { case A: a(); break; const char B: { b(); } break; case C: c(); }")[0] else{panic!()};
+  assert!(matches!(&arms[0].1[..],[Stmt::Expr(_),Stmt::Break,Stmt::Broken(_),Stmt::Break])&&arms.len()==2);
  }
  #[test] fn an_else_without_an_if_is_passed_over(){
   assert!(matches!(&body("if (a) b(); c(); else { d(); } e();")[..],[Stmt::If(..),Stmt::Expr(_),Stmt::Empty,Stmt::Expr(_)]));

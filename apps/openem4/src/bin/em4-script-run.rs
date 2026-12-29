@@ -21,6 +21,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  let stage=scripts.stage();
  for line in &stage.log{println!("log: {line}");}
  for line in &stage.messages{println!("told the player: {line}");}
+ for objective in &stage.objectives{println!("objective: {} ({})",objective.text,if objective.done{"done"}else{"open"});}
  let mut changes=BTreeMap::new();
  for change in &stage.changes {
   let kind=match change{Change::Created(_)=>"created",Change::Moved(_)=>"moved",Change::Child(_)=>"parts switched",Change::Hidden(_)=>"hidden or shown",Change::Deleted(_)=>"deleted",Change::Sent(_)=>"sent"};
@@ -37,6 +38,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   let offers=scripts.offers(id);
   if let Some(thing)=scripts.stage().thing(id){println!("offered to {} ({}): {}",thing.name,thing.prototype_name(),offers.iter().map(|(name,direct)|format!("{name}{}",if *direct{"!"}else{""})).collect::<Vec<_>>().join(" "));}
  }
+ if let Some(outcome)=&scripts.outcome{println!("outcome: {}{}",if outcome.won{"won"}else{"lost: "},outcome.reason);}
  for problem in &scripts.problems{println!("problem: {problem}");}
  println!("{} names the game does not offer yet: {}",scripts.unknown().len(),scripts.unknown().iter().cloned().collect::<Vec<_>>().join(" "));
  Ok(())

@@ -25,6 +25,10 @@ pub struct View<'a> {
  pub armed:Option<&'a str>,
  /// What scripts tell the player, the newest last.
  pub messages:Vec<&'a str>,
+ /// What the mission wants done, each with whether it is, the seconds left of its countdown, and how it ended.
+ pub objectives:Vec<(&'a str,bool)>,
+ pub countdown:Option<f64>,
+ pub outcome:Option<(bool,&'a str)>,
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
@@ -64,7 +68,18 @@ impl Hud {
  pub fn draw(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
   let mut actions=Vec::new();
   egui::Window::new("Einsätze").anchor(Align2::LEFT_TOP,[12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
-   if view.incidents.is_empty(){ui.label("Kein Einsatz offen.");}
+   if let Some((won,reason))=view.outcome {
+    let (text,colour)=if won{("Mission erfüllt",Color32::from_rgb(110,200,120))}else{("Mission gescheitert",Color32::from_rgb(235,120,100))};
+    ui.label(RichText::new(text).heading().color(colour));
+    if !reason.is_empty(){ui.label(reason);}
+    ui.separator();
+   }
+   if let Some(left)=view.countdown{ui.label(RichText::new(format!("Noch {}:{:02}",left as u64/60,left as u64%60)).strong());}
+   for (text,done) in &view.objectives {
+    let (mark,colour)=if *done{("☑",Color32::from_rgb(110,200,120))}else{("☐",ui.visuals().strong_text_color())};
+    ui.label(RichText::new(format!("{mark} {text}")).color(colour));
+   }
+   if view.incidents.is_empty()&&view.objectives.is_empty(){ui.label("Kein Einsatz offen.");}
    for (i,incident) in view.incidents.iter().enumerate() {
     ui.label(RichText::new(format!("{}  {}",i+1,incident.kind)).strong());
     ui.horizontal(|ui|{
@@ -85,7 +100,7 @@ impl Hud {
     });
     ui.separator();
    }
-   ui.label(format!("Abgeschlossen: {}",view.finished));
+   if view.objectives.is_empty(){ui.label(format!("Abgeschlossen: {}",view.finished));}
   });
   egui::Window::new("Fahrzeuge").anchor(Align2::RIGHT_TOP,[-12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
    if ui.button("Fahrzeug rufen").clicked(){self.calling=!self.calling;}
@@ -138,7 +153,10 @@ impl Hud {
   if !view.messages.is_empty() {
    // Not interactable, so a click on the map behind it still reaches the map.
    egui::Area::new(egui::Id::new("messages")).anchor(Align2::CENTER_BOTTOM,[0.0,-16.0]).interactable(false).show(ctx,|ui|{
-    egui::Frame::popup(ui.style()).show(ui,|ui|for message in &view.messages{ui.add(egui::Label::new(*message).extend());});
+    egui::Frame::popup(ui.style()).show(ui,|ui|for message in &view.messages {
+     // The comments of the missions are whole sentences.
+     if message.chars().count()>100{ui.set_min_width(680.0);ui.add(egui::Label::new(*message).wrap());}else{ui.add(egui::Label::new(*message).extend());}
+    });
    });
   }
   actions
@@ -151,7 +169,7 @@ mod tests {
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
   let catalog=[UnitSpec{name:"LF".into(),group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into()}];
-  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,messages:vec!["Status 3"]};
+  let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some((false,"Zu viele Opfer!")),messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{

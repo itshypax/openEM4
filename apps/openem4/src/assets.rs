@@ -216,6 +216,16 @@ fn attribute<'a>(text:&'a str,from:usize,tag:&str,name:&str)->Option<&'a str>{
  let value=&element[element.find(&format!("{name}=\""))?+name.len()+2..];
  Some(&value[..value.find('"')?])
 }
+/// The script of the mission that `Specs/campaign.xml` plays on a map, by the name of the map's file.
+pub fn mission_script(root:&Path,map:&str)->Option<PathBuf>{
+ let text=read_text(&resolve_game_ref(root,"Specs/campaign.xml")?).ok()?;
+ resolve_game_ref(root,script_of(&text,map)?)
+}
+fn script_of<'a>(text:&'a str,map:&str)->Option<&'a str>{
+ let wanted=format!("/{map}.e4m").to_lowercase();
+ let (at,_)=text.match_indices("<mission ").find(|&(at,_)|attribute(text,at,"mission","map").is_some_and(|file|file.to_lowercase().ends_with(&wanted)))?;
+ attribute(text,at,"mission","script")
+}
 /// The animations of persons that `Specs/animationinfo.xml` gives the mode 0, in small letters: falling, sitting down, opening a door.
 // shortcut: nothing says what the modes are; those of mode 0 end somewhere else than they begin, and those of mode 1 go round.
 pub fn single_animations(root:&Path)->HashSet<String>{
@@ -350,6 +360,10 @@ pub fn load_animation(root:&Path,prototype:&str,animation:&str)->Result<Option<(
 
 #[cfg(test)]
 mod tests {
+ #[test] fn a_campaign_names_the_script_of_a_map(){
+  let text="<campaign><mission name=\"A\" map=\"mod:Maps/m01.e4m\" script=\"mod:Scripts/Game/Mission/1.script\"/><mission name=\"B\" map=\"mod:Maps/M10.e4m\" script=\"mod:Scripts/Game/Mission/10.script\"/></campaign>";
+  assert_eq!([super::script_of(text,"m10"),super::script_of(text,"m1")],[Some("mod:Scripts/Game/Mission/10.script"),None]);
+ }
  use super::*;
  /// Builds Data/ and Mods/Test/ trees in a temp folder.
  fn tree(name:&str)->PathBuf{

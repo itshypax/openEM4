@@ -1767,7 +1767,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      walk_paths(&mut renderer,&mut loader,&map,&grid,&mut walks,&mut gaits,&mut walkers,dt);
      let parked:Vec<([f32;2],u8)>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|(v.post(),v.services)).collect();
-     game.step(dt,&sites,&parked);
+     if !scripts.as_ref().is_some_and(|scripts|scripts.campaign){game.step(dt,&sites,&parked);}
      for v in vehicles.iter_mut() {
       if v.job.is_some_and(|job|game.incidents.iter().all(|i|i.position!=job)){v.job=None;}
       v.flash(&mut renderer,&camera,started.elapsed().as_secs_f32());
@@ -1809,7 +1809,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      messages.retain(|(_,age)|*age<MESSAGE_SECONDS);
      let first=messages.len().saturating_sub(MESSAGES);
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|(thing.name.clone(),thing.kind==scripts::PERSON)));
-     let view=hud::View{incidents:&game.incidents,finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
+     let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
+     let view=hud::View{incidents:&game.incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+      countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref().map(|outcome|(outcome.won,outcome.reason.as_str())),
+      finished:game.finished,selected,catalog:&catalog,problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).collect(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,own:v.own,

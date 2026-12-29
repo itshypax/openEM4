@@ -25,6 +25,31 @@ pub struct Placement {
  pub commands:Vec<String>,
  /// The house that can be entered in which the object stands.
  pub house:Option<u32>,
+ /// The animation it starts in, `none` for most.
+ pub animation:String,
+ pub condition:Condition,
+}
+/// The state an object is in when the map starts.
+#[derive(Debug,Clone,Default,PartialEq,Serialize)]
+pub struct Condition {
+ /// What can be done with it, in the bits of the `Flags` of a prototype; the highest is set for a person that is trapped.
+ pub flags:u32,
+ /// How far it is burnt down: 1 not at all, 2 half, 4 down to its wreck.
+ pub burnt:u32,
+ /// The places that burn, by the `ID` of the `FireChild` of its prototype.
+ pub burning:Vec<u32>,
+ /// The name of the person trapped in this vehicle or under this object.
+ pub traps:String,
+ pub person:Option<Health>,
+}
+#[derive(Debug,Clone,PartialEq,Serialize)]
+pub struct Health {
+ /// 0 well, 1 hurt, 3 dead.
+ pub state:u32,
+ pub health:f32,
+ pub life:f32,
+ /// Why it is hurt, by the numbers of the resistances of a prototype.
+ pub reason:u32,
 }
 #[derive(Debug,Serialize)]
 pub struct Map {
@@ -212,15 +237,16 @@ fn scan_placements(bytes:&[u8])->Vec<Placement>{
   if start<4||u32::from_le_bytes(bytes[start-4..start].try_into().unwrap()) as usize!=chars{continue;}
   let prototype=bytes[start..text_end].chunks_exact(2).map(|c|c[0] as char).collect();
   let (name,id,kind)=head_before(bytes,start-4).unwrap_or_default();
-  let (commands,house)=commands_after(bytes,end+52).unwrap_or_default();
-  out.push(Placement{name,id,kind,prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap(),commands,house});
+  let (animation,commands,house,rest)=commands_after(bytes,end+52).unwrap_or((String::new(),Vec::new(),None,bytes.len()));
+  let condition=condition(bytes,rest).unwrap_or_default();
+  out.push(Placement{name,id,kind,prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap(),commands,house,animation,condition});
  }
  out
 }
 /// The commands of an object, which stand behind its place: two numbers, the ids of the objects it is
 /// linked with, a zero, the name of its animation, the commands and the id of the house it stands
-/// in, -1 for none. These texts have one byte for a character and end in a zero.
-fn commands_after(bytes:&[u8],at:usize)->Option<(Vec<String>,Option<u32>)>{
+/// in, -1 for none. These texts have one byte for a character and end in a zero. Says too where the record goes on.
+fn commands_after(bytes:&[u8],at:usize)->Option<(String,Vec<String>,Option<u32>,usize)>{
  let narrow=|at:usize|{
   let chars=u32_at(bytes,at)? as usize;
   let text=bytes.get(at+4..at+4+chars)?;
@@ -228,15 +254,44 @@ fn commands_after(bytes:&[u8],at:usize)->Option<(Vec<String>,Option<u32>)>{
  };
  let links=u32_at(bytes,at+8)? as usize;
  if links>256{return None;}
- let (_,mut at)=narrow(at+16+links*4)?;
+ let (animation,mut at)=narrow(at+16+links*4)?;
  let count=u32_at(bytes,at)?;
  if count>256{return None;}
  at+=4;
  let commands=(0..count).map(|_|{let (name,next)=narrow(at)?;at=next;Some(name)}).collect::<Option<_>>()?;
- Some((commands,u32_at(bytes,at).filter(|&house|house!=u32::MAX)))
+ Some((animation,commands,u32_at(bytes,at).filter(|&house|house!=u32::MAX),at+4))
+}
+/// The rest of the record of an object. Two lists of ids stand around how far it is burnt, what is in a house and what it is
+/// tied to; then come its flags, the places that burn and whom it traps, and for a person how it is.
+fn condition(bytes:&[u8],at:usize)->Option<Condition>{
+ let ids=|at:usize|u32_at(bytes,at).filter(|&count|count<4096).map(|count|at+4+count as usize*4);
+ let at=ids(at)?;
+ let burnt=u32_at(bytes,at)?;
+ let at=ids(at+4)?;
+ let flags=u32_at(bytes,at+1)?;
+ let count=u32_at(bytes,at+10)? as usize;
+ if count>64{return None;}
+ let fires=at+14;
+ let burning=(0..count).filter_map(|i|(bytes.get(fires+i*6+4)==Some(&1)).then(||u32_at(bytes,fires+i*6)).flatten()).collect();
+ let (mut traps,at)=text_at(bytes,fires+count*6+2)?;
+ let at=at+2;
+ let mut person=None;
+ match u32_at(bytes,at)? {
+  // A vehicle names whom it traps behind its path and one more text.
+  VEHICLE_PART=>{
+   let (_,path)=text_at(bytes,at+14)?;
+   let (_,other)=text_at(bytes,path+2)?;
+   traps=text_at(bytes,other+2)?.0;
+  },
+  PERSON_PART=>person=Some(Health{state:u32_at(bytes,at+8)?,health:f32_at(bytes,at+12)?,life:f32_at(bytes,at+16)?,reason:u32_at(bytes,at+20)?}),
+  _=>{},
+ }
+ Some(Condition{flags,burnt,burning,traps,person})
 }
 
 const RECORD:u32=0x103;
+const VEHICLE_PART:u32=0x108;
+const PERSON_PART:u32=0x10c;
 const VIRTUAL:u32=64;
 const LIQUID:u32=32;
 const PATH:u32=256;
@@ -402,6 +457,23 @@ mod tests {
    assert_eq!((&map.objects[0].commands[..],map.objects[0].house),(&["FoxToogle".to_string(),"FOXCM_Schicht".to_string()][..],Some(404)));
    assert!(map.warnings.is_empty());
   }
+ }
+ #[test] fn the_condition_of_an_object_says_what_burns_and_who_is_trapped(){
+  let put=|b:&mut Vec<u8>,values:&[u32]|for v in values{b.extend_from_slice(&v.to_le_bytes());};
+  // In it is one thing, it is unburnt, nothing is tied to it; two places, one of which burns.
+  let mut b=Vec::new();
+  put(&mut b,&[1,99,1,0]);b.push(0);put(&mut b,&[0x20,u32::MAX]);b.push(1);
+  put(&mut b,&[2,0x1396]);b.extend([1,1]);put(&mut b,&[0x1397]);b.extend([0,1]);
+  let head=b.clone();
+  b.extend([0,1]);wide("Hurt",&mut b);put(&mut b,&[0x101]);
+  assert_eq!(condition(&b,0),Some(Condition{flags:0x20,burnt:1,burning:vec![0x1396],traps:"Hurt".into(),person:None}));
+  let mut car=head.clone();
+  car.extend([0,0]);wide("",&mut car);put(&mut car,&[VEHICLE_PART,0,0]);car.extend([0,1]);wide("Speedway",&mut car);wide("",&mut car);wide("driver",&mut car);
+  assert_eq!(condition(&car,0).unwrap().traps,"driver");
+  let mut man=head;
+  man.extend([0,0]);wide("",&mut man);put(&mut man,&[PERSON_PART,0,3,0,650f32.to_bits(),4]);
+  assert_eq!(condition(&man,0).unwrap().person,Some(Health{state:3,health:0.0,life:650.0,reason:4}));
+  assert_eq!(condition(&man[..20],0),None);
  }
  #[test] fn reads_virtual_objects_by_the_head_of_their_record(){
   let mut bytes=sample(0x123,&[]);
