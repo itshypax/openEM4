@@ -81,9 +81,10 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
   for (_,k,e) in tokens.iter().take(stop).skip(i+1){
    if matches!(k.as_str(),"Filename"|"Child"|"ModelName"){break;}
    match k.as_str(){
-    "PosX"=>pos[0]=value_float(bytes,*e),
-    "PosY"=>pos[1]=value_float(bytes,*e),
-    "PosZ"=>pos[2]=value_float(bytes,*e),
+    // The first place counts: that of the jump cushion of a house comes right behind its last door.
+    "PosX"=>pos[0]=pos[0].or(value_float(bytes,*e)),
+    "PosY"=>pos[1]=pos[1].or(value_float(bytes,*e)),
+    "PosZ"=>pos[2]=pos[2].or(value_float(bytes,*e)),
     "Instantiate"=>own=value_int(bytes,*e)==Some(1),
     "Rotation"=>{
      if let Some(s)=value_string(bytes,*e){
@@ -297,6 +298,9 @@ mod tests{
    strfield("Filename",file,&mut b);
    floatfield("PosX",x,&mut b);floatfield("PosY",-x,&mut b);floatfield("PosZ",0.5,&mut b);
   }
+  b.extend(key("JumppadTarget"));
+  for axis in ["PosX","PosY","PosZ"]{floatfield(axis,0.0,&mut b);}
+  assert_eq!(parse(&b).unwrap().attachments[4].position,[5.0,-5.0,0.5]);
   assert_eq!(entrances(&b),[[5.0,-5.0,0.5]]);
   assert!(entrances(b"nothing").is_empty());
   assert_eq!(parse(&b).unwrap().attachments.iter().map(|part|part.category.as_str()).collect::<Vec<_>>(),["child","ceiling","child","door","door"]);

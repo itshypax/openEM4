@@ -503,7 +503,8 @@ impl Vehicle {
     continue;
    };
    if changed {
-    door.playing=assets::load_animation(&loader.root,prototype,if wanted{"open"}else{"close"}).ok().flatten().map(|(mut still,frames)|{
+    let animation=match (door.purpose==scripts::MAST,wanted){(true,true)=>"light_on",(true,false)=>"light_off",(false,true)=>"open",(false,false)=>"close"};
+    door.playing=assets::load_animation(&loader.root,prototype,animation).ok().flatten().map(|(mut still,frames)|{
      // The door is shown without parts of its own, which come behind its vertices.
      still.truncate(*count);
      (0.0,still,frames)
@@ -766,10 +767,10 @@ impl Loader {
   let mesh=assets::load_static(&self.root,prototype)?;
   Ok((self.buffers(renderer,&mesh)?,Sway::of(mesh)))
  }
- /// A prototype that does not move, and apart from it what covers a house that can be entered.
- fn covered(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<[Option<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>)>;2],String>{
-  let (mesh,cover)=assets::load_covered(&self.root,prototype)?;
-  Ok([Some((self.buffers(renderer,&mesh)?,Sway::of(mesh))),cover.and_then(|cover|Some((self.buffers(renderer,&cover).ok()?,Sway::of(cover))))])
+ /// A prototype that does not move, and apart from it what covers a house that can be entered and the doors of that.
+ fn covered(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<([Option<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>)>;2],Vec<(Attachment,Mesh)>),String>{
+  let (mesh,cover,doors)=assets::load_covered(&self.root,prototype)?;
+  Ok(([Some((self.buffers(renderer,&mesh)?,Sway::of(mesh))),cover.and_then(|cover|Some((self.buffers(renderer,&cover).ok()?,Sway::of(cover))))],doors))
  }
  /// The parts of a thing that scripts switched off, by name. They switch many a thing by names its prototype has no part for.
  fn off(&mut self,thing:&Thing)->Vec<String>{
@@ -873,6 +874,20 @@ fn add_objects(renderer:&mut WorldRenderer,sways:&mut Vec<Swaying>,(vertices,ind
  (0..drawn.len()).map(|n|(models[n%steps],(n/steps) as u32)).collect()
 }
 
+/// How near to the hinge of a door somebody who walks has it open.
+// shortcut: a guess, and one who passes by outside that near opens it too; ask for the way he takes once that is seen.
+const DOORSTEP:f32=60.0;
+/// A door of a house that can be entered: the house, what draws it, and how far it is open, from 0 to 1.
+struct HouseDoor {house:u64,model:ModelId,slot:u32,place:Attachment,at:f32,shown:bool}
+impl HouseDoor {
+ /// Moves the door on for a frame. `house` is where the house is drawn, or `None` while it is not.
+ fn swing(&mut self,renderer:&mut WorldRenderer,house:Option<Mat4>,open:bool,dt:f32){
+  let at=(self.at+if open{dt}else{-dt}/scripts::DOOR_TIME as f32).clamp(0.0,1.0);
+  if (std::mem::replace(&mut self.at,at),std::mem::replace(&mut self.shown,house.is_some()))==(at,house.is_some()){return;}
+  let rotation=hinge_rotation(&self.place.rotation,self.place.door_axis.unwrap_or_default(),self.place.open_angle.unwrap_or(0.0)*at);
+  renderer.set_instance(self.model,self.slot,house.map_or(NOWHERE,|house|mul(house,model_matrix(self.place.position,&rotation))));
+ }
+}
 /// What flashes or glows of a light on a map while it shows `kind`: a surface, or a glow of half that size at a place on it.
 struct Blinker {thing:u64,kind:u32,by_day:bool,model:ModelId,slot:u32,glow:Option<([f32;3],f32)>,flash:[f32;2]}
 impl Blinker {
@@ -886,6 +901,7 @@ struct LoadReport {grid:Grid,
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
  /// What covers each house that can be entered, by the id of the house: the model and the instance.
  lids:HashMap<u64,(ModelId,u32)>,
+ house_doors:Vec<HouseDoor>,
  /// What shines of each object by itself: the model and the instance.
  shining:HashMap<u64,(ModelId,u32)>,
  /// What shines of a traffic light for each thing it can show, by the id of the object.
@@ -918,7 +934,7 @@ fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -934,8 +950,8 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  for key in &order {
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
-  let ((buffers,sway),cover)=match loader.covered(renderer,prototype){
-   Ok([Some(model),cover])=>(model,cover),
+  let ((buffers,sway),cover,doors)=match loader.covered(renderer,prototype){
+   Ok(([Some(model),cover],doors))=>(model,cover,doors),
    Ok(_)=>continue,
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
   };
@@ -945,6 +961,12 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
   if let Some((buffers,sway))=cover {
    let slots=add_objects(renderer,&mut loader.sways,&buffers,sway,&drawn);
    report.lids.extend(placed.iter().zip(slots).map(|(&i,slot)|(map.objects[i].id as u64,slot)));
+  }
+  for (place,mesh) in doors {
+   let Ok((vertices,indices,batches))=loader.buffers(renderer,&mesh) else{continue};
+   let at=model_matrix(place.position,&place.rotation);
+   let model=renderer.add_model(&vertices,&indices,batches,&drawn.iter().map(|&house|mul(house,at)).collect::<Vec<_>>());
+   report.house_doors.extend(placed.iter().enumerate().map(|(slot,&i)|HouseDoor{house:map.objects[i].id as u64,model,slot:slot as u32,place:place.clone(),at:0.0,shown:seen(&i)}));
   }
   // shortcut: a car the map has standing about is dark; give it lights once one is seen to have them on in the game.
   if !key.contains("/persons/")&&!key.contains("/vehicles/") {
@@ -1125,8 +1147,10 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
    loader.sways.extend(Sway::of(mesh).map(|sway|Swaying::new(model,sway)));
    // A shut door is part of the body; other parts can be switched off and do not count.
    if place.name.is_empty(){for v in &vertices{let at=transform_point(transform,v.pos);for i in 0..3{bounds.0[i]=bounds.0[i].min(at[i]);bounds.1[i]=bounds.1[i].max(at[i]);}}}
-   let door=place.door_axis.map(|axis|Door{purpose:place.purpose.into(),axis,angle:if place.played{0.0}else{place.open_angle.unwrap_or(0.0)},at:0.0,
-    played:place.played.then_some((place.prototype,vertices.len())),open:false,playing:None});
+   // A mast moves as a door does that plays an animation.
+   let mast=place.door_axis.is_none()&&place.prototype.to_lowercase().contains("light")&&assets::load_animation(&loader.root,&place.prototype,"light_on").is_ok_and(|frames|frames.is_some());
+   let door=if mast{Some(Door{purpose:scripts::MAST,axis:[0.0,0.0,1.0],angle:0.0,at:0.0,played:Some((place.prototype.clone(),vertices.len())),open:false,playing:None})}else{place.door_axis.map(|axis|Door{purpose:place.purpose.into(),axis,angle:if place.played{0.0}else{place.open_angle.unwrap_or(0.0)},at:0.0,
+    played:place.played.then_some((place.prototype,vertices.len())),open:false,playing:None})};
    named.push(Part{name:place.name,model,position:place.position,rotation:place.rotation,shown:true,door,rotor});
    continue;
   }
@@ -1815,7 +1839,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
  let mut woken:HashSet<u64>=HashSet::new();
- let (mut grid,mut placed,lids,shining,lights,blinkers)=(report.grid,report.placed,report.lids,report.shining,report.signals,report.blinkers);
+ let (mut grid,mut placed,lids,mut house_doors,shining,lights,blinkers)=(report.grid,report.placed,report.lids,report.house_doors,report.shining,report.signals,report.blinkers);
  // The houses whose cover is off.
  let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
@@ -2234,6 +2258,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
       }
       walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y,z|footing(&map,&grid,x,y,z),|x,y|surface_z(&map,grid.under(true),x,y),dt);
+      for door in &mut house_doors {
+       let stage=scripts.stage();
+       let Some(house)=stage.thing(door.house) else{door.swing(&mut renderer,None,false,dt);continue};
+       let drawn=(house.visible()&&!props.iter().any(|p|p.thing==door.house)).then(||model_matrix(house.position.map(|v|v as f32),&house.rotation.map(|v|v as f32)));
+       let hinge=transform_point(drawn.unwrap_or(NOWHERE),door.place.position);
+       let open=stage.door_open(door.house,&door.place.name,door.place.purpose.into())
+        ||figures.iter().any(|f|f.unit.moving()&&(f.unit.position[0]-hinge[0]).hypot(f.unit.position[1]-hinge[1])<DOORSTEP&&(f.unit.position[2]-hinge[2]).abs()<DOORSTEP&&stage.lets_through(door.house,f.thing));
+       door.swing(&mut renderer,drawn,open,dt);
+      }
       // The cover of a house is off while somebody of the squad is in it, so that the player sees them at work.
       let entered=scripts.stage().entered();
       for house in entered.symmetric_difference(&open) {

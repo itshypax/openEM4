@@ -126,6 +126,8 @@ const PULLABLE:i64=0x20;
 const TRAPPED:i64=1<<31;
 /// The bit of a house that can be entered; those that cannot be got at do not have it.
 const ACCESSIBLE:i64=0x40;
+/// The bit of a house that can be entered whose door is locked: six houses in the maps have it, that of the hostages for one.
+const LOCKED:i64=0x2;
 /// The tools that free somebody, as the numbers of what is held.
 const SHEARS:i64=0x8;
 const CHAINSAW:i64=0x40;
@@ -320,6 +322,9 @@ const HIDDEN:i64=0x7003;
 const COUPLING:f32=35.0;
 /// A fire hose in a person's hands, one of `GEAR`.
 const HOSE:i64=0x10;
+const AXE:i64=0x100;
+/// Where the samples of tools lie.
+const TOOL_SOUNDS:&str="mod:Audio/FX/equipment/";
 /// What a command asks for that fights fires: a hose or an extinguisher.
 const QUENCHERS:i64=HOSE|0x80;
 const ROADBLOCK:i64=0x400;
@@ -372,6 +377,9 @@ const FIRES:u64=256;
 /// Seconds a door of a vehicle takes to open or to shut, and for how long it stays open behind the one who boards.
 // shortcut: a guess; scripts give a number with each door, nearly always 1, take that once its meaning is known.
 pub const DOOR_TIME:f64=1.0;
+/// What a light mast is for as the part of a vehicle that `door_open` tells about, and the seconds its model takes to go up or down.
+pub const MAST:i64=-1;
+const MAST_TIME:f32=1.0;
 /// What the doors of a vehicle are for, as the `ActionType` of its prototype counts it: those persons get in and out by, and
 /// those a stretcher goes through. Scripts open them by these names too.
 // shortcut: matched by the doors that have each number, the front ones 2 and the rear ones of ambulances 3; see it in the game.
@@ -479,6 +487,8 @@ pub enum Action {
  Gather(u64),
  /// Turns the water cannon on or off.
  Pour(bool),
+ /// Puts the light mast up and its light on, or both away.
+ Shine(bool),
  /// Lets the boat it carries into the water at this landing stage.
  Launch(u32),
  /// Stands where it is and has the public within this distance do something, until it gets another order.
@@ -2194,6 +2204,25 @@ impl Stage {
   }
   way
  }
+ /// The place in front of the door where one of the squad has to stop whose goal lies in a house that is locked. Those the
+ /// scripts keep in there go in and out as they like.
+ fn barred(&mut self,id:u64,to:[f64;3])->Option<[f64;3]>{
+  let inside=self.thing(id).filter(|thing|thing.kind==PERSON&&thing.role==SQUAD)?.house;
+  let house=self.house_at(to).filter(|&house|Some(house)!=inside)?;
+  if self.marked(house,LOCKED){self.entrance(house,true,THRESHOLD)}else{None}
+ }
+ /// Opens the door of a house for good.
+ fn break_open(&mut self,house:u64){
+  let now=self.seconds;
+  if let Some(house)=self.thing_mut(house) {
+   house.flags.insert(LOCKED,false);
+   house.ajar.insert(Doors::For(0),Ajar{from:now,until:f64::INFINITY,heard:false});
+  }
+ }
+ /// Whether a door of a house gives way to a person that walks up to it.
+ pub fn lets_through(&mut self,house:u64,person:u64)->bool{
+  self.thing(person).is_some_and(|person|person.role!=SQUAD||person.house==Some(house))||!self.marked(house,LOCKED)
+ }
  /// Whether a house can be walked into from the ground: one of its doors that lead outside is no higher above it than a
  /// step. A flat on an upper floor is a house of its own with such a door too.
  fn ground_entrance(&mut self,house:u64)->bool{
@@ -2473,6 +2502,7 @@ impl Stage {
  }
  /// Whether a door of a vehicle, told by its name and by what it is for, is to be open now.
  pub fn door_open(&self,vehicle:u64,name:&str,purpose:i64)->bool{
+  if purpose==MAST{return self.thing(vehicle).is_some_and(|thing|thing.lights.special);}
   let Some(thing)=self.thing(vehicle).filter(|thing|!thing.ajar.is_empty()) else{return false};
   let open=|doors:&Doors|thing.ajar.get(doors).is_some_and(|ajar|self.seconds<ajar.until);
   open(&Doors::For(purpose))||!name.is_empty()&&open(&Doors::Named(name.to_lowercase()))
@@ -2881,7 +2911,9 @@ impl Stage {
  fn push(&mut self,id:u64,order:i64,action:Action){
   let Some(thing)=self.thing_mut(id) else{return};
   // Nobody gets far on cut tyres.
-  let action=if thing.flat&&matches!(action,Action::Move{..}){Action::Wait(0.0)}else{action};
+  let mut action=if thing.flat&&matches!(action,Action::Move{..}){Action::Wait(0.0)}else{action};
+  if let Action::Move{to,..}=&mut action{if let Some(front)=self.barred(id,*to){*to=front;}}
+  let Some(thing)=self.thing_mut(id) else{return};
   // A move the world is carrying out ends with the list it stood in, and what is put before one has it begin anew after that.
   let held=match thing.actions.front_mut(){Some(Action::Move{going,..}) if order==INSERT=>std::mem::take(going),_=>false};
   let dropped=held||order==NEW_LIST&&thing.actions.iter().any(|action|matches!(action,Action::Move{going:true,..}));
@@ -3213,6 +3245,9 @@ impl Stage {
     let house=if name=="HasGroundEntrance"{Some(id)}else{self.thing(id)?.house};
     return Some(truth(house.is_some_and(|house|self.ground_entrance(house))));
    },
+   ("IsLocked",_)=>return Some(truth(self.marked(id,LOCKED))),
+   // shortcut: whichever door is meant, the way in opens; tell them apart once a script opens one between rooms.
+   ("OpenDoor",_) if self.thing(id)?.kind==OPEN_HOUSE=>{self.break_open(id);return Some(Value::Void);},
    ("GetTransports",_)=>return Some(Value::List(Rc::new(self.patients(id).into_iter().map(handle).collect::<Vec<_>>().into()))),
    // A stretcher team in a vehicle still carries the patient that lies there: AUBPlus tells by it which crew the hospital relieves.
    ("GetCarriedObjects",_)=>return Some(Value::List(Rc::new(self.cargo(id).map(handle).into_iter().collect::<Vec<_>>().into()))),
@@ -3459,7 +3494,7 @@ impl Stage {
    return Some(Value::Void);
   }
   // What a vehicle carries from the start is a flag of its prototype, until a script takes it away.
-  if name=="IsFlagSet"&&([TRANSPORTABLE,RECOVERABLE,SHOVELABLE,CUTTABLE,PULLABLE,TRAPPED,ACCESSIBLE].contains(&flag)||CARRIED.iter().any(|carried|carried.1==flag)) {
+  if name=="IsFlagSet"&&([TRANSPORTABLE,RECOVERABLE,SHOVELABLE,CUTTABLE,PULLABLE,TRAPPED,ACCESSIBLE,LOCKED].contains(&flag)||CARRIED.iter().any(|carried|carried.1==flag)) {
    self.thing(id)?;
    return Some(truth(self.marked(id,flag)));
   }
@@ -3836,7 +3871,8 @@ impl Stage {
     match name{"EnableHeadLights"=>thing.lights.head=on,"EnableSpecialLights"=>thing.lights.special=on,_=>thing.lights.brake=on}
     change=Some(Change::Child(id));Value::Void
    },
-   "IsSpecialLightEnabled"=>truth(thing.lights.special),
+   "PushActionLightOn"=>{self.push(id,order,Action::Shine(args.get(1).is_none_or(Value::truth)));Value::Void},
+   "IsSpecialLightEnabled"|"IsLightOn"|"IsSearchlightOn"=>truth(thing.lights.special),
    "EnableBlinker"=>{thing.lights.blinker=args.first().map_or(0,Value::int);change=Some(Change::Child(id));Value::Void},
    "EnableTrafficLight"=>{thing.signal=args.first().map_or(0,Value::int) as u32;change=Some(Change::Child(id));Value::Void},
    "GetBlinkerStatus"=>Value::Int(thing.lights.blinker),
@@ -4815,6 +4851,15 @@ impl Scripts {
       // Where it aims is found before the next step is over.
       thing.pours=on.then_some(thing.position);
      },
+     Some(&mut Action::Shine(on))=>{
+      thing.actions.pop_front();
+      if thing.lights.special!=on {
+       thing.lights.special=on;
+       // It does not drive off before the mast is down.
+       thing.actions.push_front(Action::Wait(MAST_TIME));
+       stage.changes.push(Change::Child(id));
+      }
+     },
      Some(&mut Action::Launch(landing))=>{
       thing.actions.pop_front();
       if let Some(boat)=stage.launch(id,landing){self.tell_done(id,boat,"EActionUnload");}
@@ -5143,16 +5188,33 @@ impl Scripts {
       let on=*on;
       if thing.equipment==HOSE||thing.hose.is_some(){thing.actions[0]=Action::Hose(on);continue;}
       *left-=passed;
-      let left=*left;
-      let tool=match thing.equipment{SHEARS=>"usescissors",CHAINSAW=>"usesaw",_=>""};
-      if left>0.0{if !tool.is_empty()&&thing.animation!=tool{(thing.animation,thing.acting)=(tool.into(),true);}break;}
+      let (left,used)=(*left,thing.equipment);
+      let breaks=used==AXE&&stage.thing(on).is_some_and(|on|on.kind==OPEN_HOUSE)&&stage.marked(on,LOCKED);
+      let Some(thing)=stage.thing_mut(id) else{break};
+      // How it looks, its sample, and after how many seconds that starts again.
+      let tool=match used {
+       SHEARS=>Some(("usescissors","Shears01.wav",4.1)),
+       CHAINSAW=>Some(("usesaw","chainsaw01.wav",6.6)),
+       AXE if breaks=>Some(("useaxedoor","axe01.wav",1.0)),
+       AXE=>Some(("useaxe","axe01.wav",1.0)),
+       _=>None,
+      };
+      if left>0.0 {
+       if let Some((animation,sound,every))=tool {
+        let begins=thing.animation!=animation;
+        if begins{(thing.animation,thing.acting)=(animation.into(),true);}
+        let at=thing.position;
+        if begins||(left/every).floor()!=((left+passed)/every).floor(){stage.play(format!("{TOOL_SOUNDS}{sound}"),Some(at),false);}
+       }
+       break;
+      }
       thing.actions.pop_front();
-      let used=thing.equipment;
       let freed=stage.trapped(on).unwrap_or(0);
       match used {
        SHEARS=>stage.rescue(on),
        CUSHION=>stage.lay_cushion(on),
-       CHAINSAW if stage.marked(on,CUTTABLE)=>{
+       AXE if breaks=>stage.break_open(on),
+       CHAINSAW|AXE if stage.marked(on,CUTTABLE)=>{
         stage.rescue(on);
         if let Some(cut)=stage.thing_mut(on){cut.flags.insert(CUTTABLE,false);cut.animation="slice".into();}
         stage.changes.push(Change::Child(on));
@@ -5944,6 +6006,51 @@ mod tests {
   for id in [11,12]{scripts.stage().push(id,INSERT,Action::Execute{command:"Smoke".into(),target:id,child:0});}
   scripts.step(0.1);
   assert_eq!((scripts.stage().thing(11).unwrap().data,scripts.stage().thing(12).unwrap().data),(1,0));
+ }
+ #[test] fn a_light_mast_is_put_away_before_the_vehicle_drives_off(){
+  let mut scripts=Scripts::new(stage());
+  scripts.stage().add(Thing::new(80,"rw","",VEHICLE,[0.0;3]));
+  let state=|scripts:&mut Scripts|{let stage=scripts.stage();(stage.method(80,"IsLightOn",&[]).unwrap().truth(),stage.door_open(80,"spotlight",MAST),stage.goal(80).is_some())};
+  scripts.stage().method(80,"PushActionLightOn",&[Value::Int(NEW_LIST),Value::Int(1)]);
+  scripts.step(0.1);
+  assert_eq!(state(&mut scripts),(true,true,false));
+  scripts.step(1.0);
+  scripts.stage().push(80,NEW_LIST,Action::Move{to:[500.0,0.0,0.0],going:false});
+  scripts.stage().method(80,"PushActionLightOn",&[Value::Int(INSERT),Value::Int(0)]);
+  scripts.step(0.1);
+  assert_eq!(state(&mut scripts),(false,false,false));
+  scripts.step(1.0);
+  scripts.step(0.1);
+  assert_eq!(state(&mut scripts),(false,false,true));
+ }
+ #[test] fn the_squad_stops_at_a_locked_door_until_an_axe_opens_it(){
+  let mut stage=stage();
+  stage.prototypes.insert("flat.e4p".into(),Prototype{flags:LOCKED,doors:vec![[40.0,0.0,0.0]],floor:Floor::new(vec![[[-50.0,-50.0,0.0],[50.0,-50.0,0.0],[-50.0,50.0,0.0]]]),..Prototype::default()});
+  stage.add(Thing::new(40,"Unnamed","flat.e4p",OPEN_HOUSE,[1000.0,0.0,10.0]));
+  let (inside,front)=([990.0,-10.0,12.0],[1090.0,0.0,10.0]);
+  for (id,role,at) in [(50,SQUAD,[2000.0,0.0,10.0]),(51,CIVILIAN,[2000.0,0.0,10.0]),(52,SQUAD,inside)] {
+   stage.add(Thing::new(id,"Unnamed","",PERSON,[0.0;3]));
+   stage.thing_mut(id).unwrap().role=role;
+   stage.place(id,at,[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  }
+  let send=|stage:&mut Stage,id:u64|{stage.push(id,NEW_LIST,Action::Move{to:inside,going:false});stage.goal(id)};
+  // Who is in there already moves about freely.
+  assert_eq!([50,51,52].map(|id|send(&mut stage,id)),[Some(front),Some(inside),Some(inside)]);
+  let locked=|stage:&mut Stage|stage.method(40,"IsLocked",&[]).unwrap().truth();
+  assert!(locked(&mut stage));
+  let mut scripts=Scripts::new(stage);
+  let stage=scripts.stage();
+  stage.thing_mut(50).unwrap().equip(AXE);
+  stage.push(50,NEW_LIST,Action::Use(40,2.0));
+  scripts.step(1.0);
+  assert_eq!(scripts.stage().thing(50).unwrap().animation(),"useaxedoor");
+  assert!(locked(scripts.stage()));
+  let opens=|scripts:&mut Scripts|{let stage=scripts.stage();([50,51,52].map(|id|stage.lets_through(40,id)),stage.door_open(40,"",0))};
+  assert_eq!(opens(&mut scripts),([false,true,true],false));
+  scripts.step(1.5);
+  assert!(!locked(scripts.stage()));
+  assert_eq!(opens(&mut scripts),([true;3],true));
+  assert_eq!(send(scripts.stage(),50),Some(inside));
  }
  #[test] fn a_person_is_in_the_house_on_whose_floor_it_stands_and_leaves_it_by_its_door(){
   let mut stage=stage();

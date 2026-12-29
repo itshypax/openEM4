@@ -387,15 +387,17 @@ pub fn load_burnt(root:&Path,prototype:&str,full:bool)->Result<Mesh,String>{
  load_part(root,&e4p_assembly::burnt_model(&bytes,full).ok_or("prototype names no burnt model")?,None,e4p_assembly::parse(&bytes).map(|assembly|assembly.shine).unwrap_or_default())
 }
 /// A prototype that does not move, and apart from it what covers it: the storeys above the floor of a house that
-/// can be entered, placed as they sit on it. Both without the parts that are objects of their own.
-pub fn load_covered(root:&Path,prototype:&str)->Result<(Mesh,Option<Mesh>),String>{
+/// can be entered, placed as they sit on it, and the doors of such a house. All without the parts that are objects of their own.
+pub fn load_covered(root:&Path,prototype:&str)->Result<(Mesh,Option<Mesh>,Vec<(Attachment,Mesh)>),String>{
  let (mut mesh,parts)=load_parts(root,prototype)?;
- let mut cover:Option<Mesh>=None;
+ let house=parts.iter().any(|(place,_)|place.category=="ceiling");
+ let (mut cover,mut doors):(Option<Mesh>,_)=(None,Vec::new());
  for (place,part) in parts {
+  if house&&place.door_axis.is_some()&&!place.own{doors.push((place,part));continue;}
   let onto=if place.category=="ceiling"{cover.get_or_insert_with(||Mesh{version:String::new(),vertices:Vec::new(),triangles:Vec::new(),surfaces:Vec::new(),warnings:Vec::new(),sways:Vec::new()})}else{&mut mesh};
   if !(place.own&&!place.name.is_empty()){append_model(onto,part,Some(&place),false);}
  }
- Ok((mesh,cover))
+ Ok((mesh,cover,doors))
 }
 /// The triangles one can stand on of the model a prototype is made of itself, without its children: the floor of a
 /// house that can be entered. Its model has steps and the foot of its walls too.
