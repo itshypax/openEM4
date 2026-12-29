@@ -40,7 +40,9 @@ impl Funds {
   Some(Funds{budget,points:0,most:whole("MaxBudget").unwrap_or(i64::MAX).max(budget),earnings:whole("Earnings").unwrap_or(0),buying:value("BuyFactor").unwrap_or(1.0),selling:value("SellFactor").unwrap_or(1.0),
    room:whole("MaxParkingSpace").map_or(usize::MAX,|room|room.max(0) as usize),reward:whole("InjuredSavedReward").unwrap_or(0),worth,owned:Some(owned),out:HashMap::new(),hour:0.0})
  }
- pub fn mission(budget:u32)->Funds{Funds{budget:i64::from(budget),most:i64::MAX,..Default::default()}}
+ pub fn mission(budget:u32)->Funds{Funds{budget:i64::from(budget),most:i64::from(budget),..Default::default()}}
+ /// What a mission has cost so far.
+ pub fn spent(&self)->i64{self.most-self.budget}
  pub fn trades(&self)->bool{self.owned.is_some()}
  fn count(&self,prototype:&str)->usize{self.owned.as_ref().map_or(usize::MAX,|owned|owned.get(prototype).copied().unwrap_or(0))}
  pub fn offer(&self,unit:&UnitSpec)->Offer{
@@ -124,6 +126,6 @@ mod tests {
   // A mission has money, and what one can pay for.
   let mut funds=Funds::mission(1100);
   for id in 0..2{funds.sends(&rtw,&rtw.crew).unwrap();funds.sent(id,&rtw,&rtw.crew);}
-  assert!(funds.sends(&rtw,&rtw.crew).is_err()&&funds.budget==50);
+  assert!(funds.sends(&rtw,&rtw.crew).is_err()&&funds.budget==50&&funds.spent()==1050);
  }
 }

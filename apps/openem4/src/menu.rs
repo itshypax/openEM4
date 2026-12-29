@@ -1,5 +1,5 @@
 //! What starts without a map: the missions and maps of the game and its mods to choose from.
-use std::{collections::{HashMap,HashSet},env,error::Error,fs,path::{Path,PathBuf},process::Command,sync::Arc};
+use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,sync::Arc};
 use egui::{Color32,RichText};
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
 use crate::{assets,overlay::Overlay,scripts};
@@ -8,7 +8,7 @@ use crate::{assets,overlay::Overlay,scripts};
 #[derive(Clone,Debug,PartialEq)]
 struct Entry{label:String,map:PathBuf}
 /// The game or a mod with its missions in the order of the campaign and its other maps.
-struct Source{name:String,missions:Vec<Entry>,maps:Vec<Entry>}
+struct Source{name:String,awards:Vec<String>,missions:Vec<Entry>,maps:Vec<Entry>}
 /// Maps nobody plays alone, by how their names begin: those of the multiplayer, what the editor saved, the picture behind
 /// the campaign and the training, which explains windows openEM4 does not have.
 const LEFT_OUT:[&str;4]=["multiplayer","autosave","campaign","tutorial"];
@@ -41,18 +41,48 @@ fn mark(map:&Path)->Option<String>{
  let root=assets::data_root(map).ok()?;
  Some(format!("{}/{}",root.file_name()?.to_string_lossy(),map.file_stem()?.to_string_lossy()).to_lowercase())
 }
-fn won()->HashSet<String>{
- state_dir().and_then(|dir|fs::read_to_string(dir.join("won.txt")).ok()).map(|text|text.lines().map(str::to_string).collect()).unwrap_or_default()
+/// The missions that were won, each with how well in percent, 0 where nobody knows.
+type Won=HashMap<String,u32>;
+fn read_won(text:&str)->Won{
+ text.lines().map(|line|line.split_once('\t').map_or((line.to_string(),0),|(mark,percent)|(mark.to_string(),percent.trim().parse().unwrap_or(0)))).collect()
 }
-/// Remembers that the player has won the mission of a map.
-pub fn remember_won(map:&Path)->std::io::Result<()>{
- let (Some(dir),Some(mark))=(state_dir(),mark(map)) else{return Ok(())};
+fn won()->Won{state_dir().and_then(|dir|fs::read_to_string(dir.join("won.txt")).ok()).map(|text|read_won(&text)).unwrap_or_default()}
+/// Remembers that the player has won the mission of a map and how well at best, and gives the awards that are new.
+pub fn remember_won(map:&Path,percent:u32)->std::io::Result<Vec<String>>{
+ let (Some(dir),Some(mark),Ok(root))=(state_dir(),mark(map),assets::data_root(map)) else{return Ok(Vec::new())};
  let mut marks=won();
- if !marks.insert(mark){return Ok(());}
- let mut lines:Vec<String>=marks.into_iter().collect();
+ if marks.get(&mark).is_some_and(|before|*before>=percent){return Ok(Vec::new());}
+ let had=awards(&root,&marks);
+ marks.insert(mark,percent);
+ let mut lines:Vec<String>=marks.iter().map(|(mark,percent)|format!("{mark}\t{percent}")).collect();
  lines.sort();
  fs::create_dir_all(&dir)?;
- fs::write(dir.join("won.txt"),lines.join("\n"))
+ fs::write(dir.join("won.txt"),lines.join("\n"))?;
+ Ok(awards(&root,&marks).into_iter().filter(|award|!had.contains(award)).collect())
+}
+/// The awards the player has earned: each names the missions it takes and how well they have to go.
+// shortcut: the last one names none and is taken to need all the others, as its words say; watch the game for it.
+fn awards(root:&Path,won:&Won)->Vec<String>{
+ let read=|file:&str|assets::resolve_game_ref(root,file).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
+ let (text,names)=(read("Specs/awards.xml"),scripts::strings(&read("Lang/de/score.xml")).into_iter().collect::<HashMap<_,_>>());
+ let missions=assets::campaign(root);
+ let reached=|index:&str|missions.iter().find(|mission|!mission.tutorial&&mission.index.to_string()==index)
+  .and_then(|mission|won.get(&mark(&assets::resolve_game_ref(root,&mission.map)?)?)).copied();
+ let starts:Vec<usize>=text.match_indices("<award ").map(|(at,_)|at).collect();
+ let mut earned=Vec::new();
+ for (i,&at) in starts.iter().enumerate() {
+  let own=&text[at..starts.get(i+1).copied().unwrap_or(text.len())];
+  let mut asks=own.match_indices("<condition ").map(|(at,_)|{
+   let field=|name|assets::attribute(own,at,"condition",name);
+   let least=field("minefficiency").and_then(|least|least.trim().parse::<u32>().ok()).unwrap_or(0);
+   field("missionindex").and_then(reached).is_some_and(|percent|percent>=least)
+  }).peekable();
+  let all=if asks.peek().is_some(){asks.all(|met|met)}else{earned.len()==i};
+  if let Some(key)=assets::attribute(own,0,"award","text").filter(|_|all) {
+   earned.push(names.get(&key.to_lowercase()).map_or(key,|name|name).trim_end_matches('!').to_string());
+  }
+ }
+ earned
 }
 
 fn source(name:String,root:&Path)->Source{
@@ -70,7 +100,7 @@ fn source(name:String,root:&Path)->Source{
  }).collect();
  // The free play goes before maps that only have a file name.
  maps.sort_by_key(|entry|(!entry.label.starts_with("Freies Spiel"),entry.label.to_lowercase()));
- Source{name,missions,maps}
+ Source{awards:awards(root,&won()),name,missions,maps}
 }
 /// The game first, then its mods by name, each if it has something to play.
 fn sources(game:&Path)->Vec<Source>{
@@ -96,7 +126,7 @@ pub fn open(map:Option<&Path>)->std::io::Result<()>{
  Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map)).spawn().map(|_|())
 }
 
-struct Menu{game:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:HashSet<String>,problem:Option<String>}
+struct Menu{game:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,problem:Option<String>}
 impl Menu {
  fn new(game:Option<PathBuf>)->Self{
   Menu{sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),problem:None,game}
@@ -143,13 +173,14 @@ impl Menu {
      if entries.is_empty(){continue;}
      ui.add_space(12.0);
      ui.label(RichText::new(title).strong());
+     if title=="Missionen"{for award in &source.awards{ui.colored_label(Color32::from_rgb(235,200,90),award);}}
      for (i,entry) in entries.iter().enumerate() {
       let mission=title=="Missionen";
-      let done=mission&&mark(&entry.map).is_some_and(|mark|self.won.contains(&mark));
+      let done=mark(&entry.map).filter(|_|mission).and_then(|mark|self.won.get(&mark));
       let label=if mission{format!("{}. {}",i+1,entry.label)}else{entry.label.clone()};
       ui.horizontal(|ui|{
        if ui.allocate_ui_with_layout(egui::vec2(420.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|ui.button(label)).inner.clicked(){picked=Some(entry.map.clone());}
-       if done{ui.colored_label(Color32::from_rgb(110,200,120),"☑ Erfüllt");}
+       if let Some(percent)=done{ui.colored_label(Color32::from_rgb(110,200,120),if *percent>0{format!("☑ Erfüllt, {percent} %")}else{"☑ Erfüllt".into()});}
       });
      }
     }
@@ -213,6 +244,21 @@ mod tests {
   let words=|words:&[&str]|words.iter().map(|word|word.to_string()).collect::<Vec<_>>();
   assert_eq!(found,vec![("Hauptspiel".into(),words(&["MISSION02","Kirche"]),words(&["Freies Spiel","Freies Spiel Deluxe"])),("Stadt".into(),words(&["Kirche"]),words(&["Freies Spiel","Alt"]))]);
   assert_eq!(mark(&game.join("Mods/Stadt/Maps/M01.e4m")).as_deref(),Some("stadt/m01"));
+  fs::remove_dir_all(&game).unwrap();
+ }
+ #[test] fn awards_come_for_missions_that_went_well(){
+  let game=env::temp_dir().join(format!("openem4-awards-{}",std::process::id()));
+  let award=|id:&str,asks:&str|format!("<award id=\"{id}\" text=\"ID_{id}\">{asks}</award>\n");
+  let ask=|mission:u32|format!("<condition missionindex=\"{mission}\" minefficiency=\"90\"/>");
+  for (file,text) in [("Data/Specs/campaign.xml","<mission name=\"A\" index=\"1\" map=\"mod:Maps/m01.e4m\"/>\n<mission name=\"B\" index=\"2\" map=\"mod:Maps/m02.e4m\"/>".to_string()),
+   ("Data/Specs/awards.xml",award("fire",&(ask(1)+&ask(2)))+&award("dog",&ask(2))+&award("gold","")),("Data/Lang/de/score.xml","<string name=\"ID_fire\">Feuer!</string>".into()),
+   ("Data/Maps/m01.e4m",String::new()),("Data/Maps/m02.e4m",String::new())] {
+   fs::create_dir_all(game.join(file).parent().unwrap()).unwrap();fs::write(game.join(file),text).unwrap();
+  }
+  let has=|text:&str|awards(&game.join("Data"),&read_won(text));
+  // Missions that were won before anybody counted have no percent.
+  assert_eq!([has("data/m01\ndata/m02\t95"),has("data/m01\t89\ndata/m02\t10")],[vec!["ID_dog".to_string()],vec![]]);
+  assert_eq!(has("data/m01\t90\ndata/m02\t100"),["Feuer","ID_dog","ID_gold"]);
   fs::remove_dir_all(&game).unwrap();
  }
  #[test] fn the_arguments_of_the_map_before_are_left_out(){

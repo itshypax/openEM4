@@ -79,8 +79,14 @@ pub struct Map {
  pub ambience:Vec<Ambience>,
  /// The picture with the colours of the light through the day, or nothing where none was found.
  pub light:String,
+ /// What the result of a mission is reckoned by; maps without a mission have none.
+ pub scoring:Option<Scoring>,
  pub warnings:Vec<String>,
 }
+/// For the persons hurt, the dead, the burnt houses, vehicles and other objects, the minutes and the money, in this order:
+/// how much is still as good as it gets, how much is as bad as it gets, and what share it has in percent.
+#[derive(Debug,Clone,Copy,PartialEq,Serialize)]
+pub struct Scoring {pub rows:[[u32;3];7]}
 /// A place for the camera and how it looks, in degrees: turned from +x towards +y, and down.
 #[derive(Debug,Clone,Copy,Default,PartialEq,Serialize)]
 pub struct View {pub eye:[f32;3],pub yaw:f32,pub pitch:f32}
@@ -269,7 +275,7 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
  let (sky,light)=scan_sky(rest).unwrap_or_default();
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,view,cameras,sky,ambience:scan_ambience(rest),light,warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,view,cameras,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -532,6 +538,18 @@ fn scan_sky(bytes:&[u8])->Option<(Sky,String)>{
  let [rain,fog,storm,snow,flash]=strength;
  Some((Sky{rain,fog,storm,snow,flash,fog_color},String::from_utf8_lossy(&bytes[start+4..end]).into_owned()))
 }
+/// The table stands near the end of the map, before a field of 256 x 256 bytes. How much is between them differs, but
+/// no other place in the maps of the game has seven shares that make 100.
+fn scan_scoring(bytes:&[u8])->Option<Scoring>{
+ (bytes.len().saturating_sub(80_000)..bytes.len().saturating_sub(91)).find_map(|at|{
+  let mut rows=[[0;3];7];
+  for (i,value) in rows.iter_mut().flatten().enumerate(){*value=u32_at(bytes,at+i*4)?;}
+  // The award of the mission, of which there are six, and the percent it asks for.
+  let (award,least)=(u32_at(bytes,at+84)?,u32_at(bytes,at+88)?);
+  let shares=rows.iter().fold(0u32,|sum,row|sum.saturating_add(row[2]));
+  (shares==100&&rows.iter().all(|row|row[0]<=row[1])&&award<=6&&least<=100).then_some(Scoring{rows})
+ })
+}
 fn scan_ambience(bytes:&[u8])->Vec<Ambience>{
  records(bytes,AMBIENCE).into_iter().filter_map(|(name,_,_,body)|{
   let (points,rest)=line(bytes,body+4)?;
@@ -641,6 +659,15 @@ mod tests {
   man.extend([0,0]);wide("",&mut man);put(&mut man,&[PERSON_PART,0,3,0,650f32.to_bits(),4]);
   assert_eq!(condition(&man,0).unwrap().person,Some(Health{state:3,health:0.0,life:650.0,reason:4}));
   assert_eq!(condition(&man[..20],0),None);
+ }
+ #[test] fn finds_what_a_mission_is_scored_by(){
+  let rows=[[2,6,25],[0,2,35],[0,0,0],[0,3,10],[3,40,15],[5,15,10],[2950,7500,5]];
+  let mut bytes=vec![255;11];
+  for value in rows.iter().flatten().chain(&[2,90,0]){bytes.extend(u32::to_le_bytes(*value));}
+  bytes.extend([255;70_000]);
+  assert_eq!(scan_scoring(&bytes),Some(Scoring{rows}));
+  bytes[11+8]=24;
+  assert_eq!((scan_scoring(&bytes),scan_scoring(&[0;50])),(None,None));
  }
  #[test] fn reads_virtual_objects_by_the_head_of_their_record(){
   let mut bytes=sample(0x123,&[]);

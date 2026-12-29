@@ -300,7 +300,7 @@ impl FreePlay {
   self.hours.iter().rev().find(|hours|hours.0<=hour).or(self.hours.last()).and_then(|hours|hours.1.iter().find(|share|share.0==event)).map_or(1.0,|share|share.1)
  }
  /// A number from 0 up to but not with 1.
- fn random(&mut self)->f64{
+ pub(super) fn random(&mut self)->f64{
   self.seed^=self.seed<<13;self.seed^=self.seed>>7;self.seed^=self.seed<<17;
   (self.seed>>11) as f64/(1u64<<53) as f64
  }

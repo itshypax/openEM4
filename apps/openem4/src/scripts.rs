@@ -2,7 +2,7 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Landing,Liquid,Map,Trigger,View},e4p_assembly,emitter};
+use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Landing,Liquid,Map,Scoring,Trigger,View},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::funds::Funds;
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
@@ -529,9 +529,14 @@ struct Stand {house:Option<u64>,out:f32,up:f32,
 struct Timer {name:String,started:f64,due:f64,every:Option<f64>}
 /// What the mission wants done, with the comments that are played when it is done and when it is open again.
 pub struct Objective {name:String,pub text:String,pub done:bool,reopened:String,accomplished:String}
-/// How a mission ended, and why it was lost.
+/// How a mission ended, why it was lost or what is said to the win, and how well it was won.
 #[derive(Debug,Clone,PartialEq)]
-pub struct Outcome {pub won:bool,pub reason:String}
+pub struct Outcome {pub won:bool,pub reason:String,pub score:Option<Score>}
+/// How well a mission was won, from 0 to 1: on the whole, by what became of persons, of things, by the time and by the
+/// money. Then the seconds and the money themselves.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub struct Score {pub efficiency:f64,pub persons:f64,pub things:f64,pub time:f64,pub budget:f64,pub seconds:f64,pub spent:i64}
+impl Score {pub fn percent(&self)->u32{(self.efficiency*100.0+1e-6) as u32}}
 /// How often it is looked at who is in a trigger, and how often the mission is asked whether it is over, in seconds.
 const LOOKS:(f64,f64)=(0.5,1.0);
 
@@ -995,6 +1000,9 @@ pub struct Stage {
  watched:Vec<(u64,f64)>,
  /// Persons that were ever hurt or killed, with their role, whether they are still there or not.
  injured:HashMap<u64,i64>,
+ /// What the map scores its mission by, and what came of it once it is won.
+ scoring:Option<Scoring>,
+ score:Option<Score>,
  killed:HashMap<u64,i64>,
 }
 
@@ -1329,6 +1337,24 @@ impl Stage {
    _=>0,
   };
   counted as i64+self.counted.get(&what).copied().unwrap_or(0)
+ }
+ /// How well the mission went so far, if its map says what counts.
+ // shortcut: the table has the best, the worst and the share of each, that it goes straight in between is a guess; compare it with a result of the game.
+ fn scored(&self)->Option<Score>{
+  let rows=self.scoring?.rows;
+  let burnt=|vehicle:bool|self.things().filter(|thing|thing.burnt==BURNT&&if vehicle{thing.kind==VEHICLE}else{thing.kind==OBJECT}).count() as f64;
+  let spent=self.freeplay.funds.as_ref().map_or(0,|funds|funds.spent());
+  let had=[self.count("person injuries") as f64,self.count("person deaths") as f64,self.count("burnt houses") as f64,burnt(true),burnt(false),self.seconds/60.0,spent as f64];
+  let part=|range:std::ops::Range<usize>|{
+   let (mut sum,mut most)=(0.0,0.0);
+   for i in range {
+    let [best,worst,share]=rows[i].map(f64::from);
+    sum+=share*if had[i]<=best{1.0}else{((worst-had[i])/(worst-best).max(1.0)).max(0.0)};
+    most+=share;
+   }
+   if most>0.0{sum/most}else{1.0}
+  };
+  Some(Score{efficiency:part(0..7),persons:part(0..2),things:part(2..5),time:part(5..6),budget:part(6..7),seconds:self.seconds,spent})
  }
  fn is_water(&self,at:[f64;3])->bool{
   let ground=self.floor_height(at[0],at[1]).unwrap_or(f64::MIN);
@@ -2828,6 +2854,12 @@ impl Stage {
     self.tell(comment.unwrap_or_default());
     Value::Void
    },
+   // shortcut: how well a mission has to go for which comment is a guess by their words; watch the game for it.
+   "Mission::GetDefaultCommentForEfficiency"=>{
+    let reached=args.first().map_or(0.0,Value::float);
+    let level=1+[0.9,0.75,0.6,0.45].iter().filter(|least|reached< **least).count();
+    Value::text(&format!("SUPERV_RES0{level}{}",if self.freeplay.random()<0.5{"A"}else{"B"}))
+   },
    "Mission::GetCounter"=>Value::Int(self.count(&text(0))),
    "Mission::SetCounter"|"Mission::IncCounter"=>{
     let by=args.get(1).map_or(1,Value::int)-if name=="Mission::SetCounter"{self.count(&text(0))}else{0};
@@ -4066,6 +4098,10 @@ impl Host for Stage {
     _=>None,
    };
   }
+  if &**kind=="MissionScoring" {
+   let score=self.score?;
+   return Some(Value::Float(match name{"Efficiency"=>score.efficiency,"PersonResult"=>score.persons,"ThingsResult"=>score.things,_=>return None}));
+  }
   if &**kind!="MoveResult"{return None;}
   // shortcut: only the ground is a place to move to; say more once houses and vehicles can be entered.
   let place=self.thing(*target).filter(|thing|thing.kind==FLOOR||thing.kind==STREET);
@@ -4159,6 +4195,7 @@ impl Scripts {
   stage.landings=map.landings.clone();
   (stage.film.cameras,stage.film.view)=(map.cameras.clone(),map.view.unwrap_or_default());
   stage.weather=Weather::new(&map.sky);
+  stage.scoring=map.scoring;
   stage.crossings=signals::crossings(map);
   stage.rails=Rails::new(map);
   stage.ambience=map.ambience.iter().map(|sound|(sound.clone(),1.0)).collect();
@@ -4247,9 +4284,12 @@ impl Scripts {
    self.interp.host.counted.retain(|what,_|!["burning","burnt","injured","dead","contaminated"].iter().any(|now|what.starts_with(now)));
    let state=self.ask_mission("GetMissionState",Vec::new()).map_or(0,|state|state.int());
    if state!=FAILED&&state!=SUCCEEDED{return;}
-   let key=if state==FAILED{self.ask_mission("GetFailReason",Vec::new()).map_or(String::new(),|reason|reason.to_text())}else{String::new()};
+   let score=if state==SUCCEEDED{self.interp.host.scored()}else{None};
+   self.interp.host.score=score;
+   let said=if state==FAILED{self.ask_mission("GetFailReason",Vec::new())}else{score.and_then(|_|self.ask_mission("GetSuccessComment",vec![Value::Native(Rc::from("MissionScoring"),0)]))};
+   let key=said.map_or(String::new(),|said|said.to_text());
    let reason=self.interp.host.strings.get(&key.to_lowercase()).cloned().unwrap_or(key);
-   self.outcome=Some(Outcome{won:state==SUCCEEDED,reason});
+   self.outcome=Some(Outcome{won:state==SUCCEEDED,reason,score});
    // Some scenes show how the mission is lost, and nothing ends them.
    self.interp.host.film.end(false,None,now);
   }
@@ -5953,7 +5993,7 @@ mod tests {
   assert_eq!(scripts.outcome,None);
   scripts.stage().method(81,"Kill",&[]);
   for _ in 0..5{scripts.step(0.25);}
-  assert_eq!(scripts.outcome,Some(Outcome{won:false,reason:"Zu viele!".into()}));
+  assert_eq!(scripts.outcome,Some(Outcome{won:false,reason:"Zu viele!".into(),score:None}));
   assert_eq!(scripts.problems.len(),0,"{:?}",scripts.problems);
  }
  #[test] fn what_a_mission_adds_to_the_hurt_holds_until_it_is_asked_again(){
@@ -6630,6 +6670,30 @@ mod tests {
   assert_eq!(takes(&mut scripts),[false,true,false,true,false]);
   scripts.stage().thing_mut(71).unwrap().fires=vec![(true,400.0)];
   assert_eq!(takes(&mut scripts),[true,false,false,true,false]);
+ }
+ #[test] fn a_won_mission_is_scored_by_the_table_of_its_map(){
+  let mut stage=stage();
+  stage.scoring=Some(Scoring{rows:[[0,4,20],[0,2,40],[0,0,0],[0,2,10],[1,3,10],[1,3,10],[1000,3000,10]]});
+  stage.freeplay.funds=Some(Funds::mission(3000));
+  stage.freeplay.funds.as_mut().unwrap().budget=1000;
+  stage.strings.insert("superv_m01_res02".into(),"Gut gemacht!".into());
+  for (id,kind) in [(80,PERSON),(81,VEHICLE),(82,OBJECT)]{stage.add(Thing::new(id,"","",kind,[0.0;3]));}
+  stage.injured.insert(80,CIVILIAN);
+  for id in [81,82]{stage.thing_mut(id).unwrap().burnt=BURNT;}
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object Missions : MissionScript { int GetMissionState() { return MISSION_SUCCEEDED; }
+    const char* GetSuccessComment(Mission::MissionScoring *scoring) {
+     if (scoring->Efficiency >= 0.9f) return \"NEVER\";
+     if (scoring->ThingsResult == 0.75f && scoring->PersonResult > 0.9f) return \"SUPERV_M01_RES02\";
+     return Mission::GetDefaultCommentForEfficiency(scoring->Efficiency); } };").unwrap());
+  scripts.start();
+  scripts.step(1.5);
+  // One of up to four hurt costs 5 of 20, one of two vehicles 5 of 10, half the money 5 of 10.
+  let outcome=scripts.outcome.clone().unwrap();
+  let score=outcome.score.unwrap();
+  assert_eq!((outcome.won,outcome.reason.as_str(),(score.efficiency*100.0).round(),score.budget,score.time,score.spent),(true,"Gut gemacht!",85.0,0.5,1.0,2000));
+  let say=|scripts:&mut Scripts,reached:f64|scripts.stage().call(None,"Mission::GetDefaultCommentForEfficiency",&[Value::Float(reached)]).unwrap().to_text();
+  assert!(say(&mut scripts,0.95).starts_with("SUPERV_RES01")&&say(&mut scripts,0.1).starts_with("SUPERV_RES05"));
  }
  #[test] fn a_dog_team_finds_who_lies_hurt(){
   let mut stage=stage();

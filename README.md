@@ -6,9 +6,9 @@ Independent modern 64-bit Rust/wgpu engine project targeting compatibility with 
 
 ## Progress
 
-**47 %** of the way to 1.0. Estimated by the work that is left, as of 29 December 2026. The numbers move with the code; [docs/ROADMAP.md](docs/ROADMAP.md) has the milestones.
+**48 %** of the way to 1.0. Estimated by the work that is left, as of 29 December 2026. The numbers move with the code; [docs/ROADMAP.md](docs/ROADMAP.md) has the milestones.
 
-<img src="docs/progress/45.svg" width="640" alt="">
+<img src="docs/progress/50.svg" width="640" alt="">
 
 A map loads and comes alive, the calls of AUBPlus come in, and five kinds of call can be worked to their end: the oil spill, a lightly hurt person, a badly hurt one, who is driven to hospital, a car crash, whose trapped people are cut free, and a small fire, which is put out with an extinguisher or with a hose from the engine. Most fire calls of AUBPlus set up their scene by now, and sixteen of them end: three burning vehicles, whose wreck is covered in foam and towed away, an electric car, whose wreck a crane puts into a skip of water, a garage, a ship container and a clothes container, which have to be cut open first, three roof fires and a house with people inside. Eleven kinds of its road accidents end, among them a crashed truck and a tram that left its rails. There is no game to win yet.
 
@@ -19,7 +19,7 @@ A map loads and comes alive, the calls of AUBPlus come in, and five kinds of cal
 | Persons | <img src="docs/progress/70.svg" width="300" alt=""> | **70 %** |
 | Script API for mods | <img src="docs/progress/75.svg" width="300" alt=""> | **73 %** |
 | Incidents: fire, medical, police, technical rescue | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
-| Menus, sound, radio, saving | <img src="docs/progress/35.svg" width="300" alt=""> | **35 %** |
+| Menus, sound, radio, saving | <img src="docs/progress/40.svg" width="300" alt=""> | **38 %** |
 | Multiplayer, editor | <img src="docs/progress/00.svg" width="300" alt=""> | **0 %** |
 
 Where each area stands:
@@ -56,9 +56,9 @@ The 20 missions of the campaign and the three on the maps `d01` to `d03` start t
 
 </details>
 
-<details><summary><b>Menus, sound, radio, saving</b>, 35 %</summary>
+<details><summary><b>Menus, sound, radio, saving</b>, 38 %</summary>
 
-The menu lists the missions of the campaign and the maps of the game and of each mod, and marks the missions that were won. A mission begins with its briefing, written and spoken; Esc has the game and its sounds wait, but for the music, and shows the text again. No settings yet, and a game cannot be saved. A list of incidents or, in a mission, of what is to be done, and one of vehicles, each under the name its prototype has. The samples scripts play are heard: the gong, the status tone and the siren of AUBPlus, quieter the farther from the camera. Each mission plays its music and changes it with what happens, up to the piece for a win or a defeat. The hints of a mission are written at the bottom and spoken, one after the other, from the recordings of the game; one a mission puts up stays until it takes it down. The comments of the chief are videos and only shown as text. Vehicles that drive with their blue lights on sound the siren their prototype names, persons confirm what the player tells them in their own voice, and civilians cry when they fall, flee, are treated or carried, and moan while they lie about. Engines and tools make no sound yet. How often somebody moans and that a vehicle falls silent when it stops are guesses. The surroundings are heard as well: a map says where which sound belongs, and what the camera looks at decides which of them play, such as the rain of mission 1, the surf at a harbour or the crowd in a shopping street. Scripts turn them up and down, so rain and thunder in AUBPlus come and go with its weather. They fade over 30 metres outside their area, which is a guess.
+The menu lists the missions of the campaign and the maps of the game and of each mod, and marks the missions that were won, with how well in percent and the awards earned. That is reckoned by the table in the map of the mission, from the hurt and dead, what burnt down, the time and the money; that it goes straight from best to worst is a guess. A mission begins with its briefing, written and spoken; Esc has the game and its sounds wait, but for the music, and shows the text again. No settings yet, and a game cannot be saved. A list of incidents or, in a mission, of what is to be done, and one of vehicles, each under the name its prototype has. The samples scripts play are heard: the gong, the status tone and the siren of AUBPlus, quieter the farther from the camera. Each mission plays its music and changes it with what happens, up to the piece for a win or a defeat. The hints of a mission are written at the bottom and spoken, one after the other, from the recordings of the game; one a mission puts up stays until it takes it down. The comments of the chief are videos and only shown as text. Vehicles that drive with their blue lights on sound the siren their prototype names, persons confirm what the player tells them in their own voice, and civilians cry when they fall, flee, are treated or carried, and moan while they lie about. Engines and tools make no sound yet. How often somebody moans and that a vehicle falls silent when it stops are guesses. The surroundings are heard as well: a map says where which sound belongs, and what the camera looks at decides which of them play, such as the rain of mission 1, the surf at a harbour or the crowd in a shopping street. Scripts turn them up and down, so rain and thunder in AUBPlus come and go with its weather. They fade over 30 metres outside their area, which is a guess.
 
 </details>
 
@@ -79,7 +79,7 @@ cargo run -p openem4 -- --scan "C:\Games\Emergency 4" --headless
 cargo test --workspace
 ```
 
-Without `--map` the app opens a menu. It finds the game in the libraries of Steam; otherwise it asks for the folder once, or takes it from `--game <folder>`. A map opens in a window of its own and the menu closes, "Zum Hauptmenü" brings it back. Which missions were won is kept in `%LOCALAPPDATA%\openEM4\won.txt`, on Linux in `~/.local/share/openEM4`. The `--scan` option prints JSON inventory and discovered Mods folders; it does not modify original files.
+Without `--map` the app opens a menu. It finds the game in the libraries of Steam; otherwise it asks for the folder once, or takes it from `--game <folder>`. A map opens in a window of its own and the menu closes, "Zum Hauptmenü" brings it back. Which missions were won and how well is kept in `%LOCALAPPDATA%\openEM4\won.txt`, on Linux in `~/.local/share/openEM4`. The `--scan` option prints JSON inventory and discovered Mods folders; it does not modify original files.
 
 See [architecture](docs/ARCHITECTURE.md), [compatibility](docs/COMPATIBILITY.md) and [roadmap](docs/ROADMAP.md).
 

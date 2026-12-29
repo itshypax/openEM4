@@ -1,6 +1,6 @@
 //! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
 use egui::{Align2,Color32,RichText};
-use crate::{assets::UnitSpec,funds::Funds,game::{Incident,SERVICES}};
+use crate::{assets::UnitSpec,funds::Funds,game::{Incident,SERVICES},scripts::Outcome};
 
 /// A vehicle of the world; `own` if it is one the player commands, the others are not listed.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8,pub own:bool}
@@ -30,7 +30,9 @@ pub struct View<'a> {
  /// What the mission wants done, each with whether it is, the seconds left of its countdown, and how it ended.
  pub objectives:Vec<(&'a str,bool)>,
  pub countdown:Option<f64>,
- pub outcome:Option<(bool,&'a str)>,
+ pub outcome:Option<&'a Outcome>,
+ /// The awards the player got for this mission.
+ pub awards:&'a [String],
  /// Whether the game waits, whether it has not begun yet, and title and text of the mission.
  pub paused:bool,
  pub fresh:bool,
@@ -143,10 +145,19 @@ impl Hud {
  fn windows(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
   let mut actions=Vec::new();
   egui::Window::new("Einsätze").anchor(Align2::LEFT_TOP,[12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
-   if let Some((won,reason))=view.outcome {
-    let (text,colour)=if won{("Mission erfüllt",Color32::from_rgb(110,200,120))}else{("Mission gescheitert",Color32::from_rgb(235,120,100))};
+   if let Some(Outcome{won,reason,score})=view.outcome {
+    let (text,colour)=if *won{("Mission erfüllt",Color32::from_rgb(110,200,120))}else{("Mission gescheitert",Color32::from_rgb(235,120,100))};
     ui.label(RichText::new(text).heading().color(colour));
     if !reason.is_empty(){ui.label(reason);}
+    if let Some(score)=score {
+     let rate=|ui:&mut egui::Ui,name:&str,reached:f64|{ui.label(name);ui.add(egui::ProgressBar::new(reached as f32).desired_width(240.0).show_percentage());};
+     rate(ui,&format!("Benötigte Zeit: {}:{:02}",score.seconds as u64/60,score.seconds as u64%60),score.time);
+     rate(ui,&format!("Benötigtes Budget: {} Credits",score.spent),score.budget);
+     rate(ui,"Verhinderte Personenschäden",score.persons);
+     rate(ui,"Verhinderte Sachschäden",score.things);
+     ui.label(RichText::new(format!("Gesamteffizienz: {} %",score.percent())).strong());
+    }
+    for award in view.awards{ui.label(RichText::new(award).strong().color(Color32::from_rgb(235,200,90)));}
     if ui.button("Zum Hauptmenü").clicked(){actions.push(Action::Menu);}
     ui.separator();
    }
@@ -252,7 +263,8 @@ mod tests {
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
-  let view=View{paused:false,fresh:false,briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some((false,"Zu viele Opfer!")),messages:vec!["Status 3"]};
+  let outcome=Outcome{won:false,reason:"Zu viele Opfer!".into(),score:None};
+  let view=View{paused:false,fresh:false,briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some(&outcome),awards:&[],messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{
