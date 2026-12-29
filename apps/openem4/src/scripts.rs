@@ -121,6 +121,8 @@ const HIDDEN:i64=0x7003;
 const COUPLING:f32=35.0;
 /// A fire hose in a person's hands, one of `GEAR`.
 const HOSE:i64=0x10;
+/// The radius of a person.
+const BODY:f64=20.0;
 /// What persons hold: the name scripts have for it, its number, its model and how one stands and walks with it. The
 /// numbers are this engine's own, each a bit, as scripts add up what somebody may hold.
 // shortcut: models and poses are matched by their names and by where the hands are in a pose; watch in the game which ones it takes.
@@ -308,8 +310,8 @@ pub struct Thing {
  home:Option<[f64;3]>,
  /// Commands it has that are switched off, in small letters.
  disabled:BTreeSet<String>,
- /// The flags scripts set on it, each as the number its name stands for.
- flags:BTreeSet<i64>,
+ /// The flags scripts set on it or took from it, each as the number its name stands for.
+ flags:BTreeMap<i64,bool>,
  /// What a person is to the game, such as `CIVILIAN`.
  role:i64,
  /// What a person holds, as the number scripts gave it: `EQUIP_NONE` is 0.
@@ -348,7 +350,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
  fn fall(&mut self,reason:i64){
@@ -903,6 +905,12 @@ impl Stage {
   let Some((selectable,prototype))=self.thing(id).map(|thing|(thing.selectable,thing.prototype.clone())) else{return false};
   selectable&&self.prototype(&prototype).kind!=0
  }
+ /// What the player reads for a thing: the name inside its prototype. The one scripts give is for them to find it by,
+ /// and AUBPlus calls its whole fleet `DummyInit`.
+ pub fn title(&mut self,id:u64)->String{
+  let Some((name,prototype))=self.thing(id).map(|thing|(thing.name.clone(),thing.prototype.clone())) else{return String::new()};
+  self.prototype(&prototype).name.clone().filter(|title|!title.trim().is_empty()).unwrap_or(name)
+ }
  /// Tells scripts where a thing is now that the world has moved it.
  pub fn place(&mut self,id:u64,position:[f64;3],rotation:[f64;9]){
   if let Some(thing)=self.thing_mut(id){thing.position=position;thing.rotation=rotation;}
@@ -1018,6 +1026,13 @@ impl Stage {
    self.extents.insert(prototype.to_string(),extent);
   }
   self.extents[prototype]
+ }
+ /// The radius of the circle around the ground a thing covers.
+ fn radius(&mut self,id:u64)->f64{
+  let Some((kind,prototype))=self.thing(id).map(|thing|(thing.kind,thing.prototype.clone())) else{return 0.0};
+  // The model of a person is a heap of limbs until a pose puts it together.
+  if kind==PERSON{return BODY;}
+  self.extent(&prototype).map_or(0.0,|[left,back,right,front]|left.abs().max(right.abs()).hypot(back.abs().max(front.abs())))
  }
  /// Whether a door of a vehicle, told by its name and by what it is for, is to be open now.
  pub fn door_open(&self,vehicle:u64,name:&str,purpose:i64)->bool{
@@ -1416,6 +1431,11 @@ impl Stage {
     let to=other.and_then(|other|self.thing(other)).map_or(std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)),|other|other.position);
     return Some(Value::Float((0..if name=="Distance"{3}else{2}).map(|i|(from[i]-to[i]).powi(2)).sum::<f64>().sqrt()));
    },
+   // From edge to edge, each thing a circle around its model; less than nothing where they overlap.
+   ("GetBoundingRadiusDistXYToObject",_)=>{
+    let (from,to)=(self.thing(id)?.position,self.thing(other?)?.position);
+    return Some(Value::Float((from[0]-to[0]).hypot(from[1]-to[1])-self.radius(id)-self.radius(other?)));
+   },
    ("Explode",_)=>{
     let places=self.fire_places(id);
     let thing=self.thing_mut(id)?;
@@ -1486,10 +1506,11 @@ impl Stage {
    self.harm(id,flag,args.get(1).map_or(0.0,Value::float),1.0);
    return Some(Value::Void);
   }
-  // What a vehicle carries from the start is a flag of its prototype.
+  // What a vehicle carries from the start is a flag of its prototype, until a script takes it away.
   if name=="IsFlagSet"&&(flag==TRANSPORTABLE||flag==RECOVERABLE||CARRIED.iter().any(|carried|carried.1==flag)) {
-   let prototype=self.thing(id)?.prototype.clone();
-   if self.prototype(&prototype).flags&flag!=0{return Some(truth(true));}
+   let thing=self.thing(id)?;
+   let (changed,prototype)=(thing.flags.contains_key(&flag),thing.prototype.clone());
+   if !changed&&self.prototype(&prototype).flags&flag!=0{return Some(truth(true));}
   }
   if name=="GetFreePassengers"||name=="GetFreeTransports" {
    let prototype=self.thing(id)?.prototype.clone();
@@ -1647,9 +1668,8 @@ impl Stage {
    "IsReady"=>truth(true),
    "SetFlag"|"ClearFlag" if flag==HIDDEN=>{thing.hidden=name=="SetFlag";change=Some(Change::Hidden(id));Value::Void},
    "IsFlagSet" if flag==HIDDEN=>truth(thing.hidden),
-   "SetFlag"=>{thing.flags.insert(flag);Value::Void},
-   "ClearFlag"=>{thing.flags.remove(&flag);Value::Void},
-   "IsFlagSet"=>truth(thing.flags.contains(&flag)),
+   "SetFlag"|"ClearFlag"=>{thing.flags.insert(flag,name=="SetFlag");Value::Void},
+   "IsFlagSet"=>truth(thing.flags.get(&flag)==Some(&true)),
    "Select"=>{if !self.selected.contains(&id){self.selected.push(id);}Value::Void},
    "Deselect"=>{self.selected.retain(|&other|other!=id);Value::Void},
    "IsSelected"=>truth(self.selected.contains(&id)),
@@ -3031,6 +3051,12 @@ mod tests {
   assert_eq!(told(&mut scripts,70,2,1.0),(0,Some(0.0)));
   assert_eq!(told(&mut scripts,71,1,1.0),(1,None));
  }
+ #[test] fn the_player_reads_the_name_of_the_prototype(){
+  let mut stage=stage();
+  stage.prototypes.insert("hlf.e4p".into(),Prototype{name:Some("FW 01 HLF 01".into()),..Prototype::default()});
+  for (id,prototype) in [(71,"hlf.e4p"),(72,"")]{stage.add(Thing::new(id,"DummyInit",prototype,VEHICLE,[0.0;3]));}
+  assert_eq!([71,72,73].map(|id|stage.title(id)),["FW 01 HLF 01","DummyInit",""]);
+ }
  #[test] fn a_person_holds_the_model_of_its_equipment_or_the_one_a_script_puts_in_its_hand(){
   let mut stage=stage();
   stage.add(Thing::new(53,"man","",PERSON,[0.0;3]));
@@ -3254,6 +3280,13 @@ mod tests {
   scripts.stage().push(71,INSERT,Action::Execute{command:"Carry".into(),target:71,child:0});
   scripts.step(0.1);
   assert_eq!(scripts.stage().thing(71).unwrap().data,11);
+  // Who takes the extinguisher leaves the axe, and may bring it back.
+  let has=|stage:&mut Stage|{let flags=["OF_HAS_FIRE_EXTINGUISHER","OF_HAS_FIREAXE"].map(|name|stage.constant(name).unwrap());flags.map(|flag|stage.method(71,"IsFlagSet",&[flag]).unwrap().truth())};
+  let extinguisher=scripts.stage().constant("OF_HAS_FIRE_EXTINGUISHER").unwrap();
+  scripts.stage().method(71,"ClearFlag",&[extinguisher.clone()]);
+  assert_eq!(has(scripts.stage()),[false,true]);
+  scripts.stage().method(71,"SetFlag",&[extinguisher]);
+  assert_eq!(has(scripts.stage()),[true,true]);
  }
  #[test] fn a_tow_truck_takes_what_is_parked_or_transportable_and_leaves_where_it_came_in(){
   let mut stage=stage();
@@ -3658,6 +3691,9 @@ mod tests {
   let prototype=stage.thing(5).unwrap().prototype.clone();
   stage.extents.insert(prototype,Some([-200.0,-40.0,200.0,40.0]));
   let middle=stage.thing(5).unwrap().position;
+  stage.thing_mut(11).unwrap().position=[middle[0]+500.0,middle[1],middle[2]];
+  let apart=stage.method(11,"GetBoundingRadiusDistXYToObject",&[handle(5)]).unwrap().float();
+  assert!((apart-(500.0-200.0f64.hypot(40.0)-BODY)).abs()<0.01,"{apart}");
   let spot=stage.free_spot(11,middle,150.0).unwrap();
   assert_eq!(((spot[0]-middle[0]).abs().round(),(spot[1]-middle[1]).round(),stage.free_spot(11,middle,50.0)),(57.0,57.0,None));
  }

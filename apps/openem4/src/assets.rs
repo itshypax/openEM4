@@ -1,5 +1,5 @@
 //! Locating and loading game assets below `Data/` or `Mods/<name>/`. Never writes.
-use std::{fs,path::{Path,PathBuf}};
+use std::{collections::HashSet,fs,path::{Path,PathBuf}};
 use em4_formats::{e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Frame,Mesh,Shine,Vertex},v3o_packed};
 
 fn is_mod_root(root:&Path)->bool{
@@ -216,6 +216,15 @@ fn attribute<'a>(text:&'a str,from:usize,tag:&str,name:&str)->Option<&'a str>{
  let value=&element[element.find(&format!("{name}=\""))?+name.len()+2..];
  Some(&value[..value.find('"')?])
 }
+/// The animations of persons that `Specs/animationinfo.xml` gives the mode 0, in small letters: falling, sitting down, opening a door.
+// shortcut: nothing says what the modes are; those of mode 0 end somewhere else than they begin, and those of mode 1 go round.
+pub fn single_animations(root:&Path)->HashSet<String>{
+ let text=resolve_game_ref(root,"Specs/animationinfo.xml").and_then(|file|read_text(&file).ok()).unwrap_or_default();
+ single(&text)
+}
+fn single(text:&str)->HashSet<String>{
+ text.match_indices("<animation ").filter(|&(at,_)|attribute(text,at,"animation","mode")==Some("0")).filter_map(|(at,_)|attribute(text,at,"animation","name")).map(str::to_lowercase).collect()
+}
 /// A vehicle the player can call, as a unit file of the game describes it.
 #[derive(Clone,Debug,PartialEq)]
 pub struct UnitSpec {pub name:String,
@@ -345,6 +354,10 @@ mod tests {
   fs::write(base.join("Data/basedata/wall.dds"),b"wall").unwrap();
   fs::write(base.join("Mods/Test/Models/Cars/Car.DDS"),b"mod").unwrap();
   base
+ }
+ #[test] fn animations_of_mode_0_are_played_once(){
+  let text="<adultset>\r\n<animation name=\"SitDown\" mode=\"0\" speed=\"1.0\" />\r\n<animation name=\"walk\" mode=\"1\" speed=\"1.0\" /></adultset>";
+  assert_eq!(single(text),HashSet::from(["sitdown".to_string()]));
  }
  #[test] fn mod_overrides_base_and_falls_back(){
   let base=tree("refs");

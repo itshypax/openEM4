@@ -522,7 +522,9 @@ struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureI
  /// The models built so far that move all the time.
  sways:Vec<Swaying>,
  /// The things persons have held so far by the file of their model, with nothing for one that cannot be read.
- tools:HashMap<String,Option<ModelId>>}
+ tools:HashMap<String,Option<ModelId>>,
+ /// The animations of persons that do not go round.
+ single:HashSet<String>}
 
 impl Loader {
  fn new(renderer:&mut WorldRenderer,root:PathBuf)->Result<Self,String>{
@@ -533,7 +535,7 @@ impl Loader {
    renderer.add_texture(width,height,&pixels)
   };
   let skies=[sky("alpha_spec")?,sky("reflection_spec")?];
-  Ok(Loader{workshop:Workshop::new(root.clone()),pictures:HashMap::new(),sways:Vec::new(),tools:HashMap::new(),skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
+  Ok(Loader{workshop:Workshop::new(root.clone()),pictures:HashMap::new(),sways:Vec::new(),tools:HashMap::new(),single:assets::single_animations(&root),skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
  }
  /// Whether a prototype can be built without reading files. If not, it is read beside the game from now on.
  fn prepared(&mut self,prototype:&str)->bool{self.workshop.ready(prototype,||self.textures.keys().cloned().collect())}
@@ -1012,7 +1014,8 @@ fn report_traffic(stage:&mut Stage,lanes:&[Lane],cars:&mut [Car])->Vec<usize>{
 /// Most persons of one prototype that walk at a time; each takes an instance of every pose of the walk.
 const WALKERS:usize=6;
 /// A person's model in every pose of an animation, with the place of the right hand in it, and the seconds one cycle of them takes.
-struct Gait {poses:Vec<ModelId>,hands:Vec<Option<Mat4>>,cycle:f32}
+/// One that is played `once` stays in its last pose.
+struct Gait {poses:Vec<ModelId>,hands:Vec<Option<Mat4>>,cycle:f32,once:bool}
 /// A person on a path. At its end it waits, drawn nowhere, until its prototype is due again.
 struct Walker {unit:Unit,gait:usize,slot:u32,drawn:usize}
 
@@ -1027,7 +1030,7 @@ fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str,animation:
   models.push(renderer.add_model(&vertices,&indices,batches,&vec![NOWHERE;count]));
  }
  if models.is_empty(){return Err("the animation has no poses".into());}
- Ok(Gait{poses:models,hands,cycle})
+ Ok(Gait{poses:models,hands,cycle,once:loader.single.contains(&animation.to_lowercase())})
 }
 /// Most persons of one prototype that scripts have standing in the world at a time.
 const FIGURES:usize=24;
@@ -1204,7 +1207,12 @@ fn animation(renderer:&mut WorldRenderer,loader:&mut Loader,look:&mut Look,name:
  })
 }
 /// The pose of an animation that is due after so many seconds of it.
-fn pose(gait:&Gait,seconds:f32)->ModelId{gait.poses[((seconds/gait.cycle).fract()*gait.poses.len() as f32) as usize%gait.poses.len()]}
+fn pose(gait:&Gait,seconds:f32)->ModelId{gait.poses[due(seconds/gait.cycle,gait.poses.len(),gait.once)]}
+/// Which of `count` poses is due after so many cycles.
+fn due(cycles:f32,count:usize,once:bool)->usize{
+ let part=if once{cycles.min(1.0)}else{cycles.fract()};
+ ((part*count as f32) as usize).min(count-1)
+}
 /// Walks the persons scripts sent somewhere, and tells scripts where they are and when they are there.
 /// The others stand in the animation scripts gave them.
 // shortcut: they walk through each other and through vehicles, like the persons on the paths.
@@ -1715,13 +1723,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
           if !waiting.contains(&later){waiting.push(later);}
           continue;
          }
-         let spec=assets::UnitSpec{name:thing.name.clone(),group:String::new(),prototype:thing.prototype.clone()};
+         let title=scripts.stage().title(id);
+         let Some(thing)=scripts.stage().thing(id) else{continue};
+         let spec=assets::UnitSpec{name:title.clone(),group:String::new(),prototype:thing.prototype.clone()};
          match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&spec,[thing.position[0] as f32,thing.position[1] as f32],true) {
           Ok(mut vehicle)=>{
            vehicle.thing=Some(id);
            // Vehicles of one name are told apart by a number, such as the four dispatch desks of AUBPlus.
-           let same=vehicles.iter().filter(|v|v.thing.is_some()&&(v.name==thing.name||v.name.starts_with(&format!("{} (",thing.name)))).count();
-           if same>0{vehicle.name=format!("{} ({})",thing.name,same+1);}
+           let same=vehicles.iter().filter(|v|v.thing.is_some()&&(v.name==title||v.name.starts_with(&format!("{title} (")))).count();
+           if same>0{vehicle.name=format!("{title} ({})",same+1);}
            vehicle.follow(thing,true,|x,y|surface_z(&map,&grid,x,y));
            vehicle.show(&mut renderer);
            vehicle.own=scripts.stage().unit(id);
@@ -2183,6 +2193,10 @@ mod tests {
   let mut after=|dt|{sway.pass(dt);sway.vertices().iter().map(|vertex|vertex.position[0]).collect::<Vec<_>>()};
   assert_eq!(after(1.0),[4.0,2.0]);
   assert_eq!(after(1.5),[2.0,3.0]);
+ }
+ #[test] fn an_animation_played_once_stays_at_its_end_and_others_go_round(){
+  assert_eq!([0.0,0.5,0.99,1.0,2.6].map(|cycles|due(cycles,10,true)),[0,5,9,9,9]);
+  assert_eq!([0.0,0.5,0.99,1.0,2.6].map(|cycles|due(cycles,10,false)),[0,5,9,0,5]);
  }
  #[test] fn a_case_hangs_from_a_lowered_hand_and_a_gun_points_along_it(){
   // An arm that hangs down has the fingers, the x of the hand, down and its z ahead.
