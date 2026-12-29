@@ -233,8 +233,8 @@ const PACE:f64=16.0;
 /// The units of a map in a metre.
 const METRE:f64=40.0;
 /// Work one person does on something, as the action a script gives, the name missions hear it by and its seconds.
-const WORK:[(&str,&str,f64);5]=[("PushActionUse","EActionUse",3.0),("PushActionNegotiate","EActionNegotiate",5.0),("PushActionAskPerson","EActionAskPerson",3.0),
- ("PushActionScoutHouse","EActionScout",5.0),("PushActionCheckVictim","EActionCheckVictim",5.0)];
+const WORK:[(&str,&str,f64);6]=[("PushActionUse","EActionUse",3.0),("PushActionNegotiate","EActionNegotiate",5.0),("PushActionAskPerson","EActionAskPerson",3.0),
+ ("PushActionScoutHouse","EActionScout",5.0),("PushActionCheckVictim","EActionCheckVictim",5.0),("PushActionRepair","EActionRepair",10.0)];
 const BLAST:i64=0;
 /// The kinds of contamination. Each has the number of the injury it leads to, as AUBPlus takes one for the other. Of the
 /// eight resistances the suits against such substances have only the last three, and the light one leaves out the first.
@@ -2067,8 +2067,6 @@ impl Stage {
   let doors:Vec<[f64;3]>=self.prototype(&prototype).doors.iter().map(|&door|world(place,&turn,door)).collect();
   doors.iter().any(|door|self.floor_height(door[0],door[1]).is_none_or(|ground|door[2]-ground<STEP))
  }
- /// A place in front of the door of a house that leads outside, or behind it, so far from the door. Of several doors the
- /// first one counts.
  /// Where on the ground the jump cushion goes in front of a house.
  fn cushion_place(&mut self,house:u64)->Option<[f64;3]>{
   let (prototype,place,turn)=self.thing(house).map(|house|(house.prototype.clone(),house.position,house.rotation))?;
@@ -2076,6 +2074,8 @@ impl Stage {
   at[2]=self.floor_height(at[0],at[1]).unwrap_or(at[2]);
   Some(at)
  }
+ /// A place in front of the door of a house that leads outside, or behind it, so far from the door. Of several doors the
+ /// first one counts.
  fn entrance(&mut self,house:u64,outside:bool,far:f64)->Option<[f64;3]>{
   let (prototype,place,turn)=self.thing(house).map(|house|(house.prototype.clone(),house.position,house.rotation))?;
   let built=self.prototype(&prototype);
@@ -3477,7 +3477,8 @@ impl Stage {
   let coupling=if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(REAR_DOOR) {
    other_arg.and_then(|other|self.behind(other))
   }else if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(MEGAPHONE) {
-   other_arg.and_then(|other|self.entrance(other,true,HEARD))
+   // The door may be up a stair, who stands off with the megaphone does so on the ground.
+   other_arg.and_then(|other|self.entrance(other,true,HEARD)).map(|[x,y,z]|[x,y,self.floor_height(x,y).unwrap_or(z)])
   }else if name=="PushActionMove"&&args.get(2).map(Value::int)==Some(IN_RANGE) {
    other_arg.and_then(|other|self.thing(other)).zip(self.thing(id)).and_then(|(other,thing)|{
     let (from,at)=(thing.position,other.position);
@@ -3852,7 +3853,7 @@ impl Stage {
    "PushActionShowHide"=>{self.push(id,order,Action::Hide(args.get(1).is_some_and(Value::truth)));Value::Void},
    "PushActionTurnTo"=>{if let Some(to)=goal{self.push(id,order,Action::Turn(to,other_arg.unwrap_or(0)));}Value::Void},
    // shortcut: nobody is talked round and nothing is learnt but what the mission makes of it; the seconds are guesses.
-   "PushActionUse"|"PushActionNegotiate"|"PushActionAskPerson"|"PushActionScoutHouse"|"PushActionCheckVictim"=>{
+   "PushActionUse"|"PushActionNegotiate"|"PushActionAskPerson"|"PushActionScoutHouse"|"PushActionCheckVictim"|"PushActionRepair"=>{
     let (event,left)=WORK.iter().find(|work|work.0==name).map(|work|(work.1,work.2)).unwrap_or(("",0.0));
     if let Some(target)=other_arg{self.push_asked(id,order,event,target,0.0,Action::Work{name:event,target,left:args.get(2).map_or(left,Value::float) as f32});}
     Value::Void
@@ -4699,7 +4700,8 @@ impl Scripts {
       if *left>0.0{break;}
       thing.actions.pop_front();
       let at=thing.position;
-      match name{"EActionUse"=>stage.used(target),"EActionNegotiate"=>stage.talked(target),"EActionCheckVictim"=>stage.examined(target),_=>{}}
+      match name{"EActionUse"=>stage.used(target),"EActionNegotiate"=>stage.talked(target),"EActionCheckVictim"=>stage.examined(target),
+       "EActionRepair"=>if let Some(car)=stage.thing_mut(target).filter(|car|car.kind==VEHICLE&&car.burnt==0){car.health=car.strength;},_=>{}}
       if name!="EActionDive"{self.tell_done(id,target,name);continue;}
       // A diver finds who sits in the wreck below him. Whom a mission has hidden there it brings up itself.
       let area=stage.dive_area(at);
@@ -6093,6 +6095,18 @@ mod tests {
   assert_eq!([80,81].map(|id|scripts.stage().goal(id).is_some()),[false,true]);
   run(&mut scripts,9);
   assert!(scripts.stage().goal(80).is_some()&&scripts.stage().thing(80).unwrap().animation().is_empty());
+  // Ten seconds of work make a vehicle whole again, but not one that burnt out.
+  for (id,burnt,order) in [(90,0,NEW_LIST),(91,BURNT,APPEND)] {
+   scripts.stage().add(Thing::new(id,"car","",VEHICLE,[0.0;3]));
+   let car=scripts.stage().thing_mut(id).unwrap();
+   (car.health,car.burnt)=(300.0,burnt);
+   scripts.stage().method(81,"PushActionRepair",&[Value::Int(order),handle(id)]);
+  }
+  run(&mut scripts,9);
+  assert_eq!(scripts.stage().thing(90).unwrap().health,300.0);
+  run(&mut scripts,14);
+  assert_eq!([90,91].map(|id|scripts.stage().thing(id).unwrap().health),[WHOLE,300.0]);
+  assert!(scripts.stage().log.iter().any(|line|line=="EActionRepair"));
   // Who throws by himself does so at the squad, and scripts see at whom.
   let throws=scripts.stage().constant("BEHAVIOUR_GANGSTER_THROWSTONES").unwrap();
   scripts.stage().thing_mut(80).unwrap().role=GANGSTER_ROLE;
