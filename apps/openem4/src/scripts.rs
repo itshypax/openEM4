@@ -545,7 +545,10 @@ const LOOKS:(f64,f64)=(0.5,1.0);
 /// The types that go on water: the fire boat and the multi-purpose boat.
 pub const BOATS:[u32;2]=[10,12];
 /// The vehicle types that fly, and the sample of the rotor of each.
-const HELICOPTERS:[(i64,&str);4]=[(16,"sekrotor02"),(22,"Rotor02"),(29,"Rotor02"),(102,"ThwRotor02")];
+const HELICOPTERS:[(i64,&str);4]=[(16,"sekrotor01"),(22,"Rotor02"),(29,"Rotor02"),(102,"ThwRotor01")];
+/// What else is heard while it moves: trains, those a diesel engine pulls apart from the others, boats and the bulldozer.
+// shortcut: nothing in the data says which sample is whose, the deeper one is taken for the diesel, and the cars of the game have none; listen to the game for the trains.
+const ENGINES:[&str;4]=["Train01","Train04","Motorboat02","caterpillar02"];
 const BRIDGE_LAYER:i64=2;
 /// The bulldozer and the truck that brings it.
 pub const BULLDOZER:i64=100;
@@ -1267,6 +1270,33 @@ impl Stage {
    let wail=self.play(siren,None,true);
    if let Some(sound)=self.sounds.get_mut(&wail){sound.follows=Some(id);}
    if let Some(thing)=self.thing_mut(id){thing.wail=wail;}
+  }
+ }
+ /// Lets trains, boats and the bulldozer be heard while they move.
+ fn rumble(&mut self){
+  let now=self.seconds;
+  let trains=self.rails.middles();
+  let vehicles:Vec<u64>=self.things().filter(|thing|thing.kind==VEHICLE).map(|thing|thing.id).collect();
+  let engines:Vec<(u64,&str)>=vehicles.into_iter().filter_map(|id|{
+   let of=if let Some((_,first))=trains.iter().find(|(middle,_)|*middle==id) {
+    usize::from(!self.thing(*first)?.prototype.to_lowercase().contains("dieselloc"))
+   }else{match self.vehicle_type(id) {
+    BULLDOZER=>3,
+    kind if BOATS.iter().any(|boat|i64::from(*boat)==kind)=>2,
+    _=>return None,
+   }};
+   Some((id,ENGINES[of]))
+  }).collect();
+  for (id,sample) in engines {
+   let Some(thing)=self.thing_mut(id) else{continue};
+   if distance(thing.rolled.0,thing.position)>1.0{thing.rolled=(thing.position,now+1.0);}
+   let on=thing.rolled.1>now&&thing.visible()&&!thing.gone;
+   if on==(thing.hum!=0){continue;}
+   let before=std::mem::take(&mut thing.hum);
+   if !on{self.sounds.remove(&before);continue;}
+   let hum=self.play(format!("{VEHICLE_SAMPLES}{sample}.wav"),None,true);
+   if let Some(sound)=self.sounds.get_mut(&hum){sound.follows=Some(id);}
+   if let Some(thing)=self.thing_mut(id){thing.hum=hum;}
   }
  }
  /// Lets those cry who fall, flee, are treated or die, and those moan who lie about.
@@ -4471,6 +4501,7 @@ impl Scripts {
   self.interp.host.speak();
   self.interp.host.sound_doors();
   self.interp.host.wail();
+  self.interp.host.rumble();
   self.interp.host.cry();
   self.interp.host.weather.step(f64::from(dt));
   self.interp.host.hear_weather();
@@ -7478,10 +7509,10 @@ mod tests {
  }
  #[test] fn sirens_wail_on_the_way_and_who_falls_cries(){
   let root=std::env::temp_dir().join(format!("openem4-cry-{}",std::process::id()));
-  for folder in ["Specs","Audio/FX/voices/man/0","Lang/de/Audio/FX/voices/man/2"]{fs::create_dir_all(root.join(folder)).unwrap();}
+  for folder in ["Specs","Audio/FX/Vehicles","Audio/FX/voices/man/0","Lang/de/Audio/FX/voices/man/2"]{fs::create_dir_all(root.join(folder)).unwrap();}
   let mut wave=Vec::new();
   for part in [&b"RIFF"[..],&16036u32.to_le_bytes(),b"WAVEfmt ",&16u32.to_le_bytes(),&[1,0,1,0],&8000u32.to_le_bytes(),&16000u32.to_le_bytes(),&[2,0,16,0],b"data",&16000u32.to_le_bytes(),&[0;16000]]{wave.extend_from_slice(part);}
-  for file in ["Audio/FX/voices/man/0/collapse01.wav","Audio/FX/voices/man/0/injured01.wav","Lang/de/Audio/FX/voices/man/2/yes.wav"]{fs::write(root.join(file),&wave).unwrap();}
+  for file in ["Audio/FX/Vehicles/caterpillar02.wav","Audio/FX/voices/man/0/collapse01.wav","Audio/FX/voices/man/0/injured01.wav","Lang/de/Audio/FX/voices/man/2/yes.wav"]{fs::write(root.join(file),&wave).unwrap();}
   fs::write(root.join("Specs/audioscreams.xml"),"<reason name=\"collapse\"><sample file=\"collapse01.wav\"/></reason><reason name=\"injured\"><sample file=\"injured01.wav\"/></reason>").unwrap();
   fs::write(root.join("Specs/audiocommands.xml"),"<command name=\"MoveTo\"><sample file=\"yes.wav\"/></command>").unwrap();
   let mut stage=stage();
@@ -7511,6 +7542,14 @@ mod tests {
   scripts.stage().place(80,[50.0,0.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
   assert_eq!(heard(&mut scripts).len(),1);
   scripts.stage().thing_mut(80).unwrap().blue=false;
+  assert!(heard(&mut scripts).is_empty());
+  // The bulldozer is heard while it moves, and a car is not.
+  scripts.stage().prototypes.insert("dozer".into(),Prototype{kind:BULLDOZER,..Default::default()});
+  scripts.stage().add(Thing::new(82,"dozer","dozer",VEHICLE,[0.0;3]));
+  assert!(heard(&mut scripts).is_empty());
+  for id in [80,82]{scripts.stage().place(id,[90.0,0.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);}
+  assert_eq!(heard(&mut scripts),[("caterpillar02.wav".to_string(),Some(90.0))]);
+  scripts.step(1.5);
   assert!(heard(&mut scripts).is_empty());
   let moans=(0..60).filter(|_|{scripts.step(1.0);scripts.stage().sounds().count()>0}).count();
   assert!((2..=5).contains(&moans),"{moans}");

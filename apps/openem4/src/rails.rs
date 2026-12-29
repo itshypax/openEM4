@@ -102,6 +102,14 @@ impl Rails {
  }
  /// The vehicles of the trains.
  pub fn cars(&self)->impl Iterator<Item=u64>+'_{self.trains.iter().flat_map(|train|train.cars.iter().map(|car|car.id))}
+ /// The vehicle in the middle of each train and the first one.
+ pub fn middles(&self)->Vec<(u64,u64)>{
+  self.trains.iter().filter_map(|train|{
+   let mut cars:Vec<&Car>=train.cars.iter().collect();
+   cars.sort_by(|a,b|a.behind.total_cmp(&b.behind));
+   Some((cars.get(cars.len()/2)?.id,cars.first()?.id))
+  }).collect()
+ }
  /// The middles of the crossings that are closed.
  pub fn shut(&self)->impl Iterator<Item=[f64;2]>+'_{self.crossings.iter().filter(|crossing|crossing.shows==RED).map(|crossing|crossing.middle)}
  /// Lets the trains drive on and closes the crossings before them.
@@ -167,5 +175,6 @@ mod tests {
   assert_eq!(places[&1].map(f64::round),[-4000.0,-100.0,5.0]);
   assert_eq!(places[&2].map(f64::round),[-2800.0,-100.0,5.0]);
   assert_eq!((rails.trains[0].at,rails.trains[0].wait>0.0),(-AWAY,true));
+  assert_eq!(rails.middles(),[(2,1)]);
  }
 }
