@@ -1,6 +1,7 @@
 //! Narrow, read-only extractor for observed Emergency 4 E4P child attachment records.
 //! Does not claim complete E4P format coverage.
 use serde::Serialize;
+use crate::v3o_mesh::Shine;
 use std::{fs,io::{self,ErrorKind},path::Path};
 #[derive(Debug,Clone,Serialize)]
 pub struct Attachment {
@@ -14,9 +15,7 @@ pub struct Attachment {
 }
 #[derive(Debug,Serialize)]
 pub struct Assembly {
- /// Whether the textures of its model say with their alpha how much a place shines (`AlphaReflection`), where others
- /// say how much one sees of it.
- pub shines:bool,
+ pub shine:Shine,
  pub body_model:Option<String>,pub attachments:Vec<Attachment>,pub warnings:Vec<String>
 }
 fn invalid(s:&str)->io::Error {io::Error::new(ErrorKind::InvalidData,s)}
@@ -130,7 +129,9 @@ pub fn parse(bytes:&[u8])->io::Result<Assembly>{
  let mut warnings=Vec::new();
  if body_model.is_none(){warnings.push("Could not locate ModelName V3O reference".into());}
  if attachments.is_empty(){warnings.push("No positioned child attachments decoded".into());}
- Ok(Assembly{shines:number(bytes,"AlphaReflection")==Some(1),body_model,attachments,warnings})
+ let has=|field:&str|number(bytes,field)==Some(1);
+ let shine=if has("AlphaReflection"){Shine::Alpha}else if has("Reflection"){Shine::Full}else{Shine::None};
+ Ok(Assembly{shine,body_model,attachments,warnings})
 }
 /// What a prototype is to the game, as the number its `TaskType` field holds. For a vehicle it is
 /// the type scripts compare with names such as `VT_AMBULANCE_RTW`.

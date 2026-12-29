@@ -5,8 +5,15 @@ use serde::Serialize;
 fn bad(s:&str)->io::Error {io::Error::new(ErrorKind::InvalidData,s.to_owned())}
 #[derive(Debug,Serialize)]
 pub struct Vertex {pub position:[f32;3],pub normal:[f32;3],pub uv:[f32;2]}
+/// How the sky shows on a surface. The prototype says so, a model alone does not.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Serialize)]
+pub enum Shine {#[default] None,
+ /// As much as the alpha of the texture says (`AlphaReflection`).
+ Alpha,
+ /// Everywhere (`Reflection`).
+ Full}
 #[derive(Debug,Serialize)]
-pub struct Surface {pub name:String,pub texture:String,
+pub struct Surface {pub name:String,pub texture:String,pub shine:Shine,
  /// Whether the alpha of the texture is how much one sees of the surface. A file marks most of those that are, but not all.
  pub see_through:bool}
 #[derive(Debug,Serialize)]
@@ -36,7 +43,7 @@ pub fn parse(bytes:&[u8])->io::Result<Mesh>{
   match parts[0] {
    "SRF"=>{
     if parts.len()<6{return Err(bad("truncated V3O surface"));}
-    surfaces.push(Surface{name:parts[1].into(),texture:parts[5].into(),see_through:parts.get(7).is_some_and(|kind|*kind=="2")});
+    surfaces.push(Surface{name:parts[1].into(),texture:parts[5].into(),shine:Shine::None,see_through:parts.get(7).is_some_and(|kind|*kind=="2")});
    },
    "D"=>{
     if parts.len()<9{return Err(bad("truncated V3O vertex"));}

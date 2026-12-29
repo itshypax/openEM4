@@ -115,7 +115,7 @@ mod tests {
    Vertex{position:[1.,0.,0.],normal:[0.,0.,1.],uv:[1.,0.]},
    Vertex{position:[0.,1.,0.],normal:[0.,0.,1.],uv:[0.,1.]}],
    triangles:vec![Triangle{indices:[0,1,2],surface_index:0}],
-   surfaces:vec![em4_formats::v3o_mesh::Surface{name:name.into(),texture:format!("{name}.dds"),see_through:true}],warnings:Vec::new()};
+   surfaces:vec![em4_formats::v3o_mesh::Surface{name:name.into(),texture:format!("{name}.dds"),shine:Default::default(),see_through:true}],warnings:Vec::new()};
   let scene=combine_v3o(vec![make("car"),make("house")]).unwrap();
   assert_eq!(scene.vertices.len(),6);
   assert_eq!(scene.surfaces.len(),2);
@@ -129,7 +129,7 @@ mod tests {
    Vertex{position:[1.,0.,0.],normal:[0.,0.,1.],uv:[1.,0.]},
    Vertex{position:[0.,1.,0.],normal:[0.,0.,1.],uv:[0.,1.]}],
    triangles:vec![Triangle{indices:[0,1,2],surface_index:0}],
-   surfaces:vec![em4_formats::v3o_mesh::Surface{name:"body".into(),texture:"body.dds".into(),see_through:true}],warnings:Vec::new()};
+   surfaces:vec![em4_formats::v3o_mesh::Surface{name:"body".into(),texture:"body.dds".into(),shine:Default::default(),see_through:true}],warnings:Vec::new()};
   let scene=repeated_v3o(m,4).unwrap();
   assert_eq!(scene.vertices.len(),12);
   assert_eq!(scene.triangles.len(),4);

@@ -52,13 +52,22 @@ struct ShinyOut { @builtin(position) position: vec4<f32>, @location(0) normal: v
 }
 // The sky is the picture of a mirror ball. Its sun is in the lower half, so up is down in it.
 // It is painted to be added to colours as the screen shows them; added as light its clouds would not show.
-@fragment fn fs_shiny(v: ShinyOut) -> @location(0) vec4<f32> {
- let texel = textureSample(color_texture, color_sampler, v.uv);
+fn mirrored(v: ShinyOut, color: vec3<f32>, amount: f32) -> vec3<f32> {
  let r = reflect(normalize(v.seen), normalize(v.facing + vec3<f32>(0.00001)));
  let ball = r.xy / (2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0)) + 0.00001) + 0.5;
  let sky = textureSample(sky_texture, color_sampler, ball).rgb;
- let shown = pow(texel.rgb * shade(v.normal), vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * texel.a;
- return vec4<f32>(pow(shown, vec3<f32>(2.2)), 1.0);
+ let shown = pow(color * shade(v.normal), vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * amount;
+ return pow(shown, vec3<f32>(2.2));
+}
+@fragment fn fs_shiny(v: ShinyOut) -> @location(0) vec4<f32> {
+ let texel = textureSample(color_texture, color_sampler, v.uv);
+ return vec4<f32>(mirrored(v, texel.rgb, texel.a), 1.0);
+}
+@fragment fn fs_glass(v: ShinyOut) -> @location(0) vec4<f32> {
+ let texel = textureSample(color_texture, color_sampler, v.uv);
+ let color = mirrored(v, texel.rgb, 1.0);
+ if (texel.a < 0.05) { discard; }
+ return vec4<f32>(color, texel.a);
 }
 // Coronas add their light to what is behind them.
 @fragment fn fs_glow(v: ModelOut) -> @location(0) vec4<f32> {

@@ -1,7 +1,7 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::Arc,time::Instant};
-use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},v3o_mesh::{Mesh,Surface}};
+use em4_formats::{e4m::{self,Liquid,Map},e4p_lights,eft,emitter::{self,Layer},v3o_mesh::{Mesh,Shine,Surface}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
@@ -425,18 +425,21 @@ fn ring_matrix(place:Option<([f32;3],f32)>)->Mat4{
 
 /// Turns prototypes into models for the renderer and remembers the textures already uploaded.
 struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureId,loaded:usize,missing:usize,warnings:BTreeSet<String>,
- /// What shows on surfaces that shine.
- sky:TextureId,
+ /// What shows on surfaces that shine by their alpha, and on those that shine everywhere.
+ skies:[TextureId;2],
  /// The effects read so far by name: each layer with the cloud it is drawn in and its particles of this frame.
  emitters:HashMap<String,Vec<(Layer,CloudId,Vec<Particle>)>>}
 
 impl Loader {
  fn new(renderer:&mut WorldRenderer,root:PathBuf)->Result<Self,String>{
   let fallback=renderer.add_texture(2,2,&[220,220,220,255,120,120,120,255,120,120,120,255,220,220,220,255])?;
-  // Without the picture nothing shines.
-  let (width,height,pixels)=assets::resolve_game_ref(&root,"Textures/alpha_spec.dds").and_then(|path|assets::decode_image(&path).ok()).unwrap_or((1,1,vec![0,0,0,255]));
-  let sky=renderer.add_texture(width,height,&pixels)?;
-  Ok(Loader{sky,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
+  let mut sky=|name:&str|{
+   // Without the picture nothing shines.
+   let (width,height,pixels)=assets::resolve_game_ref(&root,&format!("Textures/{name}.dds")).and_then(|path|assets::decode_image(&path).ok()).unwrap_or((1,1,vec![0,0,0,255]));
+   renderer.add_texture(width,height,&pixels)
+  };
+  let skies=[sky("alpha_spec")?,sky("reflection_spec")?];
+  Ok(Loader{skies,root,textures:HashMap::new(),fallback,loaded:0,missing:0,warnings:BTreeSet::new(),emitters:HashMap::new()})
  }
  /// A corona texture by its file name.
  fn corona(&mut self,renderer:&mut WorldRenderer,name:&str)->Option<TextureId>{self.glow(renderer,&format!("Textures/Coronas/{name}"))}
@@ -511,14 +514,21 @@ impl Loader {
   if indices.is_empty(){return Err("model has no triangles".into());}
   let mut batches=Vec::with_capacity(runs.len());
   for (range,surface) in runs {
-   let Surface{texture:path,see_through,..}=&mesh.surfaces[surface];
+   let &Surface{texture:ref path,see_through,shine,..}=&mesh.surfaces[surface];
    // The same file can be the glass of one prototype and the shine of another.
-   let key=if *see_through{path.clone()}else{format!("{path}|shine")};
+   let key=if shine==Shine::None{path.clone()}else{format!("{path}|{shine:?}|{see_through}")};
    let texture=match self.textures.get(&key){
     Some(&id)=>id,
     None=>{
      let loaded=if path.is_empty(){None}else{
-      assets::decode_image(Path::new(path)).and_then(|(w,h,pixels)|if *see_through{renderer.add_texture(w,h,&pixels)}else{renderer.add_shiny_texture(w,h,&pixels,self.sky)})
+      assets::decode_image(Path::new(path)).and_then(|(w,h,mut pixels)|match shine {
+        Shine::None=>renderer.add_texture(w,h,&pixels),
+        Shine::Alpha=>renderer.add_shiny_texture(w,h,&pixels,self.skies[0],false),
+        Shine::Full=>{
+         if !see_through{for pixel in pixels.chunks_exact_mut(4){pixel[3]=255;}}
+         renderer.add_shiny_texture(w,h,&pixels,self.skies[1],see_through)
+        }
+       })
        .map_err(|e|self.warnings.insert(format!("texture unreadable: {path}: {e}"))).ok()};
      if loaded.is_some(){self.loaded+=1;}else{self.missing+=1;}
      let id=loaded.unwrap_or(self.fallback);
@@ -1870,7 +1880,7 @@ mod tests {
  }
  #[test] fn triangles_are_grouped_by_surface(){
   let v=|x:f32|Vertex{position:[x,0.0,0.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
-  let s=|n:&str|Surface{name:n.into(),texture:format!("{n}.dds"),see_through:true};
+  let s=|n:&str|Surface{name:n.into(),texture:format!("{n}.dds"),shine:Shine::None,see_through:true};
   let mesh=Mesh{version:"1.43".into(),vertices:vec![v(0.0),v(1.0),v(2.0),v(3.0)],surfaces:vec![s("a"),s("b")],warnings:Vec::new(),
    triangles:vec![Triangle{indices:[0,1,2],surface_index:1},Triangle{indices:[1,2,3],surface_index:0},Triangle{indices:[0,2,3],surface_index:1}]};
   let (vertices,indices,runs)=model_buffers(&mesh);
