@@ -3487,7 +3487,7 @@ fn files(folder:&Path,ending:&str)->Vec<std::path::PathBuf>{
 }
 
 /// The texts of a language file, `<string name="key">text</string>`, with their keys in small letters.
-fn strings(xml:&str)->Vec<(String,String)>{
+pub fn strings(xml:&str)->Vec<(String,String)>{
  let mut out=Vec::new();
  let mut rest=xml;
  while let Some(at)=rest.find("<string name=\"") {

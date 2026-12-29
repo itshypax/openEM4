@@ -1937,9 +1937,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::ShowIncident(i)=>{let p=game.incidents[i].position;camera.target=sight(&map,&grid,[p[0],p[1]]);},
        hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&game.incidents,&mut vehicles,i,home);},
        hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&game.incidents,&mut vehicles,unit,game.incidents[i].position);},
-       hud::Action::Spawn(i)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false){
-        Ok(mut vehicle)=>{enlist(&mut scripts,&mut vehicle,&catalog[i]);vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
-        Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",catalog[i].name)),
+       hud::Action::Spawn(i,crew)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false){
+        Ok(mut vehicle)=>{enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
+        Err(e)=>problem=Some(format!("{} lässt sich nicht rufen ({e}).",catalog[i].label)),
        },
       }
      }

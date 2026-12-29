@@ -32,13 +32,40 @@ pub struct View<'a> {
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
-pub enum Action {Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Spawn(usize),Command(usize)}
+pub enum Action {Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Command(usize),
+ /// A vehicle of the catalog, with the prototypes of its crew.
+ Spawn(usize,Vec<String>)}
 
-/// `shown` is the selected vehicle the list has already brought into view.
-pub struct Hud {calling:bool,search:String,shown:Option<usize>}
+/// `shown` is the selected vehicle the list has already brought into view, `staffed` the one of the catalog whose crew
+/// the player puts together, with how many he wants of each he can choose.
+pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(usize,Vec<usize>)>}
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
- pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None}}
+ pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None,staffed:None}}
+ /// Lets the player put together who comes with a vehicle.
+ fn staff(&mut self,ui:&mut egui::Ui,view:&View,actions:&mut Vec<Action>){
+  let Some((i,counts))=&mut self.staffed else{return};
+  let Some(unit)=view.catalog.get(*i) else{return};
+  let seats=unit.places[0] as usize;
+  ui.separator();
+  ui.label(RichText::new(format!("Besatzung: {}",unit.label)).strong());
+  for (c,(name,_)) in unit.choices.iter().enumerate() {
+   let taken:usize=counts.iter().sum();
+   ui.horizontal(|ui|{
+    if ui.add_enabled(counts[c]>0,egui::Button::new("-").min_size(egui::vec2(24.0,0.0))).on_hover_text(format!("{name} weglassen")).clicked(){counts[c]-=1;}
+    ui.label(RichText::new(counts[c].to_string()).monospace());
+    if ui.add_enabled(taken<seats,egui::Button::new("+").min_size(egui::vec2(24.0,0.0))).on_hover_text(format!("{name} mitnehmen")).on_disabled_hover_text("Alle Plätze sind besetzt.").clicked(){counts[c]+=1;}
+    ui.label(name);
+   });
+  }
+  ui.horizontal(|ui|{
+   if ui.button("Rufen").clicked() {
+    let crew=unit.choices.iter().zip(counts.iter()).flat_map(|((_,prototype),&count)|std::iter::repeat(prototype.clone()).take(count)).collect();
+    actions.push(Action::Spawn(*i,crew));
+   }
+   ui.label(format!("{} von {seats} Plätzen besetzt",counts.iter().sum::<usize>()));
+  });
+ }
 }
 
 /// The files of command pictures are 64 pixels square and hold the picture in their top left corner, this wide and high.
@@ -138,16 +165,20 @@ impl Hud {
    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Suchen").desired_width(f32::INFINITY));
    let wanted=self.search.to_lowercase();
    let rows:Vec<usize>=(0..view.catalog.len())
-    .filter(|&i|view.catalog[i].name.to_lowercase().contains(&wanted)||view.catalog[i].group.to_lowercase().contains(&wanted)).collect();
+    .filter(|&i|view.catalog[i].name.to_lowercase().contains(&wanted)||view.catalog[i].label.to_lowercase().contains(&wanted)||view.catalog[i].group.to_lowercase().contains(&wanted)).collect();
    let height=ui.text_style_height(&egui::TextStyle::Button)+6.0;
    egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false,true]).show_rows(ui,height,rows.len(),|ui,range|{
     for &i in &rows[range] {
      ui.horizontal(|ui|{
-      if ui.button(&view.catalog[i].name).clicked(){actions.push(Action::Spawn(i));}
-      ui.weak(&view.catalog[i].group);
+      let unit=&view.catalog[i];
+      if ui.button(&unit.label).on_hover_text(&unit.group).clicked(){actions.push(Action::Spawn(i,unit.crew.clone()));}
+      if unit.places[0]>0&&unit.choices.len()>1&&ui.small_button("Besatzung").on_hover_text("Selbst wählen, wer mitfährt.").clicked() {
+       self.staffed=Some((i,unit.choices.iter().map(|(_,prototype)|unit.crew.iter().filter(|rider|*rider==prototype).count()).collect()));
+      }
      });
     }
    });
+   self.staff(ui,view,&mut actions);
   });
   self.calling=open;
   if !view.messages.is_empty() {
@@ -168,7 +199,7 @@ mod tests {
  use super::*;
  #[test] fn the_windows_report_what_was_clicked_nothing_otherwise(){
   let incidents=[Incident{kind:"Verkehrsunfall",position:[0.0,0.0],progress:0.4,needs:6,missing:4}];
-  let catalog=[UnitSpec{name:"LF".into(),group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
+  let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into()),("Taucher".into(),"diver.e4p".into())],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let view=View{incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some((false,"Zu viele Opfer!")),messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
@@ -187,9 +218,29 @@ mod tests {
     let pos=egui::pos2(x as f32,y as f32);
     frame(vec![egui::Event::PointerMoved(pos)]);
     frame(vec![button(pos,true)]);
-    spawned|=frame(vec![button(pos,false)]).iter().any(|action|matches!(action,Action::Spawn(0)));
+    spawned|=frame(vec![button(pos,false)]).iter().any(|action|matches!(action,Action::Spawn(0,crew) if *crew==["fire.e4p"]));
    }
   }
   assert!(spawned);
+  // With a crew of his own the player gets just whom he chose, and no more than there are seats.
+  let mut hud=Hud::new(true);
+  hud.staffed=Some((0,vec![1,0]));
+  let ctx=egui::Context::default();
+  let mut crews=Vec::new();
+  let mut frame=|events:Vec<egui::Event>|{
+   let input=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,900.0))),events,..Default::default()};
+   let mut actions=Vec::new();
+   let _=ctx.run(input,|ctx|actions=hud.draw(ctx,&view));
+   actions
+  };
+  for y in (150..500).step_by(4) {
+   // Right of the buttons that take somebody away.
+   for x in [320.0,365.0] {
+    let pos=egui::pos2(x,y as f32);
+    frame(vec![egui::Event::PointerMoved(pos)]);
+    for pressed in [true,false]{for action in frame(vec![button(pos,pressed)]){if let Action::Spawn(0,crew)=action{crews.push(crew);}}}
+   }
+  }
+  assert!(crews.iter().any(|crew|crew.len()==2)&&crews.iter().all(|crew|crew.len()<=2));
  }
 }

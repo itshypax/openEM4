@@ -238,10 +238,14 @@ fn single(text:&str)->HashSet<String>{
 /// A vehicle the player can call, as a unit file of the game describes it.
 #[derive(Clone,Debug,Default,PartialEq)]
 pub struct UnitSpec {pub name:String,
+ /// What the game calls it in front of the player, or its name if no text says.
+ pub label:String,
  /// The folder the unit is filed under, such as `Fire Department`.
  pub group:String,pub prototype:String,
  /// The prototypes of the persons it comes with, one for each seat.
  pub crew:Vec<String>,
+ /// Who may ride in it: what the game calls them, and their prototype.
+ pub choices:Vec<(String,String)>,
  /// How many it seats and how many it carries besides them. The prototypes of the base game leave this to the unit file.
  pub places:[i64;2]}
 /// The vehicles under `Units/Vehicles/<group>/<unit>/unit.xml`, in the order of their folders.
@@ -255,6 +259,9 @@ pub fn units(root:&Path)->Vec<UnitSpec>{
  let sheet=|unit:&Path|fs::read_dir(unit).into_iter().flatten().flatten().map(|e|e.path())
   .find(|p|p.file_name().is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("unit.xml"))).and_then(|p|read_text(&p).ok());
  let child=|dir:&Path,name:&str|folders(dir).into_iter().find(|p|p.file_name().is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case(name)));
+ let texts=[base_data(root),Some(root.to_path_buf())].into_iter().flatten().filter_map(|data|resolve_game_ref(&data,"Lang/de/infotexts.xml"))
+  .filter_map(|file|read_text(&file).ok()).flat_map(|text|crate::scripts::strings(&text)).collect::<HashMap<_,_>>();
+ let label=|id:&str|texts.get(&format!("id_name_{}",id.to_lowercase())).cloned().unwrap_or_else(||id.to_string());
  for data in [Some(root.to_path_buf()),base_data(root).filter(|base|base!=root)].into_iter().flatten() {
   let Some(vehicles)=child(&data,"Units").and_then(|units|child(&units,"Vehicles")) else{continue};
   let persons=child(&data,"Units").and_then(|units|child(&units,"Personnel")).map_or(HashMap::new(),|dir|folders(&dir).iter().flat_map(|group|folders(group)).filter_map(|unit|{
@@ -268,8 +275,10 @@ pub fn units(root:&Path)->Vec<UnitSpec>{
     // Campaign and freeplay may name different prototypes; this is freeplay.
     let freeplay=text.find("<freeplay").unwrap_or(0);
     if let (Some(name),Some(prototype))=(attribute(&text,0,"unit","id"),attribute(&text,freeplay,"prototype","name")) {
-     found.push(UnitSpec{name:name.to_string(),group:group.file_name().unwrap_or_default().to_string_lossy().into_owned(),prototype:prototype.to_string(),
-      crew:crew(&text[freeplay..]).iter().filter_map(|id|persons.get(*id).cloned()).collect(),
+     let (usual,all)=crew(&text[freeplay..]);
+     found.push(UnitSpec{name:name.to_string(),label:label(name),group:group.file_name().unwrap_or_default().to_string_lossy().into_owned(),prototype:prototype.to_string(),
+      crew:usual.iter().filter_map(|id|persons.get(*id).cloned()).collect(),
+      choices:all.iter().filter_map(|id|Some((label(id),persons.get(*id)?.clone()))).collect(),
       places:["space","loadspace"].map(|tag|count(&text[freeplay..],tag))});
     }
    }
@@ -278,15 +287,17 @@ pub fn units(root:&Path)->Vec<UnitSpec>{
  }
  Vec::new()
 }
-/// Who sits in a vehicle, by the ids of their units: those the file names with a `defaultcount`, in turn until every seat is taken.
-// shortcut: the game lets the player choose the crew and puts one in otherwise; offer the choice, with its prices, once there is a menu for it.
-fn crew(text:&str)->Vec<&str>{
- let Some(list)=text.find("<personnel>").and_then(|at|text[at..].split("</personnel>").next()) else{return Vec::new()};
+/// Who sits in a vehicle, by the ids of their units: those the file names with a `defaultcount`, in turn until every seat
+/// is taken. And everybody the file names, for the player to choose from.
+// shortcut: nobody costs anything; the prices of the unit files count once missions have a budget.
+fn crew(text:&str)->(Vec<&str>,Vec<&str>){
+ let Some(list)=text.find("<personnel>").and_then(|at|text[at..].split("</personnel>").next()) else{return Default::default()};
+ let all=list.match_indices("<unit ").filter_map(|(at,_)|attribute(list,at,"unit","id")).collect();
  let usual:Vec<&str>=list.split("</unit>").filter_map(|entry|{
   let at=entry[..entry.find("<defaultcount")?].rfind("<unit ")?;
   attribute(entry,at,"unit","id")
  }).collect();
- usual.iter().copied().cycle().take(if usual.is_empty(){0}else{count(text,"space") as usize}).collect()
+ (usual.iter().copied().cycle().take(if usual.is_empty(){0}else{count(text,"space") as usize}).collect(),all)
 }
 fn count(text:&str,tag:&str)->i64{attribute(text,0,tag,"value").and_then(|count|count.parse().ok()).unwrap_or(0).max(0)}
 /// A prototype's body with its directly attached children in their closed, resting pose. Its wheels, its doors,
@@ -512,7 +523,7 @@ mod tests {
   unit("Data/Units/Vehicles/Ambulance/010NEF",b"<unit id=\"NEF\"><freeplay><prototype name=\"mod:a/nef.e4p\" /></freeplay></unit>");
   unit("Data/Units/Vehicles/Police/010STW",b"<unit id=\"STW\"><prototype name=\"mod:p/stw.e4p\" /></unit>");
   unit("Data/Units/Vehicles/Police/020Broken",b"<unit>");
-  let spec=|name:&str,group:&str,prototype:&str|UnitSpec{name:name.into(),group:group.into(),prototype:prototype.into(),..UnitSpec::default()};
+  let spec=|name:&str,group:&str,prototype:&str|UnitSpec{name:name.into(),label:name.into(),group:group.into(),prototype:prototype.into(),..UnitSpec::default()};
   let stock=vec![spec("NEF","Ambulance","mod:a/nef.e4p"),spec("RTW","Ambulance","mod:a/rtw.e4p"),spec("STW","Police","mod:p/stw.e4p")];
   assert_eq!(units(&base.join("Data")),stock);
   // A mod without units plays with the stock ones, a mod with units with its own only.
@@ -524,12 +535,17 @@ mod tests {
  #[test] fn a_vehicle_comes_with_somebody_on_every_seat(){
   let base=tree("crew");
   let unit=|at:&str,text:&str|{fs::create_dir_all(base.join(at)).unwrap();fs::write(base.join(at).join("unit.xml"),text).unwrap();};
-  for (id,file) in [("DOCTOR","doctor_m"),("PARAMEDICS","medic")] {
+  fs::create_dir_all(base.join("Data/Lang/de")).unwrap();
+  fs::write(base.join("Data/Lang/de/infotexts.xml"),"<strings><string name=\"ID_NAME_ITW\">Intensivtransportwagen</string><string name=\"ID_NAME_DIVER\">Taucher</string></strings>").unwrap();
+  for (id,file) in [("DOCTOR","doctor_m"),("PARAMEDICS","medic"),("DIVER","diver")] {
    unit(&format!("Data/Units/Personnel/Ambulance/{id}"),&format!("<unit id=\"{id}\"><freeplay><prototypes><prototype name=\"mod:p/{file}.e4p\" level=\"0\"/><prototype name=\"mod:p/up.e4p\" level=\"2\"/></prototypes></freeplay></unit>"));
   }
   unit("Data/Units/Vehicles/Ambulance/040ITW","<unit id=\"ITW\"><freeplay><prototype name=\"mod:a/itw.e4p\" /><space value=\"3\" /><loadspace value=\"9\" /><personnel>
     <unit id=\"DIVER\" /><unit id=\"DOCTOR\"><defaultcount value = \"1\" /></unit><unit id=\"PARAMEDICS\">\r\n<defaultcount value=\"1\" /></unit></personnel></freeplay></unit>");
   unit("Data/Units/Vehicles/Fire Department/090FLB","<unit id=\"FLB\"><freeplay><prototype name=\"mod:f/flb.e4p\" /><space value=\"0\" /><personnel /><equipment /></freeplay></unit>");
+  let chosen=&units(&base.join("Data"))[0];
+  let names:Vec<&str>=chosen.choices.iter().map(|(name,_)|name.as_str()).collect();
+  assert_eq!((chosen.label.as_str(),names,chosen.choices[0].1.as_str()),("Intensivtransportwagen",vec!["Taucher","DOCTOR","PARAMEDICS"],"mod:p/diver.e4p"));
   assert_eq!(units(&base.join("Data")).into_iter().map(|unit|(unit.crew,unit.places)).collect::<Vec<_>>(),
    [(["doctor_m","medic","doctor_m"].map(|file|format!("mod:p/{file}.e4p")).to_vec(),[3,9]),(vec![],[0,0])]);
   fs::remove_dir_all(base).unwrap();
