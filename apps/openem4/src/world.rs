@@ -1480,11 +1480,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          let reach=(0..3).map(|i|(p[i]-origin[i])*direction[i]).sum::<f32>()/direction.iter().map(|d|d*d).sum::<f32>();
          let hit=|but:Option<usize>|vehicles.iter().enumerate().filter(|&(j,_)|Some(j)!=but).filter_map(|(_,v)|Some((v.unit.hit(origin,direction)?,v.thing?)))
           .filter(|(far,_)|*far<=reach).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,thing)|thing);
-         // Commands of scripts also take a person under the click, or an object of scripts lying where it meets the ground.
+         // Commands of scripts also take a person under the click, or an object of scripts lying where it meets the ground,
+         // and of what the map came with hydrants and whatever burns.
+         // shortcut: other objects of the map let the click through to the ground, take them too once a command asks for one.
          let other=figures.iter().filter(|f|Some(f.thing)!=person).filter_map(|f|Some((f.unit.hit(origin,direction)?,f.thing))).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,id)|id)
           .or_else(||scripts.as_mut().and_then(|scripts|{
            let stage=scripts.stage();
-           object_at(props.iter().filter_map(|prop|Some((prop.thing,stage.thing(prop.thing)?.position))),p.map(f64::from))
+           let theirs=props.iter().filter_map(|prop|stage.thing(prop.thing));
+           let native=placed.keys().filter_map(|&id|stage.thing(id)).filter(|thing|thing.visible()&&(thing.hydrant()||thing.burning()));
+           object_at(theirs.chain(native).map(|thing|(thing.id,thing.position)),p.map(f64::from))
           }));
          match (armed.take(),&mut scripts,ordered) {
           (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,&command,hit(but).or(other),p.map(f64::from))).then(||format!("{command} nimmt dieses Ziel nicht.")),

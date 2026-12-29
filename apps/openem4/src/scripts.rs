@@ -89,6 +89,8 @@ const UNLOAD_POINT:i64=0x7002;
 /// How far a crane reaches, how high it lifts a load and how fast it moves one, in units and in units a second.
 // shortcut: AUBPlus says itself that beyond 700 a load is too far; height and speed are guesses, measure them in the game.
 const CRANE:(f64,f64,f64)=(700.0,150.0,80.0);
+/// The flag of a thing that is out of sight, the same as hiding it. The number is this engine's own.
+const HIDDEN:i64=0x7003;
 /// How far outside a connector the person stands who couples a hose to it.
 const COUPLING:f32=35.0;
 /// A fire hose in a person's hands. The number is this engine's own: scripts only ever name it.
@@ -228,6 +230,8 @@ pub struct Thing {
  blast:bool,
  /// The vehicle or hydrant its hose is coupled to.
  hose:Option<u64>,
+ /// Where on that thing its hose is plugged in, if the prototype has places for hoses.
+ plug:Option<[f32;3]>,
  /// Whether it takes on fires by itself, which scripts switch with `EnableAutoTarget`.
  auto:bool,
  /// Whether a vehicle stands parked, which scripts ask before they have it towed away.
@@ -270,7 +274,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0)}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),carries:None,carrier:None,cargo:None,shoulder:false,classified:false,disabled:BTreeSet::new(),flags:BTreeSet::new(),role:0,equipment:0,animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0)}
  }
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
  fn fall(&mut self,reason:i64){
@@ -289,6 +293,11 @@ impl Thing {
  pub fn burnt(&self)->i64{self.burnt}
  /// Whether somebody carries it, so that it is not on the map by itself.
  pub fn carried(&self)->bool{self.carrier.is_some()}
+ // shortcut: nothing in a prototype or a map marks a hydrant, and mods replace just these files, so the engine is taken to go by the name; watch in the game whether another name works.
+ pub fn hydrant(&self)->bool{
+  let file=self.prototype.rsplit(['/','\\']).next().unwrap_or_default().to_ascii_lowercase();
+  file.strip_prefix("hydrant").is_some_and(|rest|rest.starts_with(|c:char|c.is_ascii_digit()))
+ }
  /// Whether it stands in the world to be seen; what a tow truck has taken in does not.
  pub fn visible(&self)->bool{!self.hidden&&!self.carried()}
  /// The house that can be entered in which it stands.
@@ -551,11 +560,11 @@ impl Stage {
    _=>return None,
   })
  }
- /// The hose connector of a thing that is nearest to a place, where its prototype has it: the parts called `connector...`.
- // shortcut: a connector in use is as good as a free one, so two hoses may share one; keep count once water runs from hydrants.
+ /// The free hose connector of a thing that is nearest to a place, where its prototype has it: the parts called `connector...`.
  fn connector(&self,thing:&Thing,near:[f64;3])->Option<[f32;3]>{
   let far=|at:&[f32;3]|{let at=world(thing.position,&thing.rotation,*at);(at[0]-near[0]).hypot(at[1]-near[1])};
-  self.prototypes.get(&thing.prototype)?.parts.iter().filter(|(name,_)|name.to_ascii_lowercase().starts_with("connector")).map(|&(_,at)|at).min_by(|a,b|far(a).total_cmp(&far(b)))
+  let taken=|at:&[f32;3]|self.things().any(|other|other.hose==Some(thing.id)&&other.plug==Some(*at));
+  self.prototypes.get(&thing.prototype)?.parts.iter().filter(|(name,_)|name.to_ascii_lowercase().starts_with("connector")).map(|&(_,at)|at).filter(|at|!taken(at)).min_by(|a,b|far(a).total_cmp(&far(b)))
  }
  /// How far from the middle of a thing somebody stands who has to do with it.
  // shortcut: a vehicle is one size and the rest is as wide as its fires lie apart; read the bounds of the model once persons keep out of vehicles.
@@ -747,7 +756,7 @@ impl Stage {
  pub fn hoses(&self)->Vec<([f64;3],[f64;3])>{
   self.things().filter_map(|thing|{
    let from=self.thing(thing.hose?)?;
-   Some((self.connector(from,thing.position).map_or(from.position,|at|world(from.position,&from.rotation,at)),thing.position))
+   Some((thing.plug.map_or(from.position,|at|world(from.position,&from.rotation,at)),thing.position))
   }).collect()
  }
  /// The jets in the air, each from who fights a fire to the first place of it that burns, and whether it comes from a hose.
@@ -1377,8 +1386,27 @@ impl Stage {
     Some(world(other.position,&other.rotation,[at[0],at[1]+COUPLING.copysign(at[1]),0.0]))
    })
   }else{None};
+  if name=="IsHydrant"{return Some(truth(self.thing(id)?.hydrant()));}
+  if name=="IsHydrantInUse"{return Some(truth(self.things().any(|t|t.hose==Some(id))));}
+  // A thing whose prototype has no connectors takes any number of hoses.
+  if name=="IsConnectorFree" {
+   let thing=self.thing(id)?;
+   let (at,prototype)=(thing.position,thing.prototype.clone());
+   let none=!self.prototype(&prototype).parts.iter().any(|(part,_)|part.to_ascii_lowercase().starts_with("connector"));
+   return Some(truth(none||self.connector(self.thing(id)?,at).is_some()));
+  }
+  // The hose of this person hangs on this vehicle, and where.
+  if name=="IsUsingConnector"||name=="GetUsedConnectorPosition" {
+   let (thing,user)=(self.thing(id)?,id_of(args.first()).and_then(|user|self.thing(user)).filter(|user|user.hose==Some(id)));
+   if let (Some(user),Some(Value::List(out)))=(user,args.get(1)) {
+    let spot=user.plug.map_or(thing.position,|at|world(thing.position,&thing.rotation,at));
+    for (slot,number) in out.borrow_mut().iter_mut().zip(spot){*slot=Value::Float(number);}
+   }
+   return Some(truth(user.is_some()));
+  }
   if name=="GetNumUsedConnectors"{return Some(Value::Int(self.things().filter(|t|t.hose==Some(id)).count() as i64));}
   let now=self.seconds;
+  let used=name=="GetFirehoseID"&&self.thing(id)?.hydrant()&&self.things().any(|t|t.hose==Some(id));
   let thing=self.thing_mut(id)?;
   let mut change=None;
   let value=match name {
@@ -1438,6 +1466,8 @@ impl Stage {
    "IsParking"=>truth(thing.parking),
    // shortcut: a crane needs no time to put out its feet; have it do so once vehicles play such an animation.
    "IsReady"=>truth(true),
+   "SetFlag"|"ClearFlag" if flag==HIDDEN=>{thing.hidden=name=="SetFlag";change=Some(Change::Hidden(id));Value::Void},
+   "IsFlagSet" if flag==HIDDEN=>truth(thing.hidden),
    "SetFlag"=>{thing.flags.insert(flag);Value::Void},
    "ClearFlag"=>{thing.flags.remove(&flag);Value::Void},
    "IsFlagSet"=>truth(thing.flags.contains(&flag)),
@@ -1530,10 +1560,9 @@ impl Stage {
    "GetEnergy"|"GetMaxEnergy"=>Value::Float(100.0),
    "GetEnteredHouseID"=>Value::Int(thing.house.map_or(-1,|house|house as i64)),
    "SetEnteredHouseID"=>{thing.house=args.first().and_then(|house|u64::try_from(house.int()).ok());Value::Void},
-   "GetFirehoseID"=>Value::Int(thing.hose.map_or(0,|to|to as i64)),
+   // A hose goes by the number of what it is coupled to, at both of its ends.
+   "GetFirehoseID"=>Value::Int(thing.hose.or(used.then_some(id)).map_or(0,|to|to as i64)),
    "GetHydrant"=>handle(thing.hose.unwrap_or(0)),
-   // shortcut: a vehicle takes any number of hoses; count its connectors once they are read from the prototype.
-   "IsConnectorFree"=>truth(true),
    // shortcut: the thing is in the hands at once; play the taking from the vehicle once equipment is drawn.
    "PushActionGetEquipment"=>{self.push(id,order,Action::Equip(args.get(2).map_or(0,Value::int)));Value::Void},
    // What using does depends on what is held; so far a hose is all that is used.
@@ -1565,7 +1594,8 @@ impl Stage {
    "PushActionShowHide"=>{self.push(id,order,Action::Hide(args.get(1).is_some_and(Value::truth)));Value::Void},
    "PushActionTurnTo"=>{if let Some(to)=goal{self.push(id,order,Action::Turn(to));}Value::Void},
    "PushActionEmitParticles"=>{let all=args.get(2).map_or(0.0,Value::float) as f32;self.push(id,order,Action::Emit(text(1),all,all));Value::Void},
-   "PushActionMove"=>{
+   // shortcut: a hose has any length and lies in a straight line, so walking with one is walking.
+   "PushActionMove"|"PushActionMoveWithHose"=>{
     if let Some(mut to)=goal.filter(|to|to.iter().all(|n|n.is_finite())) {
      if let Some(coupling)=coupling{to=coupling;}
      else if let Some(reach)=beside {
@@ -1614,7 +1644,7 @@ impl Host for Stage {
   }
  }
  fn constant(&self,name:&str)->Option<Value>{
-  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("TARGET_UNLOAD",UNLOAD_POINT),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("RESTRICT_SELFEXECUTE",SELF_EXECUTE),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("EQUIP_FIREHOSE",HOSE),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("ROLE_CIVILIAN",CIVILIAN),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<f64>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -1965,7 +1995,11 @@ impl Scripts {
      Some(&mut Action::Hose(to))=>{
       thing.actions.pop_front();
       // A coupled hose comes off and is put away, one in the hands goes on.
-      if thing.hose.take().is_some(){thing.equipment=0;}else if thing.equipment==HOSE{thing.hose=Some(to);}
+      if thing.hose.take().is_some(){thing.equipment=0;continue;}
+      if thing.equipment!=HOSE{continue;}
+      let at=thing.position;
+      let plug=stage.thing(to).and_then(|to|stage.connector(to,at));
+      if let Some(thing)=stage.thing_mut(id){(thing.hose,thing.plug)=(Some(to),plug);}
      },
      Some(&mut Action::Extinguish{target,energy})=>{
       let out=stage.thing_mut(target).is_none_or(|target|{
@@ -2773,6 +2807,38 @@ mod tests {
   for _ in 0..110{scripts.step(0.1);}
   let man=scripts.stage().thing(53).unwrap();
   assert_eq!((man.data,man.hose(),man.equipment,man.actions.len()),(511111,None,0,0));
+ }
+ #[test] fn each_connector_takes_one_hose_and_a_hydrant_says_whether_it_has_one(){
+  let mut stage=stage();
+  stage.prototypes.insert("mod:Vehicles/engine.e4p".into(),Prototype{parts:vec![("connector0".into(),[-160.0,45.0,40.0]),("connector1".into(),[160.0,-45.0,40.0])],..Prototype::default()});
+  stage.add(Thing::new(51,"engine","mod:Vehicles/engine.e4p",VEHICLE,[0.0,0.0,0.0]));
+  stage.add(Thing::new(52,"water","mod:Street/Hydrant01.e4p",OBJECT,[1000.0,0.0,0.0]));
+  stage.add(Thing::new(56,"sign","mod:Street/hydrant_sign.e4p",OBJECT,[1000.0,0.0,0.0]));
+  for id in 53..56{stage.add(Thing::new(id,"man","",PERSON,[500.0,0.0,0.0]));}
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object H : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    GameObject h(Target); Vehicle v(Game::GetActor(51)); Vector at; GameObject sign(Game::GetActor(56));
+    if (childID == 0) { Caller->SetEquipment(EQUIP_FIREHOSE); Caller->PushActionUseEquipment(ACTION_NEWLIST, Target, 0, 1.0f); }
+    if (childID == 1) Caller->SetUserData(h.IsHydrant() + 10 * h.IsHydrantInUse() + 100 * v.IsConnectorFree() + 1000 * v.IsUsingConnector(Caller)
+     + 10000 * (h.GetFirehoseID() == Caller->GetFirehoseID()) + 100000 * sign.IsHydrant());
+    if (childID == 2) { v.GetUsedConnectorPosition(Caller, at); Caller->SetUserData(at.x); }
+    if (childID == 3) { Caller->SetFlag(OF_HIDDEN); Caller->SetUserData(Caller->IsHidden()); } } };").unwrap();
+  let mut run=|who:u64,target:u64,child:i64|{
+   scripts.stage().push(who,NEW_LIST,Action::Execute{command:"H".into(),target,child});
+   scripts.step(0.1);
+   scripts.stage().thing(who).unwrap().data
+  };
+  assert_eq!(run(53,52,1),10101);
+  run(53,52,0);
+  assert_eq!((run(53,52,1),run(54,52,1)),(10111,111));
+  run(54,51,0);
+  assert_eq!((run(54,51,1),run(54,51,2)),(1110,160));
+  run(55,51,0);
+  assert_eq!((run(55,51,1),run(55,51,2)),(1010,-160));
+  // Whoever holds the end of a hose out of sight keeps it.
+  assert_eq!(run(55,51,3),1);
+  assert_eq!(scripts.stage().hoses().len(),3);
+  assert_eq!(scripts.problems.len(),0);
  }
  #[test] fn a_script_asks_how_high_the_ground_lies_and_puts_a_thing_on_it(){
   let mut stage=stage();

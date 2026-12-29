@@ -365,6 +365,9 @@ impl Parser {
   while self.eat(")"){}
   if self.is("{"){return Ok(Stmt::Block(self.block()?));}
   if self.eat(";"){return Ok(Stmt::Empty);}
+  // AUBPlus has an `else` behind two statements after an `if`, where it belongs to none, in the order that couples a hose.
+  // shortcut: that the game passes over what it guards is a guess, watch what a hydrant does there that is in use already.
+  if self.eat_word("else"){self.statement()?;return Ok(Stmt::Empty);}
   let boxed=|s:Stmt|Box::new(s);
   match self.word_at(0) {
    Some("if")=>{
@@ -641,6 +644,9 @@ mod tests {
  #[test] fn a_switch_groups_its_labels(){
   let Stmt::Switch(_,arms)=&body("switch (x) { case 1: case 2: a(); break; default: b(); }")[0] else{panic!()};
   assert_eq!(arms.iter().map(|(labels,body)|(labels.len(),body.len())).collect::<Vec<_>>(),[(2,2),(1,1)]);
+ }
+ #[test] fn an_else_without_an_if_is_passed_over(){
+  assert!(matches!(&body("if (a) b(); c(); else { d(); } e();")[..],[Stmt::If(..),Stmt::Expr(_),Stmt::Empty,Stmt::Expr(_)]));
  }
  #[test] fn a_statement_that_makes_no_sense_costs_only_itself(){
   // As AUBPlus writes it; the game only stumbles when it gets there.
