@@ -277,6 +277,15 @@ const HIDDEN:i64=0x7003;
 const COUPLING:f32=35.0;
 /// A fire hose in a person's hands, one of `GEAR`.
 const HOSE:i64=0x10;
+const ROADBLOCK:i64=0x400;
+/// Marks what a road block can be taken from.
+const HAS_ROADBLOCK:i64=0x200000;
+/// A road block as it rolls out and once it lies, how long it is, how far ahead of whoever lays it it starts, and the
+/// seconds it takes, which are those of its animation.
+const BLOCKS:([&str;2],f64,f64,f64)=(["mod:Prototypes/Objects/Equipment/roadblock.e4p","mod:Prototypes/Objects/Equipment/roadblock02.e4p"],500.0,40.0,1.33);
+/// How far a water cannon carries, and for how many seconds those it hits do nothing but back off.
+// shortcut: both are guesses, measure them in the game.
+const CANNON:(f64,f64)=(800.0,2.0);
 /// How far from a door one stands before or behind it, unless a script says how far.
 // shortcut: a guess, a little more than a person is wide; measure it in the game.
 const THRESHOLD:f64=50.0;
@@ -414,6 +423,12 @@ pub enum Action {
  Throw{what:usize,to:[f64;3],power:f64,at:Option<u64>,left:Option<f32>},
  /// Lays the bridge at this place of the map.
  Bridge(u32),
+ /// Rolls the road block it holds out towards a place, or straight ahead.
+ Lay(Option<[f64;3]>),
+ /// Takes up a road block that lies on the ground.
+ Gather(u64),
+ /// Turns the water cannon on or off.
+ Pour(bool),
  /// Lets the boat it carries into the water at this landing stage.
  Launch(u32),
  /// Has everybody aboard go ashore at the landing stage the boat lies at.
@@ -656,6 +671,14 @@ pub struct Thing {
  stones:Option<f64>,
  /// Until when it is blinded and can do nothing.
  dazed:Option<f64>,
+ /// Until when the water of a cannon drives somebody back.
+ soaked:Option<f64>,
+ /// Where the water cannon of a vehicle aims while it is on.
+ pours:Option<[f64;3]>,
+ /// When a road block has rolled out.
+ unrolls:Option<f64>,
+ /// Whether a road block has cut the tyres.
+ flat:bool,
  /// Where it flies that was thrown.
  flight:Option<Flight>,
  /// How fast it goes from thing to thing, in the steps of `PACE`.
@@ -679,7 +702,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -1038,7 +1061,7 @@ impl Stage {
  /// Has a thing go along a line of the map from where it is to the line's end.
  fn follow(&mut self,id:u64,path:usize,forward:bool,order:i64)->Option<()>{
   let points=&self.paths.get(path)?.1;
-  let (stretch,_)=nearest(points,self.thing(id)?.position)?;
+  let (stretch,_)=nearest(points,self.thing(id).filter(|thing|!thing.flat)?.position)?;
   let mut way:Vec<Action>=if forward{points[stretch+1..].to_vec()}else{points[..=stretch].iter().rev().copied().collect()}
    .into_iter().map(|to|Action::Move{to,going:false}).collect();
   // The trams of AUBPlus are set on their line and never taken off the map by a script: what reaches the end of its path is gone.
@@ -1175,6 +1198,72 @@ impl Stage {
    (person.animation,person.acting)=("getblended".into(),true);
    if let Some(Action::Move{going,..})=person.actions.front_mut(){if std::mem::take(going){self.changes.push(Change::Sent(id));}}
   }
+ }
+ /// Has a road block roll out from the feet of who holds it.
+ fn unroll(&mut self,by:u64,to:Option<[f64;3]>)->Option<u64>{
+  if self.thing(by)?.equipment!=ROADBLOCK{return None;}
+  if let Some(to)=to{self.face(by,to);}
+  let id=self.next_id;
+  let layer=self.thing_mut(by)?;
+  layer.equip(0);
+  let mut block=Thing::new(id,"roadblock",BLOCKS.0[0],OBJECT,world(layer.position,&layer.rotation,[BLOCKS.2 as f32,0.0,0.0]));
+  block.rotation=layer.rotation;
+  block.flags.insert(HAS_ROADBLOCK,true);
+  (block.animation,block.unrolls)=("rollout".into(),Some(self.seconds+BLOCKS.3));
+  self.add(block);
+  self.changes.push(Change::Created(id));
+  Some(id)
+ }
+ /// Stops the vehicles that cross a road block for good.
+ // shortcut: the player's own drive over it unharmed, though the texts of the game speak of any vehicle; let them find a way round it first.
+ fn puncture(&mut self){
+  let now=self.seconds;
+  for id in self.things().filter(|thing|thing.unrolls.is_some_and(|at|at<=now)).map(|thing|thing.id).collect::<Vec<_>>() {
+   let Some(block)=self.thing_mut(id) else{continue};
+   (block.unrolls,block.prototype)=(None,BLOCKS.0[1].into());
+   block.animation.clear();
+   self.changes.extend([Change::Deleted(id),Change::Created(id)]);
+  }
+  let blocks:Vec<([f64;3],[f64;9])>=self.things().filter(|thing|thing.prototype==BLOCKS.0[1]&&!thing.hidden).map(|thing|(thing.position,thing.rotation)).collect();
+  if blocks.is_empty(){return;}
+  let driving:Vec<(u64,[f64;3],[f64;9],String)>=self.things().filter(|thing|thing.kind==VEHICLE&&!thing.yours&&!thing.flat&&!thing.hidden&&!thing.free&&thing.carrier.is_none()
+   &&matches!(thing.actions.front(),Some(Action::Move{going:true,..}))).map(|thing|(thing.id,thing.position,thing.rotation,thing.prototype.clone())).collect();
+  for (id,at,turn,prototype) in driving {
+   let front=self.extent(&prototype).map_or(0.0,|[_,_,_,front]|front);
+   // From the middle of the vehicle to its front axle, as seen from the block.
+   let across=[0.0,front*0.7].map(|ahead|{let p=world(at,&turn,[ahead as f32,0.0,0.0]);move |(place,turn):&([f64;3],[f64;9])|{let (x,y)=(p[0]-place[0],p[1]-place[1]);[turn[0]*x+turn[3]*y,turn[1]*x+turn[4]*y]}});
+   let hit=blocks.iter().any(|block|{
+    let [[x,y],[to_x,to_y]]=[across[0](block),across[1](block)];
+    // Half of what a fast car covers in a step counts as on it.
+    let near=y.abs().min(to_y.abs())<=25.0||(y<0.0)!=(to_y<0.0);
+    near&&(0.0..=BLOCKS.1).contains(&((x+to_x)/2.0))
+   });
+   if !hit{continue;}
+   if let Some(vehicle)=self.thing_mut(id){(vehicle.flat,vehicle.path)=(true,None);}
+   self.push(id,NEW_LIST,Action::Wait(0.0));
+  }
+ }
+ /// Turns each water cannon that is on to the nearest rioter outdoors, who backs off.
+ fn pour(&mut self){
+  let now=self.seconds;
+  let cannons:Vec<(u64,[f64;3],[f64;9])>=self.things().filter(|thing|thing.pours.is_some()&&!thing.hidden).map(|thing|(thing.id,thing.position,thing.rotation)).collect();
+  for (id,from,turn) in cannons {
+   let hit=self.standing().filter(|person|person.role==GANGSTER_ROLE&&!person.arrested&&person.guard.is_none()&&person.house.is_none())
+    .map(|person|(distance(from,person.position),person.id,person.position,person.soaked.is_some_and(|until|until>now)))
+    .filter(|&(far,..)|far<=CANNON.0).min_by(|a,b|a.0.total_cmp(&b.0));
+   let aim=hit.map_or_else(||world(from,&turn,[CANNON.0 as f32*0.6,0.0,0.0]),|(_,_,at,_)|at);
+   if let Some(vehicle)=self.thing_mut(id){vehicle.pours=Some(aim);}
+   let Some((far,person,at,false))=hit else{continue};
+   let share=CANNON.0*1.1/far.max(1.0);
+   if let Some(person)=self.thing_mut(person){(person.soaked,person.path)=(Some(now+CANNON.1),None);}
+   self.push(person,NEW_LIST,Action::Move{to:[from[0]+(at[0]-from[0])*share,from[1]+(at[1]-from[1])*share,at[2]],going:false});
+  }
+ }
+ /// The point of a thing that is nearest to a click: a road block is long, everything else is taken where it stands.
+ pub fn grip(&self,thing:&Thing,at:[f64;3])->[f64;3]{
+  if !BLOCKS.0.contains(&thing.prototype.as_str()){return thing.position;}
+  let along=(at[0]-thing.position[0])*thing.rotation[0]+(at[1]-thing.position[1])*thing.rotation[3];
+  world(thing.position,&thing.rotation,[along.clamp(0.0,BLOCKS.1) as f32,0.0,0.0])
  }
  /// Lights the nearest place that can burn round here. Gives the thing it belongs to.
  fn ignite(&mut self,at:[f64;3])->Option<u64>{
@@ -1628,12 +1717,16 @@ impl Stage {
    Some((thing.plug.map_or(from.position,|at|world(from.position,&from.rotation,at)),thing.position))
   }).collect()
  }
- /// The jets in the air, each from who fights a fire to the first place of it that burns, and whether it comes from a hose.
- pub fn jets(&self)->Vec<([f64;3],[f64;3],bool)>{
-  self.things().filter_map(|thing|match thing.actions.front(){
-   Some(&Action::Extinguish{target,..})=>Some((thing.position,self.ablaze(self.thing(target)?).next()?,thing.hose.is_some())),
-   Some(&Action::Cool(target))=>Some((thing.position,self.thing(target)?.position,thing.hose.is_some())),
-   _=>None,
+ /// The jets in the air: who sends each out, from where, to the first place that burns or whom it drives back, and
+ /// whether it is water from a hose or a cannon.
+ pub fn jets(&self)->Vec<(u64,[f64;3],[f64;3],bool)>{
+  self.things().filter_map(|thing|{
+   let to=match thing.actions.front(){
+    Some(&Action::Extinguish{target,..})=>self.ablaze(self.thing(target)?).next()?,
+    Some(&Action::Cool(target))=>self.thing(target)?.position,
+    _=>thing.pours.filter(|_|!thing.hidden)?,
+   };
+   Some((thing.id,thing.position,to,thing.hose.is_some()||thing.kind==VEHICLE))
   }).collect()
  }
  /// Takes a thing in, with the commands its prototype gives it.
@@ -2285,6 +2378,8 @@ impl Stage {
  }
  fn push(&mut self,id:u64,order:i64,action:Action){
   let Some(thing)=self.thing_mut(id) else{return};
+  // Nobody gets far on cut tyres.
+  let action=if thing.flat&&matches!(action,Action::Move{..}){Action::Wait(0.0)}else{action};
   // A move the world is carrying out ends with the list it stood in.
   let dropped=order==NEW_LIST&&thing.actions.iter().any(|action|matches!(action,Action::Move{going:true,..}));
   let roped=match thing.actions.front(){Some(&Action::Winch{person,..}) if order==NEW_LIST=>Some(person),_=>None};
@@ -3253,7 +3348,19 @@ impl Stage {
    "GetFirehoseID"=>Value::Int(thing.hose.or(used.then_some(id)).map_or(0,|to|to as i64)),
    "GetHydrant"=>handle(thing.hose.unwrap_or(0)),
    // shortcut: the thing is in the hands at once; play the taking from the vehicle once somebody misses it.
-   "PushActionGetEquipment"=>{self.push(id,order,Action::Equip(args.get(2).map_or(0,Value::int)));Value::Void},
+   "PushActionGetEquipment"=>{
+    self.push(id,order,Action::Equip(args.get(2).map_or(0,Value::int)));
+    if let Some(block)=other_arg.filter(|&block|self.thing(block).is_some_and(|block|BLOCKS.0.contains(&block.prototype.as_str()))){self.push(id,APPEND,Action::Gather(block));}
+    Value::Void
+   },
+   "PushActionUseEquipment" if thing.kind==PERSON&&(other_arg.is_none()||other_arg==Some(id))=>{
+    let to=args.get(1).and_then(Value::as_vector).filter(|_|other_arg.is_none());
+    self.push(id,order,Action::Lay(to));
+    Value::Void
+   },
+   "WasStoppedByRoadblock"=>truth(thing.flat),
+   "PushActionWaterOn"|"PushActionWaterOff"=>{self.push(id,order,Action::Pour(name=="PushActionWaterOn"));Value::Void},
+   "IsWaterCannonActive"=>truth(thing.pours.is_some()),
    "PushActionRemoveEquipment"=>{self.push(id,order,Action::Equip(0));Value::Void},
    "PushActionUseEquipment"=>{if let Some(on)=other_arg{self.push(id,order,Action::Use(on,args.get(3).map_or(0.0,Value::float) as f32));}Value::Void},
    "PushActionPull"=>{if let Some(what)=other_arg{self.push(id,order,Action::Drag(Some(what)));}Value::Void},
@@ -3837,6 +3944,8 @@ impl Scripts {
    stage.fight(id,APPEND,target,JET.1,false);
   }
   self.interp.host.drag();
+  self.interp.host.puncture();
+  self.interp.host.pour();
   for (id,house,enters) in std::mem::take(&mut self.interp.host.crossed){self.tell_done(id,house,if enters{"EActionEnterHouse"}else{"EActionLeaveHouse"});}
   let busy:Vec<u64>=self.interp.host.things().filter(|t|!t.actions.is_empty()).map(|t|t.id).collect();
   for id in busy {
@@ -3993,6 +4102,19 @@ impl Scripts {
        if let Some(flight)=stage.thing_mut(flying).and_then(|missile|missile.flight.as_mut()){flight.tells=tells;}
       } else if over{thing.actions.pop_front();}
       if !over{break;}
+     },
+     Some(&mut Action::Lay(to))=>{
+      thing.actions.pop_front();
+      if let Some(block)=stage.unroll(id,to) {
+       if let Some(thing)=stage.thing_mut(id){thing.actions.push_front(Action::Wait(BLOCKS.3 as f32));}
+       self.tell_with(id,[block as f64,0.0,ROADBLOCK as f64,0.0],"EActionUseEquipment");
+      }
+     },
+     Some(&mut Action::Gather(block))=>{thing.actions.pop_front();stage.push(block,NEW_LIST,Action::Delete);},
+     Some(&mut Action::Pour(on))=>{
+      thing.actions.pop_front();
+      // Where it aims is found before the next step is over.
+      thing.pours=on.then_some(thing.position);
      },
      Some(&mut Action::Launch(landing))=>{
       thing.actions.pop_front();
@@ -5211,6 +5333,62 @@ mod tests {
   for _ in 0..6{scripts.step(0.5);}
   assert_eq!((now(&mut scripts),scripts.stage().log.clone()),((1600.0,100.0),vec!["EActionMoveToPoint 10".to_string(),"EActionMoveToPoint 2".to_string()]));
  }
+ #[test] fn a_road_block_stops_who_flees_and_is_taken_up_again(){
+  let mut stage=stage();
+  stage.add(Thing::new(70,"officer","",PERSON,[0.0;3]));
+  stage.add(Thing::new(71,"getaway","",VEHICLE,[200.0,-300.0,0.0]));
+  let mut own=Thing::new(72,"own","",VEHICLE,[300.0,-300.0,0.0]);
+  own.yours=true;
+  stage.add(own);
+  stage.thing_mut(70).unwrap().equip(ROADBLOCK);
+  stage.method(70,"PushActionUseEquipment",&[Value::Int(NEW_LIST),Value::vector([600.0,0.0,0.0]),Value::Float(3.0)]);
+  let mut scripts=Scripts::new(stage);
+  scripts.step(0.1);
+  let block=scripts.stage().things().find(|thing|thing.name=="roadblock").map(|thing|(thing.id,thing.prototype.clone())).unwrap();
+  assert_eq!((block.1.as_str(),scripts.stage().thing(70).unwrap().equipment),(BLOCKS.0[0],0));
+  for id in [71,72]{scripts.stage().push(id,NEW_LIST,Action::Move{to:[200.0,900.0,0.0],going:false});}
+  let cross=|scripts:&mut Scripts,y:f64|{
+   for id in [71,72]{let x=scripts.stage().thing(id).unwrap().position[0];scripts.stage().place(id,[x,y,0.0],[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]);}
+   scripts.step(0.1);
+   [71,72].map(|id|scripts.stage().method(id,"WasStoppedByRoadblock",&[]).unwrap().truth())
+  };
+  // It holds nobody up while it still rolls out.
+  assert_eq!((cross(&mut scripts,0.0),cross(&mut scripts,-200.0)),([false;2],[false;2]));
+  scripts.step(3.0);
+  assert_eq!(cross(&mut scripts,-200.0),[false;2]);
+  assert_eq!(cross(&mut scripts,10.0),[true,false]);
+  scripts.stage().push(71,NEW_LIST,Action::Move{to:[200.0,900.0,0.0],going:false});
+  scripts.step(0.1);
+  assert!(scripts.stage().goal(71).is_none()&&scripts.stage().goal(72).is_some());
+  let has=scripts.stage().constant("OF_HAS_ROADBLOCK").unwrap();
+  assert!(scripts.stage().method(block.0,"IsFlagSet",&[has]).unwrap().truth());
+  scripts.stage().method(70,"PushActionGetEquipment",&[Value::Int(NEW_LIST),handle(block.0),Value::Int(ROADBLOCK)]);
+  for _ in 0..3{scripts.step(0.1);}
+  assert!(scripts.stage().thing(block.0).is_none()&&scripts.stage().thing(70).unwrap().equipment==ROADBLOCK);
+ }
+ #[test] fn the_water_cannon_drives_rioters_back(){
+  let mut stage=stage();
+  stage.add(Thing::new(70,"waw","",VEHICLE,[0.0;3]));
+  for (id,x,role) in [(71,300.0,GANGSTER_ROLE),(72,100.0,CIVILIAN),(73,2000.0,GANGSTER_ROLE)] {
+   let mut person=Thing::new(id,"","",PERSON,[x,0.0,0.0]);
+   person.role=role;
+   stage.add(person);
+  }
+  stage.method(70,"PushActionWaterOn",&[Value::Int(NEW_LIST)]);
+  let mut scripts=Scripts::new(stage);
+  for _ in 0..2{scripts.step(0.1);}
+  let stage=scripts.stage();
+  assert!(stage.method(70,"IsWaterCannonActive",&[]).unwrap().truth());
+  assert_eq!(stage.jets(),[(70,[0.0;3],[300.0,0.0,0.0],true)]);
+  assert_eq!([71,72,73].map(|id|stage.goal(id).map(|to|to[0].round())),[Some(880.0),None,None]);
+  // Once nobody is in reach it sprays straight ahead.
+  stage.place(71,[880.0,0.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().jets()[0].2.map(f64::round),[480.0,0.0,0.0]);
+  scripts.stage().method(70,"PushActionWaterOff",&[Value::Int(NEW_LIST)]);
+  for _ in 0..2{scripts.step(0.1);}
+  assert!(scripts.stage().jets().is_empty());
+ }
  #[test] fn a_boat_is_let_into_the_water_and_brings_people_ashore(){
   let mut stage=stage();
   stage.prototypes.insert("tfmb.e4p".into(),Prototype{kind:BOAT_TRUCK,..Prototype::default()});
@@ -6150,7 +6328,7 @@ mod tests {
   // The fire fight was left out, the cooling stays until something else is ordered.
   let fm=scripts.stage().thing(9).unwrap();
   assert_eq!((fm.data,fm.actions.front()),(705,Some(&Action::Cool(5))));
-  assert_eq!(scripts.stage().jets(),[([0.0;3],[1.0,2.0,3.0],false)]);
+  assert_eq!(scripts.stage().jets().into_iter().map(|jet|(jet.1,jet.2,jet.3)).collect::<Vec<_>>(),[([0.0;3],[1.0,2.0,3.0],false)]);
   scripts.stage().push(5,INSERT,Action::Execute{command:"Foam".into(),target:9,child:1});
   scripts.step(0.1);
   assert_eq!(scripts.stage().thing(5).unwrap().data,0);
@@ -6194,7 +6372,7 @@ mod tests {
   assert_eq!(burning(&mut scripts),[true;3]);
   scripts.stage().push(53,INSERT,Action::Execute{command:"Aim".into(),target:53,child:0});
   for _ in 0..2{scripts.step(0.1);}
-  assert_eq!((scripts.stage().hoses(),scripts.stage().jets()),(vec![([0.0;3],[900.0,0.0,0.0])],vec![([900.0,0.0,0.0],[1000.0,0.0,0.0],true)]));
+  assert_eq!((scripts.stage().hoses(),scripts.stage().jets().into_iter().map(|jet|(jet.1,jet.2,jet.3)).collect::<Vec<_>>()),(vec![([0.0;3],[900.0,0.0,0.0])],vec![([900.0,0.0,0.0],[1000.0,0.0,0.0],true)]));
   // Two bins of 400 degrees at 40 a second, the third is out of reach.
   for _ in 0..220{scripts.step(0.1);}
   assert_eq!(burning(&mut scripts),[false,false,true]);

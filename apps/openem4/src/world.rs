@@ -255,6 +255,9 @@ struct Wheel {model:ModelId,position:[f32;3],rotation:[f32;9],radius:f32,steerin
 struct Part {name:String,model:ModelId,position:[f32;3],rotation:[f32;9],shown:bool,door:Option<Door>,
  /// The rotor of a helicopter: the seconds it has turned, its vertices and the frames of a turn.
  rotor:Option<(f32,Vec<Vertex>,Vec<Frame>)>}
+impl Part {
+ fn is_cannon(&self)->bool{self.name.eq_ignore_ascii_case("cannon")}
+}
 /// What makes a part a door: what it is for, and the axis it turns about by so many degrees until it is open. `at` is how
 /// far it is open, from 0 to 1.
 struct Door {purpose:i64,axis:[f32;3],angle:f32,at:f32,
@@ -386,6 +389,8 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  aloft:bool,
  /// Its turntable ladder and how that stands, once it has been moved.
  ladder:Option<(Ladder,Pose)>,
+ /// How far its water cannon is turned from straight ahead.
+ cannon:f32,
  /// The animation of its body scripts last had it in, how many vertices the body has, and how far that is while it runs.
  act:String,count:usize,acting:Option<(f32,Vec<Vertex>,Vec<Frame>)>}
 impl Vehicle {
@@ -413,6 +418,14 @@ impl Vehicle {
    renderer.set_vertices(p.model,&model_vertices(&v3o_mesh::pose(still,frames,*at)));
   }
  }
+ /// Turns the water cannon to a place. Gives where the water leaves it.
+ fn aim(&mut self,renderer:&mut WorldRenderer,to:[f32;3])->Option<[f32;3]>{
+  let part=self.parts.iter().find(|p|p.is_cannon())?;
+  let from=transform_point(model_matrix(self.unit.position,&self.unit.rotation()),part.position);
+  self.cannon=((to[1]-from[1]).atan2(to[0]-from[0])-self.unit.heading).to_degrees();
+  self.show(renderer);
+  Some([from[0],from[1],from[2]])
+ }
  /// Moves the body and the wheels to where the unit is.
  fn show(&self,renderer:&mut WorldRenderer){
   let body=model_matrix(self.unit.position,&self.unit.rotation());
@@ -423,7 +436,7 @@ impl Vehicle {
   }
   for p in &self.parts {
    let rotation=p.door.as_ref().map_or(p.rotation,|door|hinge_rotation(&p.rotation,door.axis,door.angle*door.at));
-   let (position,rotation)=self.ladder.as_ref().and_then(|(ladder,pose)|ladder.part(p.position,*pose)).unwrap_or((p.position,rotation));
+   let (position,rotation)=self.ladder.as_ref().and_then(|(ladder,pose)|ladder.part(p.position,*pose)).unwrap_or((p.position,if p.is_cannon(){hinge_rotation(&rotation,[0.0,0.0,1.0],self.cannon)}else{rotation}));
    renderer.set_instance(p.model,0,if p.shown{mul(body,model_matrix(position,&rotation))}else{NOWHERE});
   }
  }
@@ -1013,7 +1026,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
- let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,boat,aloft:false,ladder:None,act:String::new(),count:vertices.len(),acting:None};
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,boat,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:vertices.len(),acting:None};
  vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
  renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
@@ -1726,7 +1739,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            let stage=scripts.stage();
            let theirs=props.iter().filter_map(|prop|stage.thing(prop.thing));
            let native=placed.keys().filter_map(|&id|stage.thing(id)).filter(|thing|thing.visible()&&(thing.hydrant()||thing.burning()));
-           object_at(theirs.chain(native).map(|thing|(thing.id,thing.position)),p.map(f64::from))
+           object_at(theirs.chain(native).map(|thing|(thing.id,stage.grip(thing,p.map(f64::from)))),p.map(f64::from))
             // A house that takes a ladder to get into is under the click where its wall is.
             .or_else(||stage.house_under(origin.map(f64::from),direction.map(f64::from)).filter(|(far,_)|*far<=reach.into()).map(|(_,house)|house))
           }));
@@ -1998,8 +2011,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         particles.extend(spray(layer,since as f32,seed,at,&turn).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
        }
       }
-      for (seed,(from,to,hose)) in scripts.stage().jets().into_iter().enumerate() {
-       let (from,to)=([from[0] as f32,from[1] as f32,from[2] as f32+NOZZLE[0]],[to[0] as f32,to[1] as f32,to[2] as f32+NOZZLE[1]]);
+      for (seed,(who,from,to,hose)) in scripts.stage().jets().into_iter().enumerate() {
+       let to=[to[0] as f32,to[1] as f32,to[2] as f32+NOZZLE[1]];
+       let from=vehicles.iter_mut().find(|v|v.thing==Some(who)).and_then(|v|v.aim(&mut renderer,to)).unwrap_or([from[0] as f32,from[1] as f32,from[2] as f32+NOZZLE[0]]);
        for (layer,_,particles) in loader.emitter(&mut renderer,JETS[usize::from(!hose)]) {
         let (layer,turn)=aimed(layer,from,to);
         particles.extend(spray(&layer,seconds,seed as u64,from,&turn).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
@@ -2235,7 +2249,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,boat:false,aloft:false,ladder:None,act:String::new(),count:0,acting:None}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,boat:false,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:0,acting:None}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
