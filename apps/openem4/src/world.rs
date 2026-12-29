@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,game::{self,Game},hud::{self,Hud},nav::{self,Grid},scripts::{self,Change,Scripts,Stage,Thing},units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit}};
+use crate::{assets,game::{self,Game},hud::{self,Hud},ladder::{Ladder,Pose},nav::{self,Grid},scripts::{self,Change,Scripts,Stage,Thing},units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit}};
 
 #[derive(Default)]
 pub struct Options {
@@ -356,7 +356,9 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  /// Whether scripts have its blue lights on.
  blue:bool,
  /// Whether it goes on water, and there only.
- boat:bool}
+ boat:bool,
+ /// Its turntable ladder and how that stands, once it has been moved.
+ ladder:Option<(Ladder,Pose)>}
 impl Vehicle {
  /// Where the vehicle is for the game: at its incident if it has one.
  fn post(&self)->[f32;2]{self.job.unwrap_or(self.unit.place())}
@@ -370,7 +372,8 @@ impl Vehicle {
   }
   for p in &self.parts {
    let rotation=p.door.as_ref().map_or(p.rotation,|door|hinge_rotation(&p.rotation,door.axis,door.angle*door.at));
-   renderer.set_instance(p.model,0,if p.shown{mul(body,model_matrix(p.position,&rotation))}else{NOWHERE});
+   let (position,rotation)=self.ladder.as_ref().and_then(|(ladder,pose)|ladder.part(p.position,*pose)).unwrap_or((p.position,rotation));
+   renderer.set_instance(p.model,0,if p.shown{mul(body,model_matrix(position,&rotation))}else{NOWHERE});
   }
  }
  /// Moves the doors on for a frame to how `open` wants them, by the name of each and what it is for.
@@ -926,7 +929,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
- let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false,boat};
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,blue:false,boat,ladder:None};
  vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
  renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
@@ -1295,7 +1298,8 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
   }
   let guard=stage.thing(f.thing).and_then(|thing|thing.guard());
   if let Some(&(_,mut at,turn,walking,seconds))=guard.and_then(|guard|guards.iter().find(|known|known.0==guard)) {
-   for axis in 0..3{at[3][axis]-=at[0][axis]*scripts::LED_BEHIND;}
+   let [ahead,aside,_]=guard.and_then(|guard|stage.thing(guard)).map_or([0.0;3],Thing::led);
+   for axis in 0..3{at[3][axis]+=at[0][axis]*ahead+at[1][axis]*aside;}
    let position=[at[3][0],at[3][1],at[3][2]];
    f.unit=Unit::new(position,turn,position[2],PERSON_BOUNDS);
    let stands=animation(renderer,loader,look,scripts::ARRESTED);
@@ -1621,6 +1625,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            let theirs=props.iter().filter_map(|prop|stage.thing(prop.thing));
            let native=placed.keys().filter_map(|&id|stage.thing(id)).filter(|thing|thing.visible()&&(thing.hydrant()||thing.burning()));
            object_at(theirs.chain(native).map(|thing|(thing.id,thing.position)),p.map(f64::from))
+            // A house that takes a ladder to get into is under the click where its wall is.
+            .or_else(||stage.house_under(origin.map(f64::from),direction.map(f64::from)).filter(|(far,_)|*far<=reach.into()).map(|(_,house)|house))
           }));
          match (armed.take(),&mut scripts,ordered) {
           (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,&command,hit(but).or(other),p.map(f64::from))).then(||format!("{command} nimmt dieses Ziel nicht.")),
@@ -1628,6 +1634,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
           // walks there or gets into the vehicle it hit, and a vehicle drives there.
           (None,Some(scripts),Some((id,but)))=>if scripts.default_command(id,hit(but).or(other),p.map(f64::from)).is_none() {
            match (but,hit(None)) {
+            // A ladder is taken in before it drives, which the script side sees to.
+            (Some(_),_) if scripts.stage().stands(id)=>scripts.stage().send(id,p.map(f64::from)),
             (Some(i),_)=>order(&grid,&game.incidents,&mut vehicles,i,[p[0],p[1]]),
             (None,Some(vehicle))=>scripts.stage().enter(id,vehicle),
             (None,None)=>scripts.stage().send(id,p.map(f64::from)),
@@ -1812,6 +1820,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let Some(id)=vehicle.thing else{continue};
        let stage=scripts.stage();
        vehicle.move_doors(&mut renderer,&loader,|name,purpose|stage.door_open(id,name,purpose),dt);
+       if stage.stands(id)||vehicle.ladder.is_some() {
+        let ladder=stage.ladder(id).map(|(ladder,pose)|(ladder.clone(),pose));
+        if ladder!=vehicle.ladder{vehicle.ladder=ladder;vehicle.show(&mut renderer);}
+        if !stage.stands(id){vehicle.ladder=None;}
+       }
       }
       walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y,z|footing(&map,&grid,x,y,z),dt);
       // The cover of a house is off while somebody of the squad is in it, so that the player sees them at work.
@@ -2043,7 +2056,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false,boat:false}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,blue:false,boat:false,ladder:None}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{

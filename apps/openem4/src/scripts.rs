@@ -4,7 +4,7 @@
 use std::{collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::{e4m::{self,Area,Condition,Liquid,Map},e4p_assembly,emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
-use crate::assets;
+use crate::{assets,ladder::{self,Ladder}};
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
@@ -109,6 +109,8 @@ const CUTTABLE:i64=0x200;
 /// the maps those persons have it who are trapped in a vehicle or under rubble.
 const PULLABLE:i64=0x20;
 const TRAPPED:i64=1<<31;
+/// The bit of a house that can be entered; those that cannot be got at do not have it.
+const ACCESSIBLE:i64=0x40;
 /// The tools that free somebody, as the numbers of what is held.
 const SHEARS:i64=0x8;
 const CHAINSAW:i64=0x40;
@@ -166,6 +168,13 @@ const JET:(f64,f64)=(600.0,20.0);
 const CONNECTOR:i64=0x7001;
 /// The place on a vehicle where its load comes down, as `GetTargetPoint` is asked for it.
 const UNLOAD_POINT:i64=0x7002;
+/// Where one gets into the basket of a turntable ladder, and where the ladder parks to reach the window of a house.
+const BASKET_BASE:i64=0x7003;
+const WINDOW_PARKING:i64=0x7004;
+/// How far from the wall the ladder parks and how far in front of it one gets into the basket, how far from the window
+/// the basket stops, and the seconds it takes to stand on its supports and to get the basket up.
+// shortcut: guesses from the length of the vehicle; measure them in the game.
+const LADDER:(f64,f64,f64,f32,f32)=(330.0,190.0,60.0,4.0,10.0);
 /// How far a crane reaches, how high it lifts a load and how fast it moves one, in units and in units a second.
 // shortcut: AUBPlus says itself that beyond 700 a load is too far; height and speed are guesses, measure them in the game.
 const CRANE:(f64,f64,f64)=(700.0,150.0,80.0);
@@ -295,11 +304,24 @@ pub enum Action {
  /// Asks the mission before the action behind it starts, by the name the game has for that action and with
  /// what scripts read as its parameters: its target and its energy.
  Announce{name:&'static str,target:u64,energy:f64},
+/// Stands on its supports, to reach this house or none, as a turntable ladder does.
+ Install(Option<u64>),
+ /// Takes the basket down and the supports in.
+ Deinstall,
+ /// Brings the basket up to the window, or with `false` down.
+ Basket(bool),
+ /// Gets into the basket of this ladder.
+ Mount(u64),
+ /// Gets out of the basket, into the house or onto the ground, and goes there.
+ Dismount(Option<[f64;3]>),
  Delete,
  /// Has come to the end of this path of the map.
  Finish(usize),
 }
 
+/// How a turntable ladder stands.
+#[derive(Clone,Copy,Default,Debug,PartialEq)]
+struct Stand {house:Option<u64>,out:f32,up:f32}
 /// A timer of the mission: when it started, when it is up, and after how long again if it goes on.
 struct Timer {name:String,started:f64,due:f64,every:Option<f64>}
 /// What the mission wants done, with the comments that are played when it is done and when it is open again.
@@ -436,6 +458,10 @@ pub struct Thing {
  part:Option<(u64,[f32;3],[f32;9])>,
  /// Whether parts of it stand in the world as objects of their own.
  apart:bool,
+/// How a turntable ladder stands: the house it is to reach, how far its supports are out and its basket is up, 0 to 1.
+ ladder:Option<Stand>,
+ /// Whether it stands in the basket of the vehicle it is in.
+ basket:bool,
  /// When the effect it shows started: when it came into the world or caught fire, or when a script started it.
  /// An object of particles whose effect a script stopped has none.
  effect:Option<f64>,
@@ -447,7 +473,7 @@ pub struct Thing {
 }
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),hidden:false,gone:false,data:0,commandable:true,blue:false,selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,path:None,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,effect:Some(0.0),smoking:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
@@ -473,8 +499,8 @@ impl Thing {
  }
  /// The animations it stands and walks in for what it holds, or in the air.
  pub fn stance(&self)->Option<(&'static str,&'static str)>{if self.free&&self.role==ANIMAL{return Some(("flying","flying"));}self.gear().map(|gear|(gear.3,gear.4))}
- /// Whether it sits in a vehicle.
- pub fn seated(&self)->bool{self.inside.is_some()}
+ /// Whether it sits in a vehicle. Who stands in the basket of a ladder is out in the open.
+ pub fn seated(&self)->bool{self.inside.is_some()&&!self.basket}
  /// What its hose is coupled to.
  pub fn hose(&self)->Option<u64>{self.hose}
  /// Whether parts of it stand in the world as objects of their own, so that its model is to be drawn without them.
@@ -492,6 +518,8 @@ impl Thing {
  }
  /// Who leads it, if it is under arrest.
  pub fn guard(&self)->Option<u64>{self.guard}
+ /// Where whom it leads stands, as it has it: behind it, and beside it in a basket.
+ pub fn led(&self)->[f32;3]{if self.basket{[0.0,-LED_BEHIND/2.0,0.0]}else{[-LED_BEHIND,0.0,0.0]}}
  /// Whether it stands in the world to be seen; what a tow truck has taken in does not.
  pub fn visible(&self)->bool{!self.hidden&&!self.carried()}
  /// The house that can be entered in which it stands.
@@ -636,7 +664,7 @@ struct Place {name:String,id:u32,at:[f32;3],material:Material,reach:[f64;2],link
 /// team: the one with a patient on the stretcher is named like the empty one with `injured` at the end, as
 /// the game's own `paramedic` and `paramedicinjured`.
 #[derive(Default)]
-struct Prototype {name:Option<String>,kind:i64,role:i64,flies:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
+struct Prototype {ladder:Option<Ladder>,name:Option<String>,kind:i64,role:i64,flies:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
  /// Its named parts that the game makes objects of their own: name, prototype, place and turn on it.
  own:Vec<(String,String,[f32;3],[f32;9])>,
  /// The places where its objects can burn.
@@ -719,6 +747,7 @@ impl Stage {
    let bytes=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
    let attached=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments);
    let hinged=attached.iter().filter(|part|part.door_axis.is_some()).map(|part|Hinged{name:part.name.to_lowercase(),purpose:part.purpose.into(),sounds:part.sounds.clone()}).collect();
+   let ladder=Ladder::new(&attached);
    let named:Vec<_>=attached.into_iter().filter(|part|!part.name.is_empty()).collect();
    let own=named.iter().filter(|part|part.own).map(|part|(part.name.clone(),part.prototype.clone(),part.position,part.rotation)).collect();
    let parts=named.into_iter().map(|part|(part.name,part.position)).collect();
@@ -743,7 +772,7 @@ impl Stage {
    let made=e4p_assembly::material(&bytes).and_then(|name|self.materials.as_ref()?.get(&name.to_lowercase())).copied().unwrap_or_default();
    let doors=e4p_assembly::entrances(&bytes);
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
-   self.prototypes.insert(path.to_string(),Prototype{name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),commands:e4p_assembly::commands(&bytes),parts,own,
+   self.prototypes.insert(path.to_string(),Prototype{ladder,name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),commands:e4p_assembly::commands(&bytes),parts,own,
     passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,resistance:e4p_assembly::resistances(&bytes),made,doors,hinged,floor});
   }
   &self.prototypes[path]
@@ -1308,7 +1337,80 @@ impl Stage {
   moving
  }
  /// The player sends a thing to a point, in place of what it was doing.
- pub fn send(&mut self,id:u64,to:[f64;3]){if self.obeys(id){self.push(id,NEW_LIST,Action::Move{to,going:false});}}
+ pub fn send(&mut self,id:u64,to:[f64;3]){
+  // A ladder is the only way out of the house it stands at.
+  let house=self.thing(id).and_then(|thing|thing.house).filter(|house|self.things().any(|ladder|ladder.ladder.is_some_and(|stand|stand.house==Some(*house))));
+  if house.is_some()&&self.house_at(to)!=house{return;}
+  if self.obeys(id){self.push(id,NEW_LIST,Action::Move{to,going:false});}
+ }
+ /// Whether a vehicle is a turntable ladder that does not stand as it drives.
+ pub fn stands(&self,id:u64)->bool{self.thing(id).is_some_and(|thing|thing.ladder.is_some())}
+ /// Who stands in the basket of a ladder.
+ fn in_basket(&self,ladder:u64)->Option<u64>{self.things().find(|thing|thing.basket&&thing.inside==Some(ladder)).map(|thing|thing.id)}
+ /// What somebody in the basket of a ladder can get out into: a house, or nothing for the ground. `None` while it moves or for others.
+ fn landing(&self,person:u64)->Option<Option<u64>>{
+  let ladder=self.thing(person).filter(|person|person.basket)?.inside?;
+  let ladder=self.thing(ladder)?;
+  let stand=ladder.ladder.unwrap_or_default();
+  if matches!(ladder.actions.front(),Some(Action::Basket(_)|Action::Deinstall)){return None;}
+  if stand.up<=0.0{Some(None)}else if stand.up>=1.0{Some(Some(stand.house?))}else{None}
+ }
+ /// Has a person step out of the basket.
+ fn dismount(&mut self,person:u64){
+  let Some(ladder)=self.thing(person).and_then(|person|person.inside) else{return};
+  let spot=match self.landing(person).flatten(){Some(house)=>self.entrance(house,false,THRESHOLD),None=>self.basket_base(ladder)};
+  let Some(gone)=self.thing_mut(person) else{return};
+  (gone.inside,gone.basket,gone.free)=(None,false,false);
+  let (spot,turn)=(spot.unwrap_or(gone.position),gone.rotation);
+  self.place(person,spot,turn);
+  self.lead(person);
+  self.changes.push(Change::Moved(person));
+ }
+ /// Where on the ground one gets into the basket: in front of the vehicle, over which it lies.
+ fn basket_base(&self,ladder:u64)->Option<[f64;3]>{
+  let ladder=self.thing(ladder)?;
+  let [x,y,z]=world(ladder.position,&ladder.rotation,[LADDER.1 as f32,0.0,0.0]);
+  Some([x,y,self.floor_height(x,y).unwrap_or(z)])
+ }
+ /// How the parts of a turntable ladder are to be drawn, if it is one.
+ pub fn ladder(&mut self,id:u64)->Option<(&Ladder,ladder::Pose)>{
+  let (prototype,place,turn,stand)=self.thing(id).map(|thing|(thing.prototype.clone(),thing.position,thing.rotation,thing.ladder))?;
+  let to=stand.filter(|stand|stand.up>0.0).and_then(|stand|Some((self.entrance(stand.house?,true,LADDER.2)?,stand.up)));
+  let ladder=self.prototype(&prototype).ladder.as_ref()?;
+  let pose=to.map_or(ladder::Pose::default(),|(to,up)|{
+   let from:[f64;3]=std::array::from_fn(|i|to[i]-place[i]);
+   ladder.reach(std::array::from_fn(|i|turn[i]*from[0]+turn[3+i]*from[1]+turn[6+i]*from[2]),up.into())
+  });
+  Some((ladder,pose))
+ }
+ /// Takes whoever stands in the basket to where that is now.
+ fn hoist_basket(&mut self,ladder:u64){
+  let Some(person)=self.in_basket(ladder) else{return};
+  let Some((place,turn))=self.thing(ladder).map(|thing|(thing.position,thing.rotation)) else{return};
+  let at=match self.ladder(ladder){Some((ladder,pose))=>world(place,&turn,ladder.basket(pose).map(|v|v as f32)),None=>place};
+  if let Some(person)=self.thing_mut(person){(person.position,person.rotation,person.free,person.house)=(at,turn,true,None);}
+  self.lead(person);
+  self.changes.push(Change::Moved(person));
+ }
+ /// The house whose floor a ray meets first, of those a ladder is needed for. What the player sees of them is the wall, so
+ /// the ray may pass so far above the floor.
+ pub fn house_under(&mut self,from:[f64;3],along:[f64;3])->Option<(f64,u64)>{
+  let houses:Vec<(u64,String,[f64;3],[f64;9])>=self.things().filter(|thing|thing.kind==OPEN_HOUSE).map(|thing|(thing.id,thing.prototype.clone(),thing.position,thing.rotation)).collect();
+  houses.into_iter().filter_map(|(id,prototype,place,turn)|{
+   let floor=self.prototype(&prototype).floor.clone().filter(|_|!self.ground_entrance(id))?;
+   let own=|v:[f64;3]|->[f64;3]{std::array::from_fn(|i|turn[i]*v[0]+turn[3+i]*v[1]+turn[6+i]*v[2])};
+   let (from,along)=(own(std::array::from_fn(|i|from[i]-place[i])),own(along));
+   let heights=floor.triangles.iter().flatten().map(|corner|f64::from(corner[2]));
+   let (low,high)=heights.fold((f64::MAX,f64::MIN),|(low,high),z|(low.min(z),high.max(z)));
+   let sides=[(floor.low[0].into(),floor.high[0].into()),(floor.low[1].into(),floor.high[1].into()),(low-STEP,high+STEP)];
+   let (mut near,mut far)=(0.0f64,f64::MAX);
+   for (i,(low,high)) in sides.into_iter().enumerate() {
+    let (a,b)=((low-from[i])/along[i],(high-from[i])/along[i]);
+    (near,far)=(near.max(a.min(b)),far.min(a.max(b)));
+   }
+   (near<=far).then_some((near,id))
+  }).min_by(|a,b|a.0.total_cmp(&b.0))
+ }
  /// Whether a thing does what the player tells it: whoever lies there hurt does not.
  fn obeys(&self,id:u64)->bool{self.thing(id).is_some_and(|thing|thing.hurt.is_none())}
  /// The player has a person walk to a vehicle and get in.
@@ -1420,7 +1522,7 @@ impl Stage {
  }
  /// Keeps whom a person leads behind it.
  fn lead(&mut self,officer:u64){
-  let Some((target,at,turn,house))=self.thing(officer).and_then(|o|Some((o.leads?,world(o.position,&o.rotation,[-LED_BEHIND,0.0,0.0]),o.rotation,o.house))) else{return};
+  let Some((target,at,turn,house))=self.thing(officer).and_then(|o|Some((o.leads?,world(o.position,&o.rotation,o.led()),o.rotation,o.house))) else{return};
   if let Some(target)=self.thing_mut(target){(target.position,target.rotation,target.house)=(at,turn,house);}
  }
  /// Has a person let go of whom it leads, who stays under arrest, and says who that was.
@@ -1782,7 +1884,8 @@ impl Stage {
   let text=|i:usize|args.get(i).map(Value::to_text).unwrap_or_default();
   let order=args.first().map_or(1,Value::int);
   let flag=args.first().map_or(0,Value::int);
-  if name=="IsValid"{return Some(truth(self.thing(id).is_some()));}
+  // The ground under a click has a type and a place, but scripts tell it from things by its not being valid.
+  if name=="IsValid"{return Some(truth(self.thing(id).is_some()&&self.floor!=Some(id)));}
   // `SetRotation` takes the nine numbers of a matrix, or a thing to stand like.
   let like=id_of(args.first()).and_then(|other|self.thing(other)).map(|other|other.rotation);
   let other=id_of(args.first());
@@ -1825,6 +1928,39 @@ impl Stage {
      &&(thing.position[0]-to[0]).hypot(thing.position[1]-to[1])<radius(thing.kind))));
    },
    ("GetTargetPoint",_) if args.get(1).map(Value::int)==Some(UNLOAD_POINT)=>return self.unload_point(id).map(Value::vector),
+   ("GetTargetPoint",_) if args.get(1).map(Value::int)==Some(BASKET_BASE)=>return self.basket_base(id).map(Value::vector),
+   ("GetTargetPoint",_) if args.get(1).map(Value::int)==Some(WINDOW_PARKING)=>{
+    let [x,y,z]=self.entrance(id,true,LADDER.0)?;
+    return Some(Value::vector([x,y,self.floor_height(x,y).unwrap_or(z)]));
+   },
+   // shortcut: a house has one door scripts can ask for; number them once a script tells two of them apart.
+   ("GetEntranceDoorID",_)=>{
+    let prototype=self.thing(id)?.prototype.clone();
+    return Some(Value::Int(i64::from(!self.prototype(&prototype).doors.is_empty())));
+   },
+   ("GetEnteredHouseEntrancePosition",_)=>{
+    let house=self.thing(id)?.house?;
+    return self.entrance(house,args.first().is_none_or(Value::truth),THRESHOLD).map(Value::vector);
+   },
+   ("GetEnteredCarTargetID",_)=>{
+    let house=self.thing(id)?.inside.and_then(|vehicle|self.thing(vehicle)?.ladder?.house);
+    return Some(Value::Int(house.map_or(-1,|house|house as i64)));
+   },
+   ("IsBasketEmpty",_)=>return Some(truth(self.in_basket(id).is_none())),
+   ("CanLeaveDLK",_)=>return Some(truth(self.landing(id).is_some())),
+   ("CanEnterHouseFromDLK",Some(house))=>return Some(truth(self.landing(id)==Some(Some(house)))),
+   ("PushActionEnterHouse",_) if self.landing(id).flatten().is_some_and(|house|id_of(args.get(1))==Some(house))=>{self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Dismount(None));return Some(Value::Void);},
+   ("PushActionInstall",_)=>{
+    let house=id_of(args.get(1)).filter(|&house|self.thing(house).is_some_and(|house|house.kind==OPEN_HOUSE));
+    self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Install(house));
+    return Some(Value::Void);
+   },
+   ("PushActionEnterBasket",_)=>{self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Mount(id_of(args.get(1))?));return Some(Value::Void);},
+   ("PushActionBasketDown",_) if self.thing(id).is_some_and(|thing|thing.basket)=>{
+    let to=args.get(1).and_then(Value::as_vector);
+    self.push_asked(id,args.first().map_or(NEW_LIST,Value::int),"EActionBasketDown",0,0.0,Action::Dismount(to));
+    return Some(Value::Void);
+   },
    ("HasAnimation",_)=>{
     let (root,prototype)=(self.root.as_ref()?,&self.thing(id)?.prototype);
     return Some(truth(assets::load_animation(root,prototype,&args.first()?.to_text()).is_ok_and(|found|found.is_some())));
@@ -1932,7 +2068,7 @@ impl Stage {
    return Some(Value::Void);
   }
   // What a vehicle carries from the start is a flag of its prototype, until a script takes it away.
-  if name=="IsFlagSet"&&([TRANSPORTABLE,RECOVERABLE,CUTTABLE,PULLABLE,TRAPPED].contains(&flag)||CARRIED.iter().any(|carried|carried.1==flag)) {
+  if name=="IsFlagSet"&&([TRANSPORTABLE,RECOVERABLE,CUTTABLE,PULLABLE,TRAPPED,ACCESSIBLE].contains(&flag)||CARRIED.iter().any(|carried|carried.1==flag)) {
    self.thing(id)?;
    return Some(truth(self.marked(id,flag)));
   }
@@ -2142,6 +2278,13 @@ impl Stage {
    "IsBlueLightEnabled"=>truth(thing.blue),
    // Scripts compare this with the number of a vehicle, which is never negative.
    "GetEnteredCarID"=>Value::Int(thing.inside.map_or(-1,|vehicle|vehicle as i64)),
+   "IsInDLKBasket"=>truth(thing.basket),
+   "GetInstallTargetID"=>Value::Int(thing.ladder.and_then(|stand|stand.house).map_or(-1,|house|house as i64)),
+   "IsInstalled"=>truth(thing.ladder.is_some_and(|stand|stand.out>=1.0)),
+   "IsUplifted"=>truth(thing.ladder.is_some_and(|stand|stand.up>=1.0)),
+   "IsUplifting"=>truth(matches!(thing.actions.front(),Some(Action::Basket(_)))||thing.ladder.is_some_and(|stand|stand.up>0.0&&stand.up<1.0)),
+   "PushActionDeinstall"=>{self.push(id,order,Action::Deinstall);Value::Void},
+   "PushActionBasketUp"|"PushActionBasketDown"=>{self.push(id,order,Action::Basket(name=="PushActionBasketUp"));Value::Void},
    "GetEquipment"=>Value::Int(thing.equipment),
    "SetEquipment"=>{thing.equip(flag);Value::Void},
    "RemoveEquipment"=>{thing.equip(0);Value::Void},
@@ -2379,7 +2522,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&[("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("PATH_STOP",STAY),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -2768,6 +2911,58 @@ impl Scripts {
      },
      // One that is led goes where it is led.
      Some(Action::Move{..}) if thing.guard.is_some()=>{thing.actions.pop_front();},
+     // Who stands in a basket gets out of it first, and a ladder is taken in before it drives.
+     Some(&mut Action::Move{to,..}) if thing.basket=>{thing.actions[0]=Action::Dismount(Some(to));},
+     Some(Action::Move{going:false,..}) if thing.ladder.is_some()=>thing.actions.push_front(Action::Deinstall),
+     Some(&mut Action::Install(house))=>{
+      let stand=thing.ladder.get_or_insert_with(Stand::default);
+      stand.house=house;
+      stand.out=(stand.out+passed/LADDER.3).min(1.0);
+      if stand.out<1.0{break;}
+      thing.actions.pop_front();
+      self.tell_done(id,house.unwrap_or(0),"EActionInstall");
+     },
+     Some(&mut Action::Basket(up))=>{
+      let Some(stand)=thing.ladder.as_mut().filter(|stand|stand.out>=1.0&&(!up||stand.house.is_some())) else{thing.actions.pop_front();continue};
+      stand.up=(stand.up+if up{passed}else{-passed}/LADDER.4).clamp(0.0,1.0);
+      let (there,house)=(stand.up==if up{1.0}else{0.0},stand.house.unwrap_or(0));
+      if there{thing.actions.pop_front();}
+      stage.hoist_basket(id);
+      if !there{break;}
+      self.tell_done(id,house,if up{"EActionBasketUp"}else{"EActionBasketDown"});
+     },
+     Some(Action::Deinstall)=>{
+      let Some(stand)=thing.ladder.as_mut() else{thing.actions.pop_front();continue};
+      if stand.up>0.0{thing.actions.push_front(Action::Basket(false));continue;}
+      stand.out-=passed/LADDER.3;
+      if stand.out>0.0{break;}
+      thing.ladder=None;
+      thing.actions.pop_front();
+      if let Some(person)=stage.in_basket(id){stage.dismount(person);}
+      self.tell_done(id,0,"EActionDeinstall");
+     },
+     // The ladder may still be on its way to where one gets in.
+     Some(&mut Action::Mount(ladder))=>{
+      let Some(stand)=stage.thing(ladder).filter(|_|stage.in_basket(ladder).is_none()) else{if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}continue};
+      if stand.actions.iter().any(|action|matches!(action,Action::Install(_)|Action::Basket(_)|Action::Deinstall)){break;}
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();(thing.inside,thing.basket)=(Some(ladder),true);}
+      stage.hoist_basket(ladder);
+      self.tell_done(id,ladder,"EActionEnterBasket");
+     },
+     Some(&mut Action::Dismount(to))=>{
+      let (basket,ladder)=(thing.basket,thing.inside.unwrap_or(0));
+      let Some(landing)=stage.landing(id) else{
+       if basket{break;}
+       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+       continue;
+      };
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+      // The mission shows the house it hides meanwhile, and asks who is in the basket for that.
+      self.tell_done(id,ladder,"EActionBasketDown");
+      let stage=&mut self.interp.host;
+      stage.dismount(id);
+      if let Some(to)=to.filter(|&to|stage.house_at(to)==landing||landing.is_none()){stage.push(id,INSERT,Action::Move{to,going:false});}
+     },
      // The world drives, and the list waits until it reports the arrival.
      Some(Action::Move{going,..})=>{
       // A walk ends what the person was doing on the spot.
@@ -2844,7 +3039,7 @@ impl Scripts {
       self.tell_done(id,0,"EActionTag");
      },
      Some(&mut Action::Arrest{target,fight,left,chases})=>{
-      let (at,free)=(thing.position,thing.leads.is_none()&&thing.carries.is_none());
+      let (at,free,basket)=(thing.position,thing.leads.is_none()&&thing.carries.is_none(),thing.basket);
       let there=stage.thing(target).filter(|t|free&&t.hurt.is_none()&&!t.arrested&&t.inside.is_none()).map(|t|t.position);
       let there=there.filter(|_|chases>0);
       let Some(to)=there else{
@@ -2853,7 +3048,8 @@ impl Scripts {
       };
       let far=(at[0]-to[0]).hypot(at[1]-to[1]);
       let first=left==if fight{ARREST.1}else{ARREST.0};
-      if first&&far>GRASP {
+      // Nobody walks out of a basket: it is as near as it gets.
+      if first&&far>GRASP&&!basket {
        if let Some(Action::Arrest{chases,..})=stage.thing_mut(id).and_then(|thing|thing.actions.front_mut()){*chases-=1;}
        let share=APART/far;
        stage.push(id,INSERT,Action::Move{to:[to[0]+(at[0]-to[0])*share,to[1]+(at[1]-to[1])*share,to[2]],going:false});
@@ -3838,6 +4034,70 @@ mod tests {
   for _ in 0..4{scripts.step(0.5);}
   let mut log=scripts.stage().log.clone();log.sort();
   assert_eq!(log,["comes 2","dies man","leaves dealer 1"]);
+ }
+ #[test] fn a_ladder_takes_a_person_up_to_a_window_and_down_again(){
+  let mut stage=stage();
+  stage.ground=Some((65,65,vec![32512;65*65]));
+  let floor=||Floor::new(vec![[[-50.0,-50.0,0.0],[50.0,-50.0,0.0],[-50.0,50.0,0.0]],[[50.0,50.0,0.0],[50.0,-50.0,0.0],[-50.0,50.0,0.0]]]);
+  stage.prototypes.insert("flat.e4p".into(),Prototype{flags:ACCESSIBLE,doors:vec![[50.0,0.0,0.0]],floor:floor(),..Prototype::default()});
+  stage.prototypes.insert("dlk.e4p".into(),Prototype{kind:6,..Prototype::default()});
+  stage.add(Thing::new(40,"flat","flat.e4p",OPEN_HOUSE,[1000.0,0.0,400.0]));
+  stage.add(Thing::new(60,"dlk","dlk.e4p",VEHICLE,[1400.0,0.0,0.0]));
+  stage.add(Thing::new(80,"man","",PERSON,[1500.0,0.0,0.0]));
+  let ground=stage.ground([0.0;3]);
+  assert!(!stage.method(ground,"IsValid",&[]).unwrap().truth()&&stage.method(40,"IsValid",&[]).unwrap().truth());
+  // The click meets the wall of the flat, not the ground behind it.
+  assert_eq!(stage.house_under([2000.0,0.0,450.0],[-1.0,0.0,0.0]).map(|hit|hit.1),Some(40));
+  assert!(stage.house_under([2000.0,0.0,700.0],[-1.0,0.0,0.0]).is_none());
+  let parking=stage.constant("TARGET_ENTRY_WINDOW_PARKING").unwrap();
+  assert_eq!(stage.method(40,"GetTargetPoint",&[handle(60),parking]).and_then(|at|at.as_vector()),Some([1050.0+LADDER.0,0.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add("object M : MissionScript {
+   ActionCallbackResult OnPreAction(const char *a, ActionCallback *d) { Person p(d->Owner); System::Log(\"before %s %d\", a, p.GetEnteredCarID()); }
+   ActionCallbackResult OnPostAction(const char *a, ActionCallback *d) { System::Log(\"%s\", a); } };").unwrap());
+  let state=|scripts:&mut Scripts|{
+   let mut ask=|id:u64,name:&str,args:&[Value]|scripts.stage().method(id,name,args).unwrap().truth();
+   (ask(60,"IsInstalled",&[]),ask(60,"IsUplifted",&[]),ask(60,"IsBasketEmpty",&[]),ask(80,"IsInDLKBasket",&[]),ask(80,"CanLeaveDLK",&[]),ask(80,"CanEnterHouseFromDLK",&[handle(40)]))
+  };
+  let pass=|scripts:&mut Scripts,seconds:f32|for _ in 0..(seconds*2.0) as usize{scripts.step(0.5);};
+  let new=Value::Int(NEW_LIST);
+  // The basket does not go up without the supports, and nobody gets in before those are out.
+  scripts.stage().method(60,"PushActionBasketUp",&[new.clone()]);
+  scripts.stage().method(60,"PushActionInstall",&[Value::Int(APPEND),handle(40)]);
+  scripts.stage().method(80,"PushActionEnterBasket",&[new.clone(),handle(60)]);
+  pass(&mut scripts,2.0);
+  assert_eq!(state(&mut scripts),(false,false,true,false,false,false));
+  pass(&mut scripts,LADDER.3);
+  assert_eq!(state(&mut scripts),(true,false,false,true,true,false));
+  assert!(!scripts.stage().thing(80).unwrap().seated()&&scripts.stage().riders(60).is_empty());
+  scripts.stage().method(60,"PushActionBasketUp",&[new.clone()]);
+  pass(&mut scripts,1.0);
+  assert_eq!(state(&mut scripts),(true,false,false,true,false,false));
+  pass(&mut scripts,LADDER.4);
+  assert_eq!(state(&mut scripts),(true,true,false,true,true,true));
+  assert_eq!(scripts.stage().method(80,"GetEnteredCarTargetID",&[]).map(|house|house.int()),Some(40));
+  scripts.stage().method(80,"PushActionBasketDown",&[new.clone(),Value::vector([980.0,10.0,400.0])]);
+  pass(&mut scripts,1.0);
+  let man=scripts.stage().thing(80).unwrap();
+  assert_eq!((man.house,man.free,man.basket,man.position),(Some(40),false,false,[1000.0,0.0,400.0]));
+  assert!(matches!(man.actions.front(),Some(Action::Move{to,..}) if to[0]==980.0));
+  scripts.stage().arrived(80);
+  // The only way out of there is the ladder. Told to drive it comes down first, with whoever is in it and whom he leads.
+  scripts.stage().send(80,[1500.0,0.0,0.0]);
+  assert!(scripts.stage().thing(80).unwrap().actions.is_empty());
+  scripts.stage().method(80,"PushActionEnterBasket",&[new.clone(),handle(60)]);
+  pass(&mut scripts,0.5);
+  scripts.stage().add(Thing::new(81,"guest","",PERSON,[1000.0,20.0,400.0]));
+  scripts.stage().method(80,"PushActionLinkPerson",&[new,handle(81)]);
+  pass(&mut scripts,1.0);
+  scripts.stage().send(60,[3000.0,0.0,0.0]);
+  pass(&mut scripts,LADDER.3+LADDER.4+2.0);
+  let stage=scripts.stage();
+  assert_eq!((stage.stands(60),stage.thing(80).unwrap().position,stage.thing(80).unwrap().house),(false,[1400.0+LADDER.1,0.0,0.0],None));
+  assert_eq!((stage.thing(81).unwrap().guard(),stage.thing(81).unwrap().position[2]),(Some(80),0.0));
+  assert!(matches!(stage.thing(60).unwrap().actions.front(),Some(Action::Move{going:true,..})));
+  assert_eq!(stage.log,["EActionInstall","EActionEnterBasket","EActionBasketUp","before EActionBasketDown 60","EActionBasketDown","EActionEnterHouse",
+   "EActionEnterBasket","EActionLinkPerson","EActionBasketDown","EActionDeinstall"]);
  }
  #[test] fn who_is_trapped_at_the_start_comes_free_by_shears_or_by_dragging(){
   let mut stage=stage();

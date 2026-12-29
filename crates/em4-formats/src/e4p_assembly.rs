@@ -3,7 +3,7 @@
 use serde::Serialize;
 use crate::v3o_mesh::Shine;
 use std::{fs,io::{self,ErrorKind},path::Path};
-#[derive(Debug,Clone,Serialize)]
+#[derive(Debug,Default,Clone,Serialize)]
 pub struct Attachment {
  pub prototype:String,pub position:[f32;3],pub rotation:[f32;9],pub category:String,pub door_axis:Option<[f32;3]>,pub open_angle:Option<f32>,
  /// The name scripts switch the part by; empty for most.

@@ -2,6 +2,7 @@
 pub mod assets;
 pub mod game;
 pub mod hud;
+pub mod ladder;
 pub mod nav;
 pub mod scripts;
 pub mod units;
