@@ -998,6 +998,17 @@ fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
  let within=grid.centres().filter(|p|(0..2).all(|i|(area.min[i]..=area.max[i]).contains(&p[i]))&&area.contains([p[0],p[1],area.min[2]]));
  outline.chain(within).collect()
 }
+/// The lights for pedestrians on the mast of a traffic light, which are parts of it, in the frame of the mast.
+// shortcut: those on posts of their own stay dark, nothing in a map says which crossing they belong to; switch them once that is found.
+fn for_walkers(root:&Path,prototype:&str)->Vec<e4p_lights::Light>{
+ let parts=assets::resolve_game_ref(root,prototype).and_then(|file|em4_formats::e4p_assembly::parse_file(&file).ok()).map(|all|all.attachments).unwrap_or_default();
+ parts.iter().flat_map(|part|{
+  let at=model_matrix(part.position,&part.rotation);
+  let mut lights=assets::resolve_game_ref(root,&part.prototype).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_lights::parse(&bytes)).unwrap_or_default();
+  for corner in lights.iter_mut().flat_map(|light|&mut light.windows).flat_map(|(outline,_)|outline){let [x,y,z,_]=transform_point(at,*corner);*corner=[x,y,z];}
+  lights
+ }).collect()
+}
 
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
@@ -1046,8 +1057,11 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
     let model=renderer.add_model(&vertices,&indices,batches,&drawn.iter().skip(kind).step_by(STEPS).copied().collect::<Vec<_>>());
     report.shining.extend(placed.iter().skip(kind).step_by(STEPS).enumerate().map(|(slot,&i)|(map.objects[i].id as u64,(model,slot as u32))));
    }
+   let walk=if lights.iter().any(|light|light.light_type==signals::GREEN){for_walkers(&loader.root,prototype)}else{Vec::new()};
    for shows in [signals::GREEN,signals::YELLOW,signals::RED] {
-    let (vertices,indices,batches)=loader.windows(renderer,lamps::signal(&lights,shows));
+    // They face across the way of the cars, so those who read them cross the road this light is for.
+    let across=if shows==signals::RED{signals::GREEN}else{signals::RED};
+    let (vertices,indices,batches)=loader.windows(renderer,lamps::signal(&lights,shows).chain(lamps::signal(&walk,across)));
     if indices.is_empty(){continue;}
     let model=renderer.add_model(&vertices,&indices,batches,&vec![NOWHERE;placed.len()]);
     // shortcut: a colour flashes as its first light does; give each light a model of its own once a prototype has two that differ.
