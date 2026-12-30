@@ -46,7 +46,9 @@ A house that can be entered is drawn in two parts, its floor with the furniture,
 
 ### Limits of the effects
 
-Particles are there for fire, for the water of a hose or an extinguisher, for objects of particles and for what scripts start. A fire counts as burning since the game began, so the puff of smoke it starts with does not show, and a layer that goes on is in full swing at once, whatever its delay says; heat haze is left out, no particle spins, and smoke is not sorted by distance.
+Particles are there for fire, for the water of a hose or an extinguisher, for objects of particles and for what scripts start. A fire counts as burning since the game began, so the puff of smoke it starts with does not show, and a layer that goes on is in full swing at once, whatever its delay says; smoke is not sorted by distance.
+
+Particles turn at the speed the files give them, taken as radians a second. Layers with `haze` bend what is behind them: their picture is only an alpha, and where that changes the picture behind is shifted, by an amount that is a guess because no file names one. Where a window cannot be copied from, that layer is left out.
 
 ### Weather
 
@@ -314,7 +316,7 @@ A gas bottle or an oil tank blows up instead of catching fire, unless the missio
 
 Heat hurts whoever stands in it, vehicles and a carrier's shoulder excepted. The material of a person says what it bears, 290 degrees for a civilian and 1500 to 5000 for a firefighter, and a fire hotter than that takes health from it until it falls.
 
-An explosion hits everybody within the radius its material names, hardest in the middle. Whoever falls drops the hose and the person he carries, takes no more orders and waits for a paramedic, and the mission hears of it. How fast health goes is a guess that mission 9 narrows down, where bystanders have to outlast the drive to a burning bank, and how steeply a blast falls off is another, and walls hold nothing back.
+An explosion hits everybody within the radius its material names, hardest in the middle. Whoever falls drops the hose and the person he carries, takes no more orders and waits for a paramedic, and the mission hears of it. How fast health goes is a guess that mission 9 narrows down, where bystanders have to outlast the drive to a burning bank, and how steeply a blast falls off is another. The walls of a house keep a blast and a contamination from who is on the other side, unless the house itself is their source; that is a guess too, and an open door changes nothing. Heat goes through walls.
 
 A blast moves and breaks no things yet, a vehicle that blows up shows the explosion its prototype names but keeps its looks, and the smoke of a wreck that is out is not shown.
 

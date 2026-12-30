@@ -8,17 +8,17 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**80 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**81 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/80.svg" width="640" alt="">
 
 | Area | Progress | |
 |---|---|--:|
-| [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/90.svg" width="300" alt=""> | **89 %** |
+| [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
 | [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
-| [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
+| [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/90.svg" width="300" alt=""> | **88 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/70.svg" width="300" alt=""> | **70 %** |
 
@@ -37,7 +37,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Terrain, objects, bridges, lakes and rivers | Shadows and anti-aliasing |
-| Flames, smoke, explosions and water jets from the emitter files of the game | Heat haze, spinning particles |
+| Flames, smoke, explosions and water jets from the emitter files of the game, and air that shimmers over a fire | Smoke is not sorted by distance |
 | Rain, snow, fog, storm and lightning | The sun does not move across the sky |
 | Light by the hour, street lamps, neon signs and lit windows at night | The hour a map was saved with is not read |
 | Animated trees, flags, billboards, doors and gates | |
@@ -81,7 +81,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Fires that spread by the materials of the game; extinguisher, hose, hydrant, foam and cannon | How fast a fire spreads is a guess |
 | Treatment, triage, stretcher and the drive to hospital | How fast health goes is a guess |
 | Trapped people, crashes, trees and derailed trams | A blast moves and breaks no things |
-| Hazardous materials with suits and decontamination | Walls hold neither blast nor contamination back |
+| Hazardous materials with suits and decontamination; walls of houses keep them and a blast out | Open doors and windows let nothing through |
 | Gangsters, marksmen, riots, road blocks and water cannon | Vehicles that blow up keep their looks |
 | Scenes, budget, rating and awards of the campaign | |
 

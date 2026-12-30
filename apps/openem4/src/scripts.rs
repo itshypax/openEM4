@@ -2164,11 +2164,11 @@ impl Stage {
  }
  /// Contaminates who comes too near to what gives it off, or carries or leads somebody who has it, and makes those
  /// worse who have it. Says who fell.
- // shortcut: walls hold nothing back, as with heat.
  fn sicken(&mut self,dt:f64)->Vec<u64>{
   let sources:Vec<(u64,[f64;3],i64,f64)>=self.things().filter(|thing|!thing.hidden).filter_map(|thing|thing.taints.map(|(what,reach)|(thing.id,thing.position,what,reach))).collect();
+  let rooms:Vec<Option<Option<u64>>>=sources.iter().map(|source|self.room(source.0,source.1)).collect();
   let mut reached:Vec<(u64,i64)>=self.things().filter(|person|person.kind==PERSON&&!person.hidden&&!person.seated()&&!person.carried())
-   .flat_map(|person|sources.iter().filter(|source|source.0!=person.id&&distance(source.1,person.position)<=source.3).map(|source|(person.id,source.2))).collect();
+   .flat_map(|person|sources.iter().zip(&rooms).filter(|(source,room)|source.0!=person.id&&distance(source.1,person.position)<=source.3&&room.is_none_or(|room|room==person.house)).map(|(source,_)|(person.id,source.2))).collect();
   for person in self.things() {
    for held in [person.carries,person.leads].into_iter().flatten().filter_map(|id|self.thing(id)){reached.extend(held.tainted.iter().map(|&what|(person.id,what)));}
   }
@@ -2296,7 +2296,8 @@ impl Stage {
   let Some(place)=places.iter().max_by(|a,b|(a.material.explodes,a.material.force).partial_cmp(&(b.material.explodes,b.material.force)).unwrap_or(std::cmp::Ordering::Equal)) else{return Vec::new()};
   let (centre,Material{force,radius,..})=(world(position,&rotation,place.at),place.material);
   self.play(format!("{BOOM}{}.wav",id%6+1),Some(centre),false);
-  let hit:Vec<(u64,f64)>=self.standing().map(|person|(person.id,distance(centre,person.position))).filter(|&(_,far)|far<radius).collect();
+  let room=self.room(id,centre);
+  let hit:Vec<(u64,f64)>=self.standing().filter(|person|room.is_none_or(|room|room==person.house)).map(|person|(person.id,distance(centre,person.position))).filter(|&(_,far)|far<radius).collect();
   hit.into_iter().filter(|&(id,far)|self.harm(id,BLAST,force*(-FALLOFF*far/radius).exp(),1.0)).map(|(id,_)|id).collect()
  }
  /// Every place that burns, in the world.
@@ -2470,6 +2471,13 @@ impl Stage {
    floor.above(own).map(f64::abs).filter(|&above|above<STEP).map(|above|(*id,above))
   // Flats lie on top of each other: the one whose floor is nearest has it.
   }).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(id,_)|id)
+ }
+ /// The house whose walls keep in what comes from a thing, or nothing around it if it stands outside. No walls hold what
+ /// comes from a house itself.
+ // shortcut: a house has no rooms here, and open doors and windows let nothing through; tell them apart once it shows.
+ fn room(&mut self,id:u64,at:[f64;3])->Option<Option<u64>>{
+  let kind=self.thing(id)?.kind;
+  (kind&(HOUSE|OPEN_HOUSE)==0).then(||if kind==PERSON{self.thing(id).and_then(|person|person.house)}else{self.house_at(at)})
  }
  /// Finds the house a person stands in anew, after it was moved.
  fn rehouse(&mut self,id:u64){
@@ -7873,6 +7881,9 @@ mod tests {
   for (id,prototype,x) in [(62,"civilian.e4p",200.0),(63,"suit.e4p",20.0),(64,"civilian.e4p",400.0),(65,"civilian.e4p",800.0),(66,"suit.e4p",800.0)]{stage.add(Thing::new(id,"p",prototype,PERSON,[x,0.0,0.0]));}
   let (atomic,chemical)=(stage.constant("CONTAMINATION_ATOMIC").unwrap(),stage.constant("CONTAMINATION_CHEMICAL").unwrap());
   stage.method(60,"SetContaminationArea",&[chemical.clone(),Value::Float(300.0)]);
+  // Nor does it reach who has walls round him.
+  stage.add(Thing::new(68,"p","civilian.e4p",PERSON,[100.0,0.0,0.0]));
+  stage.thing_mut(68).unwrap().house=Some(40);
   // Without a suit it goes over by the hands of who carries, and `Contaminate` asks for no suit.
   stage.method(66,"Contaminate",std::slice::from_ref(&atomic));
   stage.lift(65,66);
@@ -7880,7 +7891,7 @@ mod tests {
   let sick=|scripts:&mut Scripts,with:&[Value]|[62,63,64,65,66].map(|id|scripts.stage().method(id,"IsContaminated",with).unwrap().truth());
   assert_eq!(sick(&mut scripts,&[]),[true,false,false,true,true]);
   assert_eq!(sick(&mut scripts,std::slice::from_ref(&atomic)),[false,false,false,true,true]);
-  assert_eq!([62,63,64].map(|id|scripts.stage().thing(id).unwrap().health),[WHOLE-SICKENING,WHOLE,WHOLE]);
+  assert_eq!([62,63,64,68].map(|id|scripts.stage().thing(id).unwrap().health),[WHOLE-SICKENING,WHOLE,WHOLE,WHOLE]);
   assert!(scripts.stage().method(65,"IsCarryingContaminatedPerson",&[]).unwrap().truth());
   let stage=scripts.stage();
   stage.method(66,"Carried",&[Value::Int(0),Value::Int(0),handle(65)]);
@@ -8020,8 +8031,12 @@ mod tests {
   stage.prototypes.insert("van.e4p".into(),Prototype{made:Material{force:3500.0,radius:700.0,..Material::default()},..Prototype::default()});
   stage.add(Thing::new(77,"van","van.e4p",VEHICLE,[20000.0,0.0,0.0]));
   stage.add(Thing::new(78,"p","civilian.e4p",PERSON,[20200.0,0.0,0.0]));
+  // The walls of a house keep it from who is inside.
+  stage.add(Thing::new(79,"p","civilian.e4p",PERSON,[30.0,0.0,0.0]));
+  stage.thing_mut(79).unwrap().house=Some(40);
   for id in [70,71,77]{stage.method(id,"Explode",&[]);}
   scripts.step(0.1);
+  assert_eq!(scripts.stage().thing(79).unwrap().health,WHOLE);
   let found=[72,73,74,75,76,78].map(|id|{let person=scripts.stage().thing(id).unwrap();(person.hurt,person.health.round(),person.data)});
   assert_eq!(found,[(Some(BLAST),0.0,1),(Some(BLAST),0.0,1),(None,(WHOLE-1200.0*(-1.5f64).exp()).round(),0),(None,WHOLE,0),(None,WHOLE,0),(Some(BLAST),0.0,1)]);
   assert_eq!(scripts.problems,BTreeSet::new());
