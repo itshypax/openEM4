@@ -230,7 +230,7 @@ Names count whatever the case of their letters.
 
 Scripts ask whether a point lies in water or in a virtual object, by its real outline, and collect what stands in one. The triggers of a map tell its mission who walks or drives into them, each for those it is meant for: vehicles, persons, crews, or only those of one name.
 
-A virtual object that is a barricade keeps vehicles and persons out until a script makes a road of it. Scripts contaminate persons and objects and clean them, give a thing a radius in which people get contaminated, take a carried person out of the arms of its carrier, change how many a vehicle seats and carries, and ask for the place in front of the door of a house or behind it.
+A virtual object that is a barricade keeps vehicles out until a script makes a road of it. So does every other kind of ground that `Specs/terrain.xml` of the game or the mod closes to cars, trucks and vehicles for rough ground, such as `No vehicles` in parks and yards, unless an open road lies over it. Rails are still open to all, and persons go through barricades. Scripts contaminate persons and objects and clean them, give a thing a radius in which people get contaminated, take a carried person out of the arms of its carrier, change how many a vehicle seats and carries, and ask for the place in front of the door of a house or behind it.
 
 ### What is missing
 

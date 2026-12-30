@@ -212,6 +212,25 @@ pub fn load_poses(root:&Path,prototype:&str,animation:&str)->Result<(Mesh,Vec<Po
  Ok((mesh,poses,cycle))
 }
 /// Reads a text file of the game: UTF-16 with a byte order mark, or one byte per character.
+/// The kinds of ground that are closed to all vehicles on the road, by their names in small letters.
+#[derive(Clone,Debug,PartialEq)]
+pub struct Grounds(std::collections::HashSet<String>);
+impl Default for Grounds {fn default()->Self{Grounds(["barricade".to_string()].into())}}
+impl Grounds {
+ pub fn load(root:&Path)->Self{lookup_in_root(root,"Specs/terrain.xml").and_then(|file|read_text(&file).ok()).map(|text|Grounds::read(&text)).unwrap_or_default()}
+ /// Reads how well each kind of vehicle gets on. What boats go on is water, which the liquids of a map tell better.
+ // shortcut: rails, which only vehicles for rough ground may cross, are open to all; close them once each vehicle has a grid of its own.
+ fn read(text:&str)->Self{
+  let mut closed=Grounds::default();
+  for part in text.split("<terrain ").skip(1) {
+   let part=format!("<terrain {part}");
+   let shut=|kind:&str|part.find(&format!("<{kind} ")).and_then(|at|attribute(&part,at,kind,"value")).and_then(|value|value.trim().parse::<f32>().ok())==Some(0.0);
+   if let Some(name)=attribute(&part,0,"terrain","name").filter(|_|["car","truck","offroad","boat"].into_iter().all(shut)){closed.0.insert(name.to_lowercase());}
+  }
+  closed
+ }
+ pub fn bars(&self,area:&em4_formats::e4m::Area)->bool{self.0.contains(&area.terrain.to_lowercase())}
+}
 pub fn read_text(path:&Path)->std::io::Result<String>{
  let bytes=fs::read(path)?;
  Ok(match bytes.as_slice() {
@@ -657,6 +676,12 @@ mod tests {
   assert!(resolve_texture(&model,"missing.dds").is_none());
   assert!(resolve_texture(&model,"").is_none());
   fs::remove_dir_all(base).unwrap();
+ }
+ #[test] fn grounds_say_where_nobody_drives(){
+  let ground=|name:&str,[car,rough,boat]:[&str;3]|format!("<terrain name=\"{name}\">\n<car value=\"{car}\" /><truck value=\"0.0\" />\n<offroad value=\"{rough}\" /><boat value=\"{boat}\" /></terrain>\n");
+  let grounds=Grounds::read(&format!("<terrains>{}{}{}{}</terrains>",ground("No vehicles",["0.0";3]),ground("Rails",["0.0","0.3","0.0"]),ground("Deep Water",["0.0","0.0","1.0"]),ground("Odd",["x","0.0","0.0"])));
+  let bars=|terrain:&str|grounds.bars(&em4_formats::e4m::Area{name:String::new(),id:1,min:[0.0;3],max:[1.0;3],terrain:terrain.into(),points:Vec::new()});
+  assert_eq!(["no Vehicles","Barricade","Rails","Deep Water","Odd","Road"].map(bars),[true,true,false,false,false,false]);
  }
  #[test] fn a_child_brings_its_own_children(){
   let base=tree("nested");

@@ -1051,6 +1051,8 @@ pub struct Stage {
  #[serde(skip)]
  pointers:Vec<(Value,String)>,
  #[serde(skip)]
+ pub grounds:assets::Grounds,
+ #[serde(skip)]
  rules:Vec<(Value,Rules)>,
  #[serde(skip)]
  priorities:Vec<(Value,i64)>,
@@ -1235,11 +1237,9 @@ fn icon_file(root:&Path,name:&str)->Option<PathBuf>{assets::resolve_game_ref(roo
 fn file_stem(prototype:&str)->&str{prototype.rsplit(['/','\\',':']).next().unwrap_or(prototype)}
 fn truth(yes:bool)->Value{Value::Int(yes as i64)}
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
-/// Whether an area lies above or below a place. Wrecks lie under the water those who dive for them swim on.
-/// Whether nobody can drive through an area.
 /// Whether an area is under water, where only boats go.
 pub fn floods(area:&Area)->bool{area.terrain.eq_ignore_ascii_case("Deep Water")}
-pub fn bars(area:&Area)->bool{area.terrain.eq_ignore_ascii_case("Barricade")}
+/// Whether an area lies above or below a place. Wrecks lie under the water those who dive for them swim on.
 fn spans(area:&Area,at:[f64;3])->bool{area.contains([at[0] as f32,at[1] as f32,area.min[2]])}
 fn id_of(value:Option<&Value>)->Option<u64>{match value?.plain(){Value::Native(_,id)=>Some(id),_=>None}}
 
@@ -4253,9 +4253,9 @@ impl Stage {
    "SetVirtualObjectTerrain"=>{
     if let Some(area)=self.areas.iter_mut().find(|area|u64::from(area.id)==id){
      // Ground that was never closed is not opened: the houses on it would no longer be in the way.
-     let was=bars(area);
+     let was=self.grounds.bars(area);
      area.terrain=text(0);
-     change=(was||bars(area)||floods(area)).then_some(Change::Ground(id));
+     change=(was||self.grounds.bars(area)||floods(area)).then_some(Change::Ground(id));
     }
     Value::Void
    },
@@ -4842,7 +4842,7 @@ impl Scripts {
  /// The scripts of a map: every command of the game and of the mod, the mod's first, and the
  /// script of the mission, with the things and places of the map.
  pub fn load(root:&Path,map:&Map,map_name:&str)->Scripts{
-  let mut stage=Stage{root:Some(root.to_path_buf()),..Default::default()};
+  let mut stage=Stage{root:Some(root.to_path_buf()),grounds:assets::Grounds::load(root),..Default::default()};
   for object in &map.objects {
    let mut thing=Thing::new(object.id as u64,&object.name,&object.prototype,object.kind as i64,object.position.map(f64::from));
    thing.rotation=object.rotation.map(f64::from);

@@ -1076,12 +1076,14 @@ struct LoadReport {grid:Grid,feet:Footways,covers:Covers,
  blinkers:Vec<Blinker>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
 
+/// Grounds that lead vehicles across what is closed to them.
+const OPEN:[&str;3]=["Freely accessible","Road","RailCrossing"];
 /// Bars or opens the ground of an area whose terrain a script has changed.
 // shortcut: what else stands in an area that is opened is driven through; keep what blocks each cell once one is seen to.
-fn reshape(grid:&mut Grid,area:&Area){
+fn reshape(grid:&mut Grid,area:&Area,grounds:&assets::Grounds){
  let flooded=scripts::floods(area);
  for p in ground_of(grid,area) {
-  if !bridged(grid,area,p){if flooded||scripts::bars(area){grid.block(p);}else{grid.open(p);}}
+  if !bridged(grid,area,p){if flooded||grounds.bars(area){grid.block(p);}else{grid.open(p);}}
   // What the water took no longer stands in the way of boats.
   if let Some(water)=grid.water.as_mut().filter(|_|flooded){Arc::make_mut(water).open(p);}
  }
@@ -1110,7 +1112,7 @@ fn for_walkers(root:&Path,prototype:&str)->Vec<e4p_lights::Light>{
 }
 
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
-fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
+fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grounds:&assets::Grounds,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
  let mut report=LoadReport{grid:Grid::new(map.half_extent()),feet:Footways::new(map.half_extent()),covers:Covers::default(),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
@@ -1227,7 +1229,11 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  for grid in [&mut bare,&mut report.grid]{grid.inflate(nav::CLEARANCE);}
  for p in bare.centres().filter(|&p|!bare.is_free(p)){report.grid.block(p);}
  // Scripts open some of the barred places, so what lies behind one is no closed off corner either.
- let barred:Vec<[f32;2]>=map.areas.iter().filter(|area|scripts::bars(area)).flat_map(|area|ground_of(&report.grid,area).into_iter().filter(|&p|!bridged(&report.grid,area,p))).collect();
+ let barred:Vec<[f32;2]>=map.areas.iter().filter(|area|grounds.bars(area)).flat_map(|area|{
+  // Roads of AUBPlus lie as open areas over ground that is closed to vehicles. A barricade closes them all the same.
+  let over:Vec<&Area>=map.areas.iter().filter(|other|!area.terrain.eq_ignore_ascii_case("Barricade")&&OPEN.iter().any(|open|other.terrain.eq_ignore_ascii_case(open))).collect();
+  ground_of(&report.grid,area).into_iter().filter(|&p|!bridged(&report.grid,area,p)&&!over.iter().any(|open|open.contains([p[0],p[1],open.min[2]]))).collect::<Vec<_>>()
+ }).collect();
  for &p in &barred{report.grid.open(p);}
  // What a bridge can still be laid to is no closed off corner.
  let shut:Vec<[f32;2]>=map.bridge_points.iter().flat_map(crossing).filter(|&p|!report.grid.is_free(p)).collect();
@@ -2324,7 +2330,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   sheets.push((liquid.name.clone(),renderer.add_model(&vertices,&indices,vec![Batch{indices:0..indices.len() as u32,texture}],&[if flows{SHEET}else{NOWHERE}])));
  }
  map.liquids=waters.iter().filter(|liquid|scripts.as_mut().is_none_or(|scripts|scripts.stage().flows(&liquid.name))).cloned().collect();
- let report=load_objects(&mut renderer,&mut loader,&map,&unseen)?;
+ let grounds=assets::Grounds::load(&loader.root);
+ let report=load_objects(&mut renderer,&mut loader,&map,&grounds,&unseen)?;
  println!("Loaded {} objects as {} models, {} textures ({} missing), in {:.1} s",
   report.objects,report.models,loader.loaded,loader.missing,started.elapsed().as_secs_f32());
  if !report.failed.is_empty(){
@@ -2732,7 +2739,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
        let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id)|Change::Ground(id))=change else{continue};
        if let Change::Ground(_)=change {
-        if let Some(area)=scripts.stage().areas.iter().find(|area|u64::from(area.id)==id){for grid in [&mut grid,&mut covers.bare]{reshape(grid,area);}}
+        if let Some(area)=scripts.stage().areas.iter().find(|area|u64::from(area.id)==id){for grid in [&mut grid,&mut covers.bare]{reshape(grid,area,&grounds);}}
         continue;
        }
        // A vehicle of the map is scenery until it drives or the player has it.
@@ -3436,15 +3443,15 @@ mod tests {
   water.block([50.0,50.0]);
   grid.water=Some(Arc::new(water));
   let mut area=Area{name:"house".into(),id:1,min:[0.0;3],max:[200.0,200.0,10.0],terrain:"Deep Water".into(),points:vec![[0.0,0.0,0.0],[200.0,0.0,0.0],[200.0,200.0,0.0],[0.0,200.0,0.0]]};
-  reshape(&mut grid,&area);
+  reshape(&mut grid,&area,&assets::Grounds::default());
   assert!(!grid.is_free([50.0,50.0])&&grid.under(true).is_free([50.0,50.0]));
   area.terrain="Freely accessible".into();
-  reshape(&mut grid,&area);
+  reshape(&mut grid,&area,&assets::Grounds::default());
   assert!(grid.is_free([50.0,50.0]));
   // A bridge that leads over the area stays open, one that lies in it does not.
   area.terrain="Barricade".into();
   (grid.raise([50.0,50.0],100.0),grid.raise([150.0,50.0],5.0));
-  reshape(&mut grid,&area);
+  reshape(&mut grid,&area,&assets::Grounds::default());
   assert!(grid.is_free([50.0,50.0])&&!grid.is_free([150.0,50.0]));
  }
  #[test] fn terrain_covers_the_grid_with_upward_normals(){

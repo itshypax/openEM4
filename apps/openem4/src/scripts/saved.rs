@@ -62,7 +62,7 @@ impl Scripts {
   }).collect();
   // Cars the map began with that have left it.
   changes.extend(fresh.things.iter().filter(|thing|stage.thing(thing.id).is_none()).map(|thing|Change::Deleted(thing.id)));
-  changes.extend(stage.areas.iter().zip(&fresh.areas).filter(|(now,before)|now!=before&&(bars(before)||bars(now)||floods(now))).map(|(area,_)|Change::Ground(area.id.into())));
+  changes.extend(stage.areas.iter().zip(&fresh.areas).filter(|(now,before)|now!=before&&(stage.grounds.bars(before)||stage.grounds.bars(now)||floods(now))).map(|(area,_)|Change::Ground(area.id.into())));
   stage.changes=changes;
   (self.outcome,self.next,self.on_road)=(kept.outcome,kept.next,kept.cars.unwrap_or_default());
   Ok(())
