@@ -597,8 +597,10 @@ const LOOKS:(f64,f64)=(0.5,1.0);
 /// base game's prototypes; each name is matched to the prototype whose file is called like its ending.
 /// The types that go on water: the fire boat and the multi-purpose boat.
 pub const BOATS:[u32;2]=[10,12];
-/// The vehicle types that fly, and the sample of the rotor of each.
-const HELICOPTERS:[(i64,&str);4]=[(16,"sekrotor01"),(22,"Rotor02"),(29,"Rotor02"),(102,"ThwRotor01")];
+/// The vehicle types that fly, and the samples of the rotor of each: while it turns and as it runs down.
+pub const HELICOPTERS:[(i64,[&str;2]);4]=[(16,["sekrotor01","sekrotor03"]),(22,["Rotor02","Rotor03"]),(29,["Rotor02","Rotor03"]),(102,["ThwRotor01","ThwRotor03"])];
+/// The seconds a rotor turns faster and faster before the helicopter leaves the ground, as the bodies of the game have it.
+const RUN_UP:f64=3.0;
 /// What else is heard while it moves: trains, those a diesel engine pulls apart from the others, boats and the bulldozer.
 // shortcut: nothing in the data says which sample is whose, the deeper one is taken for the diesel, and the cars of the game have none; listen to the game for the trains.
 const ENGINES:[&str;4]=["Train01","Train04","Motorboat02","caterpillar02"];
@@ -816,6 +818,9 @@ pub struct Thing {
  /// In the air: how high above the ground its origin is when it stands. The rotor is heard as this sample.
  aloft:Option<f64>,
  hum:i64,
+ /// How far its rotor has run up, 0 to 1.
+ #[serde(default)]
+ spin:f64,
  /// Whom a helicopter has on its stretcher.
  stretcher:Option<u64>,
  /// Whether it has its rifle at the shoulder, whom it shoots at rather than at others, and what a script set for its
@@ -872,7 +877,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -915,6 +920,7 @@ impl Thing {
  pub fn flees(&self)->bool{self.fleeing}
  /// Whether it is a helicopter in the air.
  pub fn aloft(&self)->bool{self.aloft.is_some()}
+ pub fn spin(&self)->f32{self.spin as f32}
  /// Whether it sits in a vehicle. Who stands in the basket of a ladder is out in the open.
  pub fn seated(&self)->bool{self.inside.is_some()&&!self.basket}
  /// What its hose is coupled to.
@@ -2587,15 +2593,15 @@ impl Stage {
   });
   Some((ladder,pose))
  }
- /// The sample of the rotor of a helicopter, `None` for anything else.
- pub fn flies(&mut self,id:u64)->Option<&'static str>{
+ /// The samples of the rotor of a helicopter, `None` for anything else.
+ pub fn flies(&mut self,id:u64)->Option<[&'static str;2]>{
   let prototype=self.thing(id).filter(|thing|thing.kind==VEHICLE)?.prototype.clone();
   let kind=self.prototype(&prototype).kind;
   HELICOPTERS.iter().find(|heli|heli.0==kind).map(|heli|heli.1)
  }
- /// Moves a helicopter on for so many seconds, and says whether it has done what it was to do.
  /// The time of day in seconds after midnight.
  pub fn hour(&self)->f64{self.clock.unwrap_or(daylight::NOON)}
+ /// Moves a helicopter on for so many seconds, and says whether it has done what it was to do.
  fn fly(&mut self,id:u64,seconds:f64)->bool{
   let Some(&Action::Fly{to,land,turn,pace,exact,after})=self.thing(id).and_then(|thing|thing.actions.front()) else{return true};
   let Some((mut place,rotation,aloft))=self.thing(id).map(|thing|(thing.position,thing.rotation,thing.aloft)) else{return true};
@@ -2605,9 +2611,18 @@ impl Stage {
   let below=floor.max(self.floor_height(to[0],to[1]).unwrap_or(0.0)).max(to[2]);
   let rest=aloft.unwrap_or(if (place[2]-floor).abs()<=STEP{place[2]-floor}else{0.0});
   if aloft.is_none() {
-   let hum=self.flies(id).map_or(0,|sample|self.play(format!("mod:Audio/FX/Vehicles/{sample}.wav"),None,true));
+   let hum=self.flies(id).map_or(0,|[turns,_]|self.play(format!("{VEHICLE_SAMPLES}{turns}.wav"),None,true));
    if let Some(sound)=self.sounds.get_mut(&hum){sound.follows=Some(id);}
-   if let Some(thing)=self.thing_mut(id){(thing.aloft,thing.free,thing.hum)=(Some(rest),true,hum);}
+   // One that a script put into the air flies already.
+   let spin=f64::from(u8::from(place[2]-floor>STEP));
+   if let Some(thing)=self.thing_mut(id){(thing.aloft,thing.free,thing.hum,thing.spin)=(Some(rest),true,hum,spin);}
+  }
+  let Some(thing)=self.thing_mut(id) else{return true};
+  if thing.spin<1.0 {
+   thing.spin=(thing.spin+seconds/RUN_UP).min(1.0);
+   let (spin,hum)=(thing.spin,thing.hum);
+   if let Some(sound)=self.sounds.get_mut(&hum){sound.volume=spin;}
+   return false;
   }
   let (dx,dy)=(to[0]-place[0],to[1]-place[1]);
   let far=dx.hypot(dy);
@@ -2633,9 +2648,13 @@ impl Stage {
   (thing.position,thing.rotation)=(place,[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0]);
   if let Some(Action::Fly{pace:now,..})=thing.actions.front_mut(){*now=pace;}
   if done&&land {
-   (thing.aloft,thing.free)=(None,false);
+   (thing.aloft,thing.free,thing.spin)=(None,false,0.0);
    let hum=std::mem::take(&mut thing.hum);
    self.sounds.remove(&hum);
+   if let Some([_,ends])=self.flies(id){
+    let last=self.play(format!("{VEHICLE_SAMPLES}{ends}.wav"),None,false);
+    if let Some(sound)=self.sounds.get_mut(&last){sound.follows=Some(id);}
+   }
   }
   self.changes.push(Change::Moved(id));
   done
@@ -7356,8 +7375,11 @@ mod tests {
   let roof=Value::vector([1000.0,0.0,300.0]);
   ask(&mut scripts,"PushActionFlyTo",&[new.clone(),roof,Value::Int(0),Value::Float(-1.0)]);
   ask(&mut scripts,"PushActionLiftWithRope",&[then.clone(),handle(81)]);
-  // It rises before it goes anywhere.
-  pass(&mut scripts,1.0);
+  // The rotor runs up on the ground, then it rises before it goes anywhere.
+  pass(&mut scripts,RUN_UP as f32-1.0);
+  let heli=scripts.stage().thing(60).unwrap();
+  assert!(heli.position[2]<20.0&&heli.spin()>0.5&&heli.spin()<0.8,"{:?} {}",heli.position,heli.spin());
+  pass(&mut scripts,2.0);
   let place=scripts.stage().thing(60).unwrap().position;
   assert!(place[0]==-1000.0&&place[2]>100.0&&!ask(&mut scripts,"IsOnGround",&[]).truth());
   pass(&mut scripts,20.0);
@@ -7383,7 +7405,7 @@ mod tests {
   ask(&mut scripts,"PushActionUnfastenPerson",&[then]);
   pass(&mut scripts,25.0);
   let heli=scripts.stage().thing(60).unwrap();
-  assert_eq!((heli.position,heli.free,heli.aloft),([-500.0,400.0,10.0],false,None));
+  assert_eq!((heli.position,heli.free,heli.aloft,heli.spin()),([-500.0,400.0,10.0],false,None,0.0));
   assert!(!ask(&mut scripts,"HasTransportOnStretcher",&[]).truth()&&!scripts.stage().thing(81).unwrap().seated());
   assert_eq!(scripts.stage().patients(60),[82]);
   // Sent like any vehicle it flies, and the engineer goes down where it hovers.

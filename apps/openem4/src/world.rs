@@ -323,9 +323,7 @@ fn water_mesh(liquid:&Liquid)->(Vec<ModelVertex>,Vec<u32>){
 struct Wheel {model:ModelId,position:[f32;3],rotation:[f32;9],radius:f32,steering:bool}
 
 /// A child of a vehicle that scripts switch on and off by its name.
-struct Part {name:String,model:ModelId,position:[f32;3],rotation:[f32;9],shown:bool,door:Option<Door>,
- /// The rotor of a helicopter: the seconds it has turned, its vertices and the frames of a turn.
- rotor:Option<(f32,Vec<Vertex>,Vec<Frame>)>}
+struct Part {name:String,model:ModelId,position:[f32;3],rotation:[f32;9],shown:bool,door:Option<Door>}
 impl Part {
  fn is_cannon(&self)->bool{self.name.eq_ignore_ascii_case("cannon")}
 }
@@ -490,7 +488,37 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  /// How far its water cannon is turned from straight ahead.
  cannon:f32,
  /// The animation of its body scripts last had it in, how many vertices the body has, and how far that is while it runs.
- act:String,count:usize,acting:Option<(f32,Vec<Vertex>,Vec<Frame>)>,supports:Vec<Supports>}
+ act:String,count:usize,acting:Option<(f32,Vec<Vertex>,Vec<Frame>)>,supports:Vec<Supports>,rotors:Vec<Rotor>}
+/// The rotor of a helicopter, a part of its own or one with the body: how it runs up, turns and runs down, which of the
+/// three it does and for how many seconds.
+struct Rotor{model:ModelId,still:Vec<Vertex>,frames:[Vec<Frame>;3],does:Option<usize>,at:f32}
+impl Rotor {
+ fn of(loader:&Loader,prototype:&str,model:ModelId,count:usize)->Option<Self>{
+  let load=|name|assets::load_animation(&loader.root,prototype,name).ok().flatten();
+  let (mut still,turns)=load("fly")?;
+  // The body of most has the animation by name only.
+  if turns.iter().all(|frame|frame.moved.is_empty()){return None;}
+  still.truncate(count);
+  let [up,down]=["start","stop"].map(|name|load(name).map(|(_,frames)|frames).unwrap_or_default());
+  Some(Rotor{model,still,frames:[up,turns,down],does:None,at:0.0})
+ }
+ /// Moves on for a frame, with how far it has run up, 0 to 1. Gives whether anything moved.
+ fn go(&mut self,spin:f32,dt:f32)->bool{
+  let before=self.does;
+  self.does=match spin{s if s>=1.0=>Some(1),s if s>0.0=>Some(0),_=>before.map(|_|2)};
+  let Some(now)=self.does else{return false};
+  let whole=v3o_mesh::duration(&self.frames[now]);
+  self.at=match now {
+   0=>spin*whole,
+   _ if before!=self.does=>0.0,
+   1=>(self.at+dt)%whole.max(f32::EPSILON),
+   _=>self.at+dt,
+  };
+  if now==2&&self.at>=whole{self.does=None;}
+  true
+ }
+ fn pose(&self)->Vec<Vertex>{match self.does{Some(now)=>v3o_mesh::pose(&self.still,&self.frames[now],self.at),None=>self.still.clone()}}
+}
 /// What a ladder, a crane or a bridge layer puts out to stand on: the model it is part of, how that moves, and how many
 /// seconds of it are done.
 struct Supports{model:ModelId,still:Vec<Vertex>,frames:Vec<Frame>,at:f32}
@@ -533,14 +561,9 @@ impl Vehicle {
  fn post(&self)->[f32;2]{self.job.unwrap_or(self.unit.place())}
  /// The ground it takes up, which is far off for one in the air.
  fn body(&self)->Quad{if self.aloft{[[1e9;2];4]}else{self.unit.body(0.0)}}
- /// Turns the rotor on for a frame.
- fn whirl(&mut self,renderer:&mut WorldRenderer,dt:f32){
-  if !self.aloft{return;}
-  for p in &mut self.parts {
-   let Some((at,still,frames))=&mut p.rotor else{continue};
-   *at=(*at+dt)%v3o_mesh::duration(frames);
-   renderer.set_vertices(p.model,&model_vertices(&v3o_mesh::pose(still,frames,*at)));
-  }
+ /// Turns the rotors on for a frame.
+ fn whirl(&mut self,renderer:&mut WorldRenderer,spin:f32,dt:f32){
+  for rotor in &mut self.rotors{if rotor.go(spin,dt){renderer.set_vertices(rotor.model,&model_vertices(&rotor.pose()));}}
  }
  /// Turns the water cannon to a place. Gives where the water leaves it.
  fn aim(&mut self,renderer:&mut WorldRenderer,to:[f32;3])->Option<[f32;3]>{
@@ -1265,15 +1288,14 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  let (vertices,indices,batches)=loader.buffers(renderer,&body)?;
  let mut bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
   (std::array::from_fn(|i|low[i].min(v.pos[i])),std::array::from_fn(|i|high[i].max(v.pos[i]))));
- let (mut wheels,mut named,mut supports)=(Vec::new(),Vec::new(),Vec::new());
+ let (mut wheels,mut named,mut supports,mut rotors)=(Vec::new(),Vec::new(),Vec::new(),Vec::new());
  for (place,mesh) in parts {
   let Ok((vertices,indices,batches))=loader.buffers(renderer,&mesh) else{continue};
   if place.category!="wheel" {
    let transform=model_matrix(place.position,&place.rotation);
-   let rotor=place.prototype.to_lowercase().contains("rotor").then(||assets::load_animation(&loader.root,&place.prototype,"fly").ok().flatten()).flatten()
-    .map(|(mut still,frames)|{still.truncate(vertices.len());(0.0,still,frames)});
    let model=renderer.add_model(&vertices,&indices,batches,&[transform]);
    loader.sways.extend(Sway::of(mesh).map(|sway|Swaying::new(model,sway)));
+   if place.prototype.to_lowercase().contains("rotor"){rotors.extend(Rotor::of(loader,&place.prototype,model,vertices.len()));}
    if place.name.to_lowercase().starts_with("support"){supports.extend(Supports::of(loader,&place.prototype,&SUPPORTS,model,vertices.len()));}
    // A shut door is part of the body; other parts can be switched off and do not count.
    if place.name.is_empty(){for v in &vertices{let at=transform_point(transform,v.pos);for i in 0..3{bounds.0[i]=bounds.0[i].min(at[i]);bounds.1[i]=bounds.1[i].max(at[i]);}}}
@@ -1281,7 +1303,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
    let mast=place.door_axis.is_none()&&place.prototype.to_lowercase().contains("light")&&assets::load_animation(&loader.root,&place.prototype,"light_on").is_ok_and(|frames|frames.is_some());
    let door=if mast{Some(Door{purpose:scripts::MAST,axis:[0.0,0.0,1.0],angle:0.0,at:0.0,played:Some((place.prototype.clone(),vertices.len())),open:false,playing:None})}else{place.door_axis.map(|axis|Door{purpose:place.purpose.into(),axis,angle:if place.played{0.0}else{place.open_angle.unwrap_or(0.0)},at:0.0,
     played:place.played.then_some((place.prototype,vertices.len())),open:false,playing:None})};
-   named.push(Part{name:place.name,model,position:place.position,rotation:place.rotation,shown:true,door,rotor});
+   named.push(Part{name:place.name,model,position:place.position,rotation:place.rotation,shown:true,door});
    continue;
   }
   let radius=vertices.iter().fold(1.0f32,|r,v|r.max(v.pos[2].abs()));
@@ -1292,7 +1314,8 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  }
  // The lights of one corona texture share a model, each as an instance of it.
  let bytes=assets::resolve_game_ref(&loader.root,&spec.prototype).and_then(|p|fs::read(p).ok()).unwrap_or_default();
- let boat=e4p_assembly::task_type(&bytes).is_some_and(|kind|scripts::BOATS.contains(&kind));
+ let kind=e4p_assembly::task_type(&bytes);
+ let boat=kind.is_some_and(|kind|scripts::BOATS.contains(&kind));
  let grid=grid.under(boat);
  let lights=e4p_lights::parse(&bytes);
  let mut coronas:HashMap<String,Vec<usize>>=HashMap::new();
@@ -1320,7 +1343,8 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
  supports.extend(Supports::of(loader,&spec.prototype,&SUPPORTS[..2],model,vertices.len()));
- let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,lights,panes,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:vertices.len(),supports,acting:None};
+ if scripts::HELICOPTERS.iter().any(|heli|kind.map(i64::from)==Some(heli.0)){rotors.extend(Rotor::of(loader,&spec.prototype,model,vertices.len()));}
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,lights,panes,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:vertices.len(),supports,rotors,acting:None};
  vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
  renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
@@ -2547,6 +2571,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let stage=scripts.stage();
        if let Some(thing)=stage.thing(id){vehicle.act(&mut renderer,&loader,thing,dt);}
        vehicle.brace(&mut renderer,stage.braced(id),dt);
+       vehicle.whirl(&mut renderer,stage.thing(id).map_or(0.0,Thing::spin),dt);
        vehicle.move_doors(&mut renderer,&loader,|name,purpose|stage.door_open(id,name,purpose),dt);
        if stage.stands(id)||vehicle.ladder.is_some() {
         let ladder=stage.ladder(id).map(|(ladder,pose)|(ladder.clone(),pose));
@@ -2581,7 +2606,6 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for v in vehicles.iter_mut() {
       let ground=grid.under(v.boat);
       if v.unit.step(dt,|x,y|surface_z(&map,ground,x,y)){v.show(&mut renderer);}
-      v.whirl(&mut renderer,dt);
      }
      let units:Vec<Quad>=vehicles.iter().map(Vehicle::body).collect();
      let closed:Vec<Quad>=scripts.as_mut().map(|scripts|scripts.stage().areas.iter().filter_map(signals::closed).collect()).unwrap_or_default();
@@ -2918,6 +2942,17 @@ mod tests {
   assert!(slow.go(0.5,1.0)&&slow.go(0.5,1.0));
   assert_eq!((slow.go(0.5,1.0),slow.at),(false,4.0));
  }
+ #[test] fn a_rotor_runs_up_turns_and_runs_down(){
+  let turn=|seconds:f32|[seconds,0.0].map(|lasts|Frame{name:String::new(),lasts,moved:Vec::new()}).into();
+  let mut rotor=Rotor{model:ModelId::default(),still:Vec::new(),frames:[turn(6.0),turn(1.0),turn(2.0)],does:None,at:0.0};
+  assert!(!rotor.go(0.0,0.5));
+  assert_eq!((rotor.go(0.5,0.1),rotor.does,rotor.at),(true,Some(0),3.0));
+  for _ in 0..4{rotor.go(1.0,0.5);}
+  assert_eq!((rotor.does,rotor.at),(Some(1),0.5));
+  // On the ground again it runs down once and stands.
+  assert_eq!((rotor.go(0.0,0.5),rotor.does,rotor.at),(true,Some(2),0.0));
+  assert!(rotor.go(0.0,1.5)&&rotor.go(0.0,1.0)&&rotor.does.is_none()&&!rotor.go(0.0,1.0));
+ }
  #[test] fn a_laid_bridge_carries_vehicles_and_stops_boats(){
   let rim=|x:f32,y:f32|[x,y,-60.0];
   let river=Liquid{name:"river".into(),id:0,points:vec![rim(-300.0,-1000.0),rim(300.0,-1000.0),rim(300.0,1000.0),rim(-300.0,1000.0)],half_width:None,material:String::new()};
@@ -3005,7 +3040,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),lights:Vec::new(),panes:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat:false,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:0,supports:Vec::new(),acting:None}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),lights:Vec::new(),panes:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat:false,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:0,supports:Vec::new(),rotors:Vec::new(),acting:None}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
@@ -3172,7 +3207,7 @@ mod tests {
  }
  #[test] fn a_vehicle_follows_what_a_script_set_unless_it_makes_no_sense(){
   let mut vehicle=truck([0.0,0.0]);
-  vehicle.parts.push(Part{name:"adi".into(),model:ModelId::default(),position:[0.0;3],rotation:[0.0;9],shown:true,door:None,rotor:None});
+  vehicle.parts.push(Part{name:"adi".into(),model:ModelId::default(),position:[0.0;3],rotation:[0.0;9],shown:true,door:None});
   let mut thing=Thing::new(1,"1_RTW_1","rtw.e4p",scripts::VEHICLE,[300.0,-200.0,0.0]);
   thing.rotation=[0.0,-1.0,0.0, 1.0,0.0,0.0, 0.0,0.0,1.0];
   thing.children.insert("adi".into(),false);
