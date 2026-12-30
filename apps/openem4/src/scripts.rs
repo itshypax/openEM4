@@ -677,6 +677,15 @@ pub struct Thing {
  waggons:Vec<(u64,f64,f64)>,
  /// Whether the player may select it.
  pub selectable:bool,
+ /// Whether a script wants the player to notice it.
+ #[serde(default)]
+ pub highlighted:bool,
+ /// How many times over scripts have said that nothing harms it.
+ #[serde(default)]
+ pub spared:u32,
+ /// How much less than usual its effect shows, of 1.
+ #[serde(default)]
+ pub faded:f64,
  /// Whether a script took it off the ground, so that it stays at the height the script gives it.
  pub free:bool,
  /// Who sits in it, and for a person the vehicle it sits in.
@@ -722,6 +731,9 @@ pub struct Thing {
  burnt:i64,
  alight:bool,
  blast:bool,
+ /// The places that take no part in any fire for now, because scripts have switched them off.
+ #[serde(default)]
+ quiet:BTreeSet<usize>,
  /// The vehicle or hydrant its hose is coupled to.
  hose:Option<u64>,
  /// Where on that thing its hose is plugged in, if the prototype has places for hoses.
@@ -843,7 +855,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -929,6 +941,18 @@ impl Thing {
 #[derive(Debug,Clone,Copy,PartialEq)]
 pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64),Sent(u64),Ground(u64)}
 
+/// What marks the edge of an area a mission warns of.
+pub const AREA_LIGHT:&str="mod:Prototypes/Objects/Dummy/arealight.e4p";
+/// Places along a closed outline, on each of its sides evenly and no farther from each other than asked for, and which
+/// way the side goes there.
+fn around(outline:&[[f32;3]],apart:f64)->Vec<([f64;2],f64)>{
+ if apart<=0.0{return Vec::new();}
+ outline.iter().zip(outline.iter().cycle().skip(1)).flat_map(|(a,b)|{
+  let (a,b)=(a.map(f64::from),b.map(f64::from));
+  let steps=((b[0]-a[0]).hypot(b[1]-a[1])/apart).ceil().max(1.0) as usize;
+  (0..steps).map(move |i|{let t=i as f64/steps as f64;([a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t],(b[1]-a[1]).atan2(b[0]-a[0]))})
+ }).collect()
+}
 /// A sample a script plays. The world gives it a voice; the stage knows until when it sounds.
 #[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct Sound {
@@ -1150,7 +1174,7 @@ struct Place {name:String,id:u32,at:[f32;3],material:Material,reach:[f64;2],link
 struct Prototype {ladder:Option<Ladder>,
  /// Its siren, and the folder with its voice.
  siren:Option<String>,voice:Option<String>,
- name:Option<String>,kind:i64,role:i64,flies:bool,rifle:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
+ name:Option<String>,kind:i64,role:i64,gender:i64,flies:bool,rifle:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
  /// Its named parts that the game makes objects of their own: name, prototype, place and turn on it, and whether they cover it.
  own:Vec<(String,String,[f32;3],[f32;9],bool)>,
  /// The places where its objects can burn.
@@ -1278,7 +1302,7 @@ impl Stage {
    let (doors,cushion)=(e4p_assembly::entrances(&bytes),e4p_assembly::jump_target(&bytes));
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    let [siren,gender,voice]=e4p_assembly::sounds(&bytes).map(i64::from);
-   self.prototypes.insert(path.to_string(),Prototype{ladder,siren:voices::siren(siren),voice:voices::folder(gender,voice),name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
+   self.prototypes.insert(path.to_string(),Prototype{ladder,siren:voices::siren(siren),voice:voices::folder(gender,voice),gender,name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
     passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,explosion:e4p_assembly::explosion(&bytes),resistance:e4p_assembly::resistances(&bytes),made,doors,cushion,hinged,floor});
   }
   &self.prototypes[path]
@@ -1802,12 +1826,20 @@ impl Stage {
   let Place{name:label,at:place,material,..}=self.fire_places(id).get(index)?.clone();
   let now=self.seconds;
   let thing=self.thing_mut(id)?;
-  if name=="Burn"&&!thing.burning(){thing.effect=Some(now);}
+  if name=="Burn"&&!thing.burning()&&!thing.quiet.contains(&index){thing.effect=Some(now);}
   let (position,rotation)=(thing.position,thing.rotation);
+  if name=="Restart" {
+   if let Some(spent)=thing.spent.get_mut(index){*spent=0.0;}
+   thing.burnt=0;
+   self.changes.push(Change::Child(id));
+   return Some(Value::Void);
+  }
   let fire=thing.fires.get_mut(index)?;
   Some(match name {
    "IsValid"=>Value::Int(1),
-   "Burn"=>{light(fire,&material);Value::Void},
+   "Burn"=>{if !thing.quiet.contains(&index){light(fire,&material);}Value::Void},
+   "SetActive"=>{if args.first().is_none_or(Value::truth){thing.quiet.remove(&index);}else{thing.quiet.insert(index);fire.0=false;}Value::Void},
+   "IsActive"=>truth(!thing.quiet.contains(&index)),
    "Stop"=>{fire.0=false;Value::Void},
    "IsBurning"=>Value::Int(fire.0 as i64),
    "GetTemperature"=>Value::Float(fire.1),
@@ -1855,7 +1887,7 @@ impl Stage {
     if !thing.burning(){thing.effect=Some(now);told.push(("OnStartBurning",thing.id));}
     thing.smoking=None;
     let places=self.prototypes.get(&thing.prototype).map_or(&[][..],|prototype|&prototype.fires[..]);
-    for (fire,place) in thing.fires.iter_mut().zip(places){light(fire,&place.material);}
+    for (_,(fire,place)) in thing.fires.iter_mut().zip(places).enumerate().filter(|(number,_)|!thing.quiet.contains(number)){light(fire,&place.material);}
    }
    let mut blast=std::mem::take(&mut thing.blast);
    if let Some(prototype)=self.prototypes.get(&thing.prototype).filter(|_|thing.burning()) {
@@ -1872,7 +1904,7 @@ impl Stage {
      if !blows{sources.push((world(thing.position,&thing.rotation,place.at),fire.1,place.reach,place.linked||explodes));}
      if burns>0.0&&*spent>=burns{*fire=(false,0.0);}
     }
-    let shares:Vec<f64>=thing.spent.iter().zip(&prototype.fires).filter(|(spent,place)|place.material.burns>0.0&&!place.material.explodes&&(place.linked||**spent>0.0))
+    let shares:Vec<f64>=thing.spent.iter().zip(&prototype.fires).enumerate().filter(|(number,(spent,_))|**spent>0.0||!thing.quiet.contains(number)).map(|(_,share)|share).filter(|(spent,place)|place.material.burns>0.0&&!place.material.explodes&&(place.linked||**spent>0.0))
      .map(|(spent,place)|(spent/place.material.burns).min(1.0)).collect();
     // shortcut: when the game shows the half burnt model is not known, half of the burning time is a guess.
     let burnt=if shares.is_empty(){0}else if shares.iter().all(|&share|share>=1.0){BURNT}else if shares.iter().sum::<f64>()>=shares.len() as f64/2.0{HALF_BURNT}else{0};
@@ -1900,7 +1932,7 @@ impl Stage {
   let (mut heated,mut lit)=(HashMap::new(),Vec::new());
   for (index,thing) in self.things.iter().enumerate().filter(|(_,thing)|!thing.gone&&!thing.hidden&&thing.burnt<BURNT&&!cooled.contains(&thing.id)) {
    let Some(prototype)=self.prototypes.get(&thing.prototype) else{continue};
-   for (number,place) in prototype.fires.iter().enumerate().filter(|(number,place)|place.linked&&!thing.fires.get(*number).is_some_and(|fire|fire.0)
+   for (number,place) in prototype.fires.iter().enumerate().filter(|(number,place)|place.linked&&!thing.quiet.contains(number)&&!thing.fires.get(*number).is_some_and(|fire|fire.0)
     &&!thing.spent.get(*number).is_some_and(|&spent|place.material.burns>0.0&&spent>=place.material.burns)) {
     let at=world(thing.position,&thing.rotation,place.at);
     let reaching:f64=sources.iter().map(|&(from,heat,reach,_)|heat*arriving(from,at,reach)).sum();
@@ -2040,7 +2072,7 @@ impl Stage {
   if person.state!=0||shown&&!animation.starts_with("idle"){self.changes.push(Change::Child(id));}
  }
  fn harm(&mut self,id:u64,reason:i64,harm:f64,share:f64)->bool{
-  let Some(lost)=self.thing(id).filter(|person|person.hurt.is_none()).map(|person|(harm-self.withstood(person,reason)).max(0.0)*share) else{return false};
+  let Some(lost)=self.thing(id).filter(|person|person.hurt.is_none()&&person.spared==0).map(|person|(harm-self.withstood(person,reason)).max(0.0)*share) else{return false};
   let Some(person)=self.thing_mut(id) else{return false};
   person.health=(person.health-lost).max(0.0);
   if lost<=0.0||person.health>0.0{return false;}
@@ -3166,6 +3198,19 @@ impl Stage {
     self.divide(id);
     handle(id)
    },
+   "Game::CreateAreaLightsAroundTrigger"=>{
+    let (outline,apart)=(self.triggers.iter().find(|trigger|trigger.area.name.eq_ignore_ascii_case(&text(0))).map(|trigger|trigger.area.points.clone()),args.get(2).map_or(0.0,Value::float));
+    // shortcut: that the strips of light lie along the edge is a guess from their shape.
+    for ([x,y],way) in outline.map_or(Vec::new(),|outline|around(&outline,apart)) {
+     let (id,z)=(self.next_id,self.floor_height(x,y).unwrap_or(0.0));
+     let mut light=Thing::new(id,&text(1),AREA_LIGHT,OBJECT,[x,y,z]);
+     let (sin,cos)=way.sin_cos();
+     light.rotation=[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0];
+     self.add(light);
+     self.changes.push(Change::Created(id));
+    }
+    Value::Void
+   },
    "Game::RemoveGameObject"=>{
     if let Some(thing)=id_of(args.first()).and_then(|gone|self.thing_mut(gone)){
      thing.gone=true;
@@ -3444,8 +3489,9 @@ impl Stage {
     let places=self.fire_places(id);
     let thing=self.thing_mut(id)?;
     // What holds something that explodes blows up when that is lit.
-    for (fire,_) in thing.fires.iter_mut().zip(&places).filter(|(_,place)|place.material.explodes){fire.0=true;}
-    thing.blast=!places.iter().any(|place|place.material.explodes);
+    let mut whole=true;
+    for (_,(fire,_)) in thing.fires.iter_mut().zip(&places).enumerate().filter(|(number,(_,place))|place.material.explodes&&!thing.quiet.contains(number)){(fire.0,whole)=(true,false);}
+    thing.blast=whole;
     return Some(Value::Void);
    },
    ("GetBurningStatus",_)=>return Some(Value::Int(self.thing(id)?.burnt)),
@@ -3467,7 +3513,8 @@ impl Stage {
     let thing=self.thing_mut(id)?;
     if name=="Burn"&&!thing.burning(){thing.effect=Some(now);}
     return Some(match name {
-     "Burn"=>{for (fire,place) in thing.fires.iter_mut().zip(&places){light(fire,&place.material);}Value::Void},
+     "Burn"=>{for (_,(fire,place)) in thing.fires.iter_mut().zip(&places).enumerate().filter(|(number,_)|!thing.quiet.contains(number)){light(fire,&place.material);}Value::Void},
+     "GetNumActiveFireChilds"=>Value::Int((0..places.len()).filter(|number|!thing.quiet.contains(number)).count() as i64),
      "StopBurning"=>{for fire in &mut thing.fires{fire.0=false;}Value::Void},
      "IsBurning"=>truth(thing.burning()),
      "IsBurningInside"|"IsBurningOutside"=>truth(thing.fires.iter().zip(&places).any(|(fire,place)|fire.0&&place.inside==(name=="IsBurningInside"))),
@@ -3511,6 +3558,10 @@ impl Stage {
    let (at,free)=self.thing(id).map(|thing|(thing.position,thing.free))?;
    if let (false,Some(z))=(free,self.floor_height(at[0],at[1])){self.thing_mut(id)?.position[2]=z;}
    return Some(Value::Void);
+  }
+  if name=="GetGender" {
+   let prototype=self.thing(id)?.prototype.clone();
+   return Some(Value::Int(self.prototype(&prototype).gender));
   }
   if name=="GetPrototypeName" {
    let prototype=self.thing(id)?.prototype.clone();
@@ -3704,7 +3755,7 @@ impl Stage {
   }
   // Where it can burn has to be known by the time the smoke turns into a fire.
   if name=="SetSmoking"{self.fire_places(id);}
-  if ["GetVehicleType","IsCivilCar","IsPolice","IsFirefighter","IsAmbulance"].contains(&name) {
+  if ["GetVehicleType","IsCivilCar","IsPolice","IsFirefighter","IsAmbulance","IsThw"].contains(&name) {
    let thing=self.thing(id)?;
    let (prototype,vehicle)=(thing.prototype.clone(),thing.kind==VEHICLE);
    let kind=self.prototype(&prototype).kind;
@@ -3713,6 +3764,7 @@ impl Stage {
     "IsCivilCar"=>return Some(truth(vehicle&&CIVIL_CARS.contains(&kind))),
     "IsPolice"=>"VT_POLICE_",
     "IsFirefighter"=>"VT_FIREFIGHTERS_",
+    "IsThw"=>"VT_THW_",
     _=>"VT_AMBULANCE_",
    };
    return Some(truth(vehicle&&VEHICLE_TYPES.iter().any(|&(name,number)|number==kind&&name.starts_with(service))));
@@ -3827,6 +3879,13 @@ impl Stage {
    "ShowCeiling"=>{thing.bare=!args.first().is_none_or(Value::truth);Value::Void},
    "DisablePhysicsSimulation"|"FreezePhysics"=>{thing.falling=None;Value::Void},
    "SetFloatage"=>{thing.floats=args.first().is_some_and(|much|much.float()>1.0);Value::Void},
+   "PushIgnoreEnergy"=>{thing.spared+=1;Value::Void},
+   "PopIgnoreEnergy"=>{thing.spared=thing.spared.saturating_sub(1);Value::Void},
+   "IsWaiting"=>truth(matches!(thing.actions.front(),Some(Action::Wait(_)))),
+   "SetHighlighted"=>{thing.highlighted=args.first().is_some_and(Value::truth);Value::Void},
+   "SetParticleEffectStrength"=>{thing.faded=1.0-args.first().map_or(1.0,Value::float).clamp(0.0,1.0);Value::Void},
+   // shortcut: all persons are equally strong, though mission 17 asks for bears of another strength.
+   "GetMaxHealth"|"GetMaxLife"=>Value::Float(WHOLE),
    "SetSelectable"=>{thing.selectable=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
    "GetUserData"=>Value::Int(thing.data),
    "SetUserData"=>{thing.data=args.first().map_or(0,Value::int);Value::Void},
@@ -4042,6 +4101,7 @@ impl Stage {
    "GetInjuryReason"=>Value::Int(thing.hurt.unwrap_or(0)),
    "GetLife"=>Value::Float(thing.life),
    "SetMedicalLifeGain"=>{thing.gain=args.first().map(Value::float);Value::Void},
+   "IsEngineer"=>truth(thing.kind==PERSON&&file_stem(&thing.prototype).to_lowercase().starts_with("engineer")),
    "GetPersonType"=>{
     let name=file_stem(&thing.prototype).to_lowercase();
     Value::Int(PERSON_TYPES.iter().position(|kind|name.starts_with(kind.0)).map_or(0,|kind|kind as i64+1))
@@ -4196,6 +4256,7 @@ impl Host for Stage {
    Some(Value::Native(kind,path)) if &**kind=="Path"=>self.path(*path as usize,name,args),
    Some(Value::List(list))=>match name {
     "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"|"GetNumPaths"|"GetNumOpenHouses"=>Some(Value::Int(list.borrow().len() as i64)),
+    "GetNumBurningObjects"=>Some(Value::Int(list.borrow().iter().filter(|value|id_of(Some(value)).and_then(|id|self.thing(id)).is_some_and(Thing::burning)).count() as i64)),
     "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"|"GetPath"|"GetOpenHouse"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
     "ContainsSquad"|"ContainsNonSquad"|"ContainsPoliceSquad"=>{
      let list=list.borrow();
@@ -4243,7 +4304,7 @@ impl Host for Stage {
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
   if let Some(kind)=PERSON_TYPES.iter().position(|kind|kind.1==name){return Some(Value::Int(kind as i64+1));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("RESTRICT2_ISHYDRANTORSELF",HYDRANT_OR_SELF),("OF_SHOOTABLE",SHOOTABLE),("OF_FLOTSAM",FLOTSAM),("CGROUP_GETEQUIPMENT",GEAR_GROUP),("PT_NOSQUAD",0),("BEHAVIOUR_CIVILIAN_PANIC",PANIC),("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("HALT_PERSONS",1),("HALT_VEHICLES",crowd::HALT_VEHICLES),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("RESTRICT2_ISHYDRANTORSELF",HYDRANT_OR_SELF),("OF_SHOOTABLE",SHOOTABLE),("OF_FLOTSAM",FLOTSAM),("GENDER_MALE",0),("GENDER_FEMALE",1),("GENDER_CHILD",2),("Math::RANDMAX",0x7fff),("CGROUP_GETEQUIPMENT",GEAR_GROUP),("PT_NOSQUAD",0),("BEHAVIOUR_CIVILIAN_PANIC",PANIC),("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("HALT_PERSONS",1),("HALT_VEHICLES",crowd::HALT_VEHICLES),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -5576,6 +5637,45 @@ mod tests {
   assert_eq!(scripts.stage().changes[3..],[Change::Moved(8),Change::Moved(8),Change::Child(8)]);
   // What a command hands on without a wait runs in the same step.
   assert_eq!(scripts.problems.iter().collect::<Vec<_>>(),["no command Missing"]);
+ }
+ #[test] fn a_place_that_is_switched_off_takes_no_part_in_a_fire(){
+  let mut stage=Stage::default();
+  let material=|explodes:bool|Material{hottest:400.0,combustion:50.0,burns:10.0,explodes,..Material::default()};
+  let place=|name:&str,explodes:bool|Place{name:name.into(),material:material(explodes),reach:[50.0,200.0],linked:true,..Place::default()};
+  stage.prototypes.insert("pipe.e4p".into(),Prototype{fires:vec![place("Burning",false),place("Exploding",true)],..Prototype::default()});
+  for id in [80,81]{stage.add(Thing::new(id,"pipe","pipe.e4p",OBJECT,[(id-80) as f64*20.0,0.0,0.0]));}
+  for id in [80,81]{stage.fire_places(id);stage.fire(id,1,"SetActive",&[Value::Int(0)]);}
+  stage.method(80,"Burn",&[]);
+  let blown=(0..5).flat_map(|_|stage.spread(0.1)).any(|(event,_)|event=="OnExplode");
+  // The fire goes over to the other pipe, and neither blows up.
+  assert_eq!((blown,stage.thing(80).unwrap().fires[1].0,stage.thing(81).unwrap().fires.iter().map(|fire|fire.0).collect::<Vec<_>>()),(false,false,vec![true,false]));
+  assert_eq!(stage.method(80,"GetNumActiveFireChilds",&[]).unwrap().int(),1);
+  let pipes=Value::List(Rc::new(vec![handle(80),handle(81)].into()));
+  assert_eq!(stage.call(Some(&pipes),"GetNumBurningObjects",&[]).unwrap().int(),2);
+  // Burnt out, a place can be made new and burn once more.
+  for _ in 0..12{stage.spread(1.0);}
+  let state=|stage:&Stage|{let pipe=stage.thing(80).unwrap();(pipe.burning(),pipe.burnt)};
+  assert_eq!(state(&stage),(false,BURNT));
+  stage.fire(80,0,"Restart",&[]);
+  stage.method(80,"Burn",&[]);
+  assert_eq!(state(&stage),(true,0));
+ }
+ #[test] fn nothing_harms_whom_a_script_spares(){
+  let mut stage=Stage::default();
+  stage.add(Thing::new(50,"engineer","mod:Prototypes/Persons/TEC/engineer.e4p",PERSON,[0.0;3]));
+  stage.prototypes.insert("mod:Prototypes/Persons/TEC/engineer.e4p".into(),Prototype{gender:1,..Prototype::default()});
+  let mut ask=|name:&str|stage.method(50,name,&[Value::Int(FIRE),Value::Float(100.0)]).unwrap();
+  assert_eq!((ask("GetGender").int(),ask("IsEngineer").truth(),ask("IsWaiting").truth()),(1,true,false));
+  for (name,left) in [("PushIgnoreEnergy",WHOLE),("PushIgnoreEnergy",WHOLE),("PopIgnoreEnergy",WHOLE),("PopIgnoreEnergy",WHOLE-100.0)] {
+   ask(name);ask("Hurt");
+   assert_eq!(ask("GetHealth").float(),left);
+  }
+ }
+ #[test] fn lights_stand_along_the_edge_of_an_area(){
+  let square=[[0.0,0.0,0.0],[900.0,0.0,0.0],[900.0,400.0,0.0],[0.0,400.0,0.0]];
+  let places=around(&square,400.0);
+  assert_eq!((places.len(),places[1],places[3].0,places[3].1.to_degrees()),(8,([300.0,0.0],0.0),[900.0,0.0],90.0));
+  assert!(around(&square,0.0).is_empty()&&around(&[],400.0).is_empty());
  }
  #[test] fn of_a_group_of_commands_only_the_one_that_fits_has_a_button(){
   let mut stage=stage();

@@ -13,6 +13,10 @@ use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladde
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
+/// How far above the ground a strip of light lies, clear of the ground's own unevenness.
+const STRIP_ABOVE:f32=6.0;
+/// How many things can be pointed out at once.
+const NOTICES:usize=32;
 
 #[derive(Default)]
 pub struct Options {
@@ -1860,7 +1864,20 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
  let mut woken:HashSet<u64>=HashSet::new();
- let (mut grid,mut placed,lids,mut house_doors,shining,lights,blinkers)=(report.grid,report.placed,report.lids,report.house_doors,report.shining,report.signals,report.blinkers);
+ let (mut grid,mut placed,lids,mut house_doors,shining,lights,mut blinkers)=(report.grid,report.placed,report.lids,report.house_doors,report.shining,report.signals,report.blinkers);
+ // The lights round an area a mission warns of: strips on the ground that flash.
+ // shortcut: only those made before the window opened, which all missions of the game do, and in the plain colour of the
+ // light, as its picture is all white; read the picture and watch for later ones once a mod has others.
+ if let Some(scripts)=&mut scripts {
+  let edge:Vec<u64>=scripts.stage().things().filter(|thing|thing.prototype==scripts::AREA_LIGHT).map(|thing|thing.id).collect();
+  let lights=assets::resolve_game_ref(&loader.root,scripts::AREA_LIGHT).filter(|_|!edge.is_empty()).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_lights::parse(&bytes)).unwrap_or_default();
+  for light in lights.iter().filter(|light|light.radiates&&light.points.len()==4) {
+   let texture=renderer.add_lamp_texture(light.color&0xffffff,true)?;
+   let strip:Vec<ModelVertex>=quad().into_iter().zip(&light.points).map(|(corner,p)|ModelVertex{pos:[p[0],p[1],STRIP_ABOVE],..corner}).collect();
+   let model=renderer.add_model(&strip,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![NOWHERE;edge.len()]);
+   blinkers.extend(edge.iter().enumerate().map(|(slot,&thing)|Blinker{thing,kind:light.light_type,by_day:true,model,slot:slot as u32,glow:None,flash:[light.flash_frequency,light.flash_offset]}));
+  }
+ }
  // The houses whose cover is off.
  let mut open=BTreeSet::new();
  if let Some(path)=&options.nav_image {
@@ -1874,6 +1891,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let red=renderer.add_texture(64,64,&ring_pixels([255,70,50],0.9))?;
  let selection_ring=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None);CHOSEN]);
  let bank_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None);BANKS]);
+ let yellow=renderer.add_texture(64,64,&ring_pixels([255,215,60],0.8))?;
+ let notice_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:yellow}],&[ring_matrix(None);NOTICES]);
  let incident_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:red}],&[ring_matrix(None);RINGS]);
 
  let mut overlay=Overlay::new(&window,renderer.device(),renderer.format());
@@ -2410,9 +2429,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         blinker.glow.map_or(place,|(at,half)|{let [x,y,z,_]=transform_point(place,at);billboard([x,y,z],eye,right,up,half)})
        }));
       }
-      for (seed,effect,at,turn,since) in scripts.stage().effects() {
+      let stage:&scripts::Stage=scripts.stage();
+      for (seed,effect,at,turn,since) in stage.effects() {
        let (at,turn)=(at.map(|v|v as f32),turn.map(|v|v as f32));
-       let drawn=|flight:Flight|{let (at,half,tint)=flight.shown();Particle{transform:billboard(at,eye,right,up,half),tint}};
+       // The number of an effect begins with that of its thing.
+       let faded=stage.thing(seed>>16).map_or(0.0,|thing|thing.faded) as f32;
+       let drawn=|flight:Flight|{let (at,half,mut tint)=flight.shown();tint[3]*=1.0-faded;Particle{transform:billboard(at,eye,right,up,half),tint}};
        let trails:Vec<(Layer,String)>=loader.emitter(&mut renderer,effect).iter().filter_map(|(layer,..)|Some((layer.clone(),layer.trail.clone()?))).collect();
        for (layer,_,particles) in loader.emitter(&mut renderer,effect){particles.extend(spray(layer,since as f32,seed,|_|at,&turn).map(drawn));}
        // shortcut: what a trail leaves behind has no trail of its own; the game has none that would.
@@ -2538,6 +2560,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let place=(lays&&!span.done()).then(||([at[0] as f32,at[1] as f32,surface_z(&map,&grid,at[0] as f32,at[1] as f32)+PONTOON_TOP],span.place.half[1]*2.0));
        renderer.set_instance(bank_rings,slot as u32,ring_matrix(place));
       }
+     }
+     // shortcut: a ring that flashes is a guess from the names in the scripts (`BlinkHydrants`); watch mission 1 in the game for how it shows them.
+     if let Some(scripts)=&mut scripts {
+      let lit=started.elapsed().as_secs_f32().fract()<0.6;
+      let mut noted=scripts.stage().things().filter(|thing|lit&&thing.highlighted&&thing.visible()).map(|thing|(thing.position.map(|v|v as f32),if thing.kind==scripts::VEHICLE{200.0}else{70.0}));
+      for slot in 0..NOTICES{renderer.set_instance(notice_rings,slot as u32,ring_matrix(noted.next()));}
      }
      for slot in 0..RINGS {
       let place=incidents.get(slot).map(|i|([i.at[0],i.at[1],surface_z(&map,&grid,i.at[0],i.at[1])],game::WORK_RADIUS));

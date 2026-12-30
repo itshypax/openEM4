@@ -57,7 +57,7 @@ The integer field `TaskType` near the end of a prototype says what kind of vehic
 | 101, 102 | `fgr_rb`, `fgr_t` | `VT_THW_FGRR_RL`, `VT_THW_FGRT_BH` |
 | 200, 300, 400 | `gtf`, `gtw`, `transevac` | `VT_FIREFIGHTERS_GTF`, `VT_POLICE_GTW`, `VT_AMBULANCE_TRANSEVAC` |
 
-`AnimalRole` tells the animals apart. In the prototypes of the base game 7, 8 and 9 are the three gulls, the only ones with an animation `flying`; maps place them about 800 units above the ground. The sitting dove is 11.
+`Gender` of a person is 0 for a man, 1 for a woman, 2 for a child and 3 for an animal. `AnimalRole` tells the animals apart. In the prototypes of the base game 7, 8 and 9 are the three gulls, the only ones with an animation `flying`; maps place them about 800 units above the ground. The sitting dove is 11.
 
 The section `Lights` of a prototype holds one `light` for each light. `points` is the outline of what it lights, four corners at the height the light starts from; what is below gets it if `radiate` is 1, in the shape of the picture `lightmap` (under `Textures/Lightmaps`) and the colour `color` (0xAARRGGBB). After `polydata` come the surfaces of the model that shine themselves, each a `litpolygon` with its corners and a `litpolycolor`: windows, signs, the glass of a lamp. All points are in the space of the model. `corona` 1 adds a glow at `offset` that faces the camera.
 
