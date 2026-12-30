@@ -12,6 +12,7 @@ mod desk;
 mod exists;
 mod freeplay;
 mod saved;
+pub mod shared;
 mod signs;
 pub use crowd::{lane_of,Direct};
 pub use desk::Desk;
@@ -431,9 +432,10 @@ const MAST_TIME:f32=1.0;
 const DAT_PERSON:i64=2;
 const DAT_SPECIAL:i64=3;
 /// The doors of a vehicle one means: the one of this name in small letters, or all for a purpose.
-#[derive(Debug,Clone,PartialEq,Eq,Hash)]
+#[derive(Debug,Clone,PartialEq,Eq,Hash,Serialize,Deserialize)]
 enum Doors {Named(String),For(i64)}
 /// Doors that are open from one second of the game until another, and whether they were heard opening.
+#[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 struct Ajar {from:f64,until:f64,heard:bool}
 /// A door of a vehicle as its prototype has it: its name, what it is for and the samples it opens and shuts with.
 struct Hinged {name:String,purpose:i64,sounds:[String;2]}
@@ -678,7 +680,7 @@ pub struct Thing {
  /// The parts a script switched on or off, by name in small letters: AUBPlus writes both `Ast` and `AST`.
  pub children:HashMap<String,bool>,
  /// The doors of it that are open or were until just now.
- #[serde(skip)]
+ #[serde(default)]
  ajar:HashMap<Doors,Ajar>,
  pub hidden:bool,
  /// Deleted things keep their place, so that the others keep theirs.
@@ -4914,8 +4916,8 @@ impl Scripts {
   (!self.interp.has_method(&object,"CheckGroupVisibility")||self.interp.call(&object,"CheckGroupVisibility",vec![handle(id)]).is_ok_and(|shown|shown.truth()))&&self.interp.host.exists(what)
  }
  /// The same with what fetches equipment folded away behind a button, unless the player has that open.
- pub fn buttons(&mut self,id:u64)->Vec<(String,bool)>{
-  let (gear,mut shown):(Vec<_>,Vec<_>)=self.offers(id).into_iter().partition(|(name,_)|self.commands[&name.to_lowercase()].rules.fetches);
+ pub fn buttons(&mut self,offers:Vec<(String,bool)>)->Vec<(String,bool)>{
+  let (gear,mut shown):(Vec<_>,Vec<_>)=offers.into_iter().partition(|(name,_)|self.commands.get(&name.to_lowercase()).is_some_and(|command|command.rules.fetches));
   if gear.is_empty(){self.stage().desk.gear=false;}else{
    shown.push((FETCH.into(),true));
    if self.stage().desk.gear{shown.extend(gear);}

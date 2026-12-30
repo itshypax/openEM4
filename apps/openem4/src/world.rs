@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,chart::{self,Chart},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
+use crate::{assets,chart::{self,Chart},coop::{self,Host,Joined,Post,Wish},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -33,6 +33,12 @@ pub struct Options {
  pub load:Option<PathBuf>,
  /// Opens the window without taking the keyboard from the window in use, for tests that run beside other work.
  pub background:bool,
+ /// Lets others join from the start, on this port, and with `serve` shows nothing of the game here.
+ pub host:Option<u16>,
+ pub serve:bool,
+ /// Where somebody else has the game running that is to be joined, and the name the others read.
+ pub join:Option<String>,
+ pub name:String,
 }
 
 pub fn terrain_mesh(map:&Map)->(Vec<TerrainVertex>,Vec<u32>){
@@ -1287,6 +1293,10 @@ fn order(grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:us
  vehicles[index].unit.send(route);
  vehicles[index].job=incidents.iter().map(|i|i.position).find(|p|(p[0]-goal[0]).hypot(p[1]-goal[1])<=game::WORK_RADIUS);
 }
+/// Has the player's vehicle drive there, or the host if it is him who has the game.
+fn drive(joined:&mut Option<Joined>,grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:usize,to:[f32;2]){
+ match (joined,vehicles[index].thing){(Some(joined),Some(who))=>joined.ask(&Wish::Drive{who,to}),(Some(_),None)=>{},(None,_)=>order(grid,incidents,vehicles,index,to)}
+}
 /// Holds every vehicle that has another one, a car of the traffic or somebody who walks in the lane ahead of it.
 fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[&Unit],walkers:&[[f32;3]],rails:&[Quad],dt:f32){
  let bodies:Vec<Quad>=vehicles.iter().map(Vehicle::body).collect();
@@ -1816,9 +1826,9 @@ fn heaves(stage:&Stage,id:u64)->Option<(&'static str,&'static str,f32)>{
  scripts::HEAVES.into_iter().find(|pair|pair.0==animation)
 }
 /// Walks the persons scripts sent somewhere, and tells scripts where they are and when they are there.
-/// The others stand in the animation scripts gave them.
+/// The others stand in the animation scripts gave them. With `led` it is a host who moves them.
 // shortcut: they walk through each other and through vehicles; give them ground of their own once crowds are looked at.
-fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look],figures:&mut [Figure],stage:&mut Stage,ground:impl Fn(f32,f32,f32)->f32,water:impl Fn(f32,f32)->f32,dt:f32){
+fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look],figures:&mut [Figure],stage:&mut Stage,led:bool,ground:impl Fn(f32,f32,f32)->f32,water:impl Fn(f32,f32)->f32,dt:f32){
  // Who has somebody over the shoulder walks and stands with it, and the one carried hangs there in the pose that goes
  // with his: the animations of the game come in such pairs. It is where he was a frame ago.
  let carried:Vec<(u64,u64)>=figures.iter().filter_map(|f|Some((stage.thing(f.thing)?.shouldered()?,f.thing))).collect();
@@ -1873,9 +1883,9 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    let free=stage.thing(f.thing).is_some_and(|thing|thing.free);
    let dives=stage.dives(f.thing);
    f.unit.top_speed=if stage.thing(f.thing).is_some_and(Thing::flees){RUN_SPEED}else{stage.stride(f.thing).map_or(PERSON_SPEED,|speed|speed as f32)};
-   f.unit.step(dt,|x,y|if free{feet}else if dives{ground(x,y,feet).max(water(x,y))}else{ground(x,y,feet)});
+   if !led{f.unit.step(dt,|x,y|if free{feet}else if dives{ground(x,y,feet).max(water(x,y))}else{ground(x,y,feet)});}
    let walking=f.unit.moving();
-   stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));
+   if !led{stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));}
    let swims=stage.swims(f.thing).map(|(_,swim)|animation(renderer,loader,look,swim));
    let burdened=swims.or_else(||bears.then(||animation(renderer,loader,look,"walkinjured")));
    let laden=burdened.or_else(||stage.thing(f.thing).and_then(Thing::stance).map(|(_,walk)|animation(renderer,loader,look,walk)));
@@ -1884,6 +1894,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    let pose=gait.filter(|_|walking&&!(f.unit.hold&&f.unit.speed<1.0)).map(|gait|pose(gait,f.unit.rolled/f.unit.top_speed));
    f.show(renderer,pose.or(look.still),place(f));
    f.playing=None;
+   if led{continue;}
    let corner=stage.thing(f.thing).is_some_and(Thing::passes).then(||stage.goal(f.thing)).flatten();
    if !walking{f.sent=false;stage.arrived(f.thing);}
    else if corner.is_some_and(|to|(to[0] as f32-f.unit.position[0]).hypot(to[1] as f32-f.unit.position[1])<CORNER+f.unit.shifted.abs()){stage.arrived(f.thing);}
@@ -1980,6 +1991,8 @@ impl Speaker {
  }
 }
 
+/// How long a game that only others see waits between two steps.
+const SERVED:Duration=Duration::from_millis(16);
 /// How near to the edge of the window the pointer moves the picture, in pixels.
 const EDGE:f64=3.0;
 /// Most of those selected at once that get a ring.
@@ -2059,6 +2072,95 @@ fn pointer(scripts:&mut Scripts,sight:&Sight,goal:&Goal,command:Option<&str>)->O
   None=>Some(if but.is_none()&&goal.vehicle(None).is_some(){"entercar"}else{"moveto"}.into()),
  }
 }
+/// Has these do what a click on the map means for them, or the command that waited for it. Gives what the player is told if
+/// one of them cannot.
+fn obey(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],who:&[u64],command:Option<&str>,goal:&Goal)->Option<String>{
+ let (p,other)=(goal.at,goal.other);
+ let at=p.map(f64::from);
+ let mut problem=None;
+ for &id in who {
+  let but=vehicles.iter().position(|v|v.thing==Some(id));
+  if let Some(command)=command {
+   problem=(!scripts.aim(id,command,goal.vehicle(but).or(other),at)).then(||format!("{} nimmt dieses Ziel nicht.",scripts.title(command)));
+   continue;
+  }
+  // Without a command the scripts of the thing say what the click means, which may be on the thing itself. Where none
+  // of them takes it, it means the ground below, and where that is nothing to them either, a person walks there or gets
+  // into the vehicle it hit, and a vehicle drives there. The training wants none of that last: it refuses on purpose
+  // what is not in the lesson.
+  if scripts.default_command(id,goal.vehicle(None).or(other),at)
+   .or_else(||(other.is_some()&&goal.vehicle(None).is_none()).then(||scripts.default_command(id,None,at))?).is_some()||scripts.stage().desk.teaches{continue;}
+  match (but,goal.vehicle(None)) {
+   // A ladder is taken in before it drives, which the script side sees to.
+   (Some(_),_) if scripts.stage().stands(id)||scripts.stage().flies(id).is_some()=>scripts.stage().send(id,at),
+   (Some(i),_)=>order(grid,incidents,vehicles,i,[p[0],p[1]]),
+   (None,Some(vehicle))=>scripts.stage().enter(id,vehicle),
+   (None,None)=>scripts.stage().send(id,at),
+  }
+ }
+ problem
+}
+/// A vehicle a guest calls: which of the catalog, its crew, near where and where to.
+type Called=(usize,Vec<String>,[f32;2],Option<[f32;2]>);
+/// Does what those who play along ask for, as far as the player could do it too. Gives the vehicles they call.
+fn grant(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],catalog:&[assets::UnitSpec],wishes:Vec<Wish>)->Vec<Called>{
+ let mut calls=Vec::new();
+ for wish in wishes {
+  // Scripts ask who is selected, and for this order that is whom the guest has.
+  let before=scripts.stage().selected.clone();
+  match wish {
+   Wish::Order{who,command}=>{
+    let who=coop::units(scripts.stage(),&who);
+    scripts.stage().selected=who.clone();
+    for id in who{if scripts.offers(id).iter().any(|offer|offer.0==command){scripts.order(id,&command);}}
+   },
+   Wish::Click{who,command,vehicles:hit,other,at}=>{
+    if !at.iter().all(|v|v.is_finite()){continue;}
+    let mut who=coop::units(scripts.stage(),&who);
+    if let Some(command)=&command{who.retain(|&id|scripts.offers(id).iter().any(|offer|offer.0==*command));}
+    scripts.stage().selected=who.clone();
+    let hit=hit.into_iter().take(16).filter_map(|id|Some((vehicles.iter().position(|v|v.thing==Some(id))?,id))).collect();
+    let goal=Goal{at,vehicles:hit,other:other.filter(|&id|scripts.stage().thing(id).is_some())};
+    obey(scripts,grid,incidents,vehicles,&who,command.as_deref(),&goal);
+   },
+   Wish::Call{name,prototype,crew,near,to}=>if near.iter().chain(to.iter().flatten()).all(|v|v.is_finite())&&crew.len()<=32 {
+    let rides=|unit:&assets::UnitSpec|crew.iter().all(|person|unit.crew.contains(person)||unit.choices.iter().any(|choice|choice.1==*person));
+    if let Some(i)=catalog.iter().position(|unit|unit.name==name&&unit.prototype==prototype&&rides(unit)){calls.push((i,crew,near,to));}
+   },
+   Wish::Drive{who,to}=>if to.iter().all(|v|v.is_finite()) {
+    if let Some(i)=vehicles.iter().position(|v|v.own&&v.thing==Some(who)){order(grid,incidents,vehicles,i,to);}
+   },
+   Wish::Look(_)|Wish::Join(..)|Wish::Choose(_)=>{},
+  }
+  scripts.stage().selected=before;
+ }
+ calls
+}
+/// Shows vehicles and persons where the host has them.
+fn imitate(renderer:&mut WorldRenderer,vehicles:&mut [Vehicle],figures:&mut [Figure],stage:&Stage,joined:&Joined,dt:f32){
+ let at=|id|stage.thing(id).map(|thing|(thing.position.map(|v|v as f32),(thing.rotation[3] as f32).atan2(thing.rotation[0] as f32))).filter(|(at,turn)|at.iter().chain([turn]).all(|v|v.is_finite()));
+ for v in vehicles {
+  let Some(id)=v.thing else{continue};
+  let post=joined.posts.iter().find(|post|post.thing==id);
+  if let Some(post)=post{v.name.clone_from(&post.name);(v.job,v.home)=(post.job,post.home);}
+  let speed=joined.speed(id);
+  if speed.is_none()&&!v.unit.moving(){continue;}
+  let Some((at,turn))=at(id) else{continue};
+  v.unit.shown(at,turn,speed.unwrap_or(0.0),post.and_then(|post|post.goal),dt);
+  v.show(renderer);
+ }
+ for f in figures {
+  let speed=joined.speed(f.thing);
+  if speed.is_none()&&!f.sent{continue;}
+  f.sent=speed.is_some_and(|speed|speed>1.0);
+  let Some((at,turn))=at(f.thing) else{continue};
+  // The host has one that only turns on the ground his window found for it.
+  let place=if f.sent{at}else{[at[0],at[1],f.unit.position[2]]};
+  f.unit.shown(place,turn,speed.unwrap_or(0.0),None,dt);
+  let drawn=f.drawn;
+  f.show(renderer,drawn,model_matrix(f.unit.position,&f.unit.rotation()));
+ }
+}
 /// Has the game wait or go on. The voice of the briefing falls silent once the player begins.
 fn resume(paused:&mut bool,fresh:&mut bool,scripts:&mut Option<Scripts>){
  *paused=!*paused;
@@ -2087,9 +2189,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  println!("Map {}: {}x{} grid, {} objects",map_path.display(),map.width,map.height,map.objects.len());
  let name=map_path.file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default();
  // The mission sets the map up before anything is shown: what it hides is never drawn.
- let mut scripts=options.scripts.then(||Scripts::load(&root,&map,&name));
+ let mut scripts=(options.scripts||options.join.is_some()).then(||Scripts::load(&root,&map,&name));
  // Without a sound device the game runs silent.
- let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.settings.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.settings.music}});
+ let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().filter(|_|!options.serve).map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.settings.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.settings.music}});
  let mut unseen=HashSet::new();
  // What the player is told once the window is there.
  let mut told=None;
@@ -2104,6 +2206,16 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
    },
   }
  }
+ let mut joined=None;
+ if let Some((playing,address))=scripts.as_mut().zip(options.join.as_ref()) {
+  let (with,game)=Joined::join(address,&options.name,map_path)?;
+  playing.restore(&game)?;
+  // Whom the host has selected is his affair.
+  playing.stage().selected.clear();
+  (joined,taken_up)=(Some(with),true);
+ }
+ let mut host=options.host.filter(|_|joined.is_none()).map(|port|Host::open(map_path,port)).transpose()?;
+ if let Some(host)=&host{println!("others can join on port {}",host.port);}
  if let Some(scripts)=&mut scripts {
   if !taken_up{scripts.start();}
   unseen=scripts.stage().things().filter(|thing|thing.hidden).map(|thing|thing.id).collect();
@@ -2114,8 +2226,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
 
  let event_loop=EventLoop::new()?;
  let window=Arc::new(WindowBuilder::new().with_title(format!("openEM4 - {name}"))
-  .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background)
-  .with_fullscreen((options.settings.fullscreen&&!options.background).then_some(winit::window::Fullscreen::Borderless(None))).build(&event_loop)?);
+  .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background).with_visible(!options.serve)
+  .with_fullscreen((options.settings.fullscreen&&!options.background&&!options.serve).then_some(winit::window::Fullscreen::Borderless(None))).build(&event_loop)?);
  let mut renderer=pollster::block_on(WorldRenderer::new(window.clone()))?;
  let daylight=Daylight::load(&root,&map.light);
  let (vertices,indices)=terrain_mesh(&map);
@@ -2191,7 +2303,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  hud.manual=crate::manual::Manual::load(&loader.root);
  let (mut incidents,mut finished)=(Vec::new(),0);
  let mut vehicles:Vec<Vehicle>=Vec::new();
- let (mut lanes,mut cars)=(spawn_lanes(&map),Vec::<Car>::new());
+ // The traffic is that of the host.
+ let (mut lanes,mut cars)=(if joined.is_none(){spawn_lanes(&map)}else{Vec::new()},Vec::<Car>::new());
  let (mut looks,mut figures)=(Vec::<Look>::new(),Vec::<Figure>::new());
  // What is to be done about vehicles that are still being read.
  let mut waiting:Vec<Change>=Vec::new();
@@ -2202,7 +2315,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut also:Vec<u64>=Vec::new();
  // Who scripts had as selected when they were last asked.
  let mut marked:Vec<u64>=Vec::new();
- let mut rolling:Vec<(u64,String,usize)>=map.objects.iter().filter_map(|object|{
+ let mut rolling:Vec<(u64,String,usize)>=map.objects.iter().filter(|_|joined.is_none()).filter_map(|object|{
   let path=scripts::lane_of(&map,object)?;
   let lane=map.paths.iter().find(|known|known.name.eq_ignore_ascii_case(path))?.id;
   Some((object.id.into(),object.prototype.clone(),lanes.iter().position(|known|known.path==lane)?))
@@ -2263,7 +2376,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut focused,mut within)=(window.has_focus(),false);
  let (started,mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),Instant::now(),0u32);
  // The player reads what the mission is about before it begins.
- let mut fresh=!options.background&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
+ let mut fresh=!options.background&&!options.serve&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
  let (mut paused,mut noted,mut awards)=(fresh,false,Vec::new());
  // The films on textures of the map, each with its name and the second of the game this round of it began at.
  let mut reels:HashMap<String,(String,f64,f64,Option<Reel>)>=HashMap::new();
@@ -2274,7 +2387,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  if !fresh&&!taken_up{if let Some(scripts)=&mut scripts{scripts.stage().hush();}}
  let map_path=map_path.to_path_buf();
  event_loop.set_control_flow(ControlFlow::Poll);
- event_loop.run(move |event,target|match event {
+ let serve=options.serve;
+ let addresses=coop::addresses();
+ event_loop.run(move |event,target|match if serve&&matches!(event,Event::AboutToWait) {
+  // A window nobody sees is never asked to draw itself.
+  thread::sleep(SERVED);
+  Event::WindowEvent{window_id:window.id(),event:WindowEvent::RedrawRequested}
+ }else{event} {
   Event::WindowEvent{window_id,event} if window_id==window.id()=>{
    // The interface sees every event first; what its windows use must not reach the map below them.
    let used=overlay.takes(&window,&event);
@@ -2291,8 +2410,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let pressed=event.state==ElementState::Pressed&&!is_synthetic&&!used;
      if pressed&&code==KeyCode::Escape{resume(&mut paused,&mut fresh,&mut scripts);}
      // The keys the game has for it.
-     if pressed&&code==KeyCode::F5{messages.push((keep(&map_path,"",&scripts,&vehicles,&mut saved),0.0));}
-     if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9){match menu::open(Some(&map_path),Some(&last.file)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
+     if pressed&&code==KeyCode::F5&&joined.is_none(){messages.push((keep(&map_path,"",&scripts,&vehicles,&mut saved),0.0));}
+     if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9&&joined.is_none()){match menu::open(Some(&map_path),Some(&last.file)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let grouped=DIGITS.iter().position(|&key|key==code).filter(|_|pressed).and_then(|key|scripts.as_mut()?.stage().group(key as i64));
      if pressed&&code==KeyCode::Home {
@@ -2303,8 +2422,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      else if let (Some(unit),true)=(selected,pressed) {
       // The number keys alarm the selected vehicle to the incident of that number, H sends it home, space shows it.
       let incident=[KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3].iter().position(|&key|key==code);
-      if let Some(incident)=incident.and_then(|n|incidents.get(n)){order(&grid,&incidents,&mut vehicles,unit,incident.position);}
-      else if code==KeyCode::KeyH{let home=vehicles[unit].home;order(&grid,&incidents,&mut vehicles,unit,home);}
+      let to=incident.and_then(|n|incidents.get(n)).map(|incident:&game::Incident|incident.position).or_else(||(code==KeyCode::KeyH).then_some(vehicles[unit].home));
+      if let Some(to)=to{drive(&mut joined,&grid,&incidents,&mut vehicles,unit,to);}
       else if code==KeyCode::Space&&!shut(&mut scripts,"move"){camera.target=sight(&map,&grid,vehicles[unit].unit.place());}
      }
     },
@@ -2355,25 +2474,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         })) {
          let (p,other,ordered,command)=(goal.at,goal.other,sight.ordered(),armed.take());
          // The others that are selected get the same order.
-         let everyone:Vec<_>=also.iter().map(|&id|(id,vehicles.iter().position(|v|v.thing==Some(id)))).chain(ordered).map(Some).collect();
-         for who in if everyone.is_empty(){vec![None]}else{everyone}{match (&command,&mut scripts,who) {
-          (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,command,goal.vehicle(but).or(other),p.map(f64::from))).then(||format!("{} nimmt dieses Ziel nicht.",scripts.title(command))),
-          // Without a command the scripts of the thing say what the click means, which may be on the thing itself. Where none
-          // of them takes it, it means the ground below, and where that is nothing to them either, a person walks there or gets
-          // into the vehicle it hit, and a vehicle drives there. The training wants none of that last: it refuses on purpose
-          // what is not in the lesson.
-          (None,Some(scripts),Some((id,but)))=>if scripts.default_command(id,goal.vehicle(None).or(other),p.map(f64::from))
-           .or_else(||(other.is_some()&&goal.vehicle(None).is_none()).then(||scripts.default_command(id,None,p.map(f64::from)))?).is_none()&&!scripts.stage().desk.teaches {
-           match (but,goal.vehicle(None)) {
-            // A ladder is taken in before it drives, which the script side sees to.
-            (Some(_),_) if scripts.stage().stands(id)||scripts.stage().flies(id).is_some()=>scripts.stage().send(id,p.map(f64::from)),
-            (Some(i),_)=>order(&grid,&incidents,&mut vehicles,i,[p[0],p[1]]),
-            (None,Some(vehicle))=>scripts.stage().enter(id,vehicle),
-            (None,None)=>scripts.stage().send(id,p.map(f64::from)),
-           }
-          },
+         let everyone:Vec<u64>=also.iter().copied().chain(ordered.map(|(id,_)|id)).collect();
+         match (&mut joined,&mut scripts) {
+          (Some(joined),_)=>joined.ask(&Wish::Click{who:everyone,command,vehicles:goal.vehicles.iter().map(|&(_,id)|id).collect(),other,at:p}),
+          (None,Some(scripts)) if !everyone.is_empty()=>problem=obey(scripts,&grid,&incidents,&mut vehicles,&everyone,command.as_deref(),&goal),
           _=>if let Some(i)=selected{order(&grid,&incidents,&mut vehicles,i,[p[0],p[1]]);},
-         }}
+         }
         }
        }
        rotating=pressed;
@@ -2412,9 +2518,19 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       theatre=assets::resolve_game_ref(&loader.root,&file).and_then(|path|Theatre::open(&path,&overlay.context,speaker.as_ref().map(|speaker|speaker.device.mixer()),settings.volume));
      }
      // Slow motion is for the world and not for the player: the missions reckon their timers in it.
-     let dt=if paused||theatre.is_some(){0.0}else{scripts.as_mut().map_or(dt,|scripts|dt*scripts.stage().film.pace() as f32)};
+     let waits=paused||theatre.is_some()||serve&&host.as_ref().is_some_and(|host|host.names().is_empty());
+     let dt=if joined.as_ref().map_or(waits,|joined|joined.held){0.0}else{scripts.as_mut().map_or(dt,|scripts|dt*scripts.stage().film.pace() as f32)};
+     let mut summons:Vec<Called>=Vec::new();
      if let Some(scripts)=&mut scripts {
-      for v in &mut vehicles {
+      let mut said=Vec::new();
+      if let Some(joined)=joined.as_mut().filter(|joined|!joined.lost){if let Err(error)=joined.follow(scripts,&mut said,dt){(joined.lost,joined.held)=(true,true);problem=Some(format!("Die Verbindung zum Gastgeber ist abgerissen ({error})."));}}
+      if let Some(host)=&mut host {
+       let wishes=host.wishes(scripts,&mut said);
+       for text in &said{host.say(text);}
+       summons=grant(scripts,&grid,&incidents,&mut vehicles,&catalog,wishes);
+      }
+      messages.extend(said.into_iter().map(|text|(text,0.0)));
+      for v in vehicles.iter_mut().filter(|_|joined.is_none()) {
        let Some(id)=v.thing else{continue};
        scripts.stage().place(id,v.unit.position.map(f64::from),v.unit.rotation().map(f64::from));
        let thing=scripts.stage().thing(id);
@@ -2437,8 +2553,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       scripts.stage().desk.armed=armed.clone().unwrap_or_default();
       scripts.stage().keys=KEYS.iter().filter(|(_,key)|held.contains(key)).map(|&(call,_)|call).collect();
       if !scripts.stage().film.steers(){scripts.stage().film.view=viewed(&camera);}
-      scripts.update();
-      scripts.step(dt);
+      if let Some(joined)=&mut joined{joined.choose(&all);}else{
+       scripts.update();
+       scripts.step(dt);
+      }
       let stage=scripts.stage();
       if stage.film.steers(){camera=orbit(&map,&grid,&stage.film.seen(stage.seconds()));}
       for span in scripts.stage().spans.iter().filter(|span|span.done()) {
@@ -2479,7 +2597,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       if chosen!=offered{armed=None;scripts.stage().desk.gear=false;}
       if chosen!=offered||offer_age>0.5 {
        (offered,offer_age)=(chosen,0.0);
-       offers=chosen.map_or(Vec::new(),|id|scripts.buttons(id));
+       offers=match &joined {
+        Some(joined)=>if joined.offers.0==all{joined.offers.1.clone()}else{Vec::new()},
+        None=>chosen.map_or(Vec::new(),|id|scripts.offers(id)),
+       };
+       offers=scripts.buttons(std::mem::take(&mut offers));
        for (name,_) in &offers {
         if faces.contains_key(name){continue;}
         let picture=scripts.picture(name).and_then(|path|chart::load(&overlay.context,&path));
@@ -2487,10 +2609,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
       }
       for line in scripts.stage().log.drain(..){println!("script: {line}");}
-      messages.extend(scripts.stage().messages.drain(..).map(|text|(text,0.0)));
+      for text in scripts.stage().messages.drain(..){if let Some(host)=&mut host{host.say(&text);}messages.push((text,0.0));}
       for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}
       let changes_since=Instant::now();
-      for change in std::mem::take(&mut waiting).into_iter().chain(std::mem::take(&mut scripts.stage().changes)) {
+      let changes=std::mem::take(&mut scripts.stage().changes);
+      if let Some(host)=&mut host{host.hear(&changes);}
+      for change in std::mem::take(&mut waiting).into_iter().chain(changes) {
        if change==Change::Water {
         let stage=scripts.stage();
         let there:Vec<Liquid>=waters.iter().filter(|liquid|stage.flows(&liquid.name)).cloned().collect();
@@ -2509,7 +2633,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
        // A vehicle of the map is scenery until it drives or the player has it.
        let drives=matches!(change,Change::Sent(_))&&scripts.stage().goal(id).is_some();
-       let wakes=scripts.stage().thing(id).is_some_and(|thing|thing.kind==scripts::VEHICLE&&(drives||thing.yours()));
+       let wakes=scripts.stage().thing(id).is_some_and(|thing|thing.kind==scripts::VEHICLE&&(drives||thing.yours()||joined.as_ref().is_some_and(|joined|joined.speed(id).is_some_and(|speed|speed>1.0))));
        if let Some((model,instance,_))=wakes.then(||placed.remove(&id)).flatten() {
         renderer.set_instance(model,instance,NOWHERE);
         lift(&mut covers,id,&mut grid,&mut feet,&map);
@@ -2657,15 +2781,16 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let stage=scripts.stage();
       let strolls:Vec<usize>=(0..figures.len()).filter(|&i|stage.thing(figures[i].thing).is_some_and(|thing|thing.line().is_some()&&thing.visible()&&!thing.flees())).collect();
       let asides:Vec<f32>=strolls.iter().map(|&i|dodge(&figures[i].unit,strolls.iter().filter(|&&j|j!=i).map(|&j|&figures[j].unit))).collect();
-      for (&i,aside) in strolls.iter().zip(asides){figures[i].unit.aside=aside;}
-      if !decks.is_empty() {
+      for (&i,aside) in strolls.iter().zip(asides).filter(|_|joined.is_none()){figures[i].unit.aside=aside;}
+      if !decks.is_empty()&&joined.is_none() {
        // Who swims passes below it.
        let (afoot,driving)=((0..figures.len()).filter(|&i|figures[i].sent&&stage.swims(figures[i].thing).is_none()).collect::<Vec<_>>(),(0..vehicles.len()).filter(|&i|!vehicles[i].aloft&&!vehicles[i].boat).collect::<Vec<_>>());
        let waits=queue(&decks,&afoot.iter().map(|&i|&figures[i].unit).chain(driving.iter().map(|&i|&vehicles[i].unit)).collect::<Vec<_>>());
        for (&i,&wait) in afoot.iter().zip(&waits){figures[i].unit.hold=wait;}
        turns=driving.into_iter().zip(waits.into_iter().skip(afoot.len())).filter(|turn|turn.1).map(|turn|turn.0).collect();
       }
-      walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y,z|footing(&map,&grid,x,y,z),|x,y|surface_z(&map,grid.under(true),x,y),dt);
+      if let Some(joined)=&joined{imitate(&mut renderer,&mut vehicles,&mut figures,scripts.stage(),joined,dt);}
+      walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),joined.is_some(),|x,y,z|footing(&map,&grid,x,y,z),|x,y|surface_z(&map,grid.under(true),x,y),dt);
       for door in &mut house_doors {
        let stage=scripts.stage();
        let Some(house)=stage.thing(door.house) else{door.swing(&mut renderer,None,false,dt);continue};
@@ -2688,9 +2813,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let rails=scripts.as_mut().map(|scripts|scripts.stage().shut_crossings()).unwrap_or_default();
      // Only those who walk, as they are out of the way soon: who stands or lies there is often whom it was sent to.
      let walkers:Vec<[f32;3]>=figures.iter().filter(|f|f.unit.moving()).map(|f|f.unit.position).collect();
-     give_way(&grid,&mut vehicles,&on_road,&walkers,&rails,dt);
+     if joined.is_none(){give_way(&grid,&mut vehicles,&on_road,&walkers,&rails,dt);}
      for &i in &turns{vehicles[i].unit.hold=true;}
-     for v in vehicles.iter_mut() {
+     for v in vehicles.iter_mut().filter(|_|joined.is_none()) {
       let ground=grid.under(v.boat);
       if v.unit.step(dt,|x,y|surface_z(&map,ground,x,y)){v.show(&mut renderer);}
      }
@@ -2726,6 +2851,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&persons,&closed,&calls,&told,&mut reported,dt);
      if let Some(scripts)=&mut scripts {
       for car in report_traffic(scripts.stage(),&lanes,&mut cars){cars[car].vehicle.unit.send(Vec::new());cars[car].vehicle.remove(&mut renderer);}
+     }
+     if let Some((host,scripts))=host.as_mut().zip(scripts.as_mut()) {
+      let posts=||vehicles.iter().filter_map(|v|Some(Post{thing:v.thing?,name:v.name.clone(),job:v.job,home:v.home,goal:v.unit.destination()})).collect();
+      host.tick(scripts,posts,waits);
      }
      let parked:Vec<([f32;2],u8)>=vehicles.iter().filter(|v|!v.unit.moving()).map(|v|(v.post(),v.services)).collect();
      if let Some(scripts)=&mut scripts {
@@ -2845,7 +2974,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|thing.kind==scripts::PERSON).map(|walks|(scripts.as_mut().map_or(String::new(),|scripts|scripts.stage().title(id)),walks)));
      if let Some(scripts)=&mut scripts{if std::mem::take(&mut scripts.stage().desk.close){hud.close();}}
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
-     let view=hud::View{chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+     let view=hud::View{joined:joined.is_some(),open:host.as_ref().map(|host|(&addresses[..],host.port,host.names())),chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|Some((stage.countdown()?,stage.alarm))),tally:mission.and_then(|stage|stage.tally()),outcome:outcome.as_ref(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       faces:offers.iter().map(|(name,_)|faces.get(name).map_or((name.as_str(),None),|(title,picture)|(title.as_str(),picture.as_ref().map(|picture|picture.id())))).collect(),desk:mission.map(|stage|&stage.desk),
@@ -2876,7 +3005,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let map=assets::campaign(&loader.root).into_iter().find(|mission|!mission.tutorial&&i64::from(mission.index)==next).and_then(|mission|assets::resolve_game_ref(&loader.root,&mission.map));
       match menu::open(map.as_deref(),None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die nächste Mission lässt sich nicht öffnen ({error})."))}
      }
-     for action in actions {
+     let summons:Vec<_>=summons.into_iter().map(|(i,crew,near,to)|(hud::Action::Spawn(i,crew,to),Some(near))).collect();
+     for (action,by) in actions.into_iter().map(|action|(action,None)).chain(summons) {
       match action {
        hud::Action::Answer(yes)=>if let Some(scripts)=&mut scripts{scripts.stage().desk.answer(yes);},
        hud::Action::Skip=>theatre=None,
@@ -2888,6 +3018,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if let Err(error)=settings.save(){problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
        },
        hud::Action::Menu=>match menu::open(None,None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
+       hud::Action::Host=>match Host::open(&map_path,coop::PORT){Ok(open)=>host=Some(open),Err(error)=>problem=Some(format!("Das Spiel lässt sich nicht öffnen ({error})."))},
        hud::Action::Save(name)=>messages.push((keep(&map_path,&name,&scripts,&vehicles,&mut saved),0.0)),
        hud::Action::Load(game)=>match menu::open(Some(&map_path),Some(&game)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
        hud::Action::Select(i)=>if !shut(&mut scripts,"pick"){(selected,person)=(Some(i),None);also.clear();},
@@ -2896,6 +3027,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if command==scripts::FETCH {
          let gear=&mut scripts.stage().desk.gear;
          (*gear,offer_age)=(!*gear,f32::MAX);
+        }else if let Some(joined)=joined.as_mut().filter(|_|*direct) {
+         joined.ask(&Wish::Order{who:also.iter().copied().chain([id]).collect(),command:command.clone()});
+         scripts.stage().desk.gear=false;
+         armed=None;
         }else if *direct {
          for id in also.iter().copied().chain([id]) {
           if scripts.offers(id).iter().any(|offer|offer.0==*command){scripts.order(id,command);}
@@ -2910,23 +3045,27 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         let clamped=[0,1].map(|i|look.at[i].clamp(bounds[0][i],bounds[1][i]));
         camera=OrbitCamera{target:sight(&map,&grid,clamped),distance:look.distance,yaw:look.yaw,pitch:look.pitch};
        },
-       hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&incidents,&mut vehicles,i,home);},
-       hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&incidents,&mut vehicles,unit,incidents[i].position);},
+       hud::Action::Home(i)=>{let home=vehicles[i].home;drive(&mut joined,&grid,&incidents,&mut vehicles,i,home);},
+       hud::Action::Alarm(i)=>if let Some(unit)=selected{drive(&mut joined,&grid,&incidents,&mut vehicles,unit,incidents[i].position);},
+       hud::Action::Buy(_)|hud::Action::Sell(_) if joined.is_some()=>messages.push(("Nur der Gastgeber kauft und verkauft Fahrzeuge.".into(),0.0)),
        hud::Action::Buy(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){problem=funds.buy(&catalog[i]).err();},
        hud::Action::Sell(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){funds.sell(&catalog[i]);},
-       hud::Action::Spawn(i,crew,to)=>match scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_ref()).map_or(Ok(()),|funds|funds.sends(&catalog[i],&crew)).and_then(|()|spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false).map_err(|e|format!("{} lässt sich nicht rufen ({e}).",catalog[i].label))){
+       hud::Action::Spawn(i,crew,to) if joined.is_some()=>if let Some(joined)=&mut joined {
+        joined.ask(&Wish::Call{name:catalog[i].name.clone(),prototype:catalog[i].prototype.clone(),crew,near:[camera.target[0],camera.target[1]],to});
+       },
+       hud::Action::Spawn(i,crew,to)=>match scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_ref()).map_or(Ok(()),|funds|funds.sends(&catalog[i],&crew)).and_then(|()|spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],by.unwrap_or([camera.target[0],camera.target[1]]),false).map_err(|e|format!("{} lässt sich nicht rufen ({e}).",catalog[i].label))){
         Ok(mut vehicle)=>{
          let sent=crew.clone();
-         enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){scripts.stage().answer(id,"Spawn");if let Some(funds)=&mut scripts.stage().freeplay.funds{funds.sent(id,&catalog[i],&sent);}}gathers=Some(vehicle.unit.place());vehicles.push(vehicle);problem=None;
+         enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){scripts.stage().answer(id,"Spawn");if let Some(funds)=&mut scripts.stage().freeplay.funds{funds.sent(id,&catalog[i],&sent);}}if by.is_none(){(gathers,problem)=(Some(vehicle.unit.place()),None);}vehicles.push(vehicle);
          let last=vehicles.len()-1;
          // Choosing it is a lesson of its own in the training.
-         if !scripts.as_mut().is_some_and(|scripts|scripts.stage().desk.teaches){(selected,person)=(Some(last),None);also.clear();}
+         if by.is_none()&&!scripts.as_mut().is_some_and(|scripts|scripts.stage().desk.teaches){(selected,person)=(Some(last),None);also.clear();}
          if let Some(to)=to {
           let flies=vehicles[last].thing.filter(|&id|scripts.as_mut().is_some_and(|scripts|scripts.stage().flies(id).is_some()));
           if let Some((scripts,id))=scripts.as_mut().zip(flies){scripts.stage().send(id,sight(&map,&grid,to).map(f64::from));}else{order(&grid,&incidents,&mut vehicles,last,to);}
          }
         },
-        Err(e)=>problem=Some(e),
+        Err(e)=>match host.as_mut().filter(|_|by.is_some()){Some(host)=>host.say(&e),None=>problem=Some(e)},
        },
       }
      }

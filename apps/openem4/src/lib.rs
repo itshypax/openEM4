@@ -1,6 +1,7 @@
 //! Shared pieces of the openEM4 application: asset lookup and the map world.
 pub mod assets;
 pub mod chart;
+pub mod coop;
 pub mod film;
 pub mod funds;
 pub mod game;

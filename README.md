@@ -8,9 +8,9 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**56 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**69 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
-<img src="docs/progress/55.svg" width="640" alt="">
+<img src="docs/progress/70.svg" width="640" alt="">
 
 | Area | Progress | |
 |---|---|--:|
@@ -20,10 +20,11 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/75.svg" width="300" alt=""> | **76 %** |
-| Multiplayer, editor | <img src="docs/progress/00.svg" width="300" alt=""> | **0 %** |
+| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/40.svg" width="300" alt=""> | **40 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
 - **Free play:** incidents happen by the lists of the game, on both maps.
+- **Multiplayer:** up to seven others join a running game over the network and command the same vehicles.
 - **AUBPlus:** its calls come in and set up their scenes. Sixteen of its 22 fire calls end, eleven kinds of road accident and all thirteen calls with hazardous materials.
 
 ## Where each area stands
@@ -96,7 +97,15 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 ### Multiplayer, editor
 
-Not started.
+| Works | Missing or open |
+|---|---|
+| Opening a running game to up to seven others, or joining one from the menu | No password: whoever reaches the port may join |
+| Everybody selects for himself and commands every vehicle and person of the squad | Only the host buys, sells, saves and ends a pause |
+| Calling vehicles to the place one is looking at | No budget or vehicles of one's own |
+| A server that shows nothing itself and waits while nobody is there | The server still needs a graphics card |
+| | An editor for maps, not started |
+
+A game is played together on the same map file. Whoever is in another network needs the port 24004 opened at the router of the host, or a VPN.
 
 ## Getting started
 
@@ -144,6 +153,9 @@ Files of the game and of mods are only read. Won missions, settings and saved ga
 | `--call <name,name>` | Start with these vehicles in service |
 | `--camera x,y,distance,yaw,pitch` | Start view, angles in degrees |
 | `--load`, `--load-file <file.save>` | Take up the last saved game of the map, or a certain one |
+| `--host <port>` | Let others join the game of `--map` from the start |
+| `--serve` | Have the game of `--map` run for others without showing it, on port 24004 unless `--host` says otherwise |
+| `--join <address>`, `--name <name>` | Join the game somebody has running on `--map` under this name |
 | `--no-scripts` | Open a map without the scripts of game and mod |
 | `--no-intro` | Open the menu without the film before it |
 | `--volume <0 to 1>`, `--music <0 to 1>` | How loud everything is, and the music in it |

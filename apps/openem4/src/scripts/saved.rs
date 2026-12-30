@@ -13,6 +13,13 @@ struct Kept {
  driving:Vec<(u64,[f64;3])>,
 }
 
+impl Stage {
+ /// Takes over what the stage before had read from files, or was told by the constructors of scripts.
+ pub(super) fn keep_read(&mut self,before:&mut Stage){
+  macro_rules! stays{($($field:ident)*)=>{$(std::mem::swap(&mut self.$field,&mut before.$field);)*}}
+  stays!(strings labels named icons pointers tops rules priorities targets root prototypes lengths materials extents lows floors ground triggers liquids landings stops lines paths courses);
+ }
+}
 impl Scripts {
  /// The game as it stands, for `restore`.
  pub fn save(&self,driving:Vec<(u64,[f64;3])>)->Result<Vec<u8>,String>{
@@ -29,9 +36,7 @@ impl Scripts {
   self.interp.restore(&kept.scripts)?;
   let mut fresh=std::mem::replace(&mut self.interp.host,kept.stage);
   let stage=&mut self.interp.host;
-  // What was read from files, or was told by constructors that have run again.
-  macro_rules! stays{($($field:ident)*)=>{$(std::mem::swap(&mut stage.$field,&mut fresh.$field);)*}}
-  stays!(strings named icons pointers tops rules priorities targets root prototypes lengths materials extents lows floors ground triggers liquids landings stops lines paths courses);
+  stage.keep_read(&mut fresh);
   // The traffic is the window's own, which lets new cars come. Those the map began with set off from their places again.
   let mut anew=BTreeSet::new();
   for car in std::mem::take(&mut stage.traffic) {

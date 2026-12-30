@@ -7,7 +7,7 @@
 - **v0.5:** Legacy scripting interpreter and EM4 API emulation. The scripts of the game and of mods are read into a tree and an interpreter runs them. They get a first part of the game: the objects of the map, their commands and action lists, new vehicles. A mod's mission script sets up its map and spawns its fleet, and the window shows both.
 - **v0.6:** Fire, medical, police and technical rescue simulation.
 - **v0.7:** Mod compatibility tests and game behaviour parity.
-- **v0.8:** Cooperative multiplayer and headless dedicated server.
+- **v0.8:** Cooperative multiplayer and headless dedicated server. Others can join a running game and command its vehicles, and a server runs without showing anything. It still needs a graphics card.
 - **v0.9:** Modern editor and optional enhanced rendering.
 - **v1.0:** Playable release gated by tested compatibility.
 

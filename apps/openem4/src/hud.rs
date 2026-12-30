@@ -45,6 +45,9 @@ pub struct View<'a> {
  /// Whether the game waits, whether it has not begun yet, and title and text of the mission.
  pub paused:bool,
  pub fresh:bool,
+ /// Whether somebody else has the game, and where others can join this one and who has.
+ pub joined:bool,
+ pub open:Option<(&'a [String],u16,Vec<&'a str>)>,
  /// The saved games of this map, the last first.
  pub saved:&'a [Kept],
  pub settings:Settings,
@@ -71,7 +74,7 @@ fn glow(painter:&egui::Painter,on:bool,place:egui::Rect){
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
-pub enum Action {Skip,Pause,Menu,Save(String),Load(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
+pub enum Action {Skip,Pause,Menu,Host,Save(String),Load(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
  /// The answer to the question of the mission.
@@ -181,14 +184,24 @@ fn pause(ctx:&egui::Context,view:&View,name:&mut String,actions:&mut Vec<Action>
   }
   ui.horizontal(|ui|{
    if ui.button(if view.fresh{"Einsatz beginnen"}else{"Weiterspielen"}).on_hover_text("Esc").clicked(){actions.push(Action::Pause);}
-   if view.outcome.is_none() {
+   if view.outcome.is_none()&&!view.joined {
     let field=ui.add(egui::TextEdit::singleline(name).hint_text("Name des Spielstands").char_limit(menu::NAME).desired_width(150.0)).on_hover_text("Ein Spielstand gleichen Namens wird ersetzt. Ohne Namen bleiben die letzten zehn.");
     let entered=field.lost_focus()&&ui.input(|input|input.key_pressed(egui::Key::Enter));
     if ui.button("Speichern").on_hover_text("F5 speichert ohne Namen").clicked()||entered{actions.push(Action::Save(std::mem::take(name)));}
    }
-   load(ui,view.saved,actions);
+   if !view.joined{load(ui,view.saved,actions);}
    if ui.button("Zum Hauptmenü").clicked(){actions.push(Action::Menu);}
   });
+  ui.separator();
+  match &view.open {
+   _ if view.joined=>{ui.weak("Das Spiel läuft beim Gastgeber weiter. Speichern kann nur er.");},
+   Some((addresses,port,guests))=>{
+    let with=if guests.is_empty(){"Noch spielt niemand mit.".to_string()}else{format!("Es spielen mit: {}.",guests.join(", "))};
+    let own=if addresses.is_empty(){"dieses Rechners".to_string()}else{addresses.iter().map(|address|format!("{address}:{port}")).collect::<Vec<_>>().join(" oder ")};
+    ui.label(format!("Mitspieler treten im Hauptmenü mit der Adresse {own} bei. {with}"));
+   },
+   None=>if ui.button("Für Mitspieler öffnen").on_hover_text("Jeder, der diesen Rechner im Netz erreicht, kann dann beitreten und Befehle geben.").clicked(){actions.push(Action::Host);},
+  }
   ui.separator();
   let mut settings=view.settings;
   if settings.show(ui){actions.push(Action::Set(settings));}
@@ -414,7 +427,7 @@ mod tests {
   let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let outcome=Outcome{won:false,reason:"Zu viele Opfer!".into(),score:None};
-  let view=View{paused:false,fresh:false,saved:&[],settings:Settings::default(),briefing:None,chart:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some((75.0,Some([1.0,0.0,0.0]))),tally:Some(("Not in car",3)),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"]};
+  let view=View{joined:false,open:None,paused:false,fresh:false,saved:&[],settings:Settings::default(),briefing:None,chart:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some((75.0,Some([1.0,0.0,0.0]))),tally:Some(("Not in car",3)),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{

@@ -214,6 +214,17 @@ impl Unit {
  }
  /// Sends the unit along these corner points, the goal last. An empty list stops it.
  pub fn send(&mut self,mut corners:Vec<[f32;2]>){corners.reverse();self.route=corners;}
+ /// Puts it where somebody else has it drive or walk to, for a frame.
+ pub fn shown(&mut self,position:[f32;3],heading:f32,speed:f32,goal:Option<[f32;2]>,dt:f32){
+  let turn=wrap(heading-self.heading);
+  let steer=if speed>1.0&&dt>0.0{(turn/dt/TURN_RATE).clamp(-1.0,1.0)*MAX_STEER}else{0.0};
+  self.steer+=(steer-self.steer).clamp(-STEER_RATE*dt,STEER_RATE*dt);
+  self.braking=speed+20.0<self.speed;
+  (self.position,self.heading,self.speed)=(position,heading,speed);
+  self.rolled+=speed*dt;
+  self.route.clear();
+  if speed>1.0{self.route.push(goal.unwrap_or([position[0]+heading.cos()*1000.0,position[1]+heading.sin()*1000.0]));}
+ }
  pub fn moving(&self)->bool{!self.route.is_empty()}
  /// Where the unit is on the map, without its height.
  pub fn place(&self)->[f32;2]{[self.position[0],self.position[1]]}

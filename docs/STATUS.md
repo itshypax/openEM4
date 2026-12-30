@@ -8,6 +8,7 @@ What openEM4 does today, area by area, with what is still missing and what is a 
 - [Script API for mods](#script-api-for-mods)
 - [Incidents: fire, medical, police, technical rescue](#incidents-fire-medical-police-technical-rescue)
 - [Menus, sound, radio, saving](#menus-sound-radio-saving)
+- [Multiplayer, editor](#multiplayer-editor)
 
 ## Maps, models, textures, water
 
@@ -466,3 +467,21 @@ Treating the hurt, a fist fight, the winch of a helicopter and the vehicle that 
 ### Surroundings
 
 The surroundings are heard as well: a map says where which sound belongs, and what the camera looks at decides which of them play, such as the rain of mission 1, the surf at a harbour or the crowd in a shopping street. Scripts turn them up and down, so rain and thunder in AUBPlus come and go with its weather. They fade over 30 metres outside their area, which is a guess.
+
+## Multiplayer, editor
+
+One openEM4 has the game: it runs the scripts, moves everybody and decides what happens. Those who join get the whole state of the game as a save file would hold it, and from then on ten times a second what has changed. They draw the same map with it, and glide between two reports for 0.14 seconds, so vehicles do not jump.
+
+A game is opened in the pause window or with `--host`. The window then shows the addresses of the computer and who has joined. Others enter an address and a name in the menu. Which map is played is told by the host, and the menu looks for the file with the same content among the maps and mods that are installed, so both sides need the same version of a mod.
+
+Everybody has a selection, a camera and command windows of his own. Orders go to the host, who checks them: the vehicle has to belong to the squad and has to offer that command at the moment. Vehicles are called to the place one is looking at, for the money everybody shares. Messages of the scripts and what a called vehicle cannot do reach everybody.
+
+A pause of the host stops the game for all, one of somebody else only opens his window. Saving, loading, buying and selling vehicles are left to the host. When the connection breaks, the picture stands still and the vehicle window says why.
+
+`--serve` runs a game without showing or playing anything on that computer. It stands still while nobody has joined. A window is still made, though it is hidden, and the models are still loaded into the graphics card.
+
+On `freeplay` a report has about 12 KB, on AUBPlus 3 to 7 KB. Making it takes the host 2.5 and 6 milliseconds, ten times a second.
+
+Not there yet: a password, a budget or vehicles for each player, joining again by itself after the connection broke, and guessing ahead of the host over slow connections. The connection is not encrypted. It was tried with two and with three programs on one computer, not over the internet.
+
+The editor is not started.

@@ -37,7 +37,7 @@ fn find_game()->Option<PathBuf>{
 }
 
 /// How a won mission is written down: the folder of its game or mod and the name of its map.
-fn mark(map:&Path)->Option<String>{
+pub(crate) fn mark(map:&Path)->Option<String>{
  let root=assets::data_root(map).ok()?;
  Some(format!("{}/{}",root.file_name()?.to_string_lossy(),map.file_stem()?.to_string_lossy()).to_lowercase())
 }
@@ -171,7 +171,7 @@ fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:Option<&Pat
  let mut out=Vec::new();
  let mut given=given;
  while let Some(argument)=given.next() {
-  if ["--map","--camera","--call","--nav-image","--load-file"].contains(&argument.as_str()){given.next();}else if !["--load","--no-intro"].contains(&argument.as_str()){out.push(argument);}
+  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name"].contains(&argument.as_str()){given.next();}else if !["--load","--no-intro","--serve"].contains(&argument.as_str()){out.push(argument);}
  }
  // Who comes back from a map has seen the intro.
  match map{Some(map)=>out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]),None=>out.push("--no-intro".into())}
@@ -206,12 +206,35 @@ pub fn choose(ui:&mut egui::Ui,kept:&[Kept])->Option<PathBuf>{
  file
 }
 
-struct Menu{game:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,settings:Settings,problem:Option<String>,
+/// The address and the name the player last joined a game with.
+#[derive(Clone,Default)]
+struct Together{address:String,name:String}
+impl Together {
+ fn load()->Self{
+  let kept=state_dir().and_then(|dir|fs::read_to_string(dir.join("together.txt")).ok()).unwrap_or_default();
+  let mut lines=kept.lines().map(str::to_string);
+  Self{address:lines.next().unwrap_or_default(),name:lines.next().unwrap_or_default()}
+ }
+ fn save(&self)->std::io::Result<()>{
+  let Some(dir)=state_dir() else{return Ok(())};
+  fs::create_dir_all(&dir)?;
+  fs::write(dir.join("together.txt"),format!("{}\n{}\n",self.address.trim(),self.name.trim()))
+ }
+}
+/// Starts openEM4 anew to join the game of somebody else.
+fn join(map:&Path,together:&Together)->std::io::Result<()>{
+ let own=["--join",together.address.trim(),"--name",together.name.trim()].map(str::to_string);
+ Command::new(env::current_exe()?).args(arguments(env::args().skip(1),Some(map),None)).args(own).spawn().map(|_|())
+}
+
+struct Menu{game:Option<PathBuf>,together:Together,
+ /// The search for the map of a game that is to be joined, which would hold up the picture.
+ looking:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,settings:Settings,problem:Option<String>,
  /// The saved games of each map that was listed.
  kept:HashMap<PathBuf,Vec<Kept>>}
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
-  Menu{sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings,problem:None,kept:HashMap::new(),game}
+  Menu{together:Together::load(),looking:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
  /// The map the player clicked, and the saved game to take up. What is behind the menu shows through it.
  fn draw(&mut self,ctx:&egui::Context,behind:Option<&egui::TextureHandle>)->Option<(PathBuf,Option<PathBuf>)>{
@@ -250,6 +273,18 @@ impl Menu {
    ui.add_space(8.0);
    egui::TopBottomPanel::bottom("settings").show_separator_line(false).show_inside(ui,|ui|{
     ui.add_space(8.0);
+    ui.weak("Bei jemandem mitspielen");
+    ui.add(egui::TextEdit::singleline(&mut self.together.address).hint_text("Adresse des Gastgebers").char_limit(100)).on_hover_text("Der Gastgeber öffnet sein Spiel im Pausenfenster und liest dort die Adresse ab.");
+    ui.add(egui::TextEdit::singleline(&mut self.together.name).hint_text("Dein Name").char_limit(24));
+    let ready=self.looking.is_none()&&!self.together.address.trim().is_empty();
+    if ui.add_enabled(ready,egui::Button::new(if self.looking.is_some(){"Verbinde ..."}else{"Beitreten"})).clicked() {
+     self.problem=self.together.save().err().map(|error|format!("Die Adresse lässt sich nicht merken ({error})."));
+     let maps:Vec<PathBuf>=self.sources.iter().flat_map(|source|source.maps.iter().chain(&source.missions)).map(|entry|entry.map.clone()).collect();
+     let (address,(to,from))=(self.together.address.clone(),std::sync::mpsc::channel());
+     std::thread::spawn(move ||to.send(crate::coop::look(&address,maps)));
+     self.looking=Some(from);
+    }
+    ui.add_space(12.0);
     ui.weak("Einstellungen");
     if self.settings.show(ui){if let Err(error)=self.settings.save(){self.problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}}
     ui.add_space(12.0);
@@ -333,6 +368,13 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool)->R
     });
     if skipped{theatre=None;}
     if let Some((data,mixer))=data.as_deref().zip(mixer()).filter(|_|drawn.clicked){music::click(data,mixer,menu.settings.volume);}
+    if let Some(found)=menu.looking.as_ref().and_then(|looking|looking.try_recv().ok()) {
+     menu.looking=None;
+     match found.and_then(|map|join(&map,&menu.together).map_err(|error|format!("Die Karte lässt sich nicht öffnen ({error})."))) {
+      Ok(())=>target.exit(),
+      Err(problem)=>menu.problem=Some(problem),
+     }
+    }
     if let Some((map,game))=picked {
      match open(Some(&map),game.as_deref()){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
     }
@@ -343,7 +385,7 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool)->R
      Err(wgpu::SurfaceError::OutOfMemory)=>target.exit(),
      Err(wgpu::SurfaceError::Timeout)=>log::warn!("GPU surface timeout"),
     }
-    if theatre.is_some()||backdrop.is_some()||overlay.context.has_requested_repaint(){window.request_redraw();}
+    if theatre.is_some()||backdrop.is_some()||menu.looking.is_some()||overlay.context.has_requested_repaint(){window.request_redraw();}
    },
    _=>window.request_redraw(),
   }
