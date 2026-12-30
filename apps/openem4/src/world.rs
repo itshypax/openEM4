@@ -400,9 +400,13 @@ fn aimed(layer:&Layer,from:[f32;3],to:[f32;3])->(Layer,[f32;9]){
 
 /// Stretches a `quad` into a band from `a` to `b` that is `half` wide to each side and level across.
 fn band(a:[f32;3],b:[f32;3],half:f32)->Mat4{
- let along:[f32;3]=std::array::from_fn(|i|(b[i]-a[i])/2.0);
- let across=half/along[0].hypot(along[1]).max(1e-3);
- [[along[0],along[1],along[2],0.0],[-along[1]*across,along[0]*across,0.0,0.0],[0.0,0.0,1.0,0.0],[(a[0]+b[0])/2.0,(a[1]+b[1])/2.0,(a[2]+b[2])/2.0,1.0]]
+ let across=half/(b[0]-a[0]).hypot(b[1]-a[1]).max(2e-3);
+ strip(a,b,[(a[1]-b[1])*across,(b[0]-a[0])*across,0.0])
+}
+/// The same for a band that reaches `side` to one side of its middle and as far to the other.
+fn strip(a:[f32;3],b:[f32;3],side:[f32;3])->Mat4{
+ let row=|v:[f32;3],w:f32|[v[0],v[1],v[2],w];
+ [row(std::array::from_fn(|i|(b[i]-a[i])/2.0),0.0),row(side,0.0),[0.0,0.0,1.0,0.0],row(std::array::from_fn(|i|(a[i]+b[i])/2.0),1.0)]
 }
 
 /// The keys scripts ask for, by the call they do it with.
@@ -489,6 +493,13 @@ impl Vehicle {
   self.cannon=((to[1]-from[1]).atan2(to[0]-from[0])-self.unit.heading).to_degrees();
   self.show(renderer);
   Some([from[0],from[1],from[2]])
+ }
+ /// From where to where the rope of a crane hangs.
+ fn rope(&self)->Option<([f32;3],[f32;3])>{
+  let (ladder,pose)=self.ladder.as_ref().filter(|(ladder,_)|ladder.is_crane())?;
+  let body=model_matrix(self.unit.position,&self.unit.rotation());
+  let place=|at:[f64;3]|{let at=transform_point(body,at.map(|v|v as f32));[at[0],at[1],at[2]]};
+  Some((place(ladder.tip(*pose)),place(ladder.basket(*pose))))
  }
  /// Moves the body and the wheels to where the unit is.
  fn show(&self,renderer:&mut WorldRenderer){
@@ -606,6 +617,9 @@ fn on_foot(mut way:Vec<[f32;2]>,from:[f32;2],to:[f32;2])->Vec<[f32;2]>{
 const FIRES:u32=16;
 /// How many hoses are drawn at once.
 const BANDS:usize=32;
+/// The same for ropes, and how thick one is to each side.
+const ROPES:usize=8;
+const ROPE:f32=1.2;
 /// The effects of water in the air, from a hose and from an extinguisher, and how high above the feet of who holds
 /// it the water leaves and above those of what burns it comes down.
 // shortcut: the effects are picked by their names, the data of the game does not say which it takes; watch it for that.
@@ -1866,6 +1880,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   water.push((renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&[NOWHERE;BANDS]),half,lift));
  }
  let mut wet=false;
+ // The ropes of cranes, which have no end like the bands: they are seen from every side.
+ let texture=renderer.add_texture(2,2,&[45,45,45,255].repeat(4))?;
+ let ropes=renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&[NOWHERE;ROPES]);
  // From here on the map has only the waters that are there.
  let waters=std::mem::take(&mut map.liquids);
  let mut sheets=Vec::new();
@@ -2506,6 +2523,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
 
      if let Some(scripts)=&mut scripts {
+      let (right,_)=camera.screen_axes();
+      let mut hanging=vehicles.iter().filter(|vehicle|vehicle.thing.is_some_and(|id|scripts.stage().stands(id))).filter_map(Vehicle::rope);
+      for i in 0..ROPES{renderer.set_instance(ropes,i as u32,hanging.next().map_or(NOWHERE,|(a,b)|strip(a,b,right.map(|v|v*ROPE))));}
       let bands=[scripts.stage().hoses()];
       if wet||bands.iter().any(|bands|!bands.is_empty()) {
        for ((model,half,lift),bands) in water.iter().zip(&bands) {

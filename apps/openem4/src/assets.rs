@@ -431,11 +431,11 @@ pub fn extent(root:&Path,prototype:&str)->Option<[f64;4]>{
  mesh.vertices.iter().map(|vertex|[f64::from(vertex.position[0]),f64::from(vertex.position[1])]).map(|[x,y]|[x,y,x,y])
   .reduce(|all,one|[all[0].min(one[0]),all[1].min(one[1]),all[2].max(one[2]),all[3].max(one[3])])
 }
-/// How far below its origin the model of a prototype reaches, or how far above it begins.
-pub fn lowest(root:&Path,prototype:&str)->Option<f64>{
+/// Where the model of a prototype begins and ends, measured up from its origin.
+pub fn heights(root:&Path,prototype:&str)->Option<(f64,f64)>{
  let model=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|assembly.body_model)?;
  let (_,mesh,_)=read_model(root,&model).ok()?;
- mesh.vertices.iter().map(|vertex|f64::from(vertex.position[2])).reduce(f64::min)
+ mesh.vertices.iter().map(|vertex|f64::from(vertex.position[2])).map(|z|(z,z)).reduce(|all,one|(all.0.min(one.0),all.1.max(one.1)))
 }
 /// The names of the parts of a prototype, in small letters.
 pub fn part_names(root:&Path,prototype:&str)->Vec<String>{

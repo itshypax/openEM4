@@ -338,6 +338,9 @@ const LANDING:f64=350.0;
 /// How far a crane reaches, how high it lifts a load and how fast it moves one, in units and in units a second.
 // shortcut: AUBPlus says itself that beyond 700 a load is too far; height and speed are guesses, measure them in the game.
 const CRANE:(f64,f64,f64)=(700.0,150.0,80.0);
+/// How many seconds a crane needs to put its arm out or to take it in.
+// shortcut: a guess, measure it in the game.
+const ARM_OUT:f32=6.0;
 /// The flag of a thing that is out of sight, the same as hiding it. The number is this engine's own.
 const HIDDEN:i64=0x7003;
 /// How far outside a connector the person stands who couples a hose to it.
@@ -799,6 +802,8 @@ pub struct Thing {
  bare:bool,
 /// How a turntable ladder stands: the house it is to reach, how far its supports are out and its basket is up, 0 to 1.
  ladder:Option<Stand>,
+ /// Where the arm of a crane has its hook, and how far it is out, 0 to 1.
+ boom:Option<([f64;3],f32)>,
  /// Whether it stands in the basket of the vehicle it is in.
  basket:bool,
  /// In the air: how high above the ground its origin is when it stands. The rotor is heard as this sample.
@@ -856,7 +861,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -1039,9 +1044,11 @@ pub struct Stage {
  /// The ground vehicles of a prototype cover, as far as somebody asked: the least and the greatest x and y.
  #[serde(skip)]
  extents:HashMap<String,Option<[f64;4]>>,
- /// How far below its origin the model of each prototype begins that has fallen, see `assets::lowest`.
+ /// How far below its origin the model of each prototype begins that has fallen, see `assets::heights`.
  #[serde(skip)]
  lows:HashMap<String,f64>,
+ /// How high above its origin the model of each prototype ends that hung on a crane.
+ tops:HashMap<String,f64>,
  /// The houses that can be entered with the floor of each, once somebody was looked for in them.
  #[serde(skip)]
  floors:Option<Vec<(u64,Rc<Floor>)>>,
@@ -1288,7 +1295,11 @@ impl Stage {
    let bytes=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
    let attached=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments);
    let hinged=attached.iter().filter(|part|part.door_axis.is_some()).map(|part|Hinged{name:part.name.to_lowercase(),purpose:part.purpose.into(),sounds:part.sounds.clone()}).collect();
-   let ladder=Ladder::new(&attached);
+   let mut ladder=Ladder::new(&attached);
+   if let Some(crane)=ladder.as_mut().filter(|ladder|ladder.is_crane()) {
+    let last=attached.iter().filter(|part|part.name.to_lowercase().starts_with("arm")).max_by_key(|part|part.name.to_lowercase());
+    if let Some([_,_,ahead,_])=last.zip(self.root.as_ref()).and_then(|(part,root)|assets::extent(root,&part.prototype)){crane.ends(ahead);}
+   }
    let named:Vec<_>=attached.into_iter().filter(|part|!part.name.is_empty()).collect();
    let own=named.iter().filter(|part|part.own).map(|part|(part.name.clone(),part.prototype.clone(),part.position,part.rotation,part.category=="ceiling")).collect();
    let parts=named.into_iter().map(|part|(part.name,part.position)).collect();
@@ -1773,7 +1784,7 @@ impl Stage {
    // The parts of a house have their origin on its floor, however high up they are.
    let low=match self.lows.get(&prototype) {
     Some(&low)=>low,
-    None=>{let low=self.root.as_ref().and_then(|root|assets::lowest(root,&prototype)).unwrap_or(0.0);self.lows.insert(prototype,low);low},
+    None=>{let low=self.root.as_ref().and_then(|root|assets::heights(root,&prototype)).map_or(0.0,|(low,_)|low);self.lows.insert(prototype,low);low},
    };
    // shortcut: it comes down upright and nothing on its way stops it, so a heap is as high as its highest piece; that takes real physics.
    let rest=if sinks{ground-low-ABYSS}else if floats{self.water_level(at).map_or(ground-low,|level|level.max(ground-low))}else{ground-low};
@@ -2420,8 +2431,8 @@ impl Stage {
    self.answer(id,"MoveTo");
   }
  }
- /// Whether a vehicle is a turntable ladder that does not stand as it drives.
- pub fn stands(&self,id:u64)->bool{self.thing(id).is_some_and(|thing|thing.ladder.is_some())}
+ /// Whether a vehicle is a turntable ladder or a crane that does not stand as it drives.
+ pub fn stands(&self,id:u64)->bool{self.thing(id).is_some_and(|thing|thing.ladder.is_some()||thing.boom.is_some())}
  /// Who stands in the basket of a ladder.
  fn in_basket(&self,ladder:u64)->Option<u64>{self.things().find(|thing|thing.basket&&thing.inside==Some(ladder)).map(|thing|thing.id)}
  /// What somebody in the basket of a ladder can get out into: a house, or nothing for the ground. `None` while it moves or for others.
@@ -2464,17 +2475,19 @@ impl Stage {
   let [x,y,z]=world(ladder.position,&ladder.rotation,[LADDER.1 as f32,0.0,0.0]);
   Some([x,y,self.floor_height(x,y).unwrap_or(z)])
  }
- /// How the parts of a turntable ladder are to be drawn, if it is one.
+ /// How the parts of a turntable ladder or a crane are to be drawn, if it is one.
  pub fn ladder(&mut self,id:u64)->Option<(&Ladder,ladder::Pose)>{
   let (prototype,place,turn,stand)=self.thing(id).map(|thing|(thing.prototype.clone(),thing.position,thing.rotation,thing.ladder))?;
   let to=stand.filter(|stand|stand.up>0.0).and_then(|stand|Some((match (stand.house,stand.bearing) {
    (Some(house),_)=>self.entrance(house,true,LADDER.2)?,
    (None,bearing)=>{let (sin,cos)=bearing?.sin_cos();[place[0]+cos*SPOUT.0,place[1]+sin*SPOUT.0,place[2]+SPOUT.1]},
   },stand.up)));
+  let boom=self.thing(id)?.boom;
   let ladder=self.prototype(&prototype).ladder.as_ref()?;
-  let pose=to.map_or(ladder::Pose::default(),|(to,up)|{
+  let pose=boom.or(to).map_or(ladder::Pose::default(),|(to,up)|{
    let from:[f64;3]=std::array::from_fn(|i|to[i]-place[i]);
-   ladder.reach(std::array::from_fn(|i|turn[i]*from[0]+turn[3+i]*from[1]+turn[6+i]*from[2]),up.into())
+   let to=std::array::from_fn(|i|turn[i]*from[0]+turn[3+i]*from[1]+turn[6+i]*from[2]);
+   if ladder.is_crane(){ladder.hang(to,up.into())}else{ladder.reach(to,up.into())}
   });
   Some((ladder,pose))
  }
@@ -2865,6 +2878,24 @@ impl Stage {
   thing.free=true;
   self.changes.push(Change::Moved(load));
   share>=1.0
+ }
+ /// Brings the hook of a crane a step nearer to a load, and says whether it is there. One without an arm lifts as it is.
+ fn hook(&mut self,crane:u64,load:u64,dt:f32)->bool{
+  let Some((mut over,prototype))=self.thing(load).map(|load|(load.position,load.prototype.clone())) else{return true};
+  let Some((arm,holds))=self.thing(crane).map(|crane|(crane.prototype.clone(),crane.cargo==Some(load))) else{return true};
+  if !self.prototype(&arm).ladder.as_ref().is_some_and(Ladder::is_crane){return true;}
+  let top=match self.tops.get(&prototype) {
+   Some(&top)=>top,
+   None=>{let top=self.root.as_ref().and_then(|root|assets::heights(root,&prototype)).map_or(0.0,|(_,top)|top);self.tops.insert(prototype,top);top},
+  };
+  over[2]+=top+ladder::HOOK;
+  let Some(crane)=self.thing_mut(crane) else{return true};
+  let (at,out)=crane.boom.get_or_insert((over,0.0));
+  let far=(0..3).map(|i|(over[i]-at[i]).powi(2)).sum::<f64>().sqrt();
+  let share=if holds||far==0.0{1.0}else{(CRANE.2*f64::from(dt)/far).min(1.0)};
+  *at=std::array::from_fn(|i|at[i]+(over[i]-at[i])*share);
+  *out=(*out+dt/ARM_OUT).min(1.0);
+  share>=1.0&&*out>=1.0
  }
  /// Whether one thing is within the reach of a crane.
  fn in_reach(&self,crane:u64,to:[f64;3])->bool{self.thing(crane).is_some_and(|crane|(crane.position[0]-to[0]).hypot(crane.position[1]-to[1])<=CRANE.0)}
@@ -4992,7 +5023,7 @@ impl Scripts {
      Some(Action::Move{..}|Action::Finish(_)) if thing.guard.is_some()=>{thing.actions.pop_front();},
      // Who stands in a basket gets out of it first, and a ladder is taken in before it drives.
      Some(&mut Action::Move{to,..}) if thing.basket=>{thing.actions[0]=Action::Dismount(Some(to));},
-     Some(Action::Move{going:false,..}) if thing.ladder.is_some()=>thing.actions.push_front(Action::Deinstall),
+     Some(Action::Move{going:false,..}) if thing.ladder.is_some()||thing.boom.is_some()=>thing.actions.push_front(Action::Deinstall),
      Some(&mut Action::Install(house))=>{
       let stand=thing.ladder.get_or_insert_with(Stand::default);
       stand.house=house;
@@ -5141,6 +5172,15 @@ impl Scripts {
       if done==Some(false){break;}
       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
       if done.is_some(){self.tell_done(id,target,"EActionTurnBase");}
+     },
+     // With a load on the hook it stays where it is.
+     Some(Action::Deinstall) if thing.boom.is_some()&&thing.cargo.is_some()=>thing.actions.clear(),
+     Some(Action::Deinstall) if thing.boom.is_some()=>{
+      let left=thing.boom.map_or(0.0,|(_,out)|out-passed/ARM_OUT);
+      thing.boom=thing.boom.filter(|_|left>0.0).map(|(at,_)|(at,left));
+      if left>0.0{break;}
+      thing.actions.pop_front();
+      self.tell_done(id,0,"EActionDeinstall");
      },
      Some(Action::Deinstall)=>{
       let Some(stand)=thing.ladder.as_mut() else{thing.actions.pop_front();continue};
@@ -5369,14 +5409,16 @@ impl Scripts {
       stage.haul(id,load);
       self.tell_done(id,load,"EActionLoadUp");
      },
-     // shortcut: the load moves and the arm of the crane does not, and a crane that drives off leaves it hanging; turn the arm and take the load along once its parts can be moved.
      Some(&mut Action::Hoist(load))=>{
       let free=stage.cargo(id).is_none_or(|had|had==load);
       let lifted=match stage.thing(load).filter(|load|free&&load.carrier.is_none()).map(|load|load.position) {
        Some(at) if stage.in_reach(id,at)=>{
+        if !stage.hook(id,load,passed){break;}
         if let Some(crane)=stage.thing_mut(id){crane.cargo=Some(load);}
         let floor=stage.floor_height(at[0],at[1]).unwrap_or(0.0);
-        stage.swing(load,[at[0],at[1],floor+CRANE.1],f64::from(passed))
+        let up=stage.swing(load,[at[0],at[1],floor+CRANE.1],f64::from(passed));
+        stage.hook(id,load,0.0);
+        up
        },
        _=>true,
       };
@@ -5415,10 +5457,12 @@ impl Scripts {
       let floor=stage.floor_height(to[0],to[1]).unwrap_or(to[2]);
       let load=stage.cargo(id).and_then(|load|Some((load,stage.thing(load)?.position)));
       let down=match load {
+       // shortcut: straight over whatever stands between, the crane too; swing it around once that is seen.
        Some((load,at)) if (at[0]-to[0]).hypot(at[1]-to[1])>1e-6=>{stage.swing(load,[to[0],to[1],at[2].max(floor+CRANE.1)],f64::from(passed));false},
        Some((load,_))=>stage.swing(load,[to[0],to[1],floor],f64::from(passed)),
        None=>true,
       };
+      if let Some((load,_))=load{stage.hook(id,load,0.0);}
       if !down{break;}
       if let Some(load)=load.and_then(|(load,_)|stage.thing_mut(load)){load.free=false;}
       if let Some(crane)=stage.thing_mut(id){crane.cargo=None;crane.actions.pop_front();}
@@ -5890,6 +5934,35 @@ mod tests {
   assert_eq!(run(&mut scripts,6,3,6),([200.0,800.0,0.0],true,11111));
   assert_eq!(run(&mut scripts,6,9,1).2,11100);
   assert_eq!(scripts.problems.len(),0);
+ }
+ #[test] fn a_crane_puts_its_arm_out_and_takes_it_in_to_drive(){
+  let part=|name:&str,position:[f32;3]|e4p_assembly::Attachment{name:name.into(),position,..Default::default()};
+  let arm=Ladder::new(&[part("base",[-95.0,0.0,63.0]),part("arm",[-99.0,0.0,111.0]),part("arm2",[-78.0,0.0,105.0]),part("arm3",[-110.0,0.0,105.0]),part("arm4",[-78.0,0.0,112.0]),part("hook",[158.0,0.0,53.0])]);
+  let mut stage=stage();
+  stage.prototypes.insert("crane.e4p".into(),Prototype{ladder:arm,..Default::default()});
+  stage.tops.insert("w".into(),20.0);
+  stage.add(Thing::new(6,"kran","crane.e4p",VEHICLE,[0.0;3]));
+  stage.add(Thing::new(7,"wreck","w",OBJECT,[400.0,0.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  let run=|scripts:&mut Scripts,seconds:usize|{for _ in 0..seconds*10{scripts.step(0.1);}scripts.stage().thing(7).unwrap().position.map(f64::round)};
+  let hook=|scripts:&mut Scripts|scripts.stage().ladder(6).map(|(ladder,pose)|ladder.basket(pose).map(f64::round)).unwrap();
+  let drive=Action::Move{to:[-500.0,0.0,0.0],going:false};
+  scripts.stage().push(6,NEW_LIST,Action::Hoist(7));
+  // Nothing leaves the ground before the arm is there.
+  assert_eq!((run(&mut scripts,5),scripts.stage().cargo(6),scripts.stage().stands(6)),([400.0,0.0,0.0],None,true));
+  assert_eq!((run(&mut scripts,4),scripts.stage().cargo(6)),([400.0,0.0,150.0],Some(7)));
+  let at=hook(&mut scripts);
+  assert!((at[0]-400.0).abs()<5.0&&(at[2]-208.0).abs()<5.0,"{at:?}");
+  // With the load on its hook it does not drive.
+  scripts.stage().push(6,NEW_LIST,drive.clone());
+  assert_eq!((run(&mut scripts,8),scripts.stage().thing(6).unwrap().position,scripts.stage().thing(6).unwrap().actions.len()),([400.0,0.0,150.0],[0.0;3],0));
+  scripts.stage().push(6,NEW_LIST,Action::Lower([0.0,400.0,0.0]));
+  assert_eq!((run(&mut scripts,12),scripts.stage().cargo(6),scripts.stage().stands(6)),([0.0,400.0,0.0],None,true));
+  // Without one it takes the arm in first.
+  scripts.stage().push(6,NEW_LIST,drive);
+  assert_eq!((run(&mut scripts,5),scripts.stage().stands(6)),([0.0,400.0,0.0],true));
+  assert_eq!((run(&mut scripts,2),scripts.stage().stands(6)),([0.0,400.0,0.0],false));
+  assert_eq!(hook(&mut scripts),[158.0,0.0,53.0]);
  }
  #[test] fn a_bulldozer_comes_on_its_truck_and_carries_rubble_away(){
   let mut stage=stage();
