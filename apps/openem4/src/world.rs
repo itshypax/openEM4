@@ -2007,7 +2007,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
     WindowEvent::Resized(size)=>renderer.resize(size.width,size.height),
     WindowEvent::KeyboardInput{event,is_synthetic,..}=>if let PhysicalKey::Code(code)=event.physical_key {
      if theatre.is_some() {
-      if event.state==ElementState::Pressed&&!is_synthetic&&[KeyCode::Escape,KeyCode::Space,KeyCode::Enter].contains(&code){theatre=None;}
+      if !is_synthetic&&Theatre::skips(&event){theatre=None;}
       return;
      }
      // Keys already down when the window gains focus belong to another program.
@@ -2566,6 +2566,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      actions.extend(called.take().map(|(i,crew,to)|hud::Action::Spawn(i,crew,Some(to))));
      if let Some(won)=outcome.as_ref().filter(|outcome|!noted&&outcome.won) {
       noted=true;
+      if let Some(scripts)=scripts.as_mut().filter(|_|assets::mission(&loader.root,&name).is_some_and(|mission|mission.last)){scripts.stage().cinema.push_back("base:Video/outro.mpg".into());}
       match menu::remember_won(&map_path,won.score.map_or(0,|score|score.percent())){Ok(new)=>awards=new,Err(error)=>eprintln!("the won mission is not remembered: {error}")}
      }
      // The mission says which one follows, as the training does with the first.

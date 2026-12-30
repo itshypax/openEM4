@@ -1,8 +1,8 @@
 //! What starts without a map: the missions and maps of the game and its mods to choose from.
-use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,sync::Arc};
+use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,sync::Arc,time::{Duration,Instant}};
 use egui::{Color32,RichText};
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
-use crate::{assets,overlay::Overlay,scripts,settings::Settings};
+use crate::{assets,hud,music,overlay::Overlay,scripts,settings::Settings,voices::{Screen,Theatre}};
 
 /// A map to play, with the name the player reads.
 #[derive(Clone,Debug,PartialEq)]
@@ -129,9 +129,10 @@ fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,load:bool)->Vec<
  let mut out=Vec::new();
  let mut given=given;
  while let Some(argument)=given.next() {
-  if ["--map","--camera","--call","--nav-image"].contains(&argument.as_str()){given.next();}else if argument!="--load"{out.push(argument);}
+  if ["--map","--camera","--call","--nav-image"].contains(&argument.as_str()){given.next();}else if !["--load","--no-intro"].contains(&argument.as_str()){out.push(argument);}
  }
- if let Some(map)=map{out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]);}
+ // Who comes back from a map has seen the intro.
+ match map{Some(map)=>out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]),None=>out.push("--no-intro".into())}
  if load{out.push("--load".into());}
  out
 }
@@ -141,13 +142,28 @@ pub fn open(map:Option<&Path>,load:bool)->std::io::Result<()>{
  Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map,load)).spawn().map(|_|())
 }
 
+/// The film behind the menu, which has no end, and how wide it is for its height.
+// shortcut: its pictures are square like textures and taken to be meant for a screen of 4 to 3; compare it with the game.
+const BACKDROP_FILM:&str="base:Video/video_background.mpg";
+const BACKDROP:f32=4.0/3.0;
+struct Backdrop{file:PathBuf,screen:Screen,since:f64,last:Instant}
+impl Backdrop {
+ fn open(file:PathBuf,context:&egui::Context)->Option<Self>{Some(Self{screen:Screen::open(0,&file,context)?,file,since:0.0,last:Instant::now()})}
+ /// Goes on by the time that has passed, but does not catch up on what nobody saw while the window was away.
+ fn follow(&mut self,context:&egui::Context){
+  self.since+=self.last.elapsed().as_secs_f64().min(0.1);
+  self.last=Instant::now();
+  if !self.screen.follow(self.since){if let Some(again)=Backdrop::open(self.file.clone(),context){*self=again;}}
+ }
+}
+
 struct Menu{game:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,settings:Settings,problem:Option<String>}
 impl Menu {
- fn new(game:Option<PathBuf>)->Self{
-  Menu{sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings:Settings::load(),problem:None,game}
+ fn new(game:Option<PathBuf>,settings:Settings)->Self{
+  Menu{sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings,problem:None,game}
  }
- /// The map the player clicked, and whether to take up its saved game.
- fn draw(&mut self,ctx:&egui::Context)->Option<(PathBuf,bool)>{
+ /// The map the player clicked, and whether to take up its saved game. What is behind the menu shows through it.
+ fn draw(&mut self,ctx:&egui::Context,behind:Option<&egui::TextureHandle>)->Option<(PathBuf,bool)>{
   let mut picked=None;
   if self.game.is_none() {
    egui::CentralPanel::default().show(ctx,|ui|{
@@ -160,7 +176,7 @@ impl Menu {
       let folder=PathBuf::from(self.typed.trim().trim_matches('"'));
       if is_game(&folder) {
        let kept=state_dir().map_or(Ok(()),|dir|fs::create_dir_all(&dir).and_then(|()|fs::write(dir.join("game.txt"),folder.to_string_lossy().as_bytes())));
-       *self=Menu::new(Some(folder));
+       *self=Menu::new(Some(folder),self.settings);
        if let Err(error)=kept{self.problem=Some(format!("Der Ordner lässt sich nicht merken ({error})."));}
       }else{self.problem=Some("In diesem Ordner fehlen Data/Maps und Data/Specs.".into());}
      }
@@ -169,7 +185,15 @@ impl Menu {
    });
    return None;
   }
-  egui::SidePanel::left("sources").resizable(false).exact_width(300.0).show(ctx,|ui|{
+  let (mut aside,mut centre)=(egui::Frame::side_top_panel(&ctx.style()),egui::Frame::central_panel(&ctx.style()));
+  if let Some(picture)=behind {
+   let whole=ctx.screen_rect();
+   let shape=whole.width()/whole.height().max(1.0);
+   let seen=egui::vec2((shape/BACKDROP).min(1.0),(BACKDROP/shape).min(1.0));
+   ctx.layer_painter(egui::LayerId::background()).image(picture.id(),whole,egui::Rect::from_center_size(egui::pos2(0.5,0.5),seen),Color32::WHITE);
+   (aside.fill,centre.fill)=(Color32::from_black_alpha(215),Color32::from_black_alpha(200));
+  }
+  egui::SidePanel::left("sources").frame(aside).resizable(false).exact_width(300.0).show(ctx,|ui|{
    ui.add_space(16.0);
    ui.heading("openEM4");
    ui.add_space(8.0);
@@ -184,7 +208,7 @@ impl Menu {
     if ui.selectable_label(self.chosen==i,&source.name).clicked(){self.chosen=i;}
    });
   });
-  egui::CentralPanel::default().show(ctx,|ui|{
+  egui::CentralPanel::default().frame(centre).show(ctx,|ui|{
    let Some(source)=self.sources.get(self.chosen) else{return};
    ui.add_space(8.0);
    ui.heading(&source.name);
@@ -213,13 +237,21 @@ impl Menu {
 }
 
 /// Shows the menu until the player has chosen a map or closed it.
-pub fn run(game:Option<PathBuf>,background:bool)->Result<(),Box<dyn Error>>{
+pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool)->Result<(),Box<dyn Error>>{
  if let Some(folder)=&game{if !is_game(folder){return Err(format!("{} has no Data/Maps and Data/Specs",folder.display()).into());}}
- let mut menu=Menu::new(game.or_else(find_game));
+ let mut menu=Menu::new(game.or_else(find_game),settings);
  let event_loop=EventLoop::new()?;
  let window=Arc::new(WindowBuilder::new().with_title("openEM4").with_inner_size(winit::dpi::LogicalSize::new(1200.0,720.0)).with_active(!background).build(&event_loop)?);
  let mut renderer=pollster::block_on(em4_render::Renderer::new(window.clone()))?;
  let mut overlay=Overlay::new(&window,renderer.device(),renderer.format());
+ // Without a sound device the menu is silent.
+ let device=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);device});
+ let mixer=||device.as_ref().map(|device|device.mixer());
+ let data=menu.game.as_ref().map(|game|game.join("Data"));
+ let find=|file:&str|data.as_deref().and_then(|data|assets::resolve_game_ref(data,file));
+ let mut theatre=find("base:Video/intro.mpg").filter(|_|intro).and_then(|file|Theatre::open(&file,&overlay.context,mixer(),menu.settings.volume));
+ let mut backdrop=find(BACKDROP_FILM).and_then(|file|Backdrop::open(file,&overlay.context));
+ let mut theme:Option<rodio::Player>=None;
  event_loop.set_control_flow(ControlFlow::Wait);
  event_loop.run(move |event,target|{
   let Event::WindowEvent{window_id,event}=event else{return};
@@ -228,9 +260,21 @@ pub fn run(game:Option<PathBuf>,background:bool)->Result<(),Box<dyn Error>>{
   match event {
    WindowEvent::CloseRequested=>target.exit(),
    WindowEvent::Resized(size)=>{renderer.resize(size.width,size.height);window.request_redraw();},
+   WindowEvent::KeyboardInput{event:ref key,..} if theatre.is_some()=>{if Theatre::skips(key){theatre=None;}window.request_redraw();},
    WindowEvent::RedrawRequested=>{
     let mut picked=None;
-    let drawn=overlay.lay_out(&window,|ctx|picked=menu.draw(ctx).or(picked.take()));
+    if theatre.as_mut().is_some_and(|film|!film.follow()){theatre=None;}
+    if theatre.is_none() {
+     if let Some(backdrop)=&mut backdrop{backdrop.follow(&overlay.context);}
+     if theme.as_ref().is_none_or(rodio::Player::empty){theme=data.as_deref().zip(mixer()).and_then(|(data,mixer)|music::open(data,"mod:Audio/Soundtracks/01_maintheme.ogg",Duration::ZERO,mixer));}
+     if let Some(theme)=&theme{theme.set_volume(menu.settings.volume*menu.settings.music);}
+    }
+    let mut skipped=false;
+    let drawn=overlay.lay_out(&window,|ctx|match &theatre {
+     Some(film)=>skipped|=hud::cinema(ctx,film.picture().id(),film.picture().aspect_ratio()),
+     None=>picked=menu.draw(ctx,backdrop.as_ref().map(|backdrop|backdrop.screen.picture())).or(picked.take()),
+    });
+    if skipped{theatre=None;}
     if let Some((map,load))=picked {
      match open(Some(&map),load){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
     }
@@ -241,7 +285,7 @@ pub fn run(game:Option<PathBuf>,background:bool)->Result<(),Box<dyn Error>>{
      Err(wgpu::SurfaceError::OutOfMemory)=>target.exit(),
      Err(wgpu::SurfaceError::Timeout)=>log::warn!("GPU surface timeout"),
     }
-    if overlay.context.has_requested_repaint(){window.request_redraw();}
+    if theatre.is_some()||backdrop.is_some()||overlay.context.has_requested_repaint(){window.request_redraw();}
    },
    _=>window.request_redraw(),
   }
@@ -254,13 +298,14 @@ mod tests {
  use super::*;
  #[test] fn the_menu_lists_what_game_and_mods_bring(){
   let game=env::temp_dir().join(format!("openem4-menu-{}",std::process::id()));
-  let campaign="<campaign>\n<mission name=\"MISSION01\" index=\"1\" order=\"1\" map=\"mod:Maps/m01.e4m\"/>\n<mission name=\"MISSION02\" index=\"2\" order=\"0\" map=\"mod:Maps/m02.e4m\"/>\n<mission name=\"Tutorial\" index=\"21\" order=\"9\" tutorial=\"1\" map=\"mod:Maps/tutorial.e4m\"/>\n</campaign>";
+  let campaign="<campaign>\n<mission name=\"MISSION01\" index=\"1\" order=\"1\" final=\"1\" map=\"mod:Maps/m01.e4m\"/>\n<mission name=\"MISSION02\" index=\"2\" order=\"0\" map=\"mod:Maps/m02.e4m\"/>\n<mission name=\"Tutorial\" index=\"21\" order=\"9\" tutorial=\"1\" map=\"mod:Maps/tutorial.e4m\"/>\n</campaign>";
   for (file,text) in [("Data/Specs/campaign.xml",campaign),("Data/Lang/de/missiontitles.xml","<string name=\"MISSION01\">Kirche</string>"),
    ("Data/Maps/m01.e4m",""),("Data/Maps/m02.e4m",""),("Data/Maps/tutorial.e4m",""),("Data/Maps/dfreeplay.e4m",""),("Data/Maps/freeplay.e4m",""),("Data/Maps/multiplayer.e4m",""),
    ("Mods/Stadt/Specs/campaign.xml",campaign),("Mods/Stadt/Maps/m01.e4m",""),("Mods/Stadt/Maps/Alt.e4m",""),("Mods/Stadt/Maps/freeplay.e4m",""),("Mods/Leer/Specs/x.xml","")] {
    fs::create_dir_all(game.join(file).parent().unwrap()).unwrap();fs::write(game.join(file),text).unwrap();
   }
   assert!(is_game(&game));
+  assert_eq!(["m01","m02"].map(|map|assets::mission(&game.join("Data"),map).map(|mission|mission.last)),[Some(true),Some(false)]);
   let labels=|entries:&[Entry]|entries.iter().map(|entry|entry.label.clone()).collect::<Vec<_>>();
   let found:Vec<_>=sources(&game).iter().map(|source|(source.name.clone(),labels(&source.missions),labels(&source.maps))).collect();
   let words=|words:&[&str]|words.iter().map(|word|word.to_string()).collect::<Vec<_>>();
@@ -285,7 +330,8 @@ mod tests {
  }
  #[test] fn the_arguments_of_the_map_before_are_left_out(){
   let given=||["--volume","0.5","--map","a.e4m","--call","rtw","--background"].into_iter().map(str::to_string);
-  assert_eq!(arguments(given(),None,false),["--volume","0.5","--background"]);
+  assert_eq!(arguments(given(),None,false),["--volume","0.5","--background","--no-intro"]);
+  assert_eq!(arguments(["--no-intro".to_string()].into_iter(),Some(Path::new("b.e4m")),false),["--map","b.e4m"]);
   assert_eq!(arguments(given(),Some(Path::new("b.e4m")),false),["--volume","0.5","--background","--map","b.e4m"]);
   assert_eq!(arguments(given().chain(["--load".to_string()]),Some(Path::new("b.e4m")),true),["--volume","0.5","--background","--map","b.e4m","--load"]);
  }

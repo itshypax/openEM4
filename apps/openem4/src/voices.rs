@@ -72,6 +72,11 @@ impl Theatre {
  /// Goes on with it, and gives whether it still runs.
  pub fn follow(&mut self)->bool{self.screen.follow(self.began.elapsed().as_secs_f64())}
  pub fn picture(&self)->&egui::TextureHandle{self.screen.picture()}
+ /// Whether a key ends it.
+ pub fn skips(key:&winit::event::KeyEvent)->bool{
+  use winit::keyboard::{KeyCode,PhysicalKey};
+  key.state.is_pressed()&&[KeyCode::Escape,KeyCode::Space,KeyCode::Enter].iter().any(|code|key.physical_key==PhysicalKey::Code(*code))
+ }
 }
 fn image(film:&mpv::Film)->egui::ColorImage{egui::ColorImage::from_rgba_unmultiplied([film.width,film.height],&film.rgba())}
 /// The folder a person has its voice in, by the `Gender` and the `Voice` of its prototype. Animals have none, and neither have some persons.

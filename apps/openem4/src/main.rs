@@ -4,10 +4,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("openEM4 v0.1.0-dev\n  --help                 Show this message\n  --game <folder>        Take the game from there in the menu that opens without --map\n  --map <file.e4m>       Open a map from Data/Maps or Mods/<name>/Maps\n  --camera x,y,distance,yaw,pitch   Start view for --map (angles in degrees)\n  --call <name,name>     Start --map with these vehicles in service, e.g. --call rtw,nef\n  --no-scripts           Start --map without the scripts of the game and of the mod\n  --volume <0 to 1>      How loud --map is as a whole, 0 is silent\n  --music <0 to 1>       How loud the music is in that, 0.5 if not given\n  --load                 Take up the saved game of --map\n  --background           Open --map without taking the focus from the window in use\n  --nav-image <file.png> Save the obstacle grid of the map as an image\n  --scan <directory>     Output installation and mod inventory as JSON\n  --headless             Do not create a GPU window (requires --scan)\n\nEsc has the game wait, F5 saves it and F9 loads what was saved.\nMap controls: WASD or arrows move, mouse wheel zooms, dragging with the right mouse button or Q/E turns.\nCall vehicles from the list, left click selects one of them, right click sends it to that spot.\nKeys 1 to 3 send it to the incident of that number, H sends it home, space shows it. A vehicle works on an incident while it stands inside the red ring.");
+        println!("openEM4 v0.1.0-dev\n  --help                 Show this message\n  --game <folder>        Take the game from there in the menu that opens without --map\n  --map <file.e4m>       Open a map from Data/Maps or Mods/<name>/Maps\n  --camera x,y,distance,yaw,pitch   Start view for --map (angles in degrees)\n  --call <name,name>     Start --map with these vehicles in service, e.g. --call rtw,nef\n  --no-scripts           Start --map without the scripts of the game and of the mod\n  --no-intro             Open the menu without the film before it\n  --volume <0 to 1>      How loud openEM4 is as a whole, 0 is silent\n  --music <0 to 1>       How loud the music is in that, 0.5 if not given\n  --load                 Take up the saved game of --map\n  --background           Open --map without taking the focus from the window in use\n  --nav-image <file.png> Save the obstacle grid of the map as an image\n  --scan <directory>     Output installation and mod inventory as JSON\n  --headless             Do not create a GPU window (requires --scan)\n\nEsc has the game wait, F5 saves it and F9 loads what was saved.\nMap controls: WASD or arrows move, mouse wheel zooms, dragging with the right mouse button or Q/E turns.\nCall vehicles from the list, left click selects one of them, right click sends it to that spot.\nKeys 1 to 3 send it to the incident of that number, H sends it home, space shows it. A vehicle works on an incident while it stands inside the red ring.");
         return Ok(());
     }
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+    let share = |flag: &str, usual: f32| match value(flag) {
+        Some(text) => text.parse::<f32>().ok().filter(|v| (0.0..=1.0).contains(v)).ok_or(format!("{flag} needs a number from 0 to 1")),
+        None => Ok(usual),
+    };
+    let kept = openem4::settings::Settings::load();
+    let settings = openem4::settings::Settings { volume: share("--volume", kept.volume)?, music: share("--music", kept.music)?, ..kept };
     if let Some(map) = value("--map") {
         let camera = match value("--camera") {
             Some(text) => {
@@ -19,12 +25,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let nav_image = value("--nav-image").map(PathBuf::from);
         let call = value("--call").map(|names| names.split(',').map(str::to_string).collect()).unwrap_or_default();
         let scripts = !args.iter().any(|a| a == "--no-scripts");
-        let share = |flag: &str, usual: f32| match value(flag) {
-            Some(text) => text.parse::<f32>().ok().filter(|v| (0.0..=1.0).contains(v)).ok_or(format!("{flag} needs a number from 0 to 1")),
-            None => Ok(usual),
-        };
-        let kept = openem4::settings::Settings::load();
-        let settings = openem4::settings::Settings { volume: share("--volume", kept.volume)?, music: share("--music", kept.music)?, ..kept };
         return openem4::world::run(&PathBuf::from(map), openem4::world::Options { camera, nav_image, call, scripts, settings, load: args.iter().any(|a| a == "--load"), background: args.iter().any(|a| a == "--background") });
     }
     if let Some(index) = args.iter().position(|a| a == "--scan") {
@@ -35,5 +35,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if args.iter().any(|a| a == "--headless") {
         return Err("--headless requires --scan <directory>".into());
     }
-    openem4::menu::run(value("--game").map(PathBuf::from), args.iter().any(|a| a == "--background"))
+    openem4::menu::run(value("--game").map(PathBuf::from), settings, !args.iter().any(|a| a == "--no-intro"), args.iter().any(|a| a == "--background"))
 }

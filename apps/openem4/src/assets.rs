@@ -231,14 +231,16 @@ fn script_of<'a>(text:&'a str,map:&str)->Option<&'a str>{
 /// A mission of `Specs/campaign.xml`: the key of its title, the number its briefing goes by, its map as the file names it,
 /// the money for the vehicles, 0 if it does not matter, and the film that comes before it.
 #[derive(Clone,Debug,PartialEq)]
-pub struct Mission{pub name:String,pub index:u32,pub map:String,pub tutorial:bool,pub budget:u32,pub video:Option<String>}
+pub struct Mission{pub name:String,pub index:u32,pub map:String,pub tutorial:bool,
+ /// Whether the campaign is over with it.
+ pub last:bool,pub budget:u32,pub video:Option<String>}
 /// The missions of the game or a mod in the order they are played.
 pub fn campaign(root:&Path)->Vec<Mission>{
  let text=resolve_game_ref(root,"Specs/campaign.xml").and_then(|file|read_text(&file).ok()).unwrap_or_default();
  let mut found:Vec<(u32,Mission)>=text.match_indices("<mission ").filter_map(|(at,_)|{
   let field=|name|attribute(&text,at,"mission",name);
   let number=|name|field(name).and_then(|value|value.parse().ok()).unwrap_or(0);
-  Some((number("order"),Mission{name:field("name")?.into(),index:number("index"),map:field("map")?.into(),tutorial:field("tutorial")==Some("1"),budget:number("budget"),video:field("video").map(str::to_owned)}))
+  Some((number("order"),Mission{name:field("name")?.into(),index:number("index"),map:field("map")?.into(),tutorial:field("tutorial")==Some("1"),last:field("final")==Some("1"),budget:number("budget"),video:field("video").map(str::to_owned)}))
  }).collect();
  found.sort_by_key(|(order,_)|*order);
  found.into_iter().map(|(_,mission)|mission).collect()

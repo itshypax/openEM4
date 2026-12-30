@@ -112,7 +112,7 @@ impl Jukebox {
   for voice in self.now.iter().chain(&self.leaving){if let Some(player)=&voice.player{player.set_volume(volume*voice.loud);}}
  }
 }
-fn open(root:&Path,file:&str,at:Duration,mixer:&rodio::mixer::Mixer)->Option<rodio::Player>{
+pub fn open(root:&Path,file:&str,at:Duration,mixer:&rodio::mixer::Mixer)->Option<rodio::Player>{
  let mut piece=rodio::Decoder::try_from(fs::File::open(assets::resolve_game_ref(root,file)?).ok()?).ok()?;
  // Sought before it plays: a player waits for the thread of the sound device to seek, which would hold up the picture.
  if !at.is_zero(){let _=rodio::Source::try_seek(&mut piece,at);}

@@ -182,22 +182,25 @@ fn status_look(status:u8)->(Color32,&'static str){
  }
 }
 
+/// The picture of a film that has the window to itself, of this width for each height. Gives whether the player clicked.
+pub fn cinema(ctx:&egui::Context,picture:egui::TextureId,shape:f32)->bool{
+ egui::Area::new(egui::Id::new("cinema")).order(egui::Order::Foreground).fixed_pos(egui::Pos2::ZERO).show(ctx,|ui|{
+  let whole=ctx.screen_rect();
+  let clicked=ui.allocate_rect(whole,egui::Sense::click()).clicked();
+  ui.painter().rect_filled(whole,0.0,Color32::BLACK);
+  let size=egui::vec2(whole.width().min(whole.height()*shape),whole.height().min(whole.width()/shape));
+  ui.painter().image(picture,egui::Rect::from_center_size(whole.center(),size),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),Color32::WHITE);
+  // Black behind white, to be read on dark and on bright pictures.
+  for (off,colour) in [(1.0,Color32::BLACK),(0.0,Color32::WHITE)] {
+   ui.painter().text(whole.right_bottom()-egui::vec2(16.0-off,12.0-off),Align2::RIGHT_BOTTOM,"Esc überspringt",egui::FontId::proportional(14.0),colour);
+  }
+  clicked
+ }).inner
+}
+
 impl Hud {
  pub fn draw(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
-  if let Some((picture,shape))=view.cinema {
-   return egui::Area::new(egui::Id::new("cinema")).order(egui::Order::Foreground).fixed_pos(egui::Pos2::ZERO).show(ctx,|ui|{
-    let whole=ctx.screen_rect();
-    let clicked=ui.allocate_rect(whole,egui::Sense::click()).clicked();
-    ui.painter().rect_filled(whole,0.0,Color32::BLACK);
-    let size=egui::vec2(whole.width().min(whole.height()*shape),whole.height().min(whole.width()/shape));
-    ui.painter().image(picture,egui::Rect::from_center_size(whole.center(),size),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),Color32::WHITE);
-    // Black behind white, to be read on dark and on bright pictures.
-    for (off,colour) in [(1.0,Color32::BLACK),(0.0,Color32::WHITE)] {
-     ui.painter().text(whole.right_bottom()-egui::vec2(16.0-off,12.0-off),Align2::RIGHT_BOTTOM,"Esc überspringt",egui::FontId::proportional(14.0),colour);
-    }
-    if clicked{vec![Action::Skip]}else{Vec::new()}
-   }).inner;
-  }
+  if let Some((picture,shape))=view.cinema{return if cinema(ctx,picture,shape){vec![Action::Skip]}else{Vec::new()};}
   // A scene has the picture to itself, but for what is said in it.
   let mut actions=if view.outcome.is_some()||view.bars<=0.0&&!view.shut("windows"){self.windows(ctx,view)}else{
    let screen=ctx.screen_rect();
