@@ -91,6 +91,8 @@ pub enum Action {Skip,Pause,Menu,Host(String),Save(String),Load(PathBuf),Forget(
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
  /// The answer to the question of the mission.
  Answer(bool),
+ /// What the player did in a window a mod brought.
+ Told(crate::skin::Told),
  /// Makes the game so many times as fast.
  Speed(u8),
  /// Selects the group of this number, or makes one of those who are selected.
@@ -256,6 +258,13 @@ impl Hud {
     ui.horizontal(|ui|for (text,yes) in [("Starten",true),("Überspringen",false)]{if ui.button(text).clicked(){actions.push(Action::Answer(yes));}});
    });
   }
+  self.skin.let_go();
+  // Mods put their own in the place of the windows of the game, which they hide for it.
+  if view.bars<=0.0||windows {
+   let mut told=Vec::new();
+   for (number,dialog) in view.desk.iter().flat_map(|desk|desk.dialogs.iter().enumerate()){self.skin.foreign(ctx,number,dialog,scale,&mut told);}
+   actions.extend(told.into_iter().map(Action::Told));
+  }
   if view.paused{pause(ctx,&self.skin,view,scale,&mut self.title,&mut actions);}
   actions
  }
@@ -417,6 +426,7 @@ impl Hud {
  }
  /// The window about what is selected: how it is, who sits in it and who lies in it.
  fn selection(&mut self,ctx:&egui::Context,view:&View,scale:f32,actions:&mut Vec<Action>){
+  if view.shut("infobar"){return;}
   let unit=view.selected.and_then(|i|Some((i,view.units.get(i)?)));
   let Some(name)=unit.map(|(_,unit)|unit.name).or(view.person.map(|person|person.0)) else{return};
   let riders=|path:&str|{

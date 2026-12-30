@@ -7,8 +7,37 @@ const LISTS:[&str;2]=["FireDepartment","Ambulance"];
 /// The letters of a comment one reads in a second, for one that has no film.
 const READING:f64=15.0;
 
+/// A window a mod brings: its file, which of its parts scripts showed or hid, what is written on them and which switches are on.
+/// Names are small.
+#[derive(Clone,Debug,Default,Serialize,Deserialize)]
+pub struct Dialog {pub file:String,shown:BTreeMap<String,bool>,texts:BTreeMap<String,String>,on:BTreeSet<String>}
+impl Dialog {
+ /// Whether a part shows, or the window by its own name. Most mods never open theirs and hide it where it is not wanted yet.
+ pub fn shows(&self,part:&str)->bool{self.shown.get(&part.to_lowercase()).copied().unwrap_or(true)}
+ pub fn show(&mut self,part:&str,shows:bool){self.shown.insert(part.to_lowercase(),shows);}
+ pub fn on(&self,part:&str)->bool{self.on.contains(&part.to_lowercase())}
+ pub fn write(&mut self,part:&str,text:String){self.texts.insert(part.to_lowercase(),text);}
+ pub fn switch(&mut self,part:&str,on:bool){if on{self.on.insert(part.to_lowercase());}else{self.on.remove(&part.to_lowercase());}}
+ pub fn text(&self,part:&str)->Option<&str>{self.texts.get(&part.to_lowercase()).map(String::as_str)}
+ pub(super) fn ask(&mut self,name:&str,args:&[Value])->Option<Value>{
+  let part=args.first().map(Value::to_text).unwrap_or_default();
+  match name {
+   "Load"=>*self=Dialog{file:part,..Dialog::default()},
+   "Show"=>self.show(&part,args.get(1).is_none_or(Value::truth)),
+   "StaticText_SetText"|"TextEdit_SetText"=>self.write(&part,args.get(1).map(Value::to_text).unwrap_or_default()),
+   "StaticText_GetText"|"TextEdit_GetText"=>return Some(Value::text(self.text(&part).unwrap_or(""))),
+   "Togglebutton_SetValue"=>self.switch(&part,args.get(1).is_some_and(Value::truth)),
+   "Togglebutton_GetValue"=>return Some(truth(self.on(&part))),
+   _=>return None,
+  }
+  Some(Value::Void)
+ }
+}
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct Desk {
+ /// The windows of mods, by the numbers scripts know them by.
+ #[serde(default)]
+ pub dialogs:Vec<Dialog>,
  /// Whether the window with the objectives is open, and which service's vehicles are listed, if any.
  pub tasks:bool,
  pub fleet:Option<usize>,
@@ -91,6 +120,7 @@ impl Stage {
    "Camera::EnableCameraRotation"|"Camera::DisableCameraRotation"=>{desk.keep("turn",name.contains("Enable"));Value::Void},
    // The picture has two windows where the game has a navigator and a bar of commands.
    "ScriptInterface::HideNavigator"|"ScriptInterface::ShowNavigator"=>{desk.keep("windows",name.contains("Show"));Value::Void},
+   "ScriptInterface::HideInfoBar"|"ScriptInterface::ShowInfoBar"=>{desk.keep("infobar",name.contains("Show"));Value::Void},
    "ScriptInterface::BlinkActionButton"=>{desk.single("command:",args.first());Value::Void},
    "ScriptInterface::BlinkEquipmentButton"=>{desk.single("gear:",args.first());Value::Void},
    "ScriptInterface::BlinkCrewButton"=>{desk.mark("crew",on);Value::Void},
@@ -114,7 +144,7 @@ impl Stage {
    "Game::ScheduleMissionStart"=>{desk.next=args.first().map(Value::int);Value::Void},
    // What the windows here do anyway, or have no counterpart for.
    "ScriptInterface::LockObjectivesWindow"|"ScriptInterface::UnlockObjectivesWindow"|"ScriptInterface::EnableOpenCloseBaseWindow"|"ScriptInterface::SetBaseWindowKeepOpen"
-   |"ScriptInterface::HideActionBar"|"ScriptInterface::ShowActionBar"|"ScriptInterface::OpenActionBar"|"ScriptInterface::OpenNavigator"|"ScriptInterface::ShowInfoBar"
+   |"ScriptInterface::HideActionBar"|"ScriptInterface::ShowActionBar"|"ScriptInterface::OpenActionBar"|"ScriptInterface::OpenNavigator"
    |"ScriptInterface::OpenInfoBar"|"ScriptInterface::HideTutorialOverlay"|"ScriptInterface::SetEnableActionButtonsBlinking"|"ScriptInterface::SetMessageTickerSpeed"
    |"ScriptInterface::SetVehicleBrowserAutohide"|"ScriptInterface::SetShowVehiclePageAfterOrder"|"ScriptInterface::UnlockExit"|"Camera::EnableEntryPoint"
    |"Game::EnableUpdateMissionOnPause"|"Game::SetMapBoundsBlockCamera"=>Value::Void,
@@ -126,6 +156,32 @@ impl Stage {
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn a_mod_shows_a_window_of_its_own_with_what_it_writes_on_it(){
+  let mut scripts=Scripts::new(Stage::default());
+  scripts.add("GameDialog Box; GameDialog Other;
+   object Tells : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) {
+    if (childID == 0) { Other.Load(\"mod:UI/other.xml\"); Box.Load(\"mod:UI/box.xml\"); Box.Show(\"inner\", false); Box.StaticText_SetText(\"Header\", \"Fire\"); }
+    if (childID == 1) { Box.Show(\"BOX\", false); Box.Show(\"inner\", true); } } };").unwrap();
+  scripts.stage().add(Thing::new(5,"p","",PERSON,[0.0;3]));
+  let mut told=|child:i64|{
+   scripts.stage().push(5,INSERT,Action::Execute{command:"Tells".into(),target:0,child});
+   scripts.step(0.1);
+   let dialog=scripts.stage().desk.dialogs.iter().find(|dialog|dialog.file=="mod:UI/box.xml").cloned().unwrap();
+   (dialog.shows("box"),dialog.shows("inner"),dialog.shows("header"),dialog.text("header").map(str::to_owned))
+  };
+  assert_eq!([told(0),told(1)],[(true,false,true,Some("Fire".into())),(false,true,true,Some("Fire".into()))]);
+ }
+ #[test] fn a_mission_hears_what_was_clicked_in_a_window_of_a_mod(){
+  let mut scripts=Scripts::new(Stage::default());
+  scripts.mission=Some(scripts.add("GameDialog Pager;
+   object M : MissionScript { void OnClickedElement(const char *Dialog, const char *Element) {
+    switch(Dialog) { case \"Other\": System::Log(\"wrong\"); break;
+     case \"Pager\": System::Log(\"%s %i %s\", Element, Pager.Togglebutton_GetValue(Element), Pager.TextEdit_GetText(\"name\")); break; } } };").unwrap());
+  let number=scripts.stage().desk.dialogs.len()-1;
+  scripts.stage().desk.dialogs[number].write("NAME","Kim".into());
+  for toggles in [true,true,false]{scripts.clicked(number,"Pager","Free",toggles);}
+  assert_eq!(scripts.stage().log,["Free 1 Kim","Free 0 Kim","Free 0 Kim"]);
+ }
  #[test] fn a_lesson_blinks_until_the_player_did_it(){
   let mut stage=Stage::default();
   let asks=|stage:&mut Stage,name:&str,args:&[Value]|stage.window(&format!("ScriptInterface::{name}"),args).unwrap();

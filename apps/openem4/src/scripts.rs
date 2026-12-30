@@ -15,7 +15,7 @@ pub mod saved;
 pub mod shared;
 mod signs;
 pub use crowd::{lane_of,Direct};
-pub use desk::Desk;
+pub use desk::{Desk,Dialog};
 use crowd::Source;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
@@ -883,8 +883,11 @@ pub struct Thing {
  flat:bool,
  /// Where it flies that was thrown.
  flight:Option<Flight>,
- /// How fast it goes from thing to thing, in the steps of `PACE`.
+ /// How fast it goes from thing to thing, in the steps of `PACE`, and by itself, in metres a second.
  speed:Option<f64>,
+ /// Whether vehicles drive through it.
+ #[serde(default)]
+ pub passable:bool,
  /// How fast it falls while it is left to its weight, whether water carries it, and whether the ground does not.
  falling:Option<f64>,
  floats:bool,
@@ -907,7 +910,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,passable:false,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -949,6 +952,8 @@ impl Thing {
  }
  pub fn flees(&self)->bool{self.fleeing}
  /// Whether it is a helicopter in the air.
+ /// How fast a script wants it to drive, in units a second.
+ pub fn drives(&self)->Option<f64>{self.speed.filter(|speed|*speed>0.0).map(|speed|speed*METRE)}
  pub fn aloft(&self)->bool{self.aloft.is_some()}
  pub fn spin(&self)->f32{self.spin as f32}
  pub fn slid(&self)->f32{self.slid as f32}
@@ -3480,6 +3485,11 @@ impl Stage {
     if let Some((who,at))=id_of(args.first()).and_then(|who|Some((who,self.thing(who)?.position))){self.film.follow(who,at,name=="Camera::LookAtTarget");}
     Value::Void
    },
+   // The camera goes as near and as far as it does, which is more than any mod asks for.
+   "Camera::GetMinCamZ"=>Value::Float(150.0),
+   "Camera::GetMaxCamZ"=>Value::Float(30_000.0),
+   "Camera::SetMinCamZ"|"Camera::SetMaxCamZ"=>Value::Void,
+   "Game::SetGlobalEventFrequencyFactor"=>{self.freeplay.hasten(args.first().map_or(1.0,Value::float));Value::Void},
    "Camera::Rotate"=>{self.film.circle(args.get(3).map_or(0.0,Value::float));Value::Void},
    "Camera::StartCamShake"=>{self.film.shake(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float),self.seconds);Value::Void},
    "Camera::Get"=>Value::vector(self.film.view.eye.map(f64::from)),
@@ -4423,7 +4433,9 @@ impl Stage {
    "IsAiming"=>truth(thing.aiming),
    "GetAimTargetID"=>Value::Int(match thing.actions.front(){Some(&Action::Shoot{target,..}|&Action::Throw{at:Some(target),..})=>target as i64,_=>-1}),
    "SetPrimaryTarget"=>{thing.favours=id_of(args.first());Value::Void},
-   "SetSpeed"=>{thing.speed=args.first().map(Value::float);Value::Void},
+   "SetSpeed"=>{thing.speed=args.first().map(Value::float);self.changes.push(Change::Child(id));Value::Void},
+   "GetSpeed"=>Value::Float(thing.speed.unwrap_or(f64::from(crate::units::MAX_SPEED)/METRE)),
+   "RemoveFromRouter"=>{thing.passable=true;self.changes.push(Change::Child(id));Value::Void},
    "SetShootAtPsychologist"=>{thing.ruthless=args.first().is_none_or(Value::truth);Value::Void},
    "SetVehicleRole"=>{thing.service=Some(flag);Value::Void},
    "SetShootPower"=>{thing.shots[0]=args.first().map(Value::float);Value::Void},
@@ -4663,6 +4675,7 @@ impl Host for Stage {
    None=>self.global(name,args),
    Some(Value::Native(kind,id)) if &**kind=="Thing"=>self.method(*id,name,args),
    Some(Value::Native(kind,fire)) if &**kind=="Fire"=>self.fire(fire/FIRES,(fire%FIRES) as usize,name,args),
+   Some(Value::Native(kind,dialog)) if &**kind=="Dialog"=>self.desk.dialogs.get_mut(*dialog as usize)?.ask(name,args),
    Some(Value::Native(kind,path)) if &**kind=="Path"=>self.path(*path as usize,name,args),
    Some(Value::List(list))=>match name {
     "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"|"GetNumPaths"|"GetNumOpenHouses"|"GetNumFireObjects"=>Some(Value::Int(list.borrow().len() as i64)),
@@ -4720,6 +4733,10 @@ impl Host for Stage {
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
   match ty {
+   "GameDialog"=>{
+    self.desk.dialogs.push(desk::Dialog::default());
+    Some(Value::Native(Rc::from("Dialog"),self.desk.dialogs.len() as u64-1))
+   },
    // All of these are the same thing seen as what it is, as in `Vehicle v(Caller);`.
    "PathList"=>Some(Value::List(Rc::new(self.paths.iter().enumerate().filter(|(_,path)|args.first().is_some_and(|name|path.0.eq_ignore_ascii_case(&name.to_text())))
     .map(|(i,_)|Value::Native(Rc::from("Path"),i as u64)).collect::<Vec<_>>().into()))),
@@ -4890,7 +4907,7 @@ impl Scripts {
   let mut scripts=Scripts::new(stage);
   let bases=[assets::base_data(root).filter(|base|base!=root),Some(root.to_path_buf())];
   for base in bases.iter().flatten() {
-   for folder in ["Lang/de","Strings"] {
+   for folder in [assets::language(base),"Strings"] {
     for file in files(&base.join(folder),"xml"){scripts.interp.host.strings.extend(strings(&assets::read_text(&file).unwrap_or_default()));}
    }
   }
@@ -4986,6 +5003,11 @@ impl Scripts {
  /// Calls what the mission has under this name: a method of its object, or a function of its script.
  fn tell_mission(&mut self,name:&str){self.ask_mission(name,Vec::new());}
  /// The same with what the game hands the mission, and gives its answer.
+ /// Tells the mission what the player clicked in the window of a mod. A switch has turned by then.
+ pub fn clicked(&mut self,number:usize,window:&str,part:&str,toggles:bool){
+  if let Some(dialog)=self.stage().desk.dialogs.get_mut(number).filter(|_|toggles){dialog.switch(part,!dialog.on(part));}
+  self.ask_mission("OnClickedElement",vec![Value::text(window),Value::text(part)]);
+ }
  fn ask_mission(&mut self,name:&str,args:Vec<Value>)->Option<Value>{
   let result=match (self.mission_object.clone(),self.mission.clone()) {
    (Some(object),_) if self.interp.has_method(&object,name)=>Some(self.interp.call(&object,name,args)),
@@ -6046,7 +6068,7 @@ impl Scripts {
 }
 
 /// The files of a folder with this ending, by name.
-fn files(folder:&Path,ending:&str)->Vec<std::path::PathBuf>{
+pub fn files(folder:&Path,ending:&str)->Vec<std::path::PathBuf>{
  let mut found:Vec<_>=fs::read_dir(folder).into_iter().flatten().flatten().map(|e|e.path())
   .filter(|p|p.is_file()&&p.extension().is_some_and(|e|e.eq_ignore_ascii_case(ending))).collect();
  found.sort();

@@ -2,7 +2,7 @@
 use std::f32::consts::{PI,TAU};
 
 /// About 40 km/h at roughly 40 world units per metre.
-const MAX_SPEED:f32=450.0;
+pub const MAX_SPEED:f32=450.0;
 const ACCELERATION:f32=300.0;
 const BRAKING:f32=700.0;
 const TURN_RATE:f32=1.5;
@@ -103,6 +103,8 @@ pub struct Unit {
  pub speed:f32,
  /// The speed it reaches on a free stretch.
  pub top_speed:f32,
+ /// The share of that the ground allows.
+ pub pace:f32,
  /// Set while something is in the way ahead: the unit brakes to a stop but keeps its route.
  pub hold:bool,
  /// The radius it turns in, 0 for one that turns on the spot. Whether something stands right behind it, which has it turn
@@ -154,7 +156,7 @@ impl Unit {
  /// `rotation` is row-major as in the map file, `ground_z` the terrain height below `position`.
  pub fn new(position:[f32;3],rotation:[f32;9],ground_z:f32,bounds:([f32;3],[f32;3]))->Self{
   let heading=rotation[3].atan2(rotation[0]);
-  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,hold:false,circle:0.0,penned:false,backing:None,aside:0.0,shifted:0.0,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),detour:0,bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
+  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,pace:1.0,hold:false,circle:0.0,penned:false,backing:None,aside:0.0,shifted:0.0,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),detour:0,bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
  }
  /// The placed orientation turned about the vertical axis to the current heading.
  pub fn rotation(&self)->[f32;9]{
@@ -346,7 +348,7 @@ impl Unit {
    n=>{let after=self.route[n-2];wrap((after[1]-next[1]).atan2(after[0]-next[0])-dy.atan2(dx)).cos().clamp(0.25,1.0)},
   };
   // Crawling through sharp turns keeps the turning circle smaller than the radius a point is reached at.
-  let wanted=if self.hold{0.0}else{1.0}*self.top_speed*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
+  let wanted=if self.hold{0.0}else{1.0}*self.top_speed*self.pace*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
   let wanted=if self.backing.is_some()&&!self.hold{-BACKWARDS.0}else{wanted};
   self.braking=self.hold||wanted.max(0.0)+1.0<self.speed;
   let bend=wrap(self.bearing(SIGNAL_DISTANCE)-self.heading);

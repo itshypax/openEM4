@@ -692,7 +692,9 @@ impl Vehicle {
  fn keel(&self)->f32{if self.boat{0.0}else{self.unit.bounds.0[2]}}
  fn follow(&mut self,thing:&Thing,placed:bool,ground:impl Fn(f32,f32)->f32){
   for p in &mut self.parts{p.shown=thing.children.get(&p.name.to_lowercase()).copied().unwrap_or(true);}
-  (self.blue,self.switched,self.aloft)=(thing.blue,thing.lights,thing.aloft());
+  // What scripts took out of the way stops nobody, as if it were above them.
+  (self.blue,self.switched,self.aloft)=(thing.blue,thing.lights,thing.aloft()||thing.passable);
+  self.unit.top_speed=thing.drives().map_or(crate::units::MAX_SPEED,|speed|speed as f32);
   if !placed{return;}
   let (x,y)=(thing.position[0] as f32,thing.position[1] as f32);
   let heading=(thing.rotation[3] as f32).atan2(thing.rotation[0] as f32);
@@ -1087,8 +1089,6 @@ struct LoadReport {grid:Grid,feet:Footways,covers:Covers,
  blinkers:Vec<Blinker>,
  objects:usize,models:usize,failed:Vec<(String,usize,String)>}
 
-/// Grounds that lead vehicles across what is closed to them.
-const OPEN:[&str;3]=["Freely accessible","Road","RailCrossing"];
 /// Bars or opens the ground of an area whose terrain a script has changed.
 // shortcut: what else stands in an area that is opened is driven through; keep what blocks each cell once one is seen to.
 fn reshape(grid:&mut Grid,area:&Area,grounds:&assets::Grounds){
@@ -1242,7 +1242,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grounds:
  // Scripts open some of the barred places, so what lies behind one is no closed off corner either.
  let barred:Vec<[f32;2]>=map.areas.iter().filter(|area|grounds.bars(area)).flat_map(|area|{
   // Roads of AUBPlus lie as open areas over ground that is closed to vehicles. A barricade closes them all the same.
-  let over:Vec<&Area>=map.areas.iter().filter(|other|!area.terrain.eq_ignore_ascii_case("Barricade")&&OPEN.iter().any(|open|other.terrain.eq_ignore_ascii_case(open))).collect();
+  let over:Vec<&Area>=map.areas.iter().filter(|other|!area.terrain.eq_ignore_ascii_case("Barricade")&&assets::OPEN.iter().any(|open|other.terrain.eq_ignore_ascii_case(open))).collect();
   ground_of(&report.grid,area).into_iter().filter(|&p|!bridged(&report.grid,area,p)&&!over.iter().any(|open|open.contains([p[0],p[1],open.min[2]]))).collect::<Vec<_>>()
  }).collect();
  for &p in &barred{report.grid.open(p);}
@@ -2492,7 +2492,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }else{event} {
   Event::WindowEvent{window_id,event} if window_id==window.id()=>{
    // The interface sees every event first; what its windows use must not reach the map below them.
-   let used=overlay.takes(&window,&event);
+   let used=overlay.takes(&window,&event)||matches!(event,WindowEvent::MouseInput{..})&&{let scale=overlay.context.pixels_per_point();hud.skin.holds(egui::pos2(cursor.0 as f32/scale,cursor.1 as f32/scale))};
    match event {
     WindowEvent::CloseRequested=>target.exit(),
     WindowEvent::Resized(size)=>renderer.resize(size.width,size.height),
@@ -2756,6 +2756,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if let Some(area)=scripts.stage().areas.iter().find(|area|u64::from(area.id)==id){for grid in [&mut grid,&mut covers.bare]{reshape(grid,area,&grounds);}}
         continue;
        }
+       if scripts.stage().thing(id).is_some_and(|thing|thing.passable)&&covers.holds(id){lift(&mut covers,id,&mut grid,&mut feet,&map);}
        // A vehicle of the map is scenery until it drives or the player has it.
        let drives=matches!(change,Change::Sent(_))&&scripts.stage().goal(id).is_some();
        let wakes=scripts.stage().thing(id).is_some_and(|thing|thing.kind==scripts::VEHICLE&&(drives||thing.yours()||joined.as_ref().is_some_and(|joined|joined.speed(id).is_some_and(|speed|speed>1.0))));
@@ -2962,6 +2963,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if joined.is_none(){give_way(&grid,&mut vehicles,&on_road,&walkers,&rails,dt);}
      for &i in &turns{vehicles[i].unit.hold=true;}
      for v in vehicles.iter_mut().filter(|_|joined.is_none()) {
+      if let Some(scripts)=scripts.as_mut().filter(|_|v.unit.moving()&&!v.boat&&!v.aloft){v.unit.pace=grounds.pace(&scripts.stage().areas,v.unit.place());}
       let ground=grid.under(v.boat);
       if v.unit.step(dt,|x,y|surface_z(&map,ground,x,y)){v.show(&mut renderer);}
      }
@@ -3209,6 +3211,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let summons:Vec<_>=summons.into_iter().map(|(i,crew,near,to)|(hud::Action::Spawn(i,crew,to),Some(near))).collect();
      for (action,by) in actions.into_iter().map(|action|(action,None)).chain(summons) {
       match action {
+       hud::Action::Told(told)=>if let Some(scripts)=scripts.as_mut().filter(|_|joined.is_none()) {
+        if let Some(words)=told.typed{if let Some(dialog)=scripts.stage().desk.dialogs.get_mut(told.number){dialog.write(&told.part,words);}}
+        else{scripts.clicked(told.number,&told.window,&told.part,told.toggles);}
+       },
        hud::Action::Answer(yes)=>if let Some(scripts)=&mut scripts{scripts.stage().desk.answer(yes);},
        hud::Action::Skip=>theatre=None,
        hud::Action::Speed(fast)=>{
@@ -3753,6 +3759,15 @@ mod tests {
   vehicle.follow(&thing,true,|_,_|0.0);
   assert_eq!((vehicle.unit.place(),vehicle.home,vehicle.parts[0].shown),([300.0,-200.0],[300.0,-200.0],false));
   assert!((vehicle.unit.heading-std::f32::consts::FRAC_PI_2).abs()<1e-6);
+  let mut stage=scripts::Stage::default();
+  stage.add(Thing::new(2,"1_RTW_2","rtw.e4p",scripts::VEHICLE,[0.0;3]));
+  let mut ask=|name:&str,args:&[em4_script::interp::Value]|em4_script::interp::Host::call(&mut stage,Some(&em4_script::interp::Value::Native("Thing".into(),2)),name,args).unwrap().float();
+  let usual=ask("GetSpeed",&[]);
+  for (name,args) in [("SetSpeed",&[em4_script::interp::Value::Float(5.0)][..]),("RemoveFromRouter",&[])]{ask(name,args);}
+  assert_eq!((usual,ask("GetSpeed",&[])),(11.25,5.0));
+  let mut slow=truck([0.0,0.0]);
+  slow.follow(stage.thing(2).unwrap(),false,|_,_|0.0);
+  assert_eq!((slow.unit.top_speed,slow.aloft,vehicle.aloft),(200.0,true,false));
   thing.rotation=[f64::NAN;9];
   thing.position=[900.0,900.0,0.0];
   vehicle.follow(&thing,true,|_,_|0.0);

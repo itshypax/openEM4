@@ -259,6 +259,9 @@ pub struct FreePlay {
  pub finished:u32,
  /// Mods whose events do not happen here have no money to earn.
  pub funds:Option<Funds>,
+ /// How often events come, as a share of what the file says.
+ #[serde(default)]
+ haste:Option<f64>,
 }
 impl FreePlay {
  /// Reads the file of the events.
@@ -284,6 +287,7 @@ impl FreePlay {
   }
   play
  }
+ pub(super) fn hasten(&mut self,factor:f64){self.haste=Some(factor.max(0.0));}
  fn fact(&self,name:&str,usual:f64)->f64{self.facts.get(name).copied().unwrap_or(usual)}
  /// Reads how the hour changes how often events come.
  // shortcut: the traffic of the hours is left out, as the game has more of it by day and mods more by night; take it over once the game shows which way it counts.
@@ -328,7 +332,8 @@ impl Stage {
   if !self.weather.change(&own,seed){self.weather.change(&common,seed);}
  }
  fn play_events(&mut self,play:FreePlay){
-  self.freeplay=play;
+  // A script may have said how often they come before the file is read.
+  self.freeplay=FreePlay{haste:self.freeplay.haste,..play};
   // Mods with calls of their own switch all of them off, and may use the names for something else.
   if self.freeplay.rates.is_empty(){return;}
   for thing in self.things.iter_mut() {
@@ -363,9 +368,9 @@ impl Stage {
   let play=&mut self.freeplay;
   play.last+=dt;
   play.calm=if play.incidents.is_empty(){play.calm+dt}else{0.0};
-  let rates:Vec<f64>=play.rates.iter().map(|rate|if matches!(EVENTS[rate.0].2,Kind::Lightning){rate.1*lightning}else{rate.1*play.hourly(rate.0,hour)}).collect();
+  let rates:Vec<f64>=play.rates.iter().map(|rate|if matches!(EVENTS[rate.0].2,Kind::Lightning){rate.1*lightning}else{rate.1*play.hourly(rate.0,hour)}*play.haste.unwrap_or(1.0)).collect();
   let all:f64=rates.iter().sum();
-  if play.last<play.between||play.calm<play.idle&&play.random()>=all*dt/600.0{return;}
+  if all<=0.0||play.last<play.between||play.calm<play.idle&&play.random()>=all*dt/600.0{return;}
   // Some cannot happen: every crash was had, or nobody is about.
   for _ in 0..8 {
    let mut at=self.freeplay.random()*all;
@@ -1276,6 +1281,16 @@ mod tests {
   stage
  }
  fn event(name:&str)->usize{EVENTS.iter().position(|event|event.0==name).unwrap()}
+ #[test] fn a_script_can_have_no_events_come(){
+  let happened=|factor:Option<f64>|{
+   let mut stage=stage();
+   if let Some(factor)=factor{stage.global("Game::SetGlobalEventFrequencyFactor",&[Value::Float(factor)]);}
+   stage.play_events(FreePlay{rates:vec![(event("EFPEventStroke"),600.0,String::new())],last:100.0,..FreePlay::default()});
+   for _ in 0..3{stage.events(1.0);}
+   stage.freeplay.incidents.len()
+  };
+  assert_eq!((happened(Some(0.0)),happened(None)>0),(0,true));
+ }
  #[test] fn some_events_come_more_often_at_some_hours(){
   let mut play=FreePlay::read(LIST);
   let (shop,fall)=(event("EFPEventShopLifting"),event("EFPEventFall"));

@@ -1,6 +1,6 @@
 //! The interface of the game: where its dialog files put buttons, pictures and texts, drawn over the map. A mod brings files
 //! and pictures of its own. Places are in the units of these files, whose screen is 1024 wide and 768 high.
-use std::{cell::RefCell,collections::HashMap,path::{Path,PathBuf}};
+use std::{cell::RefCell,collections::HashMap,path::{Path,PathBuf},rc::Rc};
 use egui::{pos2,vec2,Align,Align2,Color32,FontFamily,FontId,Pos2,Rect,TextureHandle,TextureId,Vec2};
 use crate::{assets,scripts};
 
@@ -89,7 +89,7 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
   let points=font.split(|c:char|!c.is_ascii_digit()).filter_map(|part|part.parse::<f32>().ok()).next().unwrap_or(8.0);
   let written=has("text");
   Look{image:has("image").into(),tint:colour(has("imagecolor")).unwrap_or(Color32::WHITE),
-   text:if written.starts_with("ID_"){texts.get(&written.to_lowercase()).cloned().unwrap_or_default()}else if written.starts_with('('){String::new()}else{written.into()},
+   text:if let Some(text)=texts.get(&written.to_lowercase()){text.clone()}else if written.starts_with("ID_")||written.starts_with('('){String::new()}else{written.into()},
    align:Align2([match has("texthalign"){"right"=>Align::Max,"center"=>Align::Center,_=>Align::Min},match has("textvalign"){"bottom"=>Align::Max,"center"=>Align::Center,_=>Align::Min}]),
    size:points*96.0/72.0,bold:font.contains("bold"),colour:colour(has("textcolor")).or_else(||colour(has("color"))).unwrap_or(Color32::WHITE)}
  };
@@ -147,7 +147,11 @@ impl Show {
 pub struct Click{pub path:String,pub right:bool}
 
 #[derive(Default)]
-pub struct Skin{root:PathBuf,pictures:RefCell<HashMap<String,Option<Picture>>>,dialogs:HashMap<&'static str,Item>,
+pub struct Skin{root:PathBuf,own:RefCell<HashMap<String,Option<Rc<Item>>>>,
+ /// Where the windows of mods can be clicked. The map keeps the clicks between that, as some of them cover the whole screen.
+ held:RefCell<Vec<Rect>>,
+ /// All texts of game and mod, which their windows take theirs from.
+ words:std::cell::OnceCell<HashMap<String,String>>,pictures:RefCell<HashMap<String,Option<Picture>>>,dialogs:HashMap<&'static str,Item>,
  /// The folder with the pictures of a vehicle or a person, by the prototype in small letters.
  faces:HashMap<String,PathBuf>,
  /// What lies in a vehicle, by its prototype: what the player reads and its picture.
@@ -227,6 +231,41 @@ impl Skin {
  pub fn button(&self,ctx:&egui::Context,prototype:&str,kind:&str)->[Option<Picture>;3]{["on","ov","cl"].map(|state|self.face(ctx,prototype,kind,state))}
  pub fn gear(&self,prototype:&str)->&[(String,PathBuf)]{self.gear.get(&prototype.to_lowercase()).map_or(&[],Vec::as_slice)}
  pub fn dialog(&self,name:&str)->Option<&Item>{self.dialogs.get(name)}
+ /// Whether a window of a mod takes a click here.
+ pub fn holds(&self,at:Pos2)->bool{self.held.borrow().iter().any(|field|field.contains(at))}
+ pub fn let_go(&self){self.held.borrow_mut().clear();}
+ /// Draws a window of a mod where its file has it on a screen of four to three, on a wider one by the edge that is nearer.
+ pub fn foreign(&self,ctx:&egui::Context,number:usize,dialog:&scripts::Dialog,scale:f32,told:&mut Vec<Told>){
+  let known=self.own.borrow().get(&dialog.file).cloned();
+  let item=known.unwrap_or_else(||{
+   let file=|name:&str|assets::resolve_game_ref(&self.root,name).and_then(|path|assets::read_text(&path).ok());
+   let texts=self.words.get_or_init(||[assets::base_data(&self.root),Some(self.root.clone())].into_iter().flatten()
+    .flat_map(|data|scripts::files(&data.join(assets::language(&data)),"xml")).filter_map(|file|assets::read_text(&file).ok())
+    .flat_map(|text|scripts::strings(&text)).map(|(key,text)|(key,text.replace("\\n","\n"))).collect());
+   let item=file(&dialog.file).and_then(|text|read(&text,&file,texts)).map(Rc::new);
+   self.own.borrow_mut().insert(dialog.file.clone(),item.clone());
+   item
+  });
+  let Some(item)=item.filter(|item|dialog.shows(&item.id)) else{return};
+  let corner=beside(ctx.screen_rect(),item.at,item.size,scale);
+  let show=|path:&str|{let part=path.rsplit('/').next().unwrap_or(path);Show{hidden:!dialog.shows(part),text:dialog.text(part).map(str::to_owned),on:dialog.on(part),..Show::default()}};
+  let mut reached=Vec::new();
+  reach(&item.inside,corner,scale,&|part|dialog.shows(part),&mut reached);
+  self.held.borrow_mut().extend(reached.iter().map(|part|part.0));
+  egui::Area::new(egui::Id::new(("mod dialog",number))).fixed_pos(corner).constrain(false).show(ctx,|ui|{
+   let mut clicks=Vec::new();
+   self.items(ui,&item.inside,corner,scale,"",&show,&mut clicks);
+   for click in clicks.iter().filter(|click|!click.right) {
+    let part=click.path.rsplit('/').next().unwrap_or(&click.path);
+    told.push(Told{number,window:item.id.clone(),part:part.into(),toggles:reached.iter().any(|(_,item)|item.id==part&&item.kind=="togglebutton"),typed:None});
+   }
+   for (field,edit) in reached.iter().filter(|(_,item)|item.kind=="textedit") {
+    let mut words=dialog.text(&edit.id).unwrap_or_default().to_owned();
+    let look=egui::TextEdit::singleline(&mut words).frame(false).font(FontId::proportional(edit.look.size*scale)).text_color(edit.look.colour);
+    if ui.put(*field,look).changed(){told.push(Told{number,window:item.id.clone(),part:edit.id.clone(),toggles:false,typed:Some(words)});}
+   }
+  });
+ }
  pub fn picture(&self,ctx:&egui::Context,path:&str)->Option<Picture>{
   if path.is_empty(){return None;}
   if let Some(known)=self.pictures.borrow().get(path){return known.clone();}
@@ -285,11 +324,13 @@ impl Skin {
     else{picture.lay(ui.painter(),if given.is_some()&&button{field.expand2(vec2(1.0,5.0)*scale).with_min_x(field.left()).with_min_y(field.top())}else{Rect::from_min_size(at,Vec2::splat(4096.0))},scale,tint);}
    }else if button&&wanted.text.is_some(){ui.painter().rect_filled(field,2.0,Color32::from_rgb(20,85,175));}
    let text=wanted.text.as_deref().unwrap_or(&look.text);
-   if !text.is_empty()&&item.kind!="box" {
+   if !text.is_empty()&&!matches!(item.kind.as_str(),"box"|"textedit") {
     let font=if look.bold{bold(look.size*scale)}else{FontId::proportional(look.size*scale)};
     let (painter,colour)=(ui.painter().with_clip_rect(field.expand(2.0*scale)),wanted.tint.unwrap_or(look.colour));
     let inner=field.shrink2(vec2(2.0*scale,0.0));
     if button&&wanted.text.is_some(){let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(Align2::CENTER_CENTER.anchor_size(inner.center(),words.size()).min,words,colour);}
+    // What has room for several lines fills them.
+    else if item.size.y>look.size*2.5{let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(look.align.align_size_within_rect(words.size(),inner).min,words,colour);}
     else{painter.text(look.align.pos_in_rect(&inner),look.align,text,font,colour);}
    }
    if wanted.glows{glow(ui.painter(),field);}
@@ -323,6 +364,22 @@ impl Skin {
    inner.inner
   }).inner
  }
+}
+/// What the player did in a window of a mod: which window, by its number and its name, and which part of it.
+#[derive(Debug,PartialEq)]
+pub struct Told {pub number:usize,pub window:String,pub part:String,pub toggles:bool,pub typed:Option<String>}
+/// The parts that can be clicked or written in and where they are, but for those that are hidden with what they lie in.
+fn reach<'a>(items:&'a [Item],corner:Pos2,scale:f32,shows:&dyn Fn(&str)->bool,out:&mut Vec<(Rect,&'a Item)>){
+ for item in items.iter().filter(|item|shows(&item.id)) {
+  let at=corner+item.at*scale;
+  if item.kind.contains("button")||item.kind=="textedit"{out.push((Rect::from_min_size(at,item.size*scale),item));}
+  reach(&item.inside,at,scale,shows,out);
+ }
+}
+/// Where the upper left corner of something goes that a file puts at a place on a screen of 1024 by 768.
+fn beside(screen:Rect,at:Vec2,size:Vec2,scale:f32)->Pos2{
+ let along=|from:f32,to:f32,at:f32,size:f32,whole:f32|if at+size/2.0>whole/2.0{to-(whole-at)*scale}else{from+at*scale};
+ pos2(along(screen.left(),screen.right(),at.x,size.x,1024.0),along(screen.top(),screen.bottom(),at.y,size.y,HIGH))
 }
 /// Draws the player's eye to a place on the screen.
 pub fn glow(painter:&egui::Painter,place:Rect){
@@ -363,6 +420,39 @@ pub fn dress(ctx:&egui::Context){
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn a_window_of_a_mod_can_be_clicked_where_its_buttons_show(){
+  let skin=Skin::default();
+  let file=r#"<dialog id="Pager" x="0" y="0" width="1024" height="768"><box id="a" x="100" y="100"><togglebutton id="Free" x="10" y="10" width="40" height="20"/></box><box id="b" x="300" y="100"><button id="Off" width="40" height="20"/></box><textedit id="Name" x="10" y="300" width="90" height="20"/></dialog>"#;
+  skin.own.borrow_mut().insert("p.xml".into(),read(file,&|_|None,&HashMap::new()).map(Rc::new));
+  let mut dialog=scripts::Dialog::default();
+  dialog.file="p.xml".into();
+  dialog.show("b",false);
+  let ctx=egui::Context::default();
+  dress(&ctx);
+  let frame=|events:Vec<egui::Event>|{
+   let input=egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(1024.0,768.0))),events,..Default::default()};
+   let mut told=Vec::new();
+   let _=ctx.run(input,|ctx|{skin.let_go();skin.foreign(ctx,3,&dialog,1.0,&mut told);});
+   told
+  };
+  let click=|x:f32,y:f32|{
+   let press=|pressed|egui::Event::PointerButton{pos:pos2(x,y),button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+   frame(vec![egui::Event::PointerMoved(pos2(x,y))]);
+   [vec![press(true)],vec![press(false)]].into_iter().flat_map(&frame).collect::<Vec<_>>()
+  };
+  frame(Vec::new());
+  assert_eq!(click(120.0,120.0),[Told{number:3,window:"Pager".into(),part:"Free".into(),toggles:true,typed:None}]);
+  assert_eq!((click(310.0,110.0),click(500.0,500.0)),(Vec::new(),Vec::new()));
+  assert_eq!([[120.0,120.0],[310.0,110.0],[500.0,500.0]].map(|[x,y]|skin.holds(pos2(x,y))),[true,false,false]);
+  click(20.0,310.0);
+  assert_eq!(frame(vec![egui::Event::Text("K".into())]),[Told{number:3,window:"Pager".into(),part:"Name".into(),toggles:false,typed:Some("K".into())}]);
+ }
+ #[test] fn a_window_of_a_mod_keeps_to_the_nearer_edge_of_a_wide_screen(){
+  let wide=Rect::from_min_size(pos2(0.0,0.0),vec2(1920.0,1080.0));
+  let scale=1080.0/HIGH;
+  assert_eq!(beside(wide,vec2(624.0,624.0),vec2(400.0,144.0),scale),pos2(1920.0-400.0*scale,1080.0-144.0*scale));
+  assert_eq!(beside(wide,vec2(0.0,0.0),vec2(256.0,64.0),scale),pos2(0.0,0.0));
+ }
  #[test] fn a_dialog_is_read_with_its_styles_and_its_faults(){
   let texts=HashMap::from([("id_tip".to_string(),"Hinweis".to_string()),("id_price".to_string(),"Preis".to_string())]);
   let sheet=|file:&str|(file=="mod:styles.xml").then(||r#"<stylesheet><define id="big" font="base:Fonts/arial_12_bold" texthalign="center"/></stylesheet>"#.to_string());

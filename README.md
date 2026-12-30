@@ -8,18 +8,18 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**81 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**82 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/80.svg" width="640" alt="">
 
 | Area | Progress | |
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
-| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
+| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
 | [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
-| [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
+| [Script API for mods](#script-api-for-mods) | <img src="docs/progress/80.svg" width="300" alt=""> | **80 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/90.svg" width="300" alt=""> | **88 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/90.svg" width="300" alt=""> | **89 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/70.svg" width="300" alt=""> | **70 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
@@ -54,6 +54,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Turntable ladder, crane, bridge layer and bulldozer | |
 | Tow trucks, boats and helicopters, which climb over what is in their way | |
 | Doors, headlights, brake lights, indicators and light mast | |
+| Slower on soft ground, and as fast as a mod says: AUBPlus drives faster with its blue lights on | How fast the vehicles of the game itself drive is a guess |
 
 ### Persons
 
@@ -69,9 +70,10 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| All 4882 scripts of the game and 42 mods parse and run | Dialogs of scripts are not shown |
-| Commands with their icons, targets, priorities and pointers | AUBPlus asks for 96 names in vain in its first minute |
+| All 4882 scripts of the game and 42 mods parse and run | AUBPlus asks for 30 names in vain in its first minute |
+| Commands with their icons, targets, priorities and pointers, and windows of a mod's own that can be clicked and written in | Several of the windows were seen in pictures only, nobody has played with them |
 | Action lists, triggers, timers, objectives and briefings | The 24 packed `.pscript` files cannot be read |
+| English texts where a mod has no German ones | |
 | Fleet, dispatch desks, alarm and radio status of AUBPlus | Physics is falling and floating only, nothing tumbles |
 
 ### Incidents

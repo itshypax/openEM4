@@ -98,6 +98,10 @@ The turntable ladder parks in front of a house, stands on its supports, rises, t
 
 The supports of the ladder, the crane and the bridge layer slide out in the animation their models bring for it and go back in before the vehicle drives. The crane and the bridge layer put them out while they already move; whether the original waits for them was not watched.
 
+### How fast they drive
+
+A vehicle drives at the speed a script gave it with `SetSpeed`, in metres a second like the speed of paths. AUBPlus sets 5 for all without blue lights and 6.5 to 7.5 with them, by the kind of vehicle. Without a script it is 11.25, which is a guess. `Specs/terrain.xml` has the share of its speed a car keeps on each kind of ground: half of it on `Land`, which missions 2 and 13 have beside their roads. A road over such ground counts as road. The way a vehicle takes does not avoid soft ground, and the traffic is not slowed down by it. `RemoveFromRouter` takes a thing out of the way: what the map has there gives back its ground, and nobody waits for a vehicle it was called for.
+
 ### Bridge layer
 
 The mobile bridge vehicle lays a pontoon bridge where the map has a place for one, which is in the missions 8, 13 and 14. The overview map marks these places, and two rings show the banks while the vehicle is selected. A right click between them sends it to the nearer one, and there it puts one pontoon after another on the water. Once the last lies there, vehicles cross on it and boats no longer pass.
@@ -238,7 +242,13 @@ A virtual object that is a barricade keeps vehicles out until a script makes a r
 
 ### What is missing
 
-In its first minute AUBPlus still asks for 96 names of the game in vain, among them dialogs.
+In its first minute AUBPlus still asks for 30 names of the game in vain. Twelve of them put commands into groups, the others are such as `SetPlacement` and `SetDeselectCaller`, of which nothing here shows what they do.
+
+Scripts open windows of their own with `GameDialog`: they load a dialog file, show or hide the window and its parts by their names, write into its texts and turn its switches. A window shows from the moment it is loaded, which follows from the mods: most never open theirs, and many hide it right after. A click on a button calls `OnClickedElement` of the mission with the names of the window and the button; a switch has turned by then. Between its buttons the map keeps the clicks, as some of these windows cover the whole screen. They stay when a mission hides the windows of the game, since mods do that to put their own in their place. The files are made for a screen of four to three; on a wider one a window keeps to the edge it is nearer to.
+
+This was looked at in pictures of AUBPlus (what a call is about), ERS (the choice of the language), the US Army Mod (its instructions), Helping Peter (the computer in the car) and the Stuttgart mod (its bar with the clock). That clicks and typing arrive is tested with a window made for that. A player who joined the game of somebody else cannot use these windows.
+
+The German texts of game and mod are read, and for a mod without any its English ones, as for five of the mods here.
 
 ### Missions of the campaign
 

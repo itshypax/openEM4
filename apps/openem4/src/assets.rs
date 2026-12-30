@@ -31,8 +31,11 @@ pub fn data_root(path:&Path)->Result<PathBuf,String>{
  }
  Err("file must be inside Data/ or Mods/<mod name>/".into())
 }
+/// The folder with the texts of a game or a mod. Mods from elsewhere bring only the English ones.
+pub fn language(data:&Path)->&'static str{if !data.join("Lang/de").is_dir()&&data.join("Lang/en").is_dir(){"Lang/en"}else{"Lang/de"}}
 pub fn lookup_in_root(root:&Path,relative:&str)->Option<PathBuf>{
  if relative.split('/').any(|c|c==".."||c.contains(':')){return None;}
+ if let Some((_,file))=relative.split_at_checked(8).filter(|(folder,_)|folder.eq_ignore_ascii_case("Lang/de/")&&language(root)=="Lang/en"){return lookup_in_root(root,&format!("Lang/en/{file}"));}
  // Exact spelling is the common case and skips one directory listing per path component.
  let direct=root.join(relative);
  if direct.is_file(){return Some(direct);}
@@ -211,26 +214,42 @@ pub fn load_poses(root:&Path,prototype:&str,animation:&str)->Result<(Mesh,Vec<Po
  find_textures(&path,&mut mesh,shine);
  Ok((mesh,poses,cycle))
 }
-/// Reads a text file of the game: UTF-16 with a byte order mark, or one byte per character.
-/// The kinds of ground that are closed to all vehicles on the road, by their names in small letters.
+/// Grounds that lead vehicles across what is closed to them.
+pub const OPEN:[&str;3]=["Freely accessible","Road","RailCrossing"];
+/// The kinds of ground that are closed to all vehicles on the road, and those that slow them down with the share of their
+/// speed that is left, by their names in small letters.
 #[derive(Clone,Debug,PartialEq)]
-pub struct Grounds(std::collections::HashSet<String>);
-impl Default for Grounds {fn default()->Self{Grounds(["barricade".to_string()].into())}}
+pub struct Grounds {closed:std::collections::HashSet<String>,slow:std::collections::HashMap<String,f32>}
+impl Default for Grounds {fn default()->Self{Grounds{closed:["barricade".to_string()].into(),slow:Default::default()}}}
 impl Grounds {
  pub fn load(root:&Path)->Self{lookup_in_root(root,"Specs/terrain.xml").and_then(|file|read_text(&file).ok()).map(|text|Grounds::read(&text)).unwrap_or_default()}
  /// Reads how well each kind of vehicle gets on. What boats go on is water, which the liquids of a map tell better.
  // shortcut: rails, which only vehicles for rough ground may cross, are open to all; close them once each vehicle has a grid of its own.
  fn read(text:&str)->Self{
-  let mut closed=Grounds::default();
+  let mut grounds=Grounds::default();
   for part in text.split("<terrain ").skip(1) {
    let part=format!("<terrain {part}");
-   let shut=|kind:&str|part.find(&format!("<{kind} ")).and_then(|at|attribute(&part,at,kind,"value")).and_then(|value|value.trim().parse::<f32>().ok())==Some(0.0);
-   if let Some(name)=attribute(&part,0,"terrain","name").filter(|_|["car","truck","offroad","boat"].into_iter().all(shut)){closed.0.insert(name.to_lowercase());}
+   let share=|kind:&str|part.find(&format!("<{kind} ")).and_then(|at|attribute(&part,at,kind,"value")).and_then(|value|value.trim().parse::<f32>().ok());
+   let Some(name)=attribute(&part,0,"terrain","name").map(str::to_lowercase) else{continue};
+   if ["car","truck","offroad","boat"].into_iter().all(|kind|share(kind)==Some(0.0)){grounds.closed.insert(name);}
+   // shortcut: what holds for cars holds for all on the road, which the files of the game and AUBPlus bear out; ask each kind once a mod tells them apart.
+   else if let Some(share)=share("car").filter(|share|*share>0.0&&*share<1.0){grounds.slow.insert(name,share);}
   }
-  closed
+  grounds
  }
- pub fn bars(&self,area:&em4_formats::e4m::Area)->bool{self.0.contains(&area.terrain.to_lowercase())}
+ pub fn bars(&self,area:&em4_formats::e4m::Area)->bool{self.closed.contains(&area.terrain.to_lowercase())}
+ /// The share of its speed a vehicle has here. A road over soft ground is a road.
+ pub fn pace(&self,areas:&[em4_formats::e4m::Area],p:[f32;2])->f32{
+  if self.slow.is_empty(){return 1.0;}
+  let mut pace=1.0f32;
+  for area in areas.iter().filter(|area|(0..2).all(|i|(area.min[i]..=area.max[i]).contains(&p[i]))&&area.contains([p[0],p[1],area.min[2]])) {
+   if OPEN.iter().any(|open|area.terrain.eq_ignore_ascii_case(open)){return 1.0;}
+   pace=pace.min(self.slow.get(&area.terrain.to_lowercase()).copied().unwrap_or(1.0));
+  }
+  pace
+ }
 }
+/// Reads a text file of the game: UTF-16 with a byte order mark, or one byte per character.
 pub fn read_text(path:&Path)->std::io::Result<String>{
  let bytes=fs::read(path)?;
  Ok(match bytes.as_slice() {
@@ -664,6 +683,16 @@ mod tests {
    [(["doctor_m","medic","doctor_m"].map(|file|format!("mod:p/{file}.e4p")).to_vec(),[3,9]),(vec![],[0,0])]);
   fs::remove_dir_all(base).unwrap();
  }
+ #[test] fn a_mod_without_german_texts_is_read_in_english(){
+  let base=tree("lang");
+  let mod_root=base.join("Mods/Test");
+  for file in ["Data/Lang/de/gui.xml","Data/Lang/en/gui.xml","Mods/Test/Lang/en/gui.xml"]{let file=base.join(file);fs::create_dir_all(file.parent().unwrap()).unwrap();fs::write(file,"x").unwrap();}
+  assert!(resolve_game_ref(&mod_root,"mod:Lang/de/gui.xml").unwrap().ends_with("Mods/Test/Lang/en/gui.xml"));
+  assert!(resolve_game_ref(&mod_root,"base:Lang/de/gui.xml").unwrap().ends_with("Data/Lang/de/gui.xml"));
+  fs::create_dir_all(mod_root.join("Lang/de")).unwrap();
+  assert!(resolve_game_ref(&mod_root,"mod:Lang/de/gui.xml").unwrap().ends_with("Data/Lang/de/gui.xml"));
+  fs::remove_dir_all(base).unwrap();
+ }
  #[test] fn textures_resolve_next_to_the_model_then_in_basedata(){
   let base=tree("tex");
   let model=base.join("Mods/Test/Models/Cars/car.v3o");
@@ -682,6 +711,12 @@ mod tests {
   let grounds=Grounds::read(&format!("<terrains>{}{}{}{}</terrains>",ground("No vehicles",["0.0";3]),ground("Rails",["0.0","0.3","0.0"]),ground("Deep Water",["0.0","0.0","1.0"]),ground("Odd",["x","0.0","0.0"])));
   let bars=|terrain:&str|grounds.bars(&em4_formats::e4m::Area{name:String::new(),id:1,min:[0.0;3],max:[1.0;3],terrain:terrain.into(),points:Vec::new()});
   assert_eq!(["no Vehicles","Barricade","Rails","Deep Water","Odd","Road"].map(bars),[true,true,false,false,false,false]);
+ }
+ #[test] fn soft_ground_slows_down_but_for_the_roads_over_it(){
+  let grounds=Grounds::read("<terrain name=\"Land\"><car value=\"0.5\" /></terrain><terrain name=\"Road\"><car value=\"1.0\" /></terrain>");
+  let area=|terrain:&str,to:f32|em4_formats::e4m::Area{name:String::new(),id:1,min:[0.0;3],max:[to,to,1.0],terrain:terrain.into(),points:[[0.0,0.0,0.0],[to,0.0,0.0],[to,to,0.0],[0.0,to,0.0]].to_vec()};
+  let areas=[area("LAND",90.0),area("No animals",90.0),area("Road",30.0)];
+  assert_eq!([[60.0,60.0],[20.0,20.0],[95.0,20.0]].map(|p|grounds.pace(&areas,p)),[0.5,1.0,1.0]);
  }
  #[test] fn a_child_brings_its_own_children(){
   let base=tree("nested");
