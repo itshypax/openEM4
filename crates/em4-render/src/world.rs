@@ -92,6 +92,19 @@ struct Terrain {vertices:wgpu::Buffer,indices:wgpu::Buffer,index_count:u32,bind:
 
 const DEPTH:wgpu::TextureFormat=wgpu::TextureFormat::Depth32Float;
 
+/// What moved since the last picture, sent to the graphics card in one piece: each `Queue::write_buffer` makes a buffer of
+/// its own, and with hundreds of them a picture the memory of the process grew by megabytes a second.
+#[derive(Default)]
+struct Uploads {bytes:Vec<u8>,targets:Vec<(Target,u64,std::ops::Range<usize>)>,buffer:Option<wgpu::Buffer>}
+enum Target {Vertices(usize),Instances(usize),Particles(usize)}
+impl Uploads {
+ fn add(&mut self,target:Target,offset:u64,bytes:&[u8]){
+  let from=self.bytes.len();
+  self.bytes.extend_from_slice(bytes);
+  self.targets.push((target,offset,from..self.bytes.len()));
+ }
+}
+
 pub struct WorldRenderer {
  gpu:crate::Gpu,depth:wgpu::TextureView,
  camera_buffer:wgpu::Buffer,camera_layout:wgpu::BindGroupLayout,camera_bind:wgpu::BindGroup,lamps:wgpu::TextureView,beam:wgpu::TextureView,terrain_params:[f32;4],
@@ -108,6 +121,7 @@ pub struct WorldRenderer {
  /// The lights that move about, those that count most first.
  pub spots:Vec<Spot>,
  textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,terrain:Option<Terrain>,
+ uploads:Uploads,
 }
 
 fn light_view(gpu:&crate::Gpu,width:u32,height:u32,pixels:&[u8])->wgpu::TextureView{
@@ -221,7 +235,7 @@ impl WorldRenderer {
   let fall=pipeline("rain and snow",&texture_layout,"vs_fall","fs_fall",&[],wgpu::BlendState::ALPHA_BLENDING,false);
   let depth=depth_view(device,&gpu.config);
   Ok(Self{gpu,depth,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   solid,shiny,water,glass,blended,pane,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),terrain_pipeline,smoke,fire,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
+   solid,shiny,water,glass,blended,pane,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),terrain_pipeline,smoke,fire,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None,uploads:Uploads::default()})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -361,14 +375,14 @@ impl WorldRenderer {
  pub fn set_vertices(&mut self,model:ModelId,vertices:&[ModelVertex]){
   let bytes=bytemuck::cast_slice(vertices);
   let buffer=&self.models[model.0].vertices;
-  if bytes.len() as u64==buffer.size(){self.gpu.queue.write_buffer(buffer,0,bytes);}
+  if bytes.len() as u64==buffer.size(){self.uploads.add(Target::Vertices(model.0),0,bytes);}
  }
  /// Moves one instance of a model; how many there are is fixed when it is added.
  pub fn set_instance(&mut self,model:ModelId,index:u32,transform:Mat4){
   let m=&mut self.models[model.0];
   let Some(place)=m.places.get_mut(index as usize) else{return};
   *place=transform[3];
-  self.gpu.queue.write_buffer(&m.instances,index as u64*64,bytemuck::bytes_of(&transform));
+  self.uploads.add(Target::Instances(model.0),index as u64*64,bytemuck::bytes_of(&transform));
  }
  /// Whether an instance of a model may be seen, if none reaches farther than `reach` from its place.
  pub fn in_view(&self,model:ModelId,reach:f32,view_proj:Mat4)->bool{
@@ -387,7 +401,27 @@ impl WorldRenderer {
   let c=&mut self.clouds[cloud.0];
   let shown=&particles[..particles.len().min(c.room as usize)];
   c.count=shown.len() as u32;
-  if !shown.is_empty(){self.gpu.queue.write_buffer(&c.particles,0,bytemuck::cast_slice(shown));}
+  if !shown.is_empty(){self.uploads.add(Target::Particles(cloud.0),0,bytemuck::cast_slice(shown));}
+ }
+ /// The commands that bring everything to where it belongs since the last picture.
+ fn copies(&mut self)->wgpu::CommandBuffer{
+  let (device,up)=(&self.gpu.device,&mut self.uploads);
+  let mut encoder=device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("uploads")});
+  let size=up.bytes.len() as u64;
+  if size>0 {
+   let buffer=match up.buffer.take().filter(|buffer|buffer.size()>=size) {
+    Some(buffer)=>buffer,
+    None=>device.create_buffer(&wgpu::BufferDescriptor{label:Some("uploads"),size:size.next_power_of_two(),usage:wgpu::BufferUsages::COPY_SRC|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false}),
+   };
+   self.gpu.queue.write_buffer(&buffer,0,&up.bytes);
+   for (target,offset,range) in up.targets.drain(..) {
+    let to=match target{Target::Vertices(i)=>&self.models[i].vertices,Target::Instances(i)=>&self.models[i].instances,Target::Particles(i)=>&self.clouds[i].particles};
+    encoder.copy_buffer_to_buffer(&buffer,range.start as u64,to,offset,range.len() as u64);
+   }
+   up.bytes.clear();
+   up.buffer=Some(buffer);
+  }
+  encoder.finish()
  }
 
  pub fn device(&self)->&wgpu::Device{&self.gpu.device}
@@ -395,7 +429,11 @@ impl WorldRenderer {
 
  /// Draws the world, then lets `overlay` add its own passes on top of the same frame, such as a user interface.
  pub fn render(&mut self,view_proj:Mat4,eye:[f32;3],ahead:[f32;3],overlay:impl FnOnce(&wgpu::Device,&wgpu::Queue,&mut wgpu::CommandEncoder,&wgpu::TextureView))->Result<(),wgpu::SurfaceError>{
-  let frame=self.gpu.surface.get_current_texture()?;
+  let copies=self.copies();
+  let frame=match self.gpu.surface.get_current_texture() {
+   Ok(frame)=>frame,
+   Err(error)=>{self.gpu.queue.submit([copies]);return Err(error);},
+  };
   let view=frame.texture.create_view(&Default::default());
   let w=self.weather;
   let with=|[x,y,z]:[f32;3],last:f32|[x,y,z,last];
@@ -460,7 +498,7 @@ impl WorldRenderer {
    }
   }
   overlay(&self.gpu.device,&self.gpu.queue,&mut encoder,&view);
-  self.gpu.queue.submit(Some(encoder.finish()));
+  self.gpu.queue.submit([copies,encoder.finish()]);
   frame.present();
   Ok(())
  }
