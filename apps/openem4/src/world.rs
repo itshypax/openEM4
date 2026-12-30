@@ -1749,8 +1749,10 @@ impl Speaker {
   }
   for (id,sound,at) in stage.sounds() {
    let voice=voices.entry(id).or_insert_with(||{
-    let file=fs::File::open(assets::resolve_game_ref(stage.root.as_deref()?,&sound.file)?).ok()?;
+    let path=assets::resolve_game_ref(stage.root.as_deref()?,&sound.file)?;
     let voice=rodio::Player::connect_new(device.mixer());
+    if crate::voices::is_film(&sound.file){voice.append(crate::voices::film(&path)?);return Some(voice);}
+    let file=fs::File::open(path).ok()?;
     if sound.looped{voice.append(rodio::Decoder::new_looped(std::io::BufReader::new(file)).ok()?);}else{voice.append(rodio::Decoder::try_from(file).ok()?);}
     Some(voice)
    });

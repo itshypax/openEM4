@@ -1,6 +1,8 @@
 //! What persons say and cry, by the tables `Specs/audiocommands.xml` and `Specs/audioscreams.xml`, and the sirens.
+use em4_formats::mpg;
+use rodio::Source;
 use serde::{Deserialize,Serialize};
-use std::collections::HashMap;
+use std::{collections::HashMap,fs,io::Cursor,path::Path};
 
 /// The samples of each entry of such a table, by its name in small letters.
 pub fn table(text:&str)->HashMap<String,Vec<String>>{
@@ -12,6 +14,14 @@ pub fn table(text:&str)->HashMap<String,Vec<String>>{
   if tag.starts_with("sample "){if let Some(file)=value("file=\""){found.entry(name.clone()).or_default().push(file.to_string());}}
  }
  found
+}
+/// Whether a recording is a film, of which only the sound is wanted.
+pub fn is_film(file:&str)->bool{file.to_lowercase().ends_with(".mpg")}
+/// The sound of a film. It is read whole, as only that says how long it lasts.
+pub fn film(path:&Path)->Option<rodio::buffer::SamplesBuffer>{
+ let film=fs::read(path).ok()?;
+ let sound=rodio::Decoder::new(Cursor::new(mpg::track(&film,mpg::SOUND))).ok()?;
+ Some(rodio::buffer::SamplesBuffer::new(sound.channels(),sound.sample_rate(),sound.collect::<Vec<_>>()))
 }
 /// The folder a person has its voice in, by the `Gender` and the `Voice` of its prototype. Animals have none, and neither have some persons.
 pub fn folder(gender:i64,voice:i64)->Option<String>{

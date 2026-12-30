@@ -33,7 +33,7 @@ pub struct Desk {
  pub close:bool,
  /// The number of the mission that is to follow.
  pub next:Option<i64>,
- /// Until when the last comment is being said.
+ /// Until when the last comment without a film is being read.
  said:f64,
 }
 impl Desk {
@@ -53,20 +53,12 @@ impl Desk {
   if let Some(name @ Value::Text(_))=name{self.mark(&format!("{kind}{}",name.to_text()),true);}
  }
 }
-/// How many seconds a film lasts: the clock in the last of the packs an MPEG program stream is cut into.
-fn film_length(film:&[u8])->Option<f64>{
- let at=film.windows(4).rposition(|four|four==[0,0,1,0xba])?;
- let clock:[u64;5]=std::array::from_fn(|i|film.get(at+4+i).copied().unwrap_or_default().into());
- let ticks=if clock[0]>>6==1{(clock[0]>>3&7)<<30|(clock[0]&3)<<28|clock[1]<<20|(clock[2]>>3)<<15|(clock[2]&3)<<13|clock[3]<<5|clock[4]>>3}
-  else{(clock[0]>>1&7)<<30|clock[1]<<22|(clock[2]>>1)<<15|clock[3]<<7|clock[4]>>1};
- Some(ticks as f64/90000.0)
-}
 impl Stage {
- /// The supervisor speaks his comments in films. Nothing here plays them, but a comment takes as long as its film.
+ /// The supervisor speaks his comments in films, of which only the sound is played. One without a film takes the time to read it.
  pub(super) fn comment(&mut self,key:&str){
-  let film=self.root.as_ref().and_then(|root|assets::lookup_in_root(root,&format!("Lang/de/Supervisor/{key}.mpg"))).and_then(|path|fs::read(path).ok());
+  if self.say(key){return;}
   let letters=self.strings.get(&key.to_lowercase()).map_or(0,|text|text.chars().count());
-  self.desk.said=self.seconds+film.and_then(|film|film_length(&film)).unwrap_or(letters as f64/READING).max(2.0);
+  self.desk.said=self.seconds+(letters as f64/READING).max(2.0);
  }
  /// The calls about the windows, `None` for those that are none.
  pub(super) fn window(&mut self,name:&str,args:&[Value])->Option<Value>{
@@ -85,7 +77,10 @@ impl Stage {
   }
   Some(match name {
    "Mission::RemoveAllObjectives"=>{self.objectives.clear();Value::Void},
-   "Mission::IsCommentPlaying"=>truth(self.seconds<desk.said),
+   "Mission::IsCommentPlaying"=>{
+    let films=self.sounds.get(&self.voice).map(|sound|&sound.file).into_iter().chain(&self.to_say).any(|file|voices::is_film(file));
+    truth(films||self.seconds<desk.said)
+   },
    "ScriptInterface::EnableTutorialMode"|"ScriptInterface::DisableTutorialMode"=>{
     desk.teaches=name.contains("Enable");
     if !desk.teaches{desk.blinks.clear();desk.shut.clear();}
@@ -151,16 +146,5 @@ mod tests {
   assert!(stage.desk.close&&stage.desk.fleet.is_none()&&!stage.desk.blinks("unit:rw"));
   asks(&mut stage,"DisableTutorialMode",&[]);
   assert!(!stage.desk.shut("list:1")&&!stage.desk.blinks("command:Lift"));
- }
- #[test] fn a_film_lasts_as_long_as_its_last_clock_says(){
-  // 2 s are 180000 ticks of 90 kHz, written the MPEG-1 and the MPEG-2 way.
-  let ticks=180_000u64;
-  let old=[0x21|(ticks>>30<<1) as u8,(ticks>>22) as u8,(ticks>>14) as u8|1,(ticks>>7) as u8,(ticks<<1) as u8|1];
-  let new=[0x44|(ticks>>27&0x38) as u8|(ticks>>28&3) as u8,(ticks>>20) as u8,(ticks>>12&0xf8) as u8|4|(ticks>>13&3) as u8,(ticks>>5) as u8,(ticks<<3) as u8|4];
-  for clock in [old,new] {
-   let film=[&[0,0,1,0xba,0x21,0,1,0,1,9][..],&[0,0,1,0xba],&clock,&[7,7,7]].concat();
-   assert_eq!(film_length(&film),Some(2.0));
-  }
-  assert_eq!(film_length(b"no film"),None);
  }
 }

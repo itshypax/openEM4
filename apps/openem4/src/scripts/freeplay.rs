@@ -373,6 +373,7 @@ impl Stage {
    let (event,_,told)=self.freeplay.rates[chosen].clone();
    let Some(more)=self.happen(event) else{continue};
    self.freeplay.last=-self.freeplay.fact(&format!("{}.MinDurationBetweenEventsOffset",EVENTS[event].0),0.0);
+   self.say(&told);
    self.tell(told+more);
    return;
   }

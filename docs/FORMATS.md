@@ -118,6 +118,10 @@ That picture holds the light. It is 64 pixels wide and 128 high in the game and 
 
 The same picture explains more of what stands near the end of the file. Behind the scoring table come a byte (bloom on), 4 floats of the bloom (the third is its exponent, the others are bias, scale and offset in an order that is not known), its passes as a u32, then two u32 256 and a grid of that size with one byte for each cell. Behind the grid stand a u32, a direction of 3 floats (not known), the least and the greatest current of the water (0.2 and 1 in mission 8), the lowest corner of a box, a float 1200, the size of a grid as two u32, the u32 0, 256 and 0, and the strength of the shadows of objects and of the ground as a u32 each, from 0 to 255. The picture also shows a time of the map, 8:14:49, which was not found in the file. The reader takes none of these yet.
 
+### Films (`.mpg`)
+
+MPEG-1 program streams. The sound is track 0xC0, MPEG-1 layer II: 32 kHz mono in the comments of the base game, 44.1 kHz stereo in those of the Deluxe missions. The comments lie in `Lang/<language>/Supervisor` under the key of their text. The clock of the stream runs up to 1.8 seconds past the end of the sound, so the length comes from the decoded sound.
+
 ### Unit files
 
 `Units/Vehicles/<group>/<unit>/unit.xml` (UTF-16) describes a vehicle the player can call, once under `campaign` and once under `freeplay`: `prototype`, `space` (the seats), `loadspace` (how many it takes to hospital or prison) and `personnel` with a `unit` for each kind of person, whose `defaultcount` says how many come along unless the player chooses otherwise. The prototypes of the base game have 0 for `NumPassengers` and `NumTransports`, so these numbers count there; those of AUBPlus fill both in. `Units/Personnel/<group>/<unit>/unit.xml` names the prototypes of a kind of person, one or more for each `level`.

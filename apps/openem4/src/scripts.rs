@@ -1336,11 +1336,19 @@ impl Stage {
  fn tell(&mut self,text:String){
   if !text.is_empty(){self.messages.push(self.strings.get(&text.to_lowercase()).cloned().unwrap_or(text));}
  }
- /// The recording of a text by the key of that text.
+ /// Has the recording of a text spoken once the voices before it are done, if there is one.
+ fn say(&mut self,key:&str)->bool{
+  let recording=self.recording(key);
+  let found=recording.is_some();
+  self.to_say.extend(recording);
+  self.speak();
+  found
+ }
+ /// The recording of a text by the key of that text. The supervisor has his in films.
  fn recording(&self,key:&str)->Option<String>{
   let root=self.root.as_ref()?;
   if key.is_empty(){return None;}
-  VOICES.iter().map(|folder|format!("mod:{folder}/{key}.wav")).find(|file|assets::resolve_game_ref(root,file).is_some())
+  VOICES.iter().map(|folder|format!("mod:{folder}/{key}.wav")).chain([format!("mod:Lang/de/Supervisor/{key}.mpg")]).find(|file|assets::resolve_game_ref(root,file).is_some())
  }
  /// Reads the player the briefing of mission `index`, as the game does while it loads.
  fn brief(&mut self,title:&str,index:u32){
@@ -2873,10 +2881,13 @@ impl Stage {
  }
  /// Starts a sample and hands out the number scripts know it by.
  fn play(&mut self,file:String,at:Option<[f64;3]>,looped:bool)->i64{
+  use rodio::Source;
   // A file that is missing or cannot be read has run out at once, so nothing waits for it.
   let length=if looped{f64::INFINITY}else{
-   self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,&file)).and_then(|path|fs::File::open(path).ok())
-    .and_then(|file|rodio::Decoder::try_from(file).ok()).and_then(|sample|rodio::Source::total_duration(&sample)).map_or(0.0,|length|length.as_secs_f64())
+   self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,&file)).and_then(|path|{
+    let length=if voices::is_film(&file){voices::film(&path)?.total_duration()}else{rodio::Decoder::try_from(fs::File::open(path).ok()?).ok()?.total_duration()};
+    length.map(|length|length.as_secs_f64())
+   }).unwrap_or(0.0)
   };
   self.last_sound+=1;
   if length>0.0{self.sounds.insert(self.last_sound,Sound{file,at,looped,volume:1.0,follows:None,ends:self.seconds+length});}
@@ -3006,8 +3017,7 @@ impl Stage {
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
    "Game::ShowHelpTextWindow"|"Mission::PlayComment"|"Lang::PlayComment"=>{self.comment(&text(0));self.tell(text(0));Value::Void},
    "Mission::PlayHint"|"Lang::PlayHint"=>{
-    self.to_say.extend(self.recording(&text(0)));
-    self.speak();
+    self.say(&text(0));
     self.tell(text(0));Value::Void
    },
    // It takes the place of the one before, whose voice the tutorial hands over; the rest says where the window goes.
@@ -3049,7 +3059,9 @@ impl Stage {
      objective.done=done;
      if done{objective.accomplished.clone()}else{objective.reopened.clone()}
     });
-    self.tell(comment.unwrap_or_default());
+    let comment=comment.unwrap_or_default();
+    self.say(&comment);
+    self.tell(comment);
     Value::Void
    },
    // shortcut: how well a mission has to go for which comment is a guess by their words; watch the game for it.
@@ -3140,7 +3152,7 @@ impl Stage {
    // Mods pick their texts by the language of the game; the ones loaded are the German ones.
    "System::GetEnvString"=>Value::text(if text(0)=="s_language"{"de"}else{""}),
    // shortcut: an event is told like a hint and its place is dropped; keep events once there is a list to jump from.
-   "Game::ShowEvent"=>{self.tell(text(0));Value::Int(0)},
+   "Game::ShowEvent"=>{self.say(&text(0));self.tell(text(0));Value::Int(0)},
    "Game::SetEventFinished"=>Value::Void,
    name if name.starts_with("Weather::")=>self.weather.call(&name[9..],args),
    "Audio::PlaySample"=>Value::Int(self.play(text(0),None,false)),
@@ -4552,6 +4564,10 @@ impl Scripts {
    self.interp.host.score=score;
    let said=if state==FAILED{self.ask_mission("GetFailReason",Vec::new())}else{score.and_then(|_|self.ask_mission("GetSuccessComment",vec![Value::Native(Rc::from("MissionScoring"),0)]))};
    let key=said.map_or(String::new(),|said|said.to_text());
+   let stage=&mut self.interp.host;
+   stage.to_say.clear();
+   stage.hush();
+   stage.say(&key);
    let reason=self.interp.host.strings.get(&key.to_lowercase()).cloned().unwrap_or(key);
    self.outcome=Some(Outcome{won:state==SUCCEEDED,reason,score});
    // The tutorial names the first mission as the next when its last timer rings, which it winds up again every time it looks.
@@ -7947,6 +7963,30 @@ mod tests {
   assert_eq!(order(1,0.1),(vec!["TUT.wav".to_string()],Some("Do this".to_string())));
   assert_eq!(order(2,1.1),(vec![],None));
   assert_eq!((scripts.stage().messages.len(),scripts.stage().thing(5).unwrap().data,scripts.problems.len()),(3,1,0));
+  fs::remove_dir_all(&root).unwrap();
+ }
+ #[test] fn the_supervisor_speaks_from_his_films_when_the_one_before_is_done(){
+  let root=std::env::temp_dir().join(format!("openem4-films-{}",std::process::id()));
+  // Silence: frames of 36 ms, 64 kbit/s and 32 kHz, 28 of them for a second.
+  let frame=[&[0xff,0xfd,0x48,0xc0][..],&[0;284]].concat();
+  let film=(0..28).flat_map(|_|[&[0,0,1,0xc0,1,33,0x0f][..],&frame].concat()).collect::<Vec<u8>>();
+  fs::create_dir_all(root.join("Lang/de/Supervisor")).unwrap();
+  for name in ["OBJ_A","OBJ_B"]{fs::write(root.join(format!("Lang/de/Supervisor/{name}.mpg")),&film).unwrap();}
+  let mut stage=stage();
+  stage.root=Some(root.clone());
+  let mut scripts=Scripts::new(stage);
+  let mut now=|names:&[&str],dt:f32|{
+   for name in names{scripts.stage().global("Mission::PlayComment",&[Value::text(name)]);}
+   scripts.step(dt);
+   let stage=scripts.stage();
+   (stage.sounds().map(|(_,sound,_)|sound.file.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>().join(" "),stage.global("Mission::IsCommentPlaying",&[]).unwrap().truth())
+  };
+  assert_eq!(now(&["OBJ_A","OBJ_B"],0.1),("OBJ_A.mpg".into(),true));
+  assert_eq!(now(&[],0.8),("OBJ_A.mpg".into(),true));
+  assert_eq!(now(&[],0.2),("OBJ_B.mpg".into(),true));
+  assert_eq!(now(&[],1.1),(String::new(),false));
+  // One that has no film takes the time to read it.
+  assert_eq!((now(&["OBJ_C"],1.9).1,now(&[],0.2).1),(true,false));
   fs::remove_dir_all(&root).unwrap();
  }
  #[test] fn sirens_wail_on_the_way_and_who_falls_cries(){

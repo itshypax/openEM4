@@ -9,6 +9,7 @@ pub mod emitter;
 pub mod v3o_text;
 pub mod e4m;
 pub mod eft;
+pub mod mpg;
 pub mod v3o_packed;
 pub mod v3o_mesh;
 pub mod skeletal;
