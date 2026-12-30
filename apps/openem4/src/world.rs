@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
+use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -145,25 +145,27 @@ fn spread(corners:[[f32;4];3],fine:f32,length:impl Fn([f32;3])->f32,mut take:imp
   }
  }
 }
-/// What stands about on a map for persons to walk round: a model, everywhere it stands, and the heights it counts at.
-type Wall=(Vec<ModelVertex>,Vec<u32>,Vec<Mat4>,(f32,f32));
+/// What stands about on a map for persons to walk round: a model, the things that have it with their places, and the
+/// heights it counts at.
+type Wall=(Vec<ModelVertex>,Vec<u32>,Vec<(u64,Mat4)>,(f32,f32));
 /// Blocks the ground of the persons where something stands. That takes seconds, so all cores share it.
-// shortcut: as the map begins; what scripts put there, move or take away changes nothing. Block and join again once somebody is seen to walk round a thing that is gone.
-fn wall_off(feet:&mut Footways,walls:&[Wall],grid:&Grid,map:&Map){
- let jobs:Vec<(&Wall,&Mat4)>=walls.iter().flat_map(|wall|wall.2.iter().map(move |place|(wall,place))).collect();
+/// Says which cells each thing covers.
+fn wall_off(feet:&mut Footways,walls:&[Wall],grid:&Grid,map:&Map)->Vec<(u64,Vec<usize>)>{
+ let (jobs,ground):(Vec<(&Wall,&(u64,Mat4))>,&Grid)=(walls.iter().flat_map(|wall|wall.2.iter().map(move |place|(wall,place))).collect(),&feet.ground);
  let next=AtomicUsize::new(0);
  let work=||{
-  let mut cells=HashSet::new();
-  while let Some(((vertices,indices,_,band),place))=jobs.get(next.fetch_add(1,Ordering::Relaxed)) {
-   cells.extend(footprint(vertices,indices,**place,*band,nav::FOOT_CELL,Some(grid),|x,y|surface_z(map,grid,x,y)).into_iter().map(|p|p.map(|v|(v/nav::FOOT_CELL).floor() as i32)));
+  let mut done=Vec::new();
+  while let Some(((vertices,indices,_,band),(id,place)))=jobs.get(next.fetch_add(1,Ordering::Relaxed)) {
+   done.push((*id,ground.covered(&footprint(vertices,indices,*place,*band,nav::FOOT_CELL,Some(grid),|x,y|surface_z(map,grid,x,y)))));
   }
-  cells
+  done
  };
- let blocked:Vec<HashSet<[i32;2]>>=thread::scope(|scope|{
+ let covered:Vec<(u64,Vec<usize>)>=thread::scope(|scope|{
   let workers:Vec<_>=(0..thread::available_parallelism().map_or(1,usize::from)).map(|_|scope.spawn(work)).collect();
-  workers.into_iter().map(|worker|worker.join().unwrap()).collect()
+  workers.into_iter().flat_map(|worker|worker.join().unwrap()).collect()
  });
- for cell in blocked.into_iter().flatten(){feet.ground.block(cell.map(|v|(v as f32+0.5)*nav::FOOT_CELL));}
+ for (_,cells) in &covered{feet.ground.fill(cells);}
+ covered
 }
 /// Prototypes whose top side vehicles drive on.
 // shortcut: told by name, and one level only, so a road under such a bridge is cut; read the real marker once it is known.
@@ -229,8 +231,11 @@ fn block_slopes(grid:&mut Grid,map:&Map){
 }
 /// Blocks the ground that lies under the water of the map. A bridge deck over the water stays open.
 fn block_water(grid:&mut Grid,map:&Map){for p in soaked(grid,map){grid.block(p);}}
+fn wet(grid:&Grid,map:&Map,p:[f32;2])->bool{
+ map.liquids.iter().any(|liquid|liquid.points.first().is_some_and(|level|surface_z(map,grid,p[0],p[1])<level[2])&&liquid.covers(p))
+}
 fn soaked(grid:&Grid,map:&Map)->Vec<[f32;2]>{
- map.liquids.iter().filter_map(|liquid|Some((liquid,liquid.points.first()?[2]))).flat_map(|(liquid,level)|grid.centres().filter(move |&p|surface_z(map,grid,p[0],p[1])<level&&liquid.covers(p))).collect()
+ grid.centres().filter(|&p|wet(grid,map,p)).collect()
 }
 /// The cells vehicles cross a laid bridge on, with the banks on both sides, which are steep.
 fn crossing(place:&BridgePoint)->Vec<[f32;2]>{
@@ -262,13 +267,12 @@ fn waterways(map:&Map,things:&Grid)->Grid{
 }
 /// Closes the ground that came under water to vehicles, and opens the water to boats.
 // shortcut: ground that falls dry stays closed; open it again once a mission lets water go while it runs.
-fn rise(grid:&mut Grid,map:&Map,things:&Grid){
- grid.water=Some(waterways(map,things).into());
- let (mut before,mut wet)=(things.clone(),things.clone());
- block_water(&mut wet,map);
- before.inflate(2);
- wet.inflate(2);
- for p in wet.centres().filter(|&p|before.is_free(p)&&!wet.is_free(p)){grid.block(p);}
+fn rise(grid:&mut Grid,map:&Map,covers:&mut Covers){
+ grid.water=Some(waterways(map,&covers.things).into());
+ let mut lake=covers.things.emptied();
+ block_water(&mut lake,map);
+ lake.inflate(nav::CLEARANCE);
+ for p in lake.centres().filter(|&p|!lake.is_free(p)){grid.block(p);covers.bare.block(p);}
 }
 /// Cuts an outline into triangles by taking off, one after the other, a corner that has no other point inside.
 fn ears(points:&[[f32;3]])->Vec<u32>{
@@ -960,9 +964,7 @@ impl Blinker {
   thing.visible()&&match self.kind{lamps::PLAIN=>self.by_day||night>0.0,lamps::SPECIAL=>thing.lights.special,kind=>thing.signal==kind}
  }
 }
-struct LoadReport {grid:Grid,feet:Footways,
- /// What the things of the map cover, without the ground and the water: boats go wherever this and the banks leave them.
- things:Grid,
+struct LoadReport {grid:Grid,feet:Footways,covers:Covers,
  /// Where each object of the map is drawn, by its id: the model, the instance and its place.
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
  /// What covers each house that can be entered, by the id of the house: the model and the instance.
@@ -1000,7 +1002,7 @@ fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),feet:Footways::new(map.half_extent()),things:Grid::new([0.0;2]),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),feet:Footways::new(map.half_extent()),covers:Covers::default(),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -1013,7 +1015,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  // shortcut: what a lamp throws is there for the whole game, so it stays when the lamp is gone; draw it anew once many burn down.
  let mut lamps=Lamps::new(map.half_extent());
  let mut pictures:HashMap<String,Option<(u32,u32,Vec<u8>)>>=HashMap::new();
- let (mut walls,mut entries)=(Vec::new(),Vec::new());
+ let (mut walls,mut entries,mut covering)=(Vec::new(),Vec::new(),HashMap::<u64,[Vec<usize>;2]>::new());
  for key in &order {
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
@@ -1088,26 +1090,29 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
   if !is_deck(key)&&!opens(key)&&!key.contains("/persons/") {
    // shortcut: trees are told by their folder, a tree model elsewhere blocks with its whole crown.
    let band=(OBSTACLE_BAND.0,if key.contains("/trees/"){TRUNK_TOP}else{OBSTACLE_BAND.1});
-   for &transform in &transforms {
+   let ids:Vec<u64>=placed.iter().filter(|i|seen(i)).map(|&i|map.objects[i].id as u64).collect();
+   for (&id,&transform) in ids.iter().zip(&transforms) {
     let points=footprint(&vertices,&indices,transform,band,nav::CELL,None,|x,y|surface_z(map,&report.grid,x,y));
+    covering.entry(id).or_default()[0]=report.grid.covered(&points);
     for p in points{report.grid.block(p);}
    }
    if key.contains("/openhouses/") {
     let ways=assets::resolve_game_ref(&loader.root,prototype).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_assembly::entrances(&bytes)).unwrap_or_default();
     entries.extend(transforms.iter().flat_map(|&place|ways.iter().map(move |&door|transform_point(place,door))));
    }
-   walls.push((vertices,indices,transforms.clone(),(BODY.0,BODY.1.min(band.1))));
+   walls.push((vertices,indices,ids.into_iter().zip(transforms.iter().copied()).collect(),(BODY.0,BODY.1.min(band.1))));
    // The vehicles a map comes with are scenery: they stand in the way and incidents happen at them.
   }
   report.models+=1;report.objects+=transforms.len();
  }
  renderer.set_lamps(Lamps::SIDE as u32,&lamps.pixels);
- report.things=report.grid.clone();
- let water=waterways(map,&report.grid);
- block_slopes(&mut report.grid,map);
- block_water(&mut report.grid,map);
- // Two cells are about the half width of a truck.
- report.grid.inflate(2);
+ let things=report.grid.clone();
+ let water=waterways(map,&things);
+ let mut bare=things.emptied();
+ block_slopes(&mut bare,map);
+ block_water(&mut bare,map);
+ for grid in [&mut bare,&mut report.grid]{grid.inflate(nav::CLEARANCE);}
+ for p in bare.centres().filter(|&p|!bare.is_free(p)){report.grid.block(p);}
  // Scripts open some of the barred places, so what lies behind one is no closed off corner either.
  let barred:Vec<[f32;2]>=map.areas.iter().filter(|area|scripts::bars(area)).flat_map(|area|ground_of(&report.grid,area).into_iter().filter(|&p|!bridged(&report.grid,area,p))).collect();
  for &p in &barred{report.grid.open(p);}
@@ -1115,23 +1120,21 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  let shut:Vec<[f32;2]>=map.bridge_points.iter().flat_map(crossing).filter(|&p|!report.grid.is_free(p)).collect();
  for &p in &shut{report.grid.open(p);}
  report.grid.keep_largest_region();
- for p in shut.into_iter().chain(barred){report.grid.block(p);}
+ for p in shut.into_iter().chain(barred){report.grid.block(p);bare.block(p);}
  report.grid.water=Some(water.into());
- wall_off(&mut report.feet,&walls,&report.things,map);
+ for (id,cells) in wall_off(&mut report.feet,&walls,&things,map){covering.entry(id).or_default()[1]=cells;}
+ report.covers=Covers::new(things,bare,covering,&report.feet);
  // Some doors have a sill or a frame that is too narrow for the grid. A flat upstairs has its door up there.
  for door in entries.iter().filter(|door|door[2]<surface_z(map,&report.grid,door[0],door[1])+nav::STAIR) {
   for dx in -1..=1 {for dy in -1..=1 {report.feet.ground.open([door[0]+dx as f32*nav::FOOT_CELL,door[1]+dy as f32*nav::FOOT_CELL]);}}
  }
- for p in soaked(&report.things,map){report.feet.set(p,true);}
+ for p in soaked(&report.covers.things,map){report.feet.set(p,true);}
  report.feet.join();
  Ok(report)
 }
 
-/// Opens the ground a vehicle of the map stood on, which was as much in the way as a house until it drove off.
-fn leave(grid:&mut Grid,feet:&mut Footways,unit:&Unit){
- for p in fill(&unit.body(nav::CELL*2.0)){grid.open(p);}
- for p in fill(&unit.body(nav::FOOT_CELL)){for (dx,dy) in [(0.0,0.0),(0.5,0.0),(0.0,0.5),(0.5,0.5)]{feet.clear([p[0]+dx*nav::FOOT_CELL,p[1]+dy*nav::FOOT_CELL]);}}
-}
+/// Gives the ground of a thing of the map back that is gone.
+fn lift(covers:&mut Covers,id:u64,grid:&mut Grid,feet:&mut Footways,map:&Map){covers.lift(id,grid,feet,|grid,p|wet(grid,map,p));}
 /// The free spot closest to `goal` where a vehicle of this radius, whichever way it ends up facing, touches
 /// none of the others, neither where they stand nor where they are heading.
 fn parking(grid:&Grid,vehicles:&[Vehicle],except:Option<usize>,goal:[f32;2],radius:f32)->Option<[f32;2]>{
@@ -2015,8 +2018,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   for (prototype,count,error) in report.failed.iter().take(12){eprintln!("  {count}x {prototype}: {error}");}
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
- let mut woken:HashSet<u64>=HashSet::new();
- let things=report.things;
+ let mut covers=report.covers;
  let mut feet=report.feet;
  let (mut grid,mut placed,lids,mut house_doors,shining,lights,mut blinkers)=(report.grid,report.placed,report.lids,report.house_doors,report.shining,report.signals,report.blinkers);
  // The lights round an area a mission warns of: strips on the ground that flash.
@@ -2300,7 +2302,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let stage=scripts.stage();
       if stage.film.steers(){camera=orbit(&map,&grid,&stage.film.seen(stage.seconds()));}
       for span in scripts.stage().spans.iter().filter(|span|span.done()) {
-       if !bridges.contains(&span.place.id){bridges.push(span.place.id);open_bridge(&mut grid,&map,&span.place);for p in crossing(&span.place){feet.set(p,false);}feet.join();}
+       if !bridges.contains(&span.place.id){bridges.push(span.place.id);for grid in [&mut grid,&mut covers.bare]{open_bridge(grid,&map,&span.place);}for p in crossing(&span.place){feet.set(p,false);}feet.join();}
       }
       // Scripts select and deselect too: AUBPlus selects the object that starts the shift.
       if scripts.stage().selected!=all {
@@ -2354,14 +2356,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if there==map.liquids{continue;}
         map.liquids=there;
         for (name,sheet) in &sheets{renderer.set_instance(*sheet,0,if stage.flows(name){SHEET}else{NOWHERE});}
-        rise(&mut grid,&map,&things);
-        for p in soaked(&things,&map){feet.set(p,true);}
+        rise(&mut grid,&map,&mut covers);
+        for p in soaked(&covers.things,&map){feet.set(p,true);}
         feet.join();
         continue;
        }
        let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id)|Change::Ground(id))=change else{continue};
        if let Change::Ground(_)=change {
-        if let Some(area)=scripts.stage().areas.iter().find(|area|u64::from(area.id)==id){reshape(&mut grid,area);}
+        if let Some(area)=scripts.stage().areas.iter().find(|area|u64::from(area.id)==id){for grid in [&mut grid,&mut covers.bare]{reshape(grid,area);}}
         continue;
        }
        // A vehicle of the map is scenery until it drives or the player has it.
@@ -2369,7 +2371,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let wakes=scripts.stage().thing(id).is_some_and(|thing|thing.kind==scripts::VEHICLE&&(drives||thing.yours()));
        if let Some((model,instance,_))=wakes.then(||placed.remove(&id)).flatten() {
         renderer.set_instance(model,instance,NOWHERE);
-        woken.insert(id);
+        lift(&mut covers,id,&mut grid,&mut feet,&map);
         waiting.push(Change::Created(id));
         if let Change::Sent(_)=change{waiting.push(change);}
         continue;
@@ -2421,6 +2423,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if let Some(&(model,instance,transform))=placed.get(&id).filter(|_|!person) {
         // A gate of the map that scripts opened and a tree that burnt down show as another model, in the place of their own.
         let shown=thing.filter(|thing|thing.visible());
+        if covers.holds(id)&&shown.is_none_or(|thing|(0..3).any(|i|(thing.position[i] as f32-transform[3][i]).abs()>nav::STEP)){lift(&mut covers,id,&mut grid,&mut feet,&map);}
         // Scripts move some of them too, a crane for one.
         let transform=shown.map_or(transform,|thing|model_matrix(thing.position.map(|v|v as f32),&thing.rotation.map(|v|v as f32)));
         // A house that can be entered keeps its model, which its ceiling comes off.
@@ -2486,8 +2489,6 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            vehicle.follow(thing,true,|x,y|surface_z(&map,ground,x,y));
            vehicle.show(&mut renderer);
            vehicle.own=scripts.stage().unit(id);
-           // shortcut: a wall right beside it is opened with the ground it stood on, keep what blocks each cell once somebody drives through one.
-           if woken.remove(&id){leave(&mut grid,&mut feet,&vehicle.unit);}
            vehicles.push(vehicle);
           },
           Err(error)=>{eprintln!("script vehicle {}: {error}",thing.prototype);reported.insert(thing.prototype.clone());},
@@ -2553,7 +2554,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         let unit=&mut vehicle.unit;
         (unit.position,unit.heading,unit.top_speed)=([at[0],at[1],float_z(&map,&grid,at[0],at[1])],turn,lanes[*lane].speed);
         unit.send(rest_of(&lanes[*lane].line,at).map(|(route,_)|route.to_vec()).unwrap_or_default());
-        leave(&mut grid,&mut feet,&vehicle.unit);
+        lift(&mut covers,*id,&mut grid,&mut feet,&map);
         renderer.set_instance(model,instance,NOWHERE);
         placed.remove(id);
         cars.push(Car{vehicle,lane:*lane,prototype:prototype.clone(),thing:scripts.is_some().then_some(*id)});
@@ -3152,10 +3153,12 @@ mod tests {
   // apart from the start, nothing changes.
   let lake=std::mem::take(&mut map.liquids);
   let mut grid=walls.clone();
-  rise(&mut grid,&map,&walls);
+  let mut covers=Covers::default();
+  (covers.things,covers.bare)=(walls.clone(),walls.emptied());
+  rise(&mut grid,&map,&mut covers);
   assert!(grid.is_free([-150.0,-150.0])&&!grid.under(true).is_free([-150.0,-150.0]));
   map.liquids=lake;
-  rise(&mut grid,&map,&walls);
+  rise(&mut grid,&map,&mut covers);
   assert!(!grid.is_free([-150.0,-150.0])&&grid.is_free([450.0,450.0]));
   assert!(grid.under(true).is_free([-150.0,-150.0])&&!grid.under(true).is_free([100.0,100.0]));
   // A river covers what lies within its reach of its course.

@@ -12,7 +12,7 @@ const JUMP:f32=80.0;
 /// How high above the ground the floor of a house may lie that one walks into: a flight of steps.
 pub const STAIR:f32=60.0;
 
-#[derive(Clone)]
+#[derive(Clone,Default)]
 pub struct Grid {cell:f32,width:usize,height:usize,half:[f32;2],blocked:Vec<bool>,
  /// Height of a surface built over the terrain, `f32::MIN` where there is none.
  decks:Vec<f32>,
@@ -41,6 +41,9 @@ impl Grid {
  pub fn centres(&self)->impl Iterator<Item=[f32;2]>+'_{(0..self.blocked.len()).map(|c|self.centre(c))}
  pub fn block(&mut self,p:[f32;2]){if let Some(c)=self.at(p){self.blocked[c]=true;}}
  pub fn open(&mut self,p:[f32;2]){if let Some(c)=self.at(p){self.blocked[c]=false;}}
+ pub fn fill(&mut self,cells:&[usize]){for &cell in cells{self.blocked[cell]=true;}}
+ /// The same ground with nothing on it.
+ pub fn emptied(&self)->Grid{Grid{blocked:vec![false;self.blocked.len()],water:None,..self.clone()}}
  pub fn block_disc(&mut self,p:[f32;2],radius:f32){
   let steps=(radius/self.cell).ceil() as i32;
   for dy in -steps..=steps {for dx in -steps..=steps {
@@ -107,6 +110,15 @@ impl Grid {
     if !before[c]&&self.neighbours(c).any(|(n,_)|before[n]){self.blocked[c]=true;}
    }
   }
+ }
+ /// The four cells a cell shares a side with.
+ fn beside(&self,cell:usize)->impl Iterator<Item=usize>+'_{self.neighbours(cell).filter(|&(_,step)|step==10).map(|(next,_)|next)}
+ /// The cells these points lie in, each once.
+ pub fn covered(&self,points:&[[f32;2]])->Vec<usize>{
+  let mut cells:Vec<usize>=points.iter().filter_map(|&p|self.at(p)).collect();
+  cells.sort_unstable();
+  cells.dedup();
+  cells
  }
  /// The eight surrounding cells with their step cost.
  fn neighbours(&self,cell:usize)->impl Iterator<Item=(usize,u32)>+'_{
@@ -203,9 +215,11 @@ const POCKET:u32=16;
 /// Where persons walk: between walls and through doors, which are too narrow for the grid of the vehicles.
 pub struct Footways {pub ground:Grid,
  /// Which cells can be reached from one another, 0 for the blocked ones, and how many there are of each.
- regions:Vec<u32>,sizes:Vec<u32>}
+ regions:Vec<u32>,sizes:Vec<u32>,
+ /// The region each one has become a part of, itself as a rule.
+ joined:Vec<u32>}
 impl Footways {
- pub fn new(half:[f32;2])->Self{Footways{ground:Grid::of(half,FOOT_CELL),regions:Vec::new(),sizes:Vec::new()}}
+ pub fn new(half:[f32;2])->Self{Footways{ground:Grid::of(half,FOOT_CELL),regions:Vec::new(),sizes:Vec::new(),joined:Vec::new()}}
  /// Changes a cell of the vehicles' grid, which is four of these.
  pub fn set(&mut self,p:[f32;2],blocked:bool){
   for (dx,dy) in [(-1.0,-1.0),(1.0,-1.0),(-1.0,1.0),(1.0,1.0)] {
@@ -213,16 +227,33 @@ impl Footways {
    if blocked{self.ground.block(at);}else{self.ground.open(at);}
   }
  }
- /// Opens a cell that something left. It joins the ground beside it.
- // shortcut: two places that were apart stay so until the next `join`, which takes too long for every car that drives off; join once a car is seen to block a door.
- pub fn clear(&mut self,p:[f32;2]){
-  let Some(cell)=self.ground.at(p).filter(|&cell|self.ground.blocked[cell]) else{return};
+ /// The region a cell belongs to, after those that have grown together since.
+ fn region(&self,cell:usize)->u32{
+  let mut region=self.regions[cell];
+  while self.joined[region as usize]!=region{region=self.joined[region as usize];}
+  region
+ }
+ /// Opens a cell that something left. All ground beside it hangs together from then on.
+ fn clear(&mut self,cell:usize){
+  if !self.ground.blocked[cell]{return;}
   self.ground.blocked[cell]=false;
-  let beside=self.ground.neighbours(cell).map(|(next,_)|self.regions[next]).max_by_key(|&region|self.sizes[region as usize]);
-  self.regions[cell]=beside.unwrap_or(0);
+  let beside:Vec<u32>=self.ground.beside(cell).filter(|&next|!self.ground.blocked[next]).map(|next|self.region(next)).collect();
+  let widest=beside.iter().copied().max_by_key(|&region|self.sizes[region as usize]).unwrap_or_else(||{
+   self.joined.push(self.sizes.len() as u32);
+   self.sizes.push(0);
+   self.sizes.len() as u32-1
+  });
+  for region in beside {
+   if region!=widest&&self.joined[region as usize]==region{self.joined[region as usize]=widest;self.sizes[widest as usize]+=self.sizes[region as usize];}
+  }
+  self.regions[cell]=widest;
+  self.sizes[widest as usize]+=1;
  }
  /// Has to follow every other change of the ground.
- pub fn join(&mut self){(self.regions,self.sizes)=self.ground.regions();}
+ pub fn join(&mut self){
+  (self.regions,self.sizes)=self.ground.regions();
+  self.joined=(0..self.sizes.len() as u32).collect();
+ }
  /// The closest cell of a region, as the crow flies, so that nobody next to a wall counts as behind it.
  fn near(&self,p:[f32;2],accept:impl Fn(u32)->bool)->Option<usize>{
   let mut best:Option<(f32,usize)>=None;
@@ -231,7 +262,7 @@ impl Footways {
    for dy in -ring..=ring {
     let step=if dy.abs()==ring{1}else{2*ring};
     for dx in (-ring..=ring).step_by(step.max(1) as usize) {
-     let Some(cell)=self.ground.at([p[0]+dx as f32*FOOT_CELL,p[1]+dy as f32*FOOT_CELL]).filter(|&cell|accept(self.regions[cell])) else{continue};
+     let Some(cell)=self.ground.at([p[0]+dx as f32*FOOT_CELL,p[1]+dy as f32*FOOT_CELL]).filter(|&cell|accept(self.region(cell))) else{continue};
      let at=self.ground.centre(cell);
      let far=(at[0]-p[0]).hypot(at[1]-p[1]);
      if best.is_none_or(|(least,_)|far<least){best=Some((far,cell));}
@@ -245,11 +276,56 @@ impl Footways {
  pub fn path(&self,from:[f32;2],to:[f32;2])->Option<Vec<[f32;2]>>{
   let room=|region:u32|self.sizes[region as usize]>=POCKET;
   let (start,goal)=(self.near(from,room)?,self.near(to,room)?);
-  let (a,b)=(self.regions[start],self.regions[goal]);
+  let (a,b)=(self.region(start),self.region(goal));
   if a==b{return self.ground.way(start,goal,from,to,EAGER);}
   let wide=if self.sizes[a as usize]>self.sizes[b as usize]{a}else{b};
   let (start,goal)=(self.near(from,|region|region==wide)?,self.near(to,|region|region==wide)?);
   self.ground.way(start,goal,from,to,EAGER)
+ }
+}
+
+/// How many cells vehicles keep away from what stands about: two are about the half width of a truck.
+pub const CLEARANCE:usize=2;
+/// What the things of a map cover, so that the ground is free again once one of them is gone.
+#[derive(Default)]
+pub struct Covers {
+ /// Where things stand, without the room vehicles need beside them.
+ pub things:Grid,
+ /// Where no vehicle drives even with all things gone: slopes, water and barred areas.
+ pub bare:Grid,
+ /// The cells each thing covers, of the grid of the vehicles and of the persons.
+ of:HashMap<u64,[Vec<usize>;2]>,
+ /// How many things cover each cell.
+ counts:[Vec<u16>;2]}
+impl Covers {
+ pub fn new(things:Grid,bare:Grid,of:HashMap<u64,[Vec<usize>;2]>,feet:&Footways)->Self{
+  let mut counts=[vec![0;things.blocked.len()],vec![0;feet.ground.blocked.len()]];
+  for cells in of.values() {for (counts,cells) in counts.iter_mut().zip(cells) {for &cell in cells{counts[cell]+=1;}}}
+  Covers{things,bare,of,counts}
+ }
+ /// Whether a thing of the map still stands in the way.
+ pub fn holds(&self,id:u64)->bool{self.of.contains_key(&id)}
+ /// Gives back the ground of a thing that is gone, as far as nothing else stands there and it is not `wet`.
+ // shortcut: things that come later or stand in a new place cover nothing; lay them once one is seen that should stop somebody.
+ pub fn lift(&mut self,id:u64,grid:&mut Grid,feet:&mut Footways,wet:impl Fn(&Grid,[f32;2])->bool){
+  let Some([wide,fine])=self.of.remove(&id) else{return};
+  let left=|counts:&mut Vec<u16>,cells:Vec<usize>|->Vec<usize>{cells.into_iter().filter(|&cell|{counts[cell]-=1;counts[cell]==0}).collect()};
+  for cell in left(&mut self.counts[1],fine) {if !wet(grid,feet.ground.centre(cell)){feet.clear(cell);}}
+  let wide=left(&mut self.counts[0],wide);
+  for &cell in &wide{self.things.blocked[cell]=false;}
+  let round=|cell:usize|{
+   let (x,y,reach)=(cell%grid.width,cell/grid.width,CLEARANCE);
+   let (width,rows)=(grid.width,y.saturating_sub(reach)..=(y+reach).min(grid.height-1));
+   rows.flat_map(move |y|(x.saturating_sub(reach)..=(x+reach).min(width-1)).map(move |x|y*width+x))
+  };
+  let free=|cell:usize|!self.bare.blocked[cell]&&round(cell).all(|near|!self.things.blocked[near]);
+  // From the ground that was open it goes on into what the thing closed off, such as a yard behind a wreck.
+  let mut stack:Vec<usize>=wide.iter().flat_map(|&cell|round(cell)).filter(|&cell|grid.blocked[cell]&&free(cell)&&grid.beside(cell).any(|next|!grid.blocked[next])).collect();
+  let mut opened=std::collections::HashSet::new();
+  while let Some(cell)=stack.pop() {
+   if opened.insert(cell){stack.extend(grid.beside(cell).filter(|next|grid.blocked[*next]&&!opened.contains(next)&&free(*next)));}
+  }
+  for cell in opened{grid.blocked[cell]=false;}
  }
 }
 
@@ -347,12 +423,36 @@ mod tests {
   // A car drives off that stood out there.
   for i in 0..4{ways.ground.block([200.0+i as f32*16.0,0.0]);}
   ways.join();
-  for i in 0..4{ways.clear([200.0+i as f32*16.0,0.0]);}
+  for i in 0..4{let cell=ways.ground.at([200.0+i as f32*16.0,0.0]).unwrap();ways.clear(cell);}
   assert_eq!(ways.path([216.0,40.0],[216.0,0.0]).unwrap(),[[216.0,0.0]]);
   // The door shut and joined anew, the room is closed as well.
   for i in -3..=3{ways.ground.block([104.0,i as f32*8.0]);}
   ways.join();
   assert!(straight(&ways.path([200.0,0.0],[60.0,60.0]).unwrap(),[200.0,0.0])<160.0);
+ }
+ #[test] fn what_is_cleared_away_gives_its_ground_back(){
+  // A wall right across with a gap that a wreck fills, which stands against the wall, and a pond in front of it.
+  let (mut things,mut feet)=(Grid::new([800.0,800.0]),Footways::new([800.0,800.0]));
+  let line=|from:i32,to:i32,x:f32|(from..to).map(|i|[x,i as f32*8.0]).collect::<Vec<[f32;2]>>();
+  let wall:Vec<[f32;2]>=[line(-100,-12,0.0),line(12,100,0.0)].concat();
+  let wreck=line(-14,14,0.0);
+  let of:HashMap<u64,[Vec<usize>;2]>=[(1,&wall),(2,&wreck)].map(|(id,points)|(id,[things.covered(points),feet.ground.covered(points)])).into();
+  for &p in wall.iter().chain(&wreck){things.block(p);feet.ground.block(p);}
+  feet.join();
+  let mut bare=Grid::new([800.0,800.0]);
+  bare.block([300.0,0.0]);
+  let mut grid=things.clone();
+  grid.block([300.0,0.0]);
+  grid.inflate(CLEARANCE);
+  bare.inflate(CLEARANCE);
+  grid.keep_largest_region();
+  let mut covers=Covers::new(things,bare,of,&feet);
+  let (left,right)=([-400.0,300.0],[400.0,300.0]);
+  assert!(!(grid.is_free(left)&&grid.is_free(right))&&feet.path(left,right).unwrap().iter().all(|p|p[1].abs()>=280.0));
+  covers.lift(2,&mut grid,&mut feet,|_,_|false);
+  // Both sides are one again, for vehicles and for persons, and the wall and the pond are as they were.
+  assert!(!covers.holds(2)&&grid.is_free(left)&&grid.is_free(right)&&grid.is_free([0.0,0.0])&&!grid.is_free([0.0,300.0])&&!grid.is_free([300.0,0.0])&&!grid.is_free([0.0,100.0]));
+  for way in [grid.path(left,right).unwrap(),feet.path(left,right).unwrap()] {assert!(way.iter().any(|p|p[1].abs()<=100.0),"{way:?}");}
  }
  #[test] fn inflating_widens_obstacles_by_whole_cells(){
   let mut grid=Grid::new([320.0,320.0]);
