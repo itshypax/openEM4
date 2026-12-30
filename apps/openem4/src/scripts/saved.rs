@@ -31,7 +31,7 @@ impl Scripts {
   let stage=&mut self.interp.host;
   // What was read from files, or was told by constructors that have run again.
   macro_rules! stays{($($field:ident)*)=>{$(std::mem::swap(&mut stage.$field,&mut fresh.$field);)*}}
-  stays!(strings named icons pointers tops rules priorities targets root prototypes lengths materials extents lows floors ground triggers liquids landings lines paths courses);
+  stays!(strings named icons pointers tops rules priorities targets root prototypes lengths materials extents lows floors ground triggers liquids landings stops lines paths courses);
   // The traffic is the window's own, which lets new cars come. Those the map began with set off from their places again.
   let mut anew=BTreeSet::new();
   for car in std::mem::take(&mut stage.traffic) {

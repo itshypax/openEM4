@@ -75,6 +75,7 @@ pub struct Map {
  pub spawn_points:Vec<SpawnPoint>,
  pub bridge_points:Vec<BridgePoint>,
  pub landings:Vec<Landing>,
+ pub stops:Vec<Stop>,
  /// The places where the map itself can burn, such as a puddle of oil. `position` is on the map, the rest is as on a prototype.
  pub fires:Vec<FireChild>,
  /// Where the camera stands when the map starts; absent where the block of the cameras was not found.
@@ -241,6 +242,25 @@ pub struct Landing {
  /// How far from the middle one can click.
  pub radius:f32,
 }
+/// Who stops at a waiting point.
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize)]
+pub enum Waits {Anybody,Gangsters,Sitting}
+/// A place where somebody on a path stops for a while.
+#[derive(Debug,Clone,PartialEq,Serialize)]
+pub struct Stop {
+ pub name:String,
+ pub waits:Waits,
+ /// Where they look, as a direction.
+ pub towards:[f32;3],
+ pub position:[f32;3],
+ /// How far from the middle a path may run for those on it to stop.
+ pub reach:f32,
+ /// How likely one who comes by stops, from 0 to 1.
+ pub chance:f32,
+ /// How long, and by how much that may differ.
+ pub seconds:f32,
+ pub spread:f32,
+}
 pub fn height_to_z(h:u16)->f32{(h as f32-32512.0)/16.0}
 
 impl Map {
@@ -293,13 +313,13 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let areas=scan_areas(&bytes[r.at.min(bytes.len())..]);
  let triggers=scan_triggers(&bytes[r.at.min(bytes.len())..]);
  let rest=&bytes[r.at.min(bytes.len())..];
- let (liquids,paths,spawn_points,bridge_points,landings,fires)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest),scan_landings(rest),scan_fires(rest));
+ let (liquids,paths,spawn_points,bridge_points,landings,stops,fires)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest),scan_landings(rest),scan_stops(rest),scan_fires(rest));
  let (view,cameras,talk)=scan_cameras(rest).map_or((None,Vec::new(),Talk::default()),|(view,cameras,at)|(Some(view),cameras,talk(rest,at).unwrap_or_default()));
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
  let (sky,light)=scan_sky(rest).unwrap_or_default();
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,fires,view,cameras,talk,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,stops,fires,view,cameras,talk,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -536,6 +556,16 @@ fn scan_landings(bytes:&[u8])->Vec<Landing>{
   for (i,v) in at.iter_mut().enumerate(){*v=f32_at(bytes,body+4+i*4).filter(|v|v.is_finite())?;}
   let radius=f32_at(bytes,body+49).filter(|r|r.is_finite()&&*r>0.0)?;
   Some(Landing{name,id,truck:kind==LANDINGS[0],towards:[at[0],at[1],at[2]],position:[at[3],at[4],at[5]],radius})
+ }).collect()
+}
+fn scan_stops(bytes:&[u8])->Vec<Stop>{
+ records(bytes,WAITING_POINT).into_iter().filter_map(|(name,_,_,body)|{
+  let waits=match u32_at(bytes,body+33)?{0=>Waits::Anybody,5=>Waits::Gangsters,8=>Waits::Sitting,_=>return None};
+  let mut at=[0f32;7];
+  for (i,v) in at.iter_mut().enumerate(){*v=f32_at(bytes,body+4+i*4).filter(|v|v.is_finite())?;}
+  let mut how=[0f32;3];
+  for (i,v) in how.iter_mut().enumerate(){*v=f32_at(bytes,body+37+i*4).filter(|v|v.is_finite()&&*v>=0.0)?;}
+  Some(Stop{name,waits,towards:[at[0],at[1],at[2]],position:[at[3],at[4],at[5]],reach:at[6],chance:how[0],seconds:how[1],spread:how[2]})
  }).collect()
 }
 fn view_at(bytes:&[u8],at:usize)->Option<View>{
@@ -873,6 +903,7 @@ mod tests {
   }
   let map=parse(&bytes).unwrap();
   assert_eq!(map.landings,[Landing{name:"pier".into(),id:9,truck:true,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],radius:350.0}]);
+  assert_eq!(map.stops,[Stop{name:"pier".into(),waits:Waits::Anybody,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],reach:308.0,chance:1.0,seconds:5.0,spread:3.0}]);
   assert_eq!(map.bridge_points,[BridgePoint{id:7,half:[300.0,82.0,100.0],position:[5.0,6.0,7.0],rotation:[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]}]);
   assert_eq!(map.paths,[Path{name:"lane".into(),id:5,points:vec![[0.0,0.0,1.0],[50.0,0.0,1.0],[50.0,80.0,1.0]],course:Course::Backward,speed:6.0}]);
   assert_eq!(map.spawn_points,[SpawnPoint{name:"cars".into(),id:6,vehicles:true,interval:14.0,path:"lane".into(),position:[48.0,90.0,1.0],

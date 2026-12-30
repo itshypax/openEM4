@@ -7,6 +7,10 @@ const PASSERS:usize=16;
 const HAILED:f64=400.0;
 /// How far a policeman turns cars round, as scripts give no distance for that, unlike for stopping them.
 const TURNS:f64=250.0;
+/// How far ahead the place is that somebody at a waiting point looks at.
+const AHEAD:f64=100.0;
+/// How long the animations `sitdown` and `standup2` of the game take.
+const SITS_DOWN:f32=1.667;
 /// The name missions hear it by when somebody is asked.
 pub(super) const ANSWERS:&str="EActionAskPerson";
 
@@ -48,6 +52,26 @@ impl Stage {
   if let Some(thing)=self.thing_mut(id){thing.path=Some((path,forward));}
  }
  pub(super) fn course(&self,path:usize)->Course{self.courses.get(path).map_or(Course::Forward,|course|course.0)}
+ /// The waiting points beside a path for somebody who walks it, each with the point of the path it belongs to.
+ pub(super) fn stops_on(&self,id:u64,path:usize)->Vec<([f64;3],Stop)>{
+  let Some(role)=self.thing(id).filter(|thing|thing.kind==PERSON&&!thing.fleeing).map(|thing|thing.role) else{return Vec::new()};
+  let points=&self.paths[path].1;
+  self.stops.iter().filter(|stop|!self.closed.contains(&stop.name.to_lowercase())&&match stop.waits{Waits::Gangsters=>role==GANGSTER_ROLE,_=>role==CIVILIAN}).filter_map(|stop|{
+   let at=stop.position.map(f64::from);
+   if distance(nearest(points,at)?.1,at)>f64::from(stop.reach){return None;}
+   Some((*points.iter().min_by(|a,b|distance(**a,at).total_cmp(&distance(**b,at)))?,stop.clone()))
+  }).collect()
+ }
+ /// What somebody does who comes to a waiting point: nothing, if it is not their turn to stop there.
+ // shortcut: two can sit in the same place; have the second pass by once benches get that crowded.
+ pub(super) fn linger(&mut self,stop:&Stop)->Vec<Action>{
+  if self.freeplay.random()>=f64::from(stop.chance){return Vec::new();}
+  let at=stop.position.map(f64::from);
+  let look=Action::Turn(std::array::from_fn(|i|at[i]+f64::from(stop.towards[i])*AHEAD),0);
+  let wait=Action::Wait((stop.seconds+stop.spread*(self.freeplay.random() as f32*2.0-1.0)).max(0.0));
+  if stop.waits!=Waits::Sitting{return vec![look,wait];}
+  vec![Action::Move{to:at,going:false},look,Action::Animate("sitdown".into()),Action::Wait(SITS_DOWN),Action::Animate("sit".into()),wait,Action::Animate("standup2".into()),Action::Wait(SITS_DOWN),Action::Animate(String::new())]
+ }
  /// How fast somebody goes who is on a path, in units a second.
  pub fn stride(&self,id:u64)->Option<f64>{
   let path=self.thing(id).filter(|thing|!thing.fleeing)?.line()?;
@@ -178,6 +202,29 @@ mod tests {
   let mut scripts=street(Course::Circle);
   scripts.step(0.1);
   assert_eq!((scripts.stage().stride(2),scripts.stage().stride(3)),(Some(80.0),None));
+ }
+ #[test] fn who_comes_by_a_bench_sits_down_and_goes_on(){
+  let bench=|waits,role,chance|{
+   let mut scripts=street(Course::Forward);
+   let stage=scripts.stage();
+   stage.thing_mut(2).unwrap().role=role;
+   stage.stops.push(Stop{name:"Bench".into(),waits,towards:[0.0,-1.0,0.0],position:[20.0,120.0,0.0],reach:100.0,chance,seconds:4.0,spread:0.0});
+   let (mut ways,mut poses)=(Vec::new(),Vec::new());
+   for _ in 0..100 {
+    match walk(&mut scripts,2){Some(to)=>ways.push(to[0]),None=>poses.push(scripts.stage().thing(2).map_or("gone".into(),|walker|walker.animation().to_string()))}
+   }
+   (ways,["sitdown","sit","standup2"].map(|pose|poses.iter().filter(|now|*now==pose).count()),poses.iter().filter(|now|now.is_empty()).count())
+  };
+  let (ways,[down,sits,up],_)=bench(Waits::Sitting,CIVILIAN,1.0);
+  assert_eq!(ways,[0.0,20.0,900.0]);
+  assert!((16..=18).contains(&down)&&(39..=42).contains(&sits)&&(16..=18).contains(&up),"{down} {sits} {up}");
+  // At any other point they stay on the path and stand.
+  let (ways,poses,stands)=bench(Waits::Anybody,CIVILIAN,1.0);
+  assert!(ways==[0.0,900.0]&&poses==[0;3]&&stands>=39,"{ways:?} {stands}");
+  for (waits,role,chance) in [(Waits::Sitting,CIVILIAN,0.0),(Waits::Gangsters,CIVILIAN,1.0),(Waits::Anybody,GANGSTER_ROLE,1.0)] {
+   let (ways,_,stands)=bench(waits,role,chance);
+   assert!(ways==[0.0,900.0]&&stands<3,"{waits:?} {stands}");
+  }
  }
  #[test] fn who_is_asked_waits_and_answers(){
   let mut scripts=street(Course::Circle);

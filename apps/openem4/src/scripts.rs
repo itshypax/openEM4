@@ -3,7 +3,7 @@
 //! which the world reads to follow them.
 use serde::{Deserialize,Serialize};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Landing,Liquid,Map,Scoring,Talk,Trigger,View},e4p_assembly::{self,FireChild},emitter};
+use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Landing,Liquid,Map,Scoring,Stop,Talk,Trigger,View,Waits},e4p_assembly::{self,FireChild},emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{funds::Funds,game::{word,Word}};
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
@@ -1166,6 +1166,9 @@ pub struct Stage {
  /// Where the map lets boats land.
  #[serde(skip)]
  landings:Vec<Landing>,
+ /// Where the map has those on a path stop for a while.
+ #[serde(skip)]
+ stops:Vec<Stop>,
  /// Where the map lets a bridge be laid.
  pub spans:Vec<Span>,
  /// Whom the mission wants to hear of again, and when.
@@ -1396,7 +1399,12 @@ impl Stage {
    Course::Returns=>way.extend(points.iter().skip(1)),
    Course::Forward|Course::Backward=>{},
   }
-  let mut way:Vec<Action>=way.into_iter().map(|to|Action::Move{to,going:false}).collect();
+  let mut stops=self.stops_on(id,path);
+  let mut way:Vec<Action>=way.into_iter().flat_map(|to|{
+   let mut there=vec![Action::Move{to,going:false}];
+   for (_,stop) in stops.iter_mut().filter(|stop|stop.0==to){there.extend(self.linger(stop));}
+   there
+  }).collect();
   // The trams of AUBPlus are set on their line and never taken off the map by a script: what reaches the end of its path is gone.
   way.push(Action::Finish(path));
   for (i,action) in way.into_iter().enumerate(){self.push(id,if i==0{order}else{APPEND},action);}
@@ -4720,7 +4728,7 @@ impl Scripts {
    stage.set_out(object.id.into(),&object.condition.path);
   }
   (stage.areas,stage.triggers,stage.liquids)=(map.areas.clone(),map.triggers.clone(),map.liquids.clone());
-  stage.landings=map.landings.clone();
+  (stage.landings,stage.stops)=(map.landings.clone(),map.stops.clone());
   (stage.film.cameras,stage.film.view)=(map.cameras.clone(),map.view.unwrap_or_default());
   stage.weather=Weather::new(&map.sky);
   stage.scoring=map.scoring;

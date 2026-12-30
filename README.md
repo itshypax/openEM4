@@ -16,7 +16,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/85.svg" width="300" alt=""> | **88 %** |
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/80.svg" width="300" alt=""> | **81 %** |
-| [Persons](#persons) | <img src="docs/progress/80.svg" width="300" alt=""> | **78 %** |
+| [Persons](#persons) | <img src="docs/progress/80.svg" width="300" alt=""> | **79 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/70.svg" width="300" alt=""> | **71 %** |
@@ -57,7 +57,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Passers-by walk the paths of the map and appear at its spawn points | They walk through each other |
+| Passers-by appear at spawn points, walk the paths of the map, stop at its waiting points and sit on benches | They walk through each other |
 | Ways round walls and through doors, also inside houses | Locked doors between rooms do not count |
 | Work with the tool in hand, in the animations of the game | How tools lie in the hand was not compared |
 | Carrying the hurt on a stretcher, over the shoulder or by the hand | Lifting a patient has no animation |
