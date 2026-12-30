@@ -2,8 +2,8 @@
 use winit::{event::WindowEvent,window::Window};
 
 pub struct Overlay{pub context:egui::Context,input:egui_winit::State,painter:egui_wgpu::Renderer}
-/// Windows laid out for one frame.
-pub struct Drawn{shapes:Vec<egui::ClippedPrimitive>,textures:egui::TexturesDelta,scale:f32}
+/// Windows laid out for one frame, and whether the player clicked something in them.
+pub struct Drawn{pub clicked:bool,shapes:Vec<egui::ClippedPrimitive>,textures:egui::TexturesDelta,scale:f32}
 impl Overlay {
  pub fn new(window:&Window,device:&wgpu::Device,format:wgpu::TextureFormat)->Self{
   let context=egui::Context::default();
@@ -16,8 +16,9 @@ impl Overlay {
  pub fn takes(&mut self,window:&Window,event:&WindowEvent)->bool{self.input.on_window_event(window,event).consumed}
  pub fn lay_out(&mut self,window:&Window,draw:impl FnMut(&egui::Context))->Drawn{
   let output=self.context.run(self.input.take_egui_input(window),draw);
+  let clicked=output.platform_output.events.iter().any(|event|matches!(event,egui::output::OutputEvent::Clicked(_)));
   self.input.handle_platform_output(window,output.platform_output);
-  Drawn{shapes:self.context.tessellate(output.shapes,output.pixels_per_point),textures:output.textures_delta,scale:output.pixels_per_point}
+  Drawn{clicked,shapes:self.context.tessellate(output.shapes,output.pixels_per_point),textures:output.textures_delta,scale:output.pixels_per_point}
  }
  pub fn paint(&mut self,drawn:&Drawn,(width,height):(u32,u32),device:&wgpu::Device,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,frame:&wgpu::TextureView){
   let screen=egui_wgpu::ScreenDescriptor{size_in_pixels:[width,height],pixels_per_point:drawn.scale};

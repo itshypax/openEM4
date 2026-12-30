@@ -2708,6 +2708,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       ctx.set_cursor_icon(egui::CursorIcon::None);
       ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip,egui::Id::new("pointer"))).image(picture.id(),egui::Rect::from_min_size(at,picture.size_vec2()),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),egui::Color32::WHITE);
      });
+     if let Some(speaker)=speaker.as_ref().filter(|_|drawn.clicked){crate::music::click(&loader.root,speaker.device.mixer(),speaker.volume);}
      if let Some(scripts)=&mut scripts{hud.report(&mut scripts.stage().desk,&catalog);}
      actions.extend(called.take().map(|(i,crew,to)|hud::Action::Spawn(i,crew,Some(to))));
      if let Some(won)=outcome.as_ref().filter(|outcome|!noted&&outcome.won) {

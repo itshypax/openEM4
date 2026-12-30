@@ -123,6 +123,13 @@ pub fn open(root:&Path,file:&str,at:Duration,mixer:&rodio::mixer::Mixer)->Option
  Some(player)
 }
 
+/// Plays the click of a button.
+pub fn click(root:&Path,mixer:&rodio::mixer::Mixer,volume:f32){
+ let Some(click)=open(root,"mod:Audio/FX/misc/Buttonklick01.wav",Duration::ZERO,mixer) else{return};
+ click.set_volume(volume);
+ click.detach();
+}
+
 #[cfg(test)]
 mod tests {
  use super::*;

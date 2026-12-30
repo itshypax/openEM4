@@ -323,6 +323,7 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool)->R
      None=>picked=menu.draw(ctx,backdrop.as_ref().map(|backdrop|backdrop.screen.picture())).or(picked.take()),
     });
     if skipped{theatre=None;}
+    if let Some((data,mixer))=data.as_deref().zip(mixer()).filter(|_|drawn.clicked){music::click(data,mixer,menu.settings.volume);}
     if let Some((map,game))=picked {
      match open(Some(&map),game.as_deref()){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
     }

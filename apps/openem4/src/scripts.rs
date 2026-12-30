@@ -1486,7 +1486,8 @@ impl Stage {
    if let Some(thing)=self.thing_mut(id){thing.hum=hum;}
   }
  }
- /// Lets water and foam be heard while they spray, ladders, cranes and the bridge layer while they work, and what burns.
+ /// Lets water and foam be heard while they spray, ladders, cranes, winches and the bridge layer while they work, who
+ /// treats, fights and washes, and what burns.
  // shortcut: which sample is whose is told by its name, and which of the three a fire has by where it is; listen to the game for both.
  fn bustle(&mut self){
   let mut heard:BTreeMap<(u64,i64),(&str,[f64;3])>=BTreeMap::new();
@@ -1495,6 +1496,10 @@ impl Stage {
     Some(Action::Bridge(_))=>"Vehicles/Thwbridge01",
     Some(Action::Hoist(_)|Action::Lower(_)|Action::Deinstall) if thing.boom.is_some()=>"Vehicles/crane01",
     Some(Action::Install(_)|Action::Basket(_)|Action::Swing(_)|Action::Deinstall)=>"Vehicles/Basket01",
+    Some(Action::Winch{..}|Action::LetDown(_))=>"Vehicles/Winch01",
+    Some(Action::Heal{..}) if thing.animation==TREATING=>"misc/reanimation01",
+    Some(Action::Arrest{fight:true,left,..}) if *left<ARREST.1=>"misc/fistfight01",
+    _ if !thing.washing.is_empty()=>"Vehicles/decontaminate",
     _=>continue,
    };
    heard.insert((thing.id,0),(sample,thing.position));
@@ -5614,7 +5619,12 @@ impl Scripts {
        AXE if breaks=>stage.break_open(on),
        CHAINSAW|AXE if stage.marked(on,CUTTABLE)=>{
         stage.rescue(on);
-        if let Some(cut)=stage.thing_mut(on){cut.flags.insert(CUTTABLE,false);cut.animation="slice".into();}
+        if let Some(cut)=stage.thing_mut(on) {
+         cut.flags.insert(CUTTABLE,false);
+         cut.animation="slice".into();
+         let (tree,at)=(cut.prototype.to_lowercase().contains("/trees/"),cut.position);
+         if tree{stage.play("mod:Audio/FX/misc/treefall01.wav".into(),Some(at),false);}
+        }
         stage.changes.push(Change::Child(on));
        },
        _=>{},
@@ -8103,6 +8113,13 @@ mod tests {
   // They sound on as they are and do not begin anew.
   assert_eq!(heard(&mut scripts),all);
   assert_eq!([all[1].0,all[2].0],[fires[0].0,fires[1].0]);
+  // So does who fights, and the vehicle that washes somebody.
+  scripts.stage().push(53,NEW_LIST,Action::Arrest{target:52,fight:true,left:ARREST.1-1.0,chases:1});
+  scripts.stage().thing_mut(56).unwrap().actions.clear();
+  scripts.stage().thing_mut(56).unwrap().washing.push((99,WASHING));
+  scripts.step(0.01);
+  assert_eq!(named(&heard(&mut scripts)),[("Fire01.wav".to_string(),100.0),("Fire01.wav".to_string(),3100.0),("decontaminate.wav".to_string(),900.0),("fistfight01.wav".to_string(),50.0)]);
+  scripts.stage().thing_mut(56).unwrap().washing.clear();
   for id in [52,54]{scripts.stage().thing_mut(id).unwrap().fires=vec![(false,0.0)];}
   for id in [53,56]{scripts.stage().thing_mut(id).unwrap().actions.clear();}
   scripts.step(0.01);

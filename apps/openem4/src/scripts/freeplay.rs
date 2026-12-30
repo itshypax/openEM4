@@ -604,7 +604,10 @@ impl Stage {
     }
     if self.floor_height(at[0],at[1]).is_some_and(|ground|at[2]>ground+GRASP/4.0){return Some(true);}
     if let Some(house)=self.thing_mut(house){house.flags.insert(TALKABLE,false);}
-    if safe{self.calmed(who);}else{self.strike(who,self.freeplay.bleeding);}
+    if safe{
+     self.calmed(who);
+     self.play(format!("{TOOL_SOUNDS}jumpon.wav"),Some(at),false);
+    }else{self.strike(who,self.freeplay.bleeding);}
     return Some(false);
    },
    Deed::Wait=>{
