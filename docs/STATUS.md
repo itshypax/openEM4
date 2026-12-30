@@ -484,4 +484,12 @@ On `freeplay` a report has about 12 KB, on AUBPlus 3 to 7 KB. Making it takes th
 
 Not there yet: a password, a budget or vehicles for each player, joining again by itself after the connection broke, and guessing ahead of the host over slow connections. The connection is not encrypted. It was tried with two and with three programs on one computer, not over the internet.
 
-The editor is not started.
+### Editor
+
+`Bearbeiten` in the menu or `--edit` opens a map to change it. Its scripts do not run and nobody moves. A click selects an object, and a second click on it holds it so that it can be moved over the ground at the height it had. It can be turned, raised, copied and removed, or be given its place in numbers and the name scripts find it by. The list at the side has every prototype of the game and the mod, about 4000 in the game itself, with a search over folder and name. A click on the ground places the one that was picked. Every change can be undone.
+
+Of several objects under the pointer the one with the smallest box is taken, so that a lamp under the roof of a petrol station can be reached.
+
+A map is saved in the folder `maps` next to the saved games, and never in the folders of the game or a mod. A file next to it says which map it came from, so it keeps the scripts, the overview map and the models of that one. The menu lists it under "Eigene Karten", where it can be played and changed again. To give a map to somebody else, both files have to be copied and the paths in the smaller one adjusted.
+
+Only objects, houses, vehicles and persons can be changed. Terrain, floor texture, paths, areas, triggers, spawn points, fires, lights and water stay as they are. A person that is the very last record of a map cannot be removed, since where it ends is not known. Clicks and keys were called from a test, not made with a mouse.

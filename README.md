@@ -8,9 +8,9 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**69 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**74 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
-<img src="docs/progress/70.svg" width="640" alt="">
+<img src="docs/progress/75.svg" width="640" alt="">
 
 | Area | Progress | |
 |---|---|--:|
@@ -20,11 +20,12 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/75.svg" width="300" alt=""> | **76 %** |
-| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/40.svg" width="300" alt=""> | **40 %** |
+| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/60.svg" width="300" alt=""> | **58 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
 - **Free play:** incidents happen by the lists of the game, on both maps.
 - **Multiplayer:** up to seven others join a running game over the network and command the same vehicles.
+- **Editor:** every map can be opened, changed and saved as a map of your own.
 - **AUBPlus:** its calls come in and set up their scenes. Sixteen of its 22 fire calls end, eleven kinds of road accident and all thirteen calls with hazardous materials.
 
 ## Where each area stands
@@ -103,7 +104,8 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Everybody selects for himself and commands every vehicle and person of the squad | Only the host buys, sells, saves and ends a pause |
 | Calling vehicles to the place one is looking at | No budget or vehicles of one's own |
 | A server that shows nothing itself and waits while nobody is there | The server still needs a graphics card |
-| | An editor for maps, not started |
+| Editor: placing, moving, turning, copying and removing what stands on a map, with undo | Terrain, floor, paths, areas, triggers and lights cannot be changed |
+| Changed maps are saved apart from the game and played from the menu | Whether the original game opens them was not tried |
 
 A game is played together on the same map file. Whoever is in another network needs the port 24004 opened at the router of the host, or a VPN.
 
@@ -124,7 +126,7 @@ cargo run --release -p openem4 -- --map "C:\Games\Emergency 4\Data\Maps\freeplay
 cargo run --release -p openem4 -- --map "C:\Games\Emergency 4\Mods\MyMod\Maps\freeplay.e4m" --call rtw,nef
 ```
 
-Files of the game and of mods are only read. Won missions, settings and saved games are kept in `%LOCALAPPDATA%\openEM4`, on Linux in `~/.local/share/openEM4`.
+Files of the game and of mods are only read. Won missions, settings, saved games and maps of your own are kept in `%LOCALAPPDATA%\openEM4`, on Linux in `~/.local/share/openEM4`.
 
 ## Controls
 
@@ -144,6 +146,19 @@ Files of the game and of mods are only read. Won missions, settings and saved ga
 | Click on the overview map | Show that place |
 | Esc | Pause; skip a film |
 
+In the editor:
+
+| Input | What it does |
+|---|---|
+| Left click | Select an object, or place the one picked from the list |
+| Drag what is selected | Move it over the ground |
+| R, Shift+R | Turn it by 15 degrees |
+| Page up, page down | Raise and lower it |
+| Ctrl+D | Pick another one like it to place |
+| Delete | Remove it |
+| Ctrl+Z, Ctrl+S | Undo, save |
+| Esc | Stop placing, then deselect |
+
 ## Command line
 
 | Option | What it does |
@@ -156,6 +171,7 @@ Files of the game and of mods are only read. Won missions, settings and saved ga
 | `--host <port>` | Let others join the game of `--map` from the start |
 | `--serve` | Have the game of `--map` run for others without showing it, on port 24004 unless `--host` says otherwise |
 | `--join <address>`, `--name <name>` | Join the game somebody has running on `--map` under this name |
+| `--edit` | Change the objects of `--map` and save it as a map of your own |
 | `--no-scripts` | Open a map without the scripts of game and mod |
 | `--no-intro` | Open the menu without the film before it |
 | `--volume <0 to 1>`, `--music <0 to 1>` | How loud everything is, and the music in it |

@@ -8,7 +8,7 @@
 - **v0.6:** Fire, medical, police and technical rescue simulation.
 - **v0.7:** Mod compatibility tests and game behaviour parity.
 - **v0.8:** Cooperative multiplayer and headless dedicated server. Others can join a running game and command its vehicles, and a server runs without showing anything. It still needs a graphics card.
-- **v0.9:** Modern editor and optional enhanced rendering.
+- **v0.9:** Modern editor and optional enhanced rendering. Objects, houses, vehicles and persons of a map can be placed, moved and removed. Terrain, paths and triggers cannot be edited yet.
 - **v1.0:** Playable release gated by tested compatibility.
 
 Version milestones are goals and not fixed release commitments.

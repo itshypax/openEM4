@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,chart::{self,Chart},coop::{self,Host,Joined,Post,Wish},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
+use crate::{assets,chart::{self,Chart},editor::{Act,Editor},coop::{self,Host,Joined,Post,Wish},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -36,6 +36,8 @@ pub struct Options {
  /// Lets others join from the start, on this port, and with `serve` shows nothing of the game here.
  pub host:Option<u16>,
  pub serve:bool,
+ /// Opens the map to change it instead of playing it.
+ pub edit:bool,
  /// Where somebody else has the game running that is to be joined, and the name the others read.
  pub join:Option<String>,
  pub name:String,
@@ -2180,18 +2182,19 @@ fn keep(map:&Path,name:&str,scripts:&Option<Scripts>,vehicles:&[Vehicle],saved:&
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let started=Instant::now();
  let root=assets::data_root(map_path)?;
- let mut map=e4m::parse(&fs::read(map_path)?)?;
+ let bytes=fs::read(map_path)?;
+ let mut map=e4m::parse(&bytes)?;
  for warning in &map.warnings{eprintln!("warning: {warning}");}
  let floor_path=assets::resolve_game_ref(&root,&map.floor_texture)
-  .or_else(||Some(map_path.with_extension("eft")).filter(|p|p.is_file()))
+  .or_else(||Some(assets::home(map_path).with_extension("eft")).filter(|p|p.is_file()))
   .ok_or_else(||format!("floor texture not found: {}",map.floor_texture))?;
  let floor=eft::parse(&fs::read(&floor_path)?)?;
  println!("Map {}: {}x{} grid, {} objects",map_path.display(),map.width,map.height,map.objects.len());
- let name=map_path.file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default();
+ let name=assets::map_name(map_path);
  // The mission sets the map up before anything is shown: what it hides is never drawn.
- let mut scripts=(options.scripts||options.join.is_some()).then(||Scripts::load(&root,&map,&name));
+ let mut scripts=(options.scripts||options.join.is_some()||options.edit).then(||Scripts::load(&root,&map,&name));
  // Without a sound device the game runs silent.
- let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().filter(|_|!options.serve).map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.settings.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.settings.music}});
+ let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().filter(|_|!options.serve&&!options.edit).map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.settings.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.settings.music}});
  let mut unseen=HashSet::new();
  // What the player is told once the window is there.
  let mut told=None;
@@ -2217,7 +2220,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut host=options.host.filter(|_|joined.is_none()).map(|port|Host::open(map_path,port)).transpose()?;
  if let Some(host)=&host{println!("others can join on port {}",host.port);}
  if let Some(scripts)=&mut scripts {
-  if !taken_up{scripts.start();}
+  if !taken_up&&!options.edit{scripts.start();}
   unseen=scripts.stage().things().filter(|thing|thing.hidden).map(|thing|thing.id).collect();
   println!("{} commands of scripts, the mission hides {} objects",scripts.commands(),unseen.len());
  }
@@ -2234,7 +2237,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
  if let Some((width,height,pixels))=assets::resolve_game_ref(&root,&format!("Textures/Lightmaps/{}",lamps::BEAM)).and_then(|file|assets::decode_image(&file).ok()){renderer.set_beam(width,height,&pixels);}
- let catalog=scripts.as_ref().filter(|scripts|scripts.campaign).and_then(|_|assets::mission(&root,&map_path.file_stem()?.to_string_lossy())).map_or_else(||assets::units(&root),|mission|assets::mission_units(&root,mission.index));
+ let catalog=scripts.as_ref().filter(|scripts|scripts.campaign).and_then(|_|assets::mission(&root,&assets::map_name(map_path))).map_or_else(||assets::units(&root),|mission|assets::mission_units(&root,mission.index));
  let mut loader=Loader::new(&mut renderer,root)?;
  // shortcut: a hose is a straight grey band on the ground; lay it around corners once it matters where it lies.
  let mut water=Vec::new();
@@ -2304,7 +2307,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut incidents,mut finished)=(Vec::new(),0);
  let mut vehicles:Vec<Vehicle>=Vec::new();
  // The traffic is that of the host.
- let (mut lanes,mut cars)=(if joined.is_none(){spawn_lanes(&map)}else{Vec::new()},Vec::<Car>::new());
+ let (mut lanes,mut cars)=(if joined.is_none()&&!options.edit{spawn_lanes(&map)}else{Vec::new()},Vec::<Car>::new());
  let (mut looks,mut figures)=(Vec::<Look>::new(),Vec::<Figure>::new());
  // What is to be done about vehicles that are still being read.
  let mut waiting:Vec<Change>=Vec::new();
@@ -2367,7 +2370,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  let mut selected=vehicles.len().checked_sub(1);
  let bounds=map.bounds();
- let mut chart=Chart::new(&overlay.context,&loader.root,map_path,bounds);
+ let mut chart=Chart::new(&overlay.context,&loader.root,&assets::home(map_path),bounds);
  // What stands on the overview map, looked up anew four times a second.
  let (mut signs,mut sign_age)=(Vec::new(),f32::MAX);
  let mut held:HashSet<KeyCode>=HashSet::new();
@@ -2376,7 +2379,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut focused,mut within)=(window.has_focus(),false);
  let (started,mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),Instant::now(),0u32);
  // The player reads what the mission is about before it begins.
- let mut fresh=!options.background&&!options.serve&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
+ let mut editor=options.edit.then(||Editor::new(&loader.root,map_path,&map,bytes));
+ let mut fresh=!options.background&&!options.serve&&!options.edit&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
  let (mut paused,mut noted,mut awards)=(fresh,false,Vec::new());
  // The films on textures of the map, each with its name and the second of the game this round of it began at.
  let mut reels:HashMap<String,(String,f64,f64,Option<Reel>)>=HashMap::new();
@@ -2408,6 +2412,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      // Keys already down when the window gains focus belong to another program.
      if event.state==ElementState::Pressed{if !is_synthetic&&!used{held.insert(code);}}else{held.remove(&code);}
      let pressed=event.state==ElementState::Pressed&&!is_synthetic&&!used;
+     if let Some((editor,scripts))=editor.as_mut().zip(scripts.as_mut()) {
+      let either=|a,b|held.contains(&a)||held.contains(&b);
+      let (control,shift)=(either(KeyCode::ControlLeft,KeyCode::ControlRight),either(KeyCode::ShiftLeft,KeyCode::ShiftRight));
+      // The letter moves the camera only by itself.
+      if pressed&&editor.key(scripts.stage(),code,control,shift)&&control{held.remove(&code);}
+      return;
+     }
      if pressed&&code==KeyCode::Escape{resume(&mut paused,&mut fresh,&mut scripts);}
      // The keys the game has for it.
      if pressed&&code==KeyCode::F5&&joined.is_none(){messages.push((keep(&map_path,"",&scripts,&vehicles,&mut saved),0.0));}
@@ -2441,6 +2452,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let pressed=state==ElementState::Pressed&&!used&&!over;
      let (w,h)=renderer.size();
      let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
+     if let Some((editor,scripts))=editor.as_mut().zip(scripts.as_mut()).filter(|_|button==MouseButton::Left) {
+      if pressed{editor.press(scripts.stage(),origin,direction,ground_hit(map.half_extent(),|x,y|surface_z(&map,&grid,x,y),origin,direction));}
+      else if state==ElementState::Released{editor.release(scripts.stage());}
+      return;
+     }
      match button {
       MouseButton::Left if pressed&&!shut(&mut scripts,"pick")=>{
        let mut free=|id:u64|scripts.as_mut().is_none_or(|scripts|scripts.stage().thing(id).is_none_or(|thing|thing.selectable)&&!scripts.stage().roofed(id));
@@ -2495,6 +2511,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       camera.pitch=(camera.pitch+(position.y-cursor.1) as f32*0.005).clamp(0.2,1.5);
      }
      cursor=(position.x,position.y);
+     if let Some((editor,scripts))=editor.as_mut().zip(scripts.as_mut()) {
+      let (w,h)=renderer.size();
+      let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
+      let height=|x:f32,y:f32|surface_z(&map,&grid,x,y);
+      editor.drag(scripts.stage(),ground_hit(map.half_extent(),height,origin,direction),height);
+     }
     },
     WindowEvent::RedrawRequested=>{
      let dt=last_frame.elapsed().as_secs_f32().min(0.1);last_frame=Instant::now();
@@ -2518,7 +2540,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       theatre=assets::resolve_game_ref(&loader.root,&file).and_then(|path|Theatre::open(&path,&overlay.context,speaker.as_ref().map(|speaker|speaker.device.mixer()),settings.volume));
      }
      // Slow motion is for the world and not for the player: the missions reckon their timers in it.
-     let waits=paused||theatre.is_some()||serve&&host.as_ref().is_some_and(|host|host.names().is_empty());
+     let waits=paused||theatre.is_some()||editor.is_some()||serve&&host.as_ref().is_some_and(|host|host.names().is_empty());
      let dt=if joined.as_ref().map_or(waits,|joined|joined.held){0.0}else{scripts.as_mut().map_or(dt,|scripts|dt*scripts.stage().film.pace() as f32)};
      let mut summons:Vec<Called>=Vec::new();
      if let Some(scripts)=&mut scripts {
@@ -2530,7 +2552,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        summons=grant(scripts,&grid,&incidents,&mut vehicles,&catalog,wishes);
       }
       messages.extend(said.into_iter().map(|text|(text,0.0)));
-      for v in vehicles.iter_mut().filter(|_|joined.is_none()) {
+      for v in vehicles.iter_mut().filter(|_|joined.is_none()&&editor.is_none()) {
        let Some(id)=v.thing else{continue};
        scripts.stage().place(id,v.unit.position.map(f64::from),v.unit.rotation().map(f64::from));
        let thing=scripts.stage().thing(id);
@@ -2553,7 +2575,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       scripts.stage().desk.armed=armed.clone().unwrap_or_default();
       scripts.stage().keys=KEYS.iter().filter(|(_,key)|held.contains(key)).map(|&(call,_)|call).collect();
       if !scripts.stage().film.steers(){scripts.stage().film.view=viewed(&camera);}
-      if let Some(joined)=&mut joined{joined.choose(&all);}else{
+      if let Some(joined)=&mut joined{joined.choose(&all);}else if editor.is_none(){
        scripts.update();
        scripts.step(dt);
       }
@@ -2712,7 +2734,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if walked{scripts.stage().arrived(id);}
         continue;
        }
-       if thing.is_some_and(|thing|thing.kind==scripts::OBJECT)||props.iter().any(|p|p.thing==id) {
+       if thing.is_some_and(|thing|matches!(thing.kind,scripts::OBJECT|scripts::HOUSE|scripts::OPEN_HOUSE))||props.iter().any(|p|p.thing==id) {
         put(&mut renderer,&mut loader,&mut kinds,&mut swings,&mut props,id,thing.filter(|thing|thing.visible()&&!thing.covers().is_some_and(|house|open.contains(&house))));
         continue;
        }
@@ -2790,7 +2812,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        turns=driving.into_iter().zip(waits.into_iter().skip(afoot.len())).filter(|turn|turn.1).map(|turn|turn.0).collect();
       }
       if let Some(joined)=&joined{imitate(&mut renderer,&mut vehicles,&mut figures,scripts.stage(),joined,dt);}
-      walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),joined.is_some(),|x,y,z|footing(&map,&grid,x,y,z),|x,y|surface_z(&map,grid.under(true),x,y),dt);
+      walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),joined.is_some()||editor.is_some(),|x,y,z|footing(&map,&grid,x,y,z),|x,y|surface_z(&map,grid.under(true),x,y),dt);
       for door in &mut house_doors {
        let stage=scripts.stage();
        let Some(house)=stage.thing(door.house) else{door.swing(&mut renderer,None,false,dt);continue};
@@ -2985,13 +3007,24 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&incidents)}).collect()};
      let mut actions=Vec::new();
      let picture=pointing.as_ref().and_then(|name|pointers.get(name)?.as_ref());
-     let drawn=overlay.lay_out(&window,|ctx|{
+     let drawn=if editor.is_some() {
+      let Some((editor,scripts))=editor.as_mut().zip(scripts.as_mut()) else{return};
+      let mut act=None;
+      let drawn=overlay.lay_out(&window,|ctx|act=act.take().or(editor.draw(ctx,scripts.stage())));
+      let next=match act {
+       Some(Act::Menu)=>Some(menu::open(None,None)),
+       Some(Act::Try(map))=>Some(menu::open(Some(&map),None)),
+       None=>None,
+      };
+      match next{Some(Ok(()))=>target.exit(),Some(Err(error))=>editor.say(format!("Das lässt sich nicht öffnen ({error}).")),None=>{}}
+      drawn
+     }else{overlay.lay_out(&window,|ctx|{
       actions=hud.draw(ctx,&view);
       // The game's own pointer takes the place of the system's, with its tip where that has it.
       let Some((picture,at))=picture.zip(ctx.pointer_latest_pos().filter(|_|!ctx.is_pointer_over_area())) else{return};
       ctx.set_cursor_icon(egui::CursorIcon::None);
       ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip,egui::Id::new("pointer"))).image(picture.id(),egui::Rect::from_min_size(at,picture.size_vec2()),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),egui::Color32::WHITE);
-     });
+     })};
      if let Some(speaker)=speaker.as_ref().filter(|_|drawn.clicked){crate::music::click(&loader.root,speaker.device.mixer(),speaker.volume);}
      if let Some(scripts)=&mut scripts{hud.report(&mut scripts.stage().desk,&catalog);}
      actions.extend(called.take().map(|(i,crew,to)|hud::Action::Spawn(i,crew,Some(to))));
@@ -3069,8 +3102,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        },
       }
      }
-     let ringed=selected.map(|i|(vehicles[i].unit.position,vehicles[i].unit.radius()*1.15))
-      .or_else(||figures.iter().find(|f|Some(f.thing)==person).map(|f|(f.unit.position,PERSON_BOUNDS.1[0]*1.5)));
+     let ringed=editor.as_mut().and_then(|editor|editor.ring(scripts.as_mut()?.stage())).or(selected.map(|i|(vehicles[i].unit.position,vehicles[i].unit.radius()*1.15))
+      .or_else(||figures.iter().find(|f|Some(f.thing)==person).map(|f|(f.unit.position,PERSON_BOUNDS.1[0]*1.5))));
      for slot in 0..CHOSEN {
       let place=if slot==0{ringed}else{also.get(slot-1).and_then(|&id|vehicles.iter().find(|v|v.thing==Some(id)).map(|v|(v.unit.position,v.unit.radius()*1.15))
        .or_else(||figures.iter().find(|f|f.thing==id).map(|f|(f.unit.position,PERSON_BOUNDS.1[0]*1.5))))};

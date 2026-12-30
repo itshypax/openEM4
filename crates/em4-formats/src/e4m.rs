@@ -8,7 +8,7 @@ use crate::e4p_assembly::{FireChild,FireEffect};
 pub const CELL:f32=64.0;
 const MAX_GRID:usize=4097;
 
-fn bad(s:&str)->io::Error{io::Error::new(ErrorKind::InvalidData,s.to_owned())}
+pub(crate) fn bad_map(s:&str)->io::Error{io::Error::new(ErrorKind::InvalidData,s.to_owned())}
 
 #[derive(Debug,Clone,Serialize)]
 pub struct Placement {
@@ -22,6 +22,8 @@ pub struct Placement {
  pub position:[f32;3],
  /// Row-major 3x3: world = rotation * local.
  pub rotation:[f32;9],
+ /// Lowest and highest corner of what it covers.
+ pub bounds:[f32;6],
  /// The commands the map gives this object on top of those of its prototype.
  pub commands:Vec<String>,
  /// The house that can be entered in which the object stands.
@@ -295,7 +297,7 @@ pub fn ground_z(width:usize,height:usize,heights:&[u16],x:f32,y:f32)->f32{
 struct Reader<'a>{bytes:&'a [u8],at:usize}
 impl Reader<'_> {
  fn take(&mut self,n:usize)->io::Result<&[u8]>{
-  let end=self.at.checked_add(n).filter(|&e|e<=self.bytes.len()).ok_or_else(||bad("truncated E4M"))?;
+  let end=self.at.checked_add(n).filter(|&e|e<=self.bytes.len()).ok_or_else(||bad_map("truncated E4M"))?;
   let slice=&self.bytes[self.at..end];self.at=end;Ok(slice)
  }
  fn u32(&mut self)->io::Result<u32>{Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))}
@@ -303,17 +305,17 @@ impl Reader<'_> {
 
 pub fn parse(bytes:&[u8])->io::Result<Map>{
  let mut r=Reader{bytes,at:0};
- if r.take(4)?!=b"EM3M"{return Err(bad("not an E4M map (missing EM3M magic)"));}
+ if r.take(4)?!=b"EM3M"{return Err(bad_map("not an E4M map (missing EM3M magic)"));}
  let _container=r.u32()?;
  let version=r.u32()?;
  // 0x124 inserts one byte here and shifts everything after it.
  if version>=0x124{r.take(1)?;}
  let _next_id=r.u32()?;
  let (width,height)=(r.u32()? as usize,r.u32()? as usize);
- if !(2..=MAX_GRID).contains(&width)||!(2..=MAX_GRID).contains(&height){return Err(bad("implausible E4M heightmap size"));}
+ if !(2..=MAX_GRID).contains(&width)||!(2..=MAX_GRID).contains(&height){return Err(bad_map("implausible E4M heightmap size"));}
  let heights=r.take(width*height*2)?.chunks_exact(2).map(|c|u16::from_le_bytes([c[0],c[1]])).collect();
  let name_len=r.u32()? as usize;
- if name_len>512{return Err(bad("implausible E4M floor texture name"));}
+ if name_len>512{return Err(bad_map("implausible E4M floor texture name"));}
  let floor_texture=r.take(name_len)?.iter().map(|&b|b as char).collect();
  let mut warnings=Vec::new();
  let mut outline=Vec::new();
@@ -339,7 +341,7 @@ fn declared_count(r:&mut Reader,outline:&mut Vec<[f32;2]>)->io::Result<u32>{
   let tag=r.u32()?;
   if tag!=0x102{return Ok(tag);}
   let points=r.u32()? as usize;
-  if points>4096{return Err(bad("implausible E4M boundary polygon"));}
+  if points>4096{return Err(bad_map("implausible E4M boundary polygon"));}
   let line=r.take(points*12)?.chunks_exact(12).map(|p|[0,4].map(|at|f32::from_le_bytes(p[at..at+4].try_into().unwrap()))).collect();
   if outline.is_empty(){*outline=line;}
   r.take(4+24)?;
@@ -369,10 +371,10 @@ fn scan_placements(bytes:&[u8])->Vec<Placement>{
   let chars=(text_end-start)/2;
   if start<4||u32::from_le_bytes(bytes[start-4..start].try_into().unwrap()) as usize!=chars{continue;}
   let prototype=bytes[start..text_end].chunks_exact(2).map(|c|c[0] as char).collect();
-  let (name,id,kind)=head_before(bytes,start-4).unwrap_or_default();
+  let (name,id,kind,bounds)=head_before(bytes,start-4).unwrap_or_default();
   let (animation,commands,house,rest)=commands_after(bytes,end+52).unwrap_or((String::new(),Vec::new(),None,bytes.len()));
   let condition=condition(bytes,rest).unwrap_or_default();
-  out.push(Placement{name,id,kind,prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap(),commands,house,animation,condition});
+  out.push(Placement{name,id,kind,prototype,position:[f[0],f[1],f[2]],rotation:f[3..12].try_into().unwrap(),bounds,commands,house,animation,condition});
  }
  out
 }
@@ -430,9 +432,9 @@ fn condition(bytes:&[u8],at:usize)->Option<Condition>{
  Some(Condition{flags,burnt,burning,traps,path,talk,person})
 }
 
-const RECORD:u32=0x103;
-const VEHICLE_PART:u32=0x108;
-const PERSON_PART:u32=0x10c;
+pub(crate) const RECORD:u32=0x103;
+pub(crate) const VEHICLE_PART:u32=0x108;
+pub(crate) const PERSON_PART:u32=0x10c;
 const VIRTUAL:u32=64;
 const FIRE:u32=128;
 const TRIGGER:u32=2048;
@@ -444,8 +446,8 @@ const BRIDGE_POINT:u32=0x40000;
 const WAITING_POINT:u32=65536;
 /// The kinds of waiting points where boats land: with their truck, or on their own.
 const LANDINGS:[u32;2]=[6,7];
-fn u32_at(bytes:&[u8],at:usize)->Option<u32>{Some(u32::from_le_bytes(bytes.get(at..at+4)?.try_into().ok()?))}
-fn f32_at(bytes:&[u8],at:usize)->Option<f32>{u32_at(bytes,at).map(f32::from_bits)}
+pub(crate) fn u32_at(bytes:&[u8],at:usize)->Option<u32>{Some(u32::from_le_bytes(bytes.get(at..at+4)?.try_into().ok()?))}
+pub(crate) fn f32_at(bytes:&[u8],at:usize)->Option<f32>{u32_at(bytes,at).map(f32::from_bits)}
 fn wide_text(bytes:&[u8])->Option<String>{
  bytes.chunks_exact(2).map(|c|char::from_u32(u16::from_le_bytes([c[0],c[1]]) as u32).filter(|c|*c>=' ')).collect()
 }
@@ -458,15 +460,17 @@ fn string_before(bytes:&[u8],end:usize)->Option<(usize,String)>{
   Some((start,wide_text(&bytes[start+4..end-2])?))
  })
 }
-/// Name, id and kind of the object whose prototype path starts at `path`. A record starts with
+/// Name, id, kind and box of the object whose prototype path starts at `path`. A record starts with
 /// the mark 0x103, the kind, the id, the name and a bounding box; two numbers and the name of
 /// the layer stand between the box and the path.
-fn head_before(bytes:&[u8],path:usize)->Option<(String,u32,u32)>{
+fn head_before(bytes:&[u8],path:usize)->Option<(String,u32,u32,[f32;6])>{
  let (layer,_)=string_before(bytes,path)?;
  let (name_at,name)=string_before(bytes,layer.checked_sub(32)?)?;
  let head=name_at.checked_sub(12)?;
  (u32_at(bytes,head)?==RECORD).then_some(())?;
- Some((name,u32_at(bytes,head+8)?,u32_at(bytes,head+4)?))
+ let mut bounds=[0.0;6];
+ for (i,bound) in bounds.iter_mut().enumerate(){*bound=f32_at(bytes,layer-32+i*4)?;}
+ Some((name,u32_at(bytes,head+8)?,u32_at(bytes,head+4)?,bounds))
 }
 /// The records of one kind, found by their head as the placements are by their shape: name, id,
 /// bounding box and where the rest of the record starts.
@@ -512,7 +516,7 @@ fn scan_triggers(bytes:&[u8])->Vec<Trigger>{
  }).collect()
 }
 /// A string with its length in front, and where it ends.
-fn text_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
+pub(crate) fn text_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
  let chars=u32_at(bytes,at)? as usize;
  if chars>1024{return None;}
  Some((wide_text(bytes.get(at+4..at+4+chars*2)?)?,at+4+chars*2))
@@ -602,7 +606,7 @@ fn scan_cameras(bytes:&[u8])->Option<(View,Vec<(String,View)>,usize)>{
  })
 }
 /// A name of one byte for a character with its length in front and a zero behind, and where it ends.
-fn narrow_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
+pub(crate) fn narrow_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
  let end=at+4+u32_at(bytes,at).filter(|&n|n<=64)? as usize;
  let text=bytes.get(at+4..end).filter(|text|text.iter().all(|&b|b>=32&&b!=127)&&bytes.get(end)==Some(&0))?;
  Some((text.iter().map(|&b|b as char).collect(),end+1))

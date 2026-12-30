@@ -11,7 +11,18 @@ pub fn base_data(root:&Path)->Option<PathBuf>{
  let base=root.parent()?.parent()?.join("Data");
  base.is_dir().then_some(base)
 }
+/// What stands next to a map the player changed: the folder of the game or mod it belongs to, and the map it came from.
+fn origin(map:&Path)->Option<(PathBuf,PathBuf)>{
+ let text=fs::read_to_string(map.with_extension("root")).ok()?;
+ let mut lines=text.lines();
+ Some((lines.next()?.into(),lines.next()?.into()))
+}
+/// The map of the game or mod a map is or came from. The pictures that belong to it lie next to that one.
+pub fn home(map:&Path)->PathBuf{origin(map).map_or_else(||map.to_path_buf(),|origin|origin.1)}
+/// The name of a map its scripts go by.
+pub fn map_name(map:&Path)->String{home(map).file_stem().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default()}
 pub fn data_root(path:&Path)->Result<PathBuf,String>{
+ if let Some((root,_))=origin(path){return Ok(root);}
  // Standalone games use Data/, while mods live under Mods/<mod name>/.
  for ancestor in path.ancestors(){
   let Some(name)=ancestor.file_name()else{continue};

@@ -8,6 +8,7 @@ pub mod e4p_assembly;
 pub mod emitter;
 pub mod v3o_text;
 pub mod e4m;
+pub mod e4m_write;
 pub mod eft;
 pub mod mpg;
 pub mod mpv;

@@ -152,6 +152,7 @@ pub fn task_type(bytes:&[u8])->Option<u32>{number(bytes,"TaskType")}
 /// animal (`Gender`, from 0) and the number of its voice (`Voice`), -1 for none.
 pub fn sounds(bytes:&[u8])->[i32;3]{["Sound","Gender","Voice"].map(|name|number(bytes,name).map_or(-1,|number|number as i32))}
 /// What a person is to the game: 1 a civilian, 2 one of the services, 3 a gangster, 5 an animal.
+pub fn terrain(bytes:&[u8])->Option<u32>{number(bytes,"TerrainClass")}
 pub fn role(bytes:&[u8])->Option<u32>{number(bytes,"Role")}
 /// Whether an animal is one of the birds in the air: their `AnimalRole` is 7, 8 or 9, and they alone have an animation `flying`.
 pub fn flies(bytes:&[u8])->bool{number(bytes,"AnimalRole").is_some_and(|role|(7..=9).contains(&role))}

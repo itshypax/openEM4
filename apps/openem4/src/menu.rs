@@ -21,6 +21,8 @@ pub(crate) fn state_dir()->Option<PathBuf>{
  let base=env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(||env::var_os("HOME").map(|home|PathBuf::from(home).join(".local/share")));
  base.map(|base|base.join("openEM4"))
 }
+/// Where the maps go that the player changed.
+pub(crate) fn own_maps()->Option<PathBuf>{state_dir().map(|dir|dir.join("maps"))}
 fn is_game(folder:&Path)->bool{folder.join("Data/Specs").is_dir()&&folder.join("Data/Maps").is_dir()}
 /// The folders of the libraries Steam lists in its `libraryfolders.vdf`.
 fn libraries(text:&str)->Vec<PathBuf>{
@@ -38,6 +40,7 @@ fn find_game()->Option<PathBuf>{
 
 /// How a won mission is written down: the folder of its game or mod and the name of its map.
 pub(crate) fn mark(map:&Path)->Option<String>{
+ if own_maps().is_some_and(|folder|map.starts_with(folder)){return Some(format!("own/{}",map.file_stem()?.to_string_lossy()).to_lowercase());}
  let root=assets::data_root(map).ok()?;
  Some(format!("{}/{}",root.file_name()?.to_string_lossy(),map.file_stem()?.to_string_lossy()).to_lowercase())
 }
@@ -163,7 +166,11 @@ fn sources(game:&Path)->Vec<Source>{
  let mut mods:Vec<Source>=fs::read_dir(game.join("Mods")).into_iter().flatten().flatten().filter(|entry|entry.path().is_dir())
   .map(|entry|source(entry.file_name().to_string_lossy().into_owned(),&entry.path())).collect();
  mods.sort_by_key(|source|source.name.to_lowercase());
- std::iter::once(source("Hauptspiel".into(),&game.join("Data"))).chain(mods).filter(|source|!source.missions.is_empty()||!source.maps.is_empty()).collect()
+ let mut own:Vec<Entry>=own_maps().and_then(|folder|fs::read_dir(folder).ok()).into_iter().flatten().flatten().map(|entry|entry.path()).filter(|map|map.extension().is_some_and(|kind|kind=="e4m"))
+  .filter_map(|map|Some(Entry{label:map.file_stem()?.to_string_lossy().into_owned(),map})).collect();
+ own.sort_by_key(|entry|entry.label.to_lowercase());
+ let own=Source{name:"Eigene Karten".into(),awards:Vec::new(),missions:Vec::new(),maps:own};
+ [source("Hauptspiel".into(),&game.join("Data")),own].into_iter().chain(mods).filter(|source|!source.missions.is_empty()||!source.maps.is_empty()).collect()
 }
 
 /// The arguments for a map or, without one, for the menu: those openEM4 was started with, less what belonged to the map before.
@@ -171,7 +178,7 @@ fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:Option<&Pat
  let mut out=Vec::new();
  let mut given=given;
  while let Some(argument)=given.next() {
-  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name"].contains(&argument.as_str()){given.next();}else if !["--load","--no-intro","--serve"].contains(&argument.as_str()){out.push(argument);}
+  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name"].contains(&argument.as_str()){given.next();}else if !["--load","--no-intro","--serve","--edit"].contains(&argument.as_str()){out.push(argument);}
  }
  // Who comes back from a map has seen the intro.
  match map{Some(map)=>out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]),None=>out.push("--no-intro".into())}
@@ -182,6 +189,11 @@ fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:Option<&Pat
 // shortcut: a program of its own for each map, because a map is loaded before the window opens; keep the window once it shows how far loading is.
 pub fn open(map:Option<&Path>,game:Option<&Path>)->std::io::Result<()>{
  Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map,game)).spawn().map(|_|())
+}
+
+/// Starts openEM4 anew to change a map.
+fn edit(map:&Path)->std::io::Result<()>{
+ Command::new(env::current_exe()?).args(arguments(env::args().skip(1),Some(map),None)).arg("--edit").spawn().map(|_|())
 }
 
 /// The film behind the menu, which has no end, and how wide it is for its height.
@@ -229,12 +241,14 @@ fn join(map:&Path,together:&Together)->std::io::Result<()>{
 
 struct Menu{game:Option<PathBuf>,together:Together,
  /// The search for the map of a game that is to be joined, which would hold up the picture.
- looking:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,settings:Settings,problem:Option<String>,
+ looking:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,
+ /// The map the player wants to change.
+ edited:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,settings:Settings,problem:Option<String>,
  /// The saved games of each map that was listed.
  kept:HashMap<PathBuf,Vec<Kept>>}
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
-  Menu{together:Together::load(),looking:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings,problem:None,kept:HashMap::new(),game}
+  Menu{together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
  /// The map the player clicked, and the saved game to take up. What is behind the menu shows through it.
  fn draw(&mut self,ctx:&egui::Context,behind:Option<&egui::TextureHandle>)->Option<(PathBuf,Option<PathBuf>)>{
@@ -290,7 +304,7 @@ impl Menu {
     ui.add_space(12.0);
    });
    egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (i,source) in self.sources.iter().enumerate() {
-    if i==1{ui.add_space(8.0);ui.weak("Mods");}
+    if i>0&&source.name!="Eigene Karten"&&(i==1||self.sources[i-1].name=="Eigene Karten"){ui.add_space(8.0);ui.weak("Mods");}
     if ui.selectable_label(self.chosen==i,&source.name).clicked(){self.chosen=i;}
    });
   });
@@ -310,7 +324,8 @@ impl Menu {
       let done=mark(&entry.map).filter(|_|mission).and_then(|mark|self.won.get(&mark));
       let label=if mission{format!("{}. {}",i+1,entry.label)}else{entry.label.clone()};
       ui.horizontal(|ui|{
-       if ui.allocate_ui_with_layout(egui::vec2(420.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|ui.button(label)).inner.clicked(){picked=Some((entry.map.clone(),None));}
+       if ui.allocate_ui_with_layout(egui::vec2(350.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|ui.button(label)).inner.clicked(){picked=Some((entry.map.clone(),None));}
+       if ui.button("Bearbeiten").on_hover_text("Objekte setzen, verschieben und entfernen. Gespeichert wird eine eigene Karte, das Spiel bleibt, wie es ist.").clicked(){self.edited=Some(entry.map.clone());}
        let kept=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map));
        if let Some(last)=kept.first() {
         if ui.button("Fortsetzen").on_hover_text(format!("Spielstand laden: {}",last.label(SystemTime::now()))).clicked(){picked=Some((entry.map.clone(),Some(last.file.clone())));}
@@ -375,6 +390,7 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool)->R
       Err(problem)=>menu.problem=Some(problem),
      }
     }
+    if let Some(map)=menu.edited.take(){match edit(&map){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}}
     if let Some((map,game))=picked {
      match open(Some(&map),game.as_deref()){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
     }

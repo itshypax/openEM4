@@ -25,9 +25,9 @@ const KINDS:[(&str,i64);14]=[("ACTOR_PATH",PATH),("ACTOR_FLOOR",FLOOR),("ACTOR_S
 pub const OBJECT:i64=2;
 pub const VEHICLE:i64=8;
 pub const PERSON:i64=16;
-const HOUSE:i64=4;
+pub const HOUSE:i64=4;
 /// A house that can be entered.
-const OPEN_HOUSE:i64=8192;
+pub const OPEN_HOUSE:i64=8192;
 /// How high a door may lie above the ground to be walked into, and how far from the floor of a house one may stand to be in it. About 40 units are a metre.
 const STEP:f64=100.0;
 /// Where those who leave a vehicle stand: this far from its middle to the side, and this far from each other.
@@ -966,6 +966,8 @@ impl Thing {
  /// Where whom it leads stands, as it has it: behind it, and beside it in a basket.
  pub fn led(&self)->[f32;3]{if self.basket{[0.0,-LED_BEHIND/2.0,0.0]}else{[-LED_BEHIND,0.0,0.0]}}
  /// Whether it stands in the world to be seen; what a tow truck has taken in does not.
+ /// Whether it stands on the map by itself and has a look, so that it can be placed.
+ pub fn placeable(&self)->bool{self.part.is_none()&&!self.prototype.is_empty()}
  pub fn visible(&self)->bool{!self.hidden&&!self.carried()}
  /// The house that can be entered in which it stands.
  pub fn house(&self)->Option<u64>{self.house}
@@ -2387,6 +2389,32 @@ impl Stage {
    part.position=world(place,&turn,at);
    part.rotation=std::array::from_fn(|i|(0..3).map(|k|turn[3*(i/3)+k]*f64::from(by[3*k+i%3])).sum());
    self.changes.push(Change::Moved(part.id));
+  }
+ }
+ /// For whoever changes a map: puts a thing somewhere, adds one, takes one away with its parts and brings it back.
+ pub fn shift(&mut self,id:u64,position:[f64;3],rotation:[f64;9]){
+  let Some(thing)=self.thing_mut(id) else{return};
+  (thing.position,thing.rotation)=(position,rotation);
+  self.changes.push(Change::Moved(id));
+  self.settle(id);
+ }
+ pub fn build(&mut self,prototype:&str,kind:i64,position:[f64;3],rotation:[f64;9])->u64{
+  let id=self.next_id;
+  let mut thing=Thing::new(id,"Unnamed",prototype,kind,position);
+  thing.rotation=rotation;
+  self.add(thing);
+  self.changes.push(Change::Created(id));
+  self.divide(id);
+  id
+ }
+ /// Gives a thing another name, and what it was called before.
+ pub fn rename(&mut self,id:u64,name:String)->Option<String>{self.thing_mut(id).map(|thing|std::mem::replace(&mut thing.name,name))}
+ pub fn take_away(&mut self,id:u64){self.set_gone(id,true);}
+ pub fn bring_back(&mut self,id:u64){self.set_gone(id,false);}
+ fn set_gone(&mut self,id:u64,gone:bool){
+  for thing in self.things.iter_mut().filter(|thing|thing.id==id||thing.part.is_some_and(|part|part.0==id)) {
+   thing.gone=gone;
+   self.changes.push(if gone{Change::Deleted(thing.id)}else{Change::Created(thing.id)});
   }
  }
  pub fn thing(&self,id:u64)->Option<&Thing>{self.by_id.get(&id).map(|&i|&self.things[i]).filter(|t|!t.gone)}
