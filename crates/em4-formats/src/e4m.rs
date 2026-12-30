@@ -228,6 +228,7 @@ pub struct BridgePoint {
 /// A place where a boat is let into the water or lies beside the bank. The maps have it as a waiting point of a kind of its own.
 #[derive(Debug,Clone,PartialEq,Serialize)]
 pub struct Landing {
+ pub name:String,
  pub id:u32,
  /// Whether the truck that brings the boat can stand there, or only the boat.
  pub truck:bool,
@@ -525,12 +526,12 @@ fn scan_bridge_points(bytes:&[u8])->Vec<BridgePoint>{
  }).collect()
 }
 fn scan_landings(bytes:&[u8])->Vec<Landing>{
- records(bytes,WAITING_POINT).into_iter().filter_map(|(_,id,_,body)|{
+ records(bytes,WAITING_POINT).into_iter().filter_map(|(name,id,_,body)|{
   let kind=u32_at(bytes,body+33).filter(|kind|LANDINGS.contains(kind))?;
   let mut at=[0f32;6];
   for (i,v) in at.iter_mut().enumerate(){*v=f32_at(bytes,body+4+i*4).filter(|v|v.is_finite())?;}
   let radius=f32_at(bytes,body+49).filter(|r|r.is_finite()&&*r>0.0)?;
-  Some(Landing{id,truck:kind==LANDINGS[0],towards:[at[0],at[1],at[2]],position:[at[3],at[4],at[5]],radius})
+  Some(Landing{name,id,truck:kind==LANDINGS[0],towards:[at[0],at[1],at[2]],position:[at[3],at[4],at[5]],radius})
  }).collect()
 }
 fn view_at(bytes:&[u8],at:usize)->Option<View>{
@@ -823,7 +824,7 @@ mod tests {
    for v in [1.0f32,5.0,3.0,350.0]{bytes.extend_from_slice(&v.to_le_bytes());}
   }
   let map=parse(&bytes).unwrap();
-  assert_eq!(map.landings,[Landing{id:9,truck:true,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],radius:350.0}]);
+  assert_eq!(map.landings,[Landing{name:"pier".into(),id:9,truck:true,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],radius:350.0}]);
   assert_eq!(map.bridge_points,[BridgePoint{id:7,half:[300.0,82.0,100.0],position:[5.0,6.0,7.0],rotation:[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]}]);
   assert_eq!(map.paths,[Path{name:"lane".into(),id:5,points:vec![[0.0,0.0,1.0],[50.0,0.0,1.0],[50.0,80.0,1.0]],course:Course::Backward,speed:6.0}]);
   assert_eq!(map.spawn_points,[SpawnPoint{name:"cars".into(),id:6,vehicles:true,interval:14.0,path:"lane".into(),position:[48.0,90.0,1.0],

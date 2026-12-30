@@ -231,6 +231,16 @@ fn waterways(map:&Map,things:&Grid)->Grid{
  water.inflate(1);
  water
 }
+/// Closes the ground that came under water to vehicles, and opens the water to boats.
+// shortcut: ground that falls dry stays closed; open it again once a mission lets water go while it runs.
+fn rise(grid:&mut Grid,map:&Map,things:&Grid){
+ grid.water=Some(waterways(map,things).into());
+ let (mut before,mut wet)=(things.clone(),things.clone());
+ block_water(&mut wet,map);
+ before.inflate(2);
+ wet.inflate(2);
+ for p in wet.centres().filter(|&p|before.is_free(p)&&!wet.is_free(p)){grid.block(p);}
+}
 /// Cuts an outline into triangles by taking off, one after the other, a corner that has no other point inside.
 fn ears(points:&[[f32;3]])->Vec<u32>{
  let cross=|a:[f32;3],b:[f32;3],c:[f32;3]|(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
@@ -296,6 +306,8 @@ struct Door {purpose:i64,axis:[f32;3],angle:f32,at:f32,
 
 /// A matrix of zeros draws nothing.
 const NOWHERE:Mat4=[[0.0;4];4];
+/// Where the sheet of a water lies, whose points are those of the world.
+const SHEET:Mat4=[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]];
 /// How far onto the banks the way over a bridge reaches, and how high the bridge stands out of the water.
 const RAMP:f32=160.0;
 const PONTOON_TOP:f32=34.0;
@@ -904,6 +916,8 @@ impl Blinker {
  }
 }
 struct LoadReport {grid:Grid,
+ /// What the things of the map cover, without the ground and the water: boats go wherever this and the banks leave them.
+ things:Grid,
  /// Where each object of the map is drawn, by its id: the model, the instance and its place.
  placed:HashMap<u64,(ModelId,u32,Mat4)>,
  /// What covers each house that can be entered, by the id of the house: the model and the instance.
@@ -941,7 +955,7 @@ fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),things:Grid::new([0.0;2]),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -1037,6 +1051,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
   report.models+=1;report.objects+=transforms.len();
  }
  renderer.set_lamps(Lamps::SIDE as u32,&lamps.pixels);
+ report.things=report.grid.clone();
  let water=waterways(map,&report.grid);
  block_slopes(&mut report.grid,map);
  block_water(&mut report.grid,map);
@@ -1798,7 +1813,7 @@ fn keep(map:&Path,scripts:&Option<Scripts>,vehicles:&[Vehicle],saved:&mut bool)-
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let started=Instant::now();
  let root=assets::data_root(map_path)?;
- let map=e4m::parse(&fs::read(map_path)?)?;
+ let mut map=e4m::parse(&fs::read(map_path)?)?;
  for warning in &map.warnings{eprintln!("warning: {warning}");}
  let floor_path=assets::resolve_game_ref(&root,&map.floor_texture)
   .or_else(||Some(map_path.with_extension("eft")).filter(|p|p.is_file()))
@@ -1851,12 +1866,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   water.push((renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&[NOWHERE;BANDS]),half,lift));
  }
  let mut wet=false;
- for liquid in &map.liquids {
+ // From here on the map has only the waters that are there.
+ let waters=std::mem::take(&mut map.liquids);
+ let mut sheets=Vec::new();
+ for liquid in &waters {
   let (vertices,indices)=water_mesh(liquid);
   if indices.is_empty(){continue;}
   let texture=loader.water(&mut renderer,&liquid.material);
-  renderer.add_model(&vertices,&indices,vec![Batch{indices:0..indices.len() as u32,texture}],&[model_matrix([0.0;3],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0])]);
+  let flows=scripts.as_mut().is_none_or(|scripts|scripts.stage().flows(&liquid.name));
+  sheets.push((liquid.name.clone(),renderer.add_model(&vertices,&indices,vec![Batch{indices:0..indices.len() as u32,texture}],&[if flows{SHEET}else{NOWHERE}])));
  }
+ map.liquids=waters.iter().filter(|liquid|scripts.as_mut().is_none_or(|scripts|scripts.stage().flows(&liquid.name))).cloned().collect();
  let report=load_objects(&mut renderer,&mut loader,&map,&unseen)?;
  println!("Loaded {} objects as {} models, {} textures ({} missing), in {:.1} s",
   report.objects,report.models,loader.loaded,loader.missing,started.elapsed().as_secs_f32());
@@ -1866,6 +1886,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
  let mut woken:HashSet<u64>=HashSet::new();
+ let things=report.things;
  let (mut grid,mut placed,lids,mut house_doors,shining,lights,mut blinkers)=(report.grid,report.placed,report.lids,report.house_doors,report.shining,report.signals,report.blinkers);
  // The lights round an area a mission warns of: strips on the ground that flash.
  // shortcut: only those made before the window opened, which all missions of the game do, and in the plain colour of the
@@ -2207,7 +2228,16 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}
       let changes_since=Instant::now();
       for change in std::mem::take(&mut waiting).into_iter().chain(std::mem::take(&mut scripts.stage().changes)) {
-       let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id)|Change::Ground(id))=change;
+       if change==Change::Water {
+        let stage=scripts.stage();
+        let there:Vec<Liquid>=waters.iter().filter(|liquid|stage.flows(&liquid.name)).cloned().collect();
+        if there==map.liquids{continue;}
+        map.liquids=there;
+        for (name,sheet) in &sheets{renderer.set_instance(*sheet,0,if stage.flows(name){SHEET}else{NOWHERE});}
+        rise(&mut grid,&map,&things);
+        continue;
+       }
+       let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id)|Change::Ground(id))=change else{continue};
        if let Change::Ground(_)=change {
         if let Some(area)=scripts.stage().areas.iter().find(|area|u64::from(area.id)==id){reshape(&mut grid,area);}
         continue;
@@ -2992,6 +3022,16 @@ mod tests {
   // The basin is under water, its rim inside the outline is dry, and so is the deck.
   assert!(!grid.is_free([100.0,100.0])&&!grid.is_free([-150.0,-150.0])&&grid.is_free([350.0,350.0])&&grid.is_free([450.0,450.0]));
   assert!(grid.is_free([0.0,0.0])&&grid.is_free([150.0,0.0]));
+  // A flood takes the road from the vehicles and gives it to the boats, but not the wall in it. Where a wall kept them
+  // apart from the start, nothing changes.
+  let lake=std::mem::take(&mut map.liquids);
+  let mut grid=walls.clone();
+  rise(&mut grid,&map,&walls);
+  assert!(grid.is_free([-150.0,-150.0])&&!grid.under(true).is_free([-150.0,-150.0]));
+  map.liquids=lake;
+  rise(&mut grid,&map,&walls);
+  assert!(!grid.is_free([-150.0,-150.0])&&grid.is_free([450.0,450.0]));
+  assert!(grid.under(true).is_free([-150.0,-150.0])&&!grid.under(true).is_free([100.0,100.0]));
   // A river covers what lies within its reach of its course.
   map.liquids=vec![Liquid{name:"river".into(),id:2,points:vec![[-100.0,-500.0,-4.0],[-100.0,500.0,-4.0]],half_width:Some(60.0),material:"River2".into()}];
   let mut grid=Grid::new(map.half_extent());

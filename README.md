@@ -6,7 +6,7 @@ Independent modern 64-bit Rust/wgpu engine project targeting compatibility with 
 
 ## Progress
 
-**53 %** of the way to 1.0. Estimated by the work that is left, as of 30 December 2026. The numbers move with the code; [docs/ROADMAP.md](docs/ROADMAP.md) has the milestones.
+**54 %** of the way to 1.0. Estimated by the work that is left, as of 30 December 2026. The numbers move with the code; [docs/ROADMAP.md](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/50.svg" width="640" alt="">
 
@@ -105,7 +105,7 @@ The map brings its own traffic. A spawn point names a path, a list of prototypes
 
 Persons have spawn points too. One of the prototypes appears there every interval and walks the path to its end, its legs moving as far as it has come. Persons walk through each other and through vehicles, cars do not stop for them, and those that wait for a bus at the end of their path are gone when they reach it. At most 6 persons of one prototype walk at a time. A spawn point that names no path is not used.
 
-Water is a flat sheet with the picture of its look, which drifts on a lake and runs along the course of a river. Small waves tilt it, and the sky is added to it the way it is added to the windows of cars, more so where one looks along the surface. Puddles (`Liquid4`) have no picture; they darken the ground and show the sky. The speeds and the size of the waves are guesses. Only the direct child parts of a prototype are attached. Game files are only read.
+Water is a flat sheet with the picture of its look, which drifts on a lake and runs along the course of a river. A mission can let it come later: the flood of mission 20 covers the harbour quarter in its second part, closes the streets under it and lets boats in between the roofs. Small waves tilt it, and the sky is added to it the way it is added to the windows of cars, more so where one looks along the surface. Puddles (`Liquid4`) have no picture; they darken the ground and show the sky. The speeds and the size of the waves are guesses. Only the direct child parts of a prototype are attached. Game files are only read.
 
 `--background` opens the window without taking the focus from the window in use. A test can then run beside other work: messages posted to the window reach it without focus, and it can be read while other windows cover it.
 

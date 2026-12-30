@@ -821,8 +821,9 @@ pub struct Thing {
  stones:Option<f64>,
  /// Until when it is blinded and can do nothing.
  dazed:Option<f64>,
- /// Until when the water of a cannon drives somebody back.
- soaked:Option<f64>,
+ /// Until when somebody backs off from the water of a cannon or from the heat of a fire, and whether it never does.
+ retreats:Option<f64>,
+ steadfast:bool,
  /// Where the water cannon of a vehicle aims while it is on.
  pours:Option<[f64;3]>,
  /// When a road block has rolled out.
@@ -855,7 +856,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,soaked:None,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -937,9 +938,9 @@ impl Thing {
 }
 
 /// What a script did to a thing that the world has to follow. `Moved` is also a turn;
-/// `Ground` says that vehicles may now drive over an area or no longer. `Sent` asks the world to take the thing to its `Stage::goal`, or to stop it if it has none.
+/// `Ground` says that vehicles may now drive over an area or no longer, `Water` that waters have come or gone. `Sent` asks the world to take the thing to its `Stage::goal`, or to stop it if it has none.
 #[derive(Debug,Clone,Copy,PartialEq)]
-pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64),Sent(u64),Ground(u64)}
+pub enum Change {Created(u64),Moved(u64),Child(u64),Hidden(u64),Deleted(u64),Sent(u64),Ground(u64),Water}
 
 /// What marks the edge of an area a mission warns of.
 pub const AREA_LIGHT:&str="mod:Prototypes/Objects/Dummy/arealight.e4p";
@@ -1100,6 +1101,9 @@ pub struct Stage {
  pub objectives:Vec<Objective>,
  counted:HashMap<String,i64>,
  asleep:BTreeSet<String>,
+ /// The names of the waters that are not there and of the landing stages out of use, for now.
+ dry:BTreeSet<String>,
+ closed:BTreeSet<String>,
  lasting:BTreeSet<usize>,
  /// What the public answers, and how often somebody was asked.
  talk:Talk,
@@ -1527,15 +1531,19 @@ impl Stage {
   };
   Some(Score{efficiency:part(0..7),persons:part(0..2),things:part(2..5),time:part(5..6),budget:part(6..7),seconds:self.seconds,spent})
  }
+ /// The waters that are there: a flood of the mission may be still to come.
+ fn waters(&self)->impl Iterator<Item=&Liquid>{self.liquids.iter().filter(|water|self.flows(&water.name))}
+ pub fn flows(&self,name:&str)->bool{!self.dry.contains(&name.to_lowercase())}
+ fn stages(&self)->impl Iterator<Item=&Landing>{self.landings.iter().filter(|landing|!self.closed.contains(&landing.name.to_lowercase()))}
  fn is_water(&self,at:[f64;3])->bool{
   let ground=self.floor_height(at[0],at[1]).unwrap_or(f64::MIN);
-  self.liquids.iter().any(|water|water.points.first().is_some_and(|p|ground<f64::from(p[2]))&&water.covers([at[0] as f32,at[1] as f32]))
+  self.waters().any(|water|water.points.first().is_some_and(|p|ground<f64::from(p[2]))&&water.covers([at[0] as f32,at[1] as f32]))
  }
  /// Whether something stands, swims or lies in the water, and not on a bridge over it.
  fn in_water(&self,at:[f64;3])->bool{self.is_water(at)&&self.water_level(at).is_some_and(|level|at[2]<level+DECK)}
  /// The level of the water over a point.
  fn water_level(&self,at:[f64;3])->Option<f64>{
-  self.liquids.iter().filter(|water|water.covers([at[0] as f32,at[1] as f32])).filter_map(|water|water.points.first()).map(|p|f64::from(p[2])).reduce(f64::max)
+  self.waters().filter(|water|water.covers([at[0] as f32,at[1] as f32])).filter_map(|water|water.points.first()).map(|p|f64::from(p[2])).reduce(f64::max)
  }
  /// Whether a vehicle has a bridge to lay and the map a place for it.
  pub fn can_bridge(&mut self,vehicle:u64)->bool{
@@ -1671,15 +1679,19 @@ impl Stage {
   let cannons:Vec<(u64,[f64;3],[f64;9])>=self.things().filter(|thing|thing.pours.is_some()&&!thing.hidden).map(|thing|(thing.id,thing.position,thing.rotation)).collect();
   for (id,from,turn) in cannons {
    let hit=self.standing().filter(|person|person.role==GANGSTER_ROLE&&!person.arrested&&person.guard.is_none()&&person.house.is_none())
-    .map(|person|(distance(from,person.position),person.id,person.position,person.soaked.is_some_and(|until|until>now)))
+    .map(|person|(distance(from,person.position),person.id,person.position,person.retreats.is_some_and(|until|until>now)))
     .filter(|&(far,..)|far<=CANNON.0).min_by(|a,b|a.0.total_cmp(&b.0));
    let aim=hit.map_or_else(||world(from,&turn,[CANNON.0 as f32*0.6,0.0,0.0]),|(_,_,at,_)|at);
    if let Some(vehicle)=self.thing_mut(id){vehicle.pours=Some(aim);}
    let Some((far,person,at,false))=hit else{continue};
-   let share=CANNON.0*1.1/far.max(1.0);
-   if let Some(person)=self.thing_mut(person){(person.soaked,person.path)=(Some(now+CANNON.1),None);}
-   self.push(person,NEW_LIST,Action::Move{to:[from[0]+(at[0]-from[0])*share,from[1]+(at[1]-from[1])*share,at[2]],going:false});
+   self.back_off(person,from,at,CANNON.0*1.1/far.max(1.0));
   }
+ }
+ /// Sends somebody away from what it cannot bear, to this many times as far as it stands from it.
+ fn back_off(&mut self,person:u64,from:[f64;3],at:[f64;3],share:f64){
+  let until=self.seconds+CANNON.1;
+  if let Some(person)=self.thing_mut(person){(person.retreats,person.path)=(Some(until),None);}
+  self.push(person,NEW_LIST,Action::Move{to:[from[0]+(at[0]-from[0])*share,from[1]+(at[1]-from[1])*share,at[2]],going:false});
  }
  /// The point of a thing that is nearest to a click: a road block is long, everything else is taken where it stands.
  pub fn grip(&self,thing:&Thing,at:[f64;3])->[f64;3]{
@@ -1937,12 +1949,16 @@ impl Stage {
   // Persons feel every fire, also one that is not linked to other things that burn.
   // Each counts for itself: the manual has one that is cooler than what somebody bears do nothing to it.
   // shortcut: walls hold no heat back; ask for the house a person and a fire are in once somebody is seen to fall behind one.
-  let scorched:Vec<(u64,f64)>=self.standing().filter_map(|person|{
+  let scorched:Vec<(u64,f64,[f64;3],f64)>=self.standing().filter_map(|person|{
    let bears=self.prototypes.get(&person.prototype).map_or(0.0,|prototype|prototype.made.resistance);
    let heat:f64=sources.iter().map(|&(from,heat,reach,_)|(heat*arriving(from,person.position,reach)-bears).max(0.0)).sum();
-   (heat>0.0).then_some((person.id,heat))
+   let (from,_,reach,_)=sources.iter().max_by(|a,b|(a.1*arriving(a.0,person.position,a.2)).total_cmp(&(b.1*arriving(b.0,person.position,b.2))))?;
+   (heat>0.0).then_some((person.id,heat,*from,reach[1]))
   }).collect();
-  for (id,heat) in scorched{if self.harm(id,FIRE,heat,SCORCHING*dt){told.push(("OnPersonInjured",id));}}
+  for (id,heat,from,reach) in scorched {
+   if self.harm(id,FIRE,heat,SCORCHING*dt){told.push(("OnPersonInjured",id));continue;}
+   if let Some(at)=self.thing(id).filter(|person|self.gives_way(person)).map(|person|person.position){self.back_off(id,from,at,reach*1.1/distance(from,at).max(1.0));}
+  }
   sources.retain(|source|source.3);
   if sources.is_empty()&&self.heated.is_empty(){return told;}
   let (mut heated,mut lit)=(HashMap::new(),Vec::new());
@@ -1971,6 +1987,13 @@ impl Stage {
  /// The persons whom fire and explosions can reach: those who stand somewhere on their own feet.
  fn standing(&self)->impl Iterator<Item=&Thing>{
   self.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&!thing.seated()&&!thing.carried()&&thing.hurt.is_none())
+ }
+ /// Whether somebody leaves the heat of a fire: a civilian who has nothing else to do but its way.
+ // shortcut: who stands on a roof or a platform stays there; let them look for a way down once a scene needs it.
+ fn gives_way(&self,person:&Thing)->bool{
+  person.role==CIVILIAN&&!person.steadfast&&!person.arrested&&person.spared==0&&person.house.is_none()
+   &&person.retreats.is_none_or(|until|until<=self.seconds)&&(person.actions.is_empty()||self.passers.contains_key(&person.id))
+   &&self.floor_height(person.position[0],person.position[1]).is_none_or(|floor|person.position[2]<floor+STEP)
  }
  /// What a person withstands of a kind of harm.
  fn withstood(&self,person:&Thing,reason:i64)->f64{
@@ -2784,7 +2807,7 @@ impl Stage {
  /// The landing stage round a place, and the point there that lies this share of its radius towards the water.
  fn landing_stage(&self,at:[f64;3],truck:Option<bool>,share:f64)->Option<(u32,[f64;3])>{
   let far=|landing:&&Landing|(f64::from(landing.position[0])-at[0]).hypot(f64::from(landing.position[1])-at[1]);
-  let landing=self.landings.iter().filter(|landing|truck.is_none_or(|truck|landing.truck==truck)&&far(landing)<=f64::from(landing.radius)).min_by(|a,b|far(a).total_cmp(&far(b)))?;
+  let landing=self.stages().filter(|landing|truck.is_none_or(|truck|landing.truck==truck)&&far(landing)<=f64::from(landing.radius)).min_by(|a,b|far(a).total_cmp(&far(b)))?;
   Some((landing.id,self.off_landing(landing,share)))
  }
  /// Whether a place is on what stands over the water at a landing stage.
@@ -3130,6 +3153,10 @@ impl Stage {
     }
     Value::Void
    },
+   "Game::DeactivateLiquid"=>{self.dry.insert(text(0).to_lowercase());self.changes.push(Change::Water);Value::Void},
+   "Game::ActivateLiquid"=>{self.dry.remove(&text(0).to_lowercase());self.changes.push(Change::Water);Value::Void},
+   "Game::DeactivateWaitingPoint"=>{self.closed.insert(text(0).to_lowercase());Value::Void},
+   "Game::ActivateWaitingPoint"=>{self.closed.remove(&text(0).to_lowercase());Value::Void},
    "Game::DeactivateTrigger"=>{self.asleep.insert(text(0).to_lowercase());Value::Void},
    "Game::ActivateTrigger"=>{self.asleep.remove(&text(0).to_lowercase());Value::Void},
    "Game::IsInTrigger"=>truth(args.get(1).and_then(Value::as_vector).is_some_and(|at|self.trips(&text(0),at))),
@@ -3261,7 +3288,7 @@ impl Stage {
    "Game::ExistsFreeFMB"=>truth(self.empty_one(BOAT)),
    "Game::ExistsFreeTFMB"=>truth(self.empty_one(BOAT_TRUCK)),
    // shortcut: a stage counts as free whoever stands at it; look for that once two trucks want the same one.
-   "Game::ExistsFreeLandingStage"=>{let truck=args.first().is_some_and(Value::truth);truth(self.landings.iter().any(|landing|landing.truck==truck))},
+   "Game::ExistsFreeLandingStage"=>{let truck=args.first().is_some_and(Value::truth);truth(self.stages().any(|landing|landing.truck==truck))},
    "Game::ExistsEmptyFGRR_TRL"=>truth(self.empty_one(BULLDOZER_TRUCK)),
    "Game::ExistsCarWithEnclosedPerson"=>truth(self.things().filter(|thing|thing.kind==VEHICLE&&!thing.traps.is_empty()).any(|thing|self.trapped(thing.id).is_some())),
    "Game::FindFreePosition"=>{
@@ -3300,7 +3327,7 @@ impl Stage {
    // people off roofs in the flood.
    "Game::IsWater"|"Game::IsSubmergible"=>{
     let at=args.first().and_then(Value::as_vector).unwrap_or_else(||std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)));
-    let above=args.first().and_then(Value::as_vector).is_some()&&args.get(1).is_some_and(|switch|!switch.truth())&&self.liquids.iter().any(|water|water.covers([at[0] as f32,at[1] as f32])&&water.points.first().is_some_and(|p|at[2]>f64::from(p[2])+STEP/2.0));
+    let above=args.first().and_then(Value::as_vector).is_some()&&args.get(1).is_some_and(|switch|!switch.truth())&&self.waters().any(|water|water.covers([at[0] as f32,at[1] as f32])&&water.points.first().is_some_and(|p|at[2]>f64::from(p[2])+STEP/2.0));
     truth(if name=="Game::IsWater"{self.is_water(at)&&!above&&!self.quay(at)}else{self.dive_area(at).is_some()})
    },
    "Game::ExistsDiveArea"=>truth(self.areas.iter().any(|area|area.terrain==DIVING)),
@@ -3893,7 +3920,12 @@ impl Stage {
    },
    "IsPathPaused"=>truth(thing.paused),
    "SetVirtualObjectTerrain"=>{
-    if let Some(area)=self.areas.iter_mut().find(|area|u64::from(area.id)==id){area.terrain=text(0);change=Some(Change::Ground(id));}
+    if let Some(area)=self.areas.iter_mut().find(|area|u64::from(area.id)==id){
+     // Ground that was never closed is not opened: the houses on it would no longer be in the way.
+     let was=bars(area);
+     area.terrain=text(0);
+     change=(was||bars(area)||floods(area)).then_some(Change::Ground(id));
+    }
     Value::Void
    },
    "StopMovement"=>{
@@ -3916,8 +3948,13 @@ impl Stage {
    "IsWaiting"=>truth(matches!(thing.actions.front(),Some(Action::Wait(_)))),
    "SetHighlighted"=>{thing.highlighted=args.first().is_some_and(Value::truth);Value::Void},
    "SetParticleEffectStrength"=>{thing.faded=1.0-args.first().map_or(1.0,Value::float).clamp(0.0,1.0);Value::Void},
-   // shortcut: all persons are equally strong, though mission 17 asks for bears of another strength.
-   "GetMaxHealth"|"GetMaxLife"=>Value::Float(WHOLE),
+   "GetMaxHealth"=>Value::Float(thing.strength),
+   "SetMaxHealth"=>{thing.strength=args.first().map_or(WHOLE,Value::float);Value::Void},
+   "GetMaxLife"=>Value::Float(WHOLE),
+   "SetNeverResort"=>{thing.steadfast=args.first().is_none_or(Value::truth);Value::Void},
+   // shortcut: that this is whom water or heat drives off follows from what missions 9 and 20 do then; the word itself is unclear.
+   "IsResorting"=>truth(!thing.steadfast&&thing.retreats.is_some_and(|until|until>now)),
+   "ClearReceivedEnergies"=>{thing.retreats=None;Value::Void},
    "SetSelectable"=>{thing.selectable=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
    "GetUserData"=>Value::Int(thing.data),
    "SetUserData"=>{thing.data=args.first().map_or(0,Value::int);Value::Void},
@@ -6611,7 +6648,7 @@ mod tests {
   stage.prototypes.insert("tfmb.e4p".into(),Prototype{kind:BOAT_TRUCK,..Prototype::default()});
   stage.prototypes.insert("fmb.e4p".into(),Prototype{kind:BOAT,..Prototype::default()});
   // The bank runs along x at 0, the water is where y is above it.
-  stage.landings=vec![Landing{id:900,truck:true,towards:[0.0,1.0,0.0],position:[1000.0,0.0,0.0],radius:300.0}];
+  stage.landings=vec![Landing{name:"pier".into(),id:900,truck:true,towards:[0.0,1.0,0.0],position:[1000.0,0.0,0.0],radius:300.0}];
   let unit=assets::UnitSpec{name:"TFMB".into(),prototype:"tfmb.e4p".into(),load:Some(("fmb.e4p".into(),[4,4])),..Default::default()};
   let mut scripts=Scripts::new(stage);
   let truck=scripts.enlist(&unit,[0.0,-500.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
@@ -6644,6 +6681,13 @@ mod tests {
    let goes=[boat.0,truck].map(|id|{let result=stage.global("Commands::CheckMoveConditions",&[handle(id),handle(ground)]).unwrap();stage.field(&result,"Mode").unwrap().truth()});
    assert_eq!(goes,may);
   }
+  // A mission can take the stage out of use and let the water come only later, both by their names.
+  stage.liquids[0].name="flood".into();
+  let there=|stage:&mut Stage|(stage.global("Game::ExistsFreeLandingStage",&[Value::Int(1)]).unwrap().truth(),stage.is_water([1000.0,900.0,0.0]));
+  for (call,name) in [("Game::DeactivateWaitingPoint","PIER"),("Game::DeactivateLiquid","Flood")]{stage.global(call,&[Value::text(name)]);}
+  assert_eq!((there(stage),stage.changes.contains(&Change::Water)),((false,false),true));
+  for (call,name) in [("Game::ActivateWaitingPoint","pier"),("Game::ActivateLiquid","flood")]{stage.global(call,&[Value::text(name)]);}
+  assert_eq!(there(stage),(true,true));
   // Where a quay stands over the water a click on it means the land, beside the stage the water under a bridge.
   let wet=|stage:&mut Stage,at:[f64;3]|stage.global("Game::IsWater",&[Value::vector(at)]).unwrap().truth();
   assert!(!wet(stage,[1000.0,100.0,150.0])&&wet(stage,[1000.0,100.0,0.0])&&wet(stage,[1000.0,900.0,150.0]));
@@ -7354,6 +7398,21 @@ mod tests {
   scripts.stage().method(84,"SetCollisionMode",&[none]);
   for _ in 0..60{scripts.step(0.1);}
   assert_eq!(scripts.stage().thing(84).unwrap().position[2],-250.0-ABYSS);
+ }
+ #[test] fn civilians_back_off_from_heat_and_others_stay(){
+  let mut scripts=danger();
+  let stage=scripts.stage();
+  stage.add(Thing::new(60,"fire","fire.e4p",OBJECT,[0.0;3]));
+  for (id,role) in [(61,CIVILIAN),(62,CIVILIAN),(63,2)]{let mut person=Thing::new(id,"p","civilian.e4p",PERSON,[40.0,0.0,0.0]);person.role=role;stage.add(person);}
+  stage.method(62,"SetNeverResort",&[Value::Int(1)]);
+  stage.method(61,"SetMaxHealth",&[Value::Float(2400.0)]);
+  assert_eq!([61,62].map(|id|stage.method(id,"GetMaxHealth",&[]).map(|most|most.float())),[Some(2400.0),Some(WHOLE)]);
+  stage.method(60,"Burn",&[]);
+  scripts.step(1.0);
+  let stage=scripts.stage();
+  assert_eq!([61,62,63].map(|id|stage.method(id,"IsResorting",&[]).unwrap().truth()),[true,false,false]);
+  let reach=stage.prototypes["fire.e4p"].fires[0].reach[1];
+  assert!(stage.goal(61).is_some_and(|to|to[0]>reach)&&stage.goal(62).is_none()&&stage.goal(63).is_none());
  }
  #[test] fn heat_hurts_those_who_bear_less_and_they_drop_what_they_do(){
   let mut scripts=danger();

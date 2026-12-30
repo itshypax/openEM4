@@ -24,7 +24,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  for objective in &stage.objectives{println!("objective: {} ({})",objective.text,if objective.done{"done"}else{"open"});}
  let mut changes=BTreeMap::new();
  for change in &stage.changes {
-  let kind=match change{Change::Created(_)=>"created",Change::Moved(_)=>"moved",Change::Child(_)=>"parts switched",Change::Hidden(_)=>"hidden or shown",Change::Deleted(_)=>"deleted",Change::Sent(_)=>"sent",Change::Ground(_)=>"terrain changed"};
+  let kind=match change{Change::Created(_)=>"created",Change::Moved(_)=>"moved",Change::Water=>"waters",Change::Child(_)=>"parts switched",Change::Hidden(_)=>"hidden or shown",Change::Deleted(_)=>"deleted",Change::Sent(_)=>"sent",Change::Ground(_)=>"terrain changed"};
   *changes.entry(kind).or_insert(0)+=1;
  }
  println!("after {seconds} s: {changes:?}");
