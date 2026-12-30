@@ -721,9 +721,12 @@ impl Loader {
  fn windows<'a>(&mut self,renderer:&mut WorldRenderer,windows:impl Iterator<Item=(&'a [[f32;3]],u32,bool)>)->(Vec<ModelVertex>,Vec<u32>,Vec<Batch>){
   let (mut vertices,mut indices,mut batches)=(Vec::new(),Vec::new(),Vec::<Batch>::new());
   for (outline,colour,always) in windows {
-   let key=format!("lamp:{colour:x}:{always}");
+   // Some rooms have a pane as large as the room under the ceiling, which seen from above would cover them in white.
+   // shortcut: that it brightens what lies below is a guess; compare with the game, where the training has such a house.
+   let pane=always&&outline.iter().all(|corner|(corner[2]-outline[0][2]).abs()<1.0);
+   let key=format!("lamp:{colour:x}:{always}:{pane}");
    let texture=match self.textures.get(&key){Some(&id)=>id,None=>{
-    let Ok(id)=renderer.add_lamp_texture(colour,always) else{continue};
+    let Ok(id)=(if pane{renderer.add_pane_texture(colour)}else{renderer.add_lamp_texture(colour,always)}) else{continue};
     self.textures.insert(key,id);id
    }};
    let (first,start)=(vertices.len() as u32,indices.len() as u32);
@@ -1583,9 +1586,12 @@ fn put(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Opt
 /// How far from its origin a click still means an object of scripts, in map units.
 // shortcut: 2.5 m round the origin, which fits what lies flat on the ground; use the bounds of the model once objects are tall or large.
 const REACH:f64=100.0;
-/// The object nearest to a place on the ground, if one lies within `REACH` of it.
-fn object_at(objects:impl Iterator<Item=(u64,[f64;3])>,at:[f64;3])->Option<u64>{
- objects.map(|(id,place)|((place[0]-at[0]).hypot(place[1]-at[1]),id)).filter(|(far,_)|*far<=REACH).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,id)|id)
+/// The object a click on a place on the ground means, of those within `REACH` of it: the nearest that is wanted, or else
+/// the nearest of those that count without that as well.
+fn object_at(objects:impl Iterator<Item=(u64,[f64;3],bool)>,at:[f64;3],mut wanted:impl FnMut(u64)->bool)->Option<u64>{
+ let mut near:Vec<(f64,u64,bool)>=objects.map(|(id,place,counts)|((place[0]-at[0]).hypot(place[1]-at[1]),id,counts)).filter(|near|near.0<=REACH).collect();
+ near.sort_by(|a,b|a.0.total_cmp(&b.0));
+ near.iter().find(|near|wanted(near.1)).or(near.iter().find(|near|near.2)).map(|near|near.1)
 }
 /// Where among the animations of a look the one of this name is. It is built when first asked for.
 fn animation(renderer:&mut WorldRenderer,loader:&mut Loader,look:&mut Look,name:&str)->usize{
@@ -1752,6 +1758,21 @@ impl Speaker {
  }
 }
 
+/// How near to the edge of the window the pointer moves the picture, in pixels.
+const EDGE:f64=3.0;
+/// Most of those selected at once that get a ring.
+const CHOSEN:usize=24;
+/// Whether the mission has taken this from the player: a movement of the camera, or `pick` for choosing somebody.
+fn shut(scripts:&mut Option<Scripts>,what:&str)->bool{scripts.as_mut().is_some_and(|scripts|scripts.stage().desk.shut(what))}
+/// The persons of the map a ray hits, with how far off. They have no figure until they do something.
+fn bystanders(scripts:&mut Option<Scripts>,placed:&HashMap<u64,(ModelId,u32,Mat4)>,origin:[f32;3],direction:[f32;3])->Vec<(f32,u64)>{
+ let Some(scripts)=scripts else{return Vec::new()};
+ let hits:Vec<(f32,u64)>=scripts.stage().things().filter(|thing|thing.kind==scripts::PERSON&&thing.visible()).filter_map(|thing|{
+  let at=placed.get(&thing.id)?.2[3];
+  Some((Unit::new([at[0],at[1],at[2]],thing.rotation.map(|v|v as f32),at[2],PERSON_BOUNDS).hit(origin,direction)?,thing.id))
+ }).collect();
+ hits.into_iter().filter(|hit|!scripts.stage().roofed(hit.1)).collect()
+}
 /// Has the game wait or go on. The voice of the briefing falls silent once the player begins.
 fn resume(paused:&mut bool,fresh:&mut bool,scripts:&mut Option<Scripts>){
  *paused=!*paused;
@@ -1851,7 +1872,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let quad=quad();
  let green=renderer.add_texture(64,64,&ring_pixels([90,255,120],0.8))?;
  let red=renderer.add_texture(64,64,&ring_pixels([255,70,50],0.9))?;
- let selection_ring=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None)]);
+ let selection_ring=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None);CHOSEN]);
  let bank_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:green}],&[ring_matrix(None);BANKS]);
  let incident_rings=renderer.add_model(&quad,&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture:red}],&[ring_matrix(None);RINGS]);
 
@@ -1866,6 +1887,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut kinds,mut swings,mut props)=(Vec::new(),HashMap::new(),Vec::<Prop>::new());
  // The person of scripts the player has selected, in place of a vehicle.
  let mut person:Option<u64>=None;
+ // Who else is selected, by the ids scripts have for them.
+ let mut also:Vec<u64>=Vec::new();
+ // Who scripts had as selected when they were last asked.
+ let mut marked:Vec<u64>=Vec::new();
  let mut rolling:Vec<(u64,String,usize)>=map.objects.iter().filter_map(|object|{
   let path=scripts::lane_of(&map,object)?;
   let lane=map.paths.iter().find(|known|known.name.eq_ignore_ascii_case(path))?.id;
@@ -1878,11 +1903,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut saved=menu::has_game(map_path);
  // What scripts offer the selected vehicle, asked anew twice a second.
  let (mut offers,mut offered,mut offer_age)=(Vec::<(String,bool)>::new(),None::<u64>,0.0f32);
- // The pictures of the commands seen so far, by the name of the command; `None` where there is no file to read.
- let mut pictures:HashMap<String,Option<egui::TextureHandle>>=HashMap::new();
+ // What the player reads of the commands seen so far, by the name of the command, and their pictures; `None` where there is no file to read.
+ let mut faces:HashMap<String,(String,Option<egui::TextureHandle>)>=HashMap::new();
  // The command the player clicked that waits for a target on the map.
  let mut armed:Option<String>=None;
  let mut right_press:Option<(f64,f64)>=None;
+ // A vehicle called to a place on the map, and where the last one that was called came to stand.
+ let mut called:Option<(usize,Vec<String>,[f32;2])>=None;
+ let mut gathers:Option<[f32;2]>=None;
 
  let mut bridges:Vec<u32>=Vec::new();
  let kept_view=scripts.as_mut().filter(|_|taken_up).map(|scripts|scripts.stage().film.view);
@@ -1911,6 +1939,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let half=map.half_extent();
  let mut held:HashSet<KeyCode>=HashSet::new();
  let (mut rotating,mut cursor)=(false,(0.0f64,0.0f64));
+ // The pointer moves the picture at its edges while the window has the keys and the pointer is in it.
+ let (mut focused,mut within)=(window.has_focus(),false);
  let (started,mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),Instant::now(),0u32);
  // The player reads what the mission is about before it begins.
  let mut fresh=!options.background&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
@@ -1936,17 +1966,22 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if pressed&&code==KeyCode::F9&&saved{match menu::open(Some(&map_path),true){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let grouped=DIGITS.iter().position(|&key|key==code).filter(|_|pressed).and_then(|key|scripts.as_mut()?.stage().group(key as i64));
-     if let Some(id)=grouped{(selected,person)=pick(&vehicles,id);}
+     if pressed&&code==KeyCode::Home {
+      if let Some(at)=gathers{camera.target=sight(&map,&grid,at);}
+      if let Some(scripts)=&mut scripts{scripts.went_home();}
+     }
+     if let Some(id)=grouped{(selected,person)=pick(&vehicles,id);also.clear();}
      else if let (Some(unit),true)=(selected,pressed) {
       // The number keys alarm the selected vehicle to the incident of that number, H sends it home, space shows it.
       let incident=[KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3].iter().position(|&key|key==code);
       if let Some(incident)=incident.and_then(|n|incidents.get(n)){order(&grid,&incidents,&mut vehicles,unit,incident.position);}
       else if code==KeyCode::KeyH{let home=vehicles[unit].home;order(&grid,&incidents,&mut vehicles,unit,home);}
-      else if code==KeyCode::Space{camera.target=sight(&map,&grid,vehicles[unit].unit.place());}
+      else if code==KeyCode::Space&&!shut(&mut scripts,"move"){camera.target=sight(&map,&grid,vehicles[unit].unit.place());}
      }
     },
-    WindowEvent::Focused(false)=>{held.clear();rotating=false;},
-    WindowEvent::MouseWheel{delta,..} if !used=>{
+    WindowEvent::Focused(on)=>{focused=on;if !on{held.clear();rotating=false;}},
+    WindowEvent::CursorLeft{..}=>within=false,
+    WindowEvent::MouseWheel{delta,..} if !used&&!shut(&mut scripts,"zoom")=>{
      let steps=match delta{MouseScrollDelta::LineDelta(_,y)=>y,MouseScrollDelta::PixelDelta(p)=>p.y as f32/40.0};
      camera.distance=(camera.distance*0.88f32.powf(steps)).clamp(150.0,30_000.0);
     },
@@ -1959,15 +1994,23 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let (w,h)=renderer.size();
      let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
      match button {
-      MouseButton::Left if pressed=>{
-       let vehicle=vehicles.iter().enumerate().filter(|(_,v)|v.own).filter_map(|(i,v)|v.unit.hit(origin,direction).map(|t|(t,i))).min_by(|a,b|a.0.total_cmp(&b.0));
-       let figure=figures.iter().filter_map(|f|f.unit.hit(origin,direction).map(|t|(t,f.thing))).min_by(|a,b|a.0.total_cmp(&b.0));
-       // Whichever the click hits first is selected, so a person in front of a vehicle can be picked.
-       (selected,person)=match (vehicle,figure) {
-        (Some((far,_)),Some((near,id))) if near<=far=>(None,Some(id)),
-        (None,Some((_,id)))=>(None,Some(id)),
-        (vehicle,_)=>(vehicle.map(|(_,i)|i),None),
-       };
+      MouseButton::Left if pressed&&!shut(&mut scripts,"pick")=>{
+       let mut free=|id:u64|scripts.as_mut().is_none_or(|scripts|scripts.stage().thing(id).is_none_or(|thing|thing.selectable)&&!scripts.stage().roofed(id));
+       let vehicle=vehicles.iter().enumerate().filter(|(_,v)|v.own&&v.thing.is_none_or(&mut free)).filter_map(|(i,v)|v.unit.hit(origin,direction).map(|t|(t,i))).min_by(|a,b|a.0.total_cmp(&b.0));
+       let figure=figures.iter().filter(|f|free(f.thing)).filter_map(|f|f.unit.hit(origin,direction).map(|t|(t,f.thing))).collect::<Vec<_>>().into_iter()
+        .chain(bystanders(&mut scripts,&placed,origin,direction).into_iter().filter(|hit|scripts.as_mut().is_some_and(|scripts|scripts.stage().unit(hit.1)))).min_by(|a,b|a.0.total_cmp(&b.0));
+       // A person goes before a vehicle, which leaves plenty of itself to click on: of who gets out on the far side only the head shows.
+       let new=figure.map_or((vehicle.map(|(_,i)|i),None),|(_,id)|(None,Some(id)));
+       let id_of=|(selected,person):(Option<usize>,Option<u64>)|person.or_else(||vehicles[selected?].thing);
+       if let Some((scripts,id))=scripts.as_mut().zip(new.1.filter(|id|placed.contains_key(id))){scripts.stage().changes.push(Change::Child(id));}
+       // With Ctrl held the click adds one to those that are selected, or takes it out again.
+       if held.contains(&KeyCode::ControlLeft)||held.contains(&KeyCode::ControlRight) {
+        if let Some(id)=id_of(new) {
+         if let Some(at)=also.iter().position(|&other|other==id){also.remove(at);}
+         else if id_of((selected,person))==Some(id){(selected,person)=also.pop().map_or((None,None),|id|pick(&vehicles,id));}
+         else{also.extend(id_of((selected,person)));(selected,person)=new;}
+        }
+       }else{(selected,person)=new;also.clear();}
       },
       MouseButton::Right=>{
        // A right click is an order to the selected vehicle or person; dragging with the button held turns the camera.
@@ -1984,35 +2027,46 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          Some([x,y,_]) if person.is_some()=>Some([x,y,surface_z(&map,&grid,x,y)]),
          shown=>shown,
         }.filter(|_|(cursor.0-start.0).hypot(cursor.1-start.1)<5.0);
-        if let Some(p)=ground {
+        if let Some(p)=ground.filter(|p|hud.aimed(&catalog).is_none_or(|(i,crew)|{
+         // The click is for the vehicle that waits for its goal.
+         if scripts.as_mut().is_none_or(|scripts|scripts.lets_send(p.map(f64::from))){hud.sent();called=Some((i,crew,[p[0],p[1]]));}
+         false
+        })) {
          // The vehicle under the click, other than the one that is ordered about. The ground hides what is below it:
          // AUBPlus keeps a marker vehicle under each thing that is to be worked on.
          let reach=(0..3).map(|i|(p[i]-origin[i])*direction[i]).sum::<f32>()/direction.iter().map(|d|d*d).sum::<f32>();
-         let hit=|but:Option<usize>|vehicles.iter().enumerate().filter(|&(j,_)|Some(j)!=but).filter_map(|(_,v)|Some((v.unit.hit(origin,direction)?,v.thing?)))
+         let hit=|vehicles:&[Vehicle],but:Option<usize>|vehicles.iter().enumerate().filter(|&(j,_)|Some(j)!=but).filter_map(|(_,v)|Some((v.unit.hit(origin,direction)?,v.thing?)))
           .filter(|(far,_)|*far<=reach).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,thing)|thing);
          // Commands of scripts also take a person under the click, or an object of scripts lying where it meets the ground,
-         // and of what the map came with hydrants and whatever burns.
-         // shortcut: other objects of the map let the click through to the ground, take them too once a command asks for one.
-         // Persons of the map have no figure until they do something.
-         let bystanders:Vec<(f32,u64)>=scripts.as_mut().map(|scripts|scripts.stage().things().filter(|thing|thing.kind==scripts::PERSON&&thing.visible()).filter_map(|thing|{
-          let at=placed.get(&thing.id)?.2[3];
-          Some((Unit::new([at[0],at[1],at[2]],thing.rotation.map(|v|v as f32),at[2],PERSON_BOUNDS).hit(origin,direction)?,thing.id))
-         }).collect()).unwrap_or_default();
-         let other=figures.iter().filter(|f|Some(f.thing)!=person).filter_map(|f|Some((f.unit.hit(origin,direction)?,f.thing))).chain(bystanders).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,id)|id)
-          .or_else(||scripts.as_mut().and_then(|scripts|{
+         // or one the map came with. The nearest that a command of the one ordered about asks for goes first, then the
+         // nearest of scripts, a hydrant or whatever burns.
+         let bystanders=bystanders(&mut scripts,&placed,origin,direction);
+         let command=armed.take();
+         // What stands behind the wall of a house on the ground is out of sight, and so is what lies in it.
+         let wall=scripts.as_mut().and_then(|scripts|scripts.stage().house_under(origin.map(f64::from),direction.map(f64::from),true)
+          .filter(|&(far,house)|far<=reach.into()&&ordered.is_some_and(|(who,_)|scripts.wants(who,command.as_deref(),house))));
+         let other=figures.iter().filter(|f|Some(f.thing)!=person).filter_map(|f|Some((f.unit.hit(origin,direction)?,f.thing))).filter(|hit|scripts.as_mut().is_none_or(|scripts|!scripts.stage().roofed(hit.1))).chain(bystanders.into_iter().filter(|near|Some(near.1)!=person)).filter(|hit|wall.is_none_or(|wall|f64::from(hit.0)<wall.0)).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,id)|id)
+          .or(wall.map(|wall|wall.1)).or_else(||scripts.as_mut().and_then(|scripts|{
            let stage=scripts.stage();
-           let theirs=props.iter().filter_map(|prop|stage.thing(prop.thing));
-           let native=placed.keys().filter_map(|&id|stage.thing(id)).filter(|thing|thing.visible()&&(thing.hydrant()||thing.burning()));
-           object_at(theirs.chain(native).map(|thing|(thing.id,stage.grip(thing,p.map(f64::from)))),p.map(f64::from))
+           let near:Vec<(u64,[f64;3],bool)>=placed.keys().map(|&id|(id,false)).chain(props.iter().map(|prop|(prop.thing,true))).filter_map(|(id,theirs)|{
+            let thing=stage.thing(id).filter(|thing|theirs||thing.visible())?;
+            Some((id,stage.grip(thing,p.map(f64::from)),theirs||thing.hydrant()||thing.burning()))
+           }).collect();
+           object_at(near.into_iter(),p.map(f64::from),|id|ordered.is_some_and(|(who,_)|scripts.wants(who,command.as_deref(),id)))
             // A house that takes a ladder to get into is under the click where its wall is.
-            .or_else(||stage.house_under(origin.map(f64::from),direction.map(f64::from)).filter(|(far,_)|*far<=reach.into()).map(|(_,house)|house))
+            .or_else(||scripts.stage().house_under(origin.map(f64::from),direction.map(f64::from),false).filter(|(far,_)|*far<=reach.into()).map(|(_,house)|house))
           }));
-         match (armed.take(),&mut scripts,ordered) {
-          (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,&command,hit(but).or(other),p.map(f64::from))).then(||format!("{command} nimmt dieses Ziel nicht.")),
-          // Without a command the scripts of the thing say what the click means. Where none of them takes it, a person
-          // walks there or gets into the vehicle it hit, and a vehicle drives there.
-          (None,Some(scripts),Some((id,but)))=>if scripts.default_command(id,hit(but).or(other),p.map(f64::from)).is_none() {
-           match (but,hit(None)) {
+         // The others that are selected get the same order.
+         let everyone:Vec<_>=also.iter().map(|&id|(id,vehicles.iter().position(|v|v.thing==Some(id)))).chain(ordered).map(Some).collect();
+         for who in if everyone.is_empty(){vec![None]}else{everyone}{match (&command,&mut scripts,who) {
+          (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,command,hit(&vehicles,but).or(other),p.map(f64::from))).then(||format!("{} nimmt dieses Ziel nicht.",scripts.title(command))),
+          // Without a command the scripts of the thing say what the click means, which may be on the thing itself. Where none
+          // of them takes it, it means the ground below, and where that is nothing to them either, a person walks there or gets
+          // into the vehicle it hit, and a vehicle drives there. The training wants none of that last: it refuses on purpose
+          // what is not in the lesson.
+          (None,Some(scripts),Some((id,but)))=>if scripts.default_command(id,hit(&vehicles,None).or(other),p.map(f64::from))
+           .or_else(||(other.is_some()&&hit(&vehicles,None).is_none()).then(||scripts.default_command(id,None,p.map(f64::from)))?).is_none()&&!scripts.stage().desk.teaches {
+           match (but,hit(&vehicles,None)) {
             // A ladder is taken in before it drives, which the script side sees to.
             (Some(_),_) if scripts.stage().stands(id)||scripts.stage().flies(id).is_some()=>scripts.stage().send(id,p.map(f64::from)),
             (Some(i),_)=>order(&grid,&incidents,&mut vehicles,i,[p[0],p[1]]),
@@ -2021,7 +2075,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            }
           },
           _=>if let Some(i)=selected{order(&grid,&incidents,&mut vehicles,i,[p[0],p[1]]);},
-         }
+         }}
         }
        }
        rotating=pressed;
@@ -2031,7 +2085,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
     },
     WindowEvent::CursorMoved{position,..}=>{
-     if rotating {
+     within=true;
+     if rotating&&!shut(&mut scripts,"turn") {
       camera.yaw-=(position.x-cursor.0) as f32*0.005;
       camera.pitch=(camera.pitch+(position.y-cursor.1) as f32*0.005).clamp(0.2,1.5);
      }
@@ -2042,9 +2097,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let view_proj=camera.view_proj(renderer.aspect());
      for sway in &mut loader.sways{sway.blow(&mut renderer,view_proj,dt);}
      let down=|keys:&[KeyCode]|keys.iter().any(|k|held.contains(k)) as i32 as f32;
-     let ahead=down(&[KeyCode::KeyW,KeyCode::ArrowUp])-down(&[KeyCode::KeyS,KeyCode::ArrowDown]);
-     let side=down(&[KeyCode::KeyD,KeyCode::ArrowRight])-down(&[KeyCode::KeyA,KeyCode::ArrowLeft]);
-     camera.yaw+=(down(&[KeyCode::KeyE])-down(&[KeyCode::KeyQ]))*1.5*dt;
+     let (wide,high)=renderer.size();
+     let edge=if focused&&within&&!paused{[cursor.0,f64::from(wide)-1.0-cursor.0,cursor.1,f64::from(high)-1.0-cursor.1].map(|far|(far<EDGE) as i32 as f32)}else{[0.0;4]};
+     let steers=[!shut(&mut scripts,"move"),!shut(&mut scripts,"turn"),!shut(&mut scripts,"zoom")].map(|free|free as i32 as f32);
+     let ahead=(down(&[KeyCode::KeyW,KeyCode::ArrowUp]).max(edge[2])-down(&[KeyCode::KeyS,KeyCode::ArrowDown]).max(edge[3]))*steers[0];
+     let side=(down(&[KeyCode::KeyD,KeyCode::ArrowRight]).max(edge[1])-down(&[KeyCode::KeyA,KeyCode::ArrowLeft]).max(edge[0]))*steers[0];
+     camera.yaw+=(down(&[KeyCode::KeyE])-down(&[KeyCode::KeyQ]))*1.5*dt*steers[1];
+     camera.distance=(camera.distance*((down(&[KeyCode::NumpadSubtract])-down(&[KeyCode::NumpadAdd]))*1.2*dt*steers[2]).exp()).clamp(150.0,30_000.0);
      let (forward,right)=camera.ground_axes();
      let speed=camera.distance*1.2*dt;
      let x=(camera.target[0]+(forward[0]*ahead+right[0]*side)*speed).clamp(-half[0],half[0]);
@@ -2062,10 +2121,18 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let there=!v.unit.moving()||passes.is_some_and(|to|(to[0] as f32-v.unit.position[0]).hypot(to[1] as f32-v.unit.position[1])<ROUNDED);
        if v.sent&&there&&scripts.stage().arrived(id){v.sent=false;}
       }
+      // A script that heard of a vehicle that came may have selected it since.
+      if scripts.stage().selected!=marked {
+       also=scripts.stage().selected.clone();
+       (selected,person)=also.pop().map_or((None,None),|id|pick(&vehicles,id));
+      }
       // A person is selected while it stands in the world; other things of scripts, such as a hidden dispatch desk, while they exist.
-      person=person.filter(|id|figures.iter().any(|f|f.thing==*id)||scripts.stage().thing(*id).is_some_and(|thing|thing.kind!=scripts::PERSON));
+      person=person.filter(|id|figures.iter().any(|f|f.thing==*id)||placed.contains_key(id)||scripts.stage().thing(*id).is_some_and(|thing|thing.kind!=scripts::PERSON));
       let chosen=person.or(selected.and_then(|i|vehicles[i].thing));
-      scripts.stage().select(chosen);
+      also.retain(|&id|Some(id)!=chosen&&scripts.stage().thing(id).is_some_and(|thing|thing.visible()&&!thing.seated()));
+      let all:Vec<u64>=also.iter().copied().chain(chosen).collect();
+      scripts.stage().select(&all);
+      scripts.stage().desk.armed=armed.clone().unwrap_or_default();
       scripts.stage().keys=KEYS.iter().filter(|(_,key)|held.contains(key)).map(|&(call,_)|call).collect();
       if !scripts.stage().film.steers(){scripts.stage().film.view=viewed(&camera);}
       scripts.update();
@@ -2076,8 +2143,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if !bridges.contains(&span.place.id){bridges.push(span.place.id);open_bridge(&mut grid,&map,&span.place);}
       }
       // Scripts select and deselect too: AUBPlus selects the object that starts the shift.
-      let wanted=scripts.stage().selected.last().copied();
-      if wanted!=chosen{(selected,person)=wanted.map_or((None,None),|id|pick(&vehicles,id));}
+      if scripts.stage().selected!=all {
+       also=scripts.stage().selected.clone();
+       (selected,person)=also.pop().map_or((None,None),|id|pick(&vehicles,id));
+      }
+      marked=scripts.stage().selected.clone();
       if let Some(speaker)=&mut speaker{
        // The briefing is spoken before the game begins.
        speaker.follow(scripts.stage(),camera.eye(),[camera.target[0],camera.target[1]],paused&&!fresh);
@@ -2085,15 +2155,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        speaker.jukebox.follow(&mut stage.music,stage.root.as_deref(),speaker.device.mixer(),speaker.volume*speaker.music,dt);
       }
       offer_age+=dt;
-      if chosen!=offered{armed=None;}
+      if chosen!=offered{armed=None;scripts.stage().desk.gear=false;}
       if chosen!=offered||offer_age>0.5 {
        (offered,offer_age)=(chosen,0.0);
-       offers=chosen.map_or(Vec::new(),|id|scripts.offers(id));
+       offers=chosen.map_or(Vec::new(),|id|scripts.buttons(id));
        for (name,_) in &offers {
-        if pictures.contains_key(name){continue;}
-        let picture=scripts.picture(name).and_then(|path|assets::decode_image(path).ok()).map(|(width,height,pixels)|
+        if faces.contains_key(name){continue;}
+        let picture=scripts.picture(name).and_then(|path|assets::decode_image(&path).ok()).map(|(width,height,pixels)|
          overlay.context.load_texture(name.as_str(),egui::ColorImage::from_rgba_unmultiplied([width as usize,height as usize],&pixels),egui::TextureOptions::LINEAR));
-        pictures.insert(name.clone(),picture);
+        faces.insert(name.clone(),(scripts.title(name),picture));
        }
       }
       for line in scripts.stage().log.drain(..){println!("script: {line}");}
@@ -2382,22 +2452,31 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      messages.retain(|(_,age)|*age<MESSAGE_SECONDS);
      let first=messages.len().saturating_sub(MESSAGES);
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|(thing.name.clone(),thing.kind==scripts::PERSON)));
+     if let Some(scripts)=&mut scripts{if std::mem::take(&mut scripts.stage().desk.close){hud.close();}}
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
      let view=hud::View{paused,fresh,saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
-      pictures:offers.iter().map(|(name,_)|pictures.get(name).and_then(|picture|picture.as_ref()).map(|picture|picture.id())).collect(),
+      faces:offers.iter().map(|(name,_)|faces.get(name).map_or((name.as_str(),None),|(title,picture)|(title.as_str(),picture.as_ref().map(|picture|picture.id())))).collect(),desk:mission.map(|stage|&stage.desk),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).chain(mission.and_then(|stage|stage.instruction.as_deref()).filter(|shown|messages[first..].iter().all(|(text,_)|text!=shown))).collect(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,own:v.own,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&incidents)}).collect()};
      let mut actions=Vec::new();
      let drawn=overlay.lay_out(&window,|ctx|actions=hud.draw(ctx,&view));
+     if let Some(scripts)=&mut scripts{hud.report(&mut scripts.stage().desk,&catalog);}
+     actions.extend(called.take().map(|(i,crew,to)|hud::Action::Spawn(i,crew,Some(to))));
      if let Some(won)=outcome.as_ref().filter(|outcome|!noted&&outcome.won) {
       noted=true;
       match menu::remember_won(&map_path,won.score.map_or(0,|score|score.percent())){Ok(new)=>awards=new,Err(error)=>eprintln!("the won mission is not remembered: {error}")}
      }
+     // The mission says which one follows, as the training does with the first.
+     if let Some(next)=scripts.as_mut().and_then(|scripts|scripts.stage().desk.next.take()) {
+      let map=assets::campaign(&loader.root).into_iter().find(|mission|!mission.tutorial&&i64::from(mission.index)==next).and_then(|mission|assets::resolve_game_ref(&loader.root,&mission.map));
+      match menu::open(map.as_deref(),false){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die nächste Mission lässt sich nicht öffnen ({error})."))}
+     }
      for action in actions {
       match action {
+       hud::Action::Answer(yes)=>if let Some(scripts)=&mut scripts{scripts.stage().desk.answer(yes);},
        hud::Action::Pause=>resume(&mut paused,&mut fresh,&mut scripts),
        hud::Action::Set(new)=>{
         if let Some(speaker)=&mut speaker{(speaker.volume,speaker.music)=(new.volume,new.music);}
@@ -2408,28 +2487,49 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::Menu=>match menu::open(None,false){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
        hud::Action::Save=>messages.push((keep(&map_path,&scripts,&vehicles,&mut saved),0.0)),
        hud::Action::Load=>match menu::open(Some(&map_path),true){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
-       hud::Action::Select(i)=>(selected,person)=(Some(i),None),
+       hud::Action::Select(i)=>if !shut(&mut scripts,"pick"){(selected,person)=(Some(i),None);also.clear();},
        hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some((command,direct)))=(&mut scripts,offered,offers.get(c)) {
         // A second click on a command that waits for its target takes it back.
-        if *direct{scripts.order(id,command);armed=None;}else{armed=(armed.as_deref()!=Some(command.as_str())).then(||command.clone());}
+        if command==scripts::FETCH {
+         let gear=&mut scripts.stage().desk.gear;
+         (*gear,offer_age)=(!*gear,f32::MAX);
+        }else if *direct {
+         for id in also.iter().copied().chain([id]) {
+          if scripts.offers(id).iter().any(|offer|offer.0==*command){scripts.order(id,command);}
+         }
+         scripts.stage().desk.gear=false;
+         armed=None;
+        }else{armed=(armed.as_deref()!=Some(command.as_str())).then(||command.clone());}
        },
-       hud::Action::ShowUnit(i)=>{camera.target=sight(&map,&grid,vehicles[i].unit.place());},
+       hud::Action::ShowUnit(i)=>if !shut(&mut scripts,"move"){camera.target=sight(&map,&grid,vehicles[i].unit.place());},
        hud::Action::ShowIncident(i)=>{let p=incidents[i].at;camera.target=sight(&map,&grid,[p[0],p[1]]);},
        hud::Action::Home(i)=>{let home=vehicles[i].home;order(&grid,&incidents,&mut vehicles,i,home);},
        hud::Action::Alarm(i)=>if let Some(unit)=selected{order(&grid,&incidents,&mut vehicles,unit,incidents[i].position);},
        hud::Action::Buy(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){problem=funds.buy(&catalog[i]).err();},
        hud::Action::Sell(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){funds.sell(&catalog[i]);},
-       hud::Action::Spawn(i,crew)=>match scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_ref()).map_or(Ok(()),|funds|funds.sends(&catalog[i],&crew)).and_then(|()|spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false).map_err(|e|format!("{} lässt sich nicht rufen ({e}).",catalog[i].label))){
+       hud::Action::Spawn(i,crew,to)=>match scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_ref()).map_or(Ok(()),|funds|funds.sends(&catalog[i],&crew)).and_then(|()|spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],[camera.target[0],camera.target[1]],false).map_err(|e|format!("{} lässt sich nicht rufen ({e}).",catalog[i].label))){
         Ok(mut vehicle)=>{
          let sent=crew.clone();
-         enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){scripts.stage().answer(id,"Spawn");if let Some(funds)=&mut scripts.stage().freeplay.funds{funds.sent(id,&catalog[i],&sent);}}vehicles.push(vehicle);(selected,person)=(Some(vehicles.len()-1),None);problem=None;},
+         enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){scripts.stage().answer(id,"Spawn");if let Some(funds)=&mut scripts.stage().freeplay.funds{funds.sent(id,&catalog[i],&sent);}}gathers=Some(vehicle.unit.place());vehicles.push(vehicle);problem=None;
+         let last=vehicles.len()-1;
+         // Choosing it is a lesson of its own in the training.
+         if !scripts.as_mut().is_some_and(|scripts|scripts.stage().desk.teaches){(selected,person)=(Some(last),None);also.clear();}
+         if let Some(to)=to {
+          let flies=vehicles[last].thing.filter(|&id|scripts.as_mut().is_some_and(|scripts|scripts.stage().flies(id).is_some()));
+          if let Some((scripts,id))=scripts.as_mut().zip(flies){scripts.stage().send(id,sight(&map,&grid,to).map(f64::from));}else{order(&grid,&incidents,&mut vehicles,last,to);}
+         }
+        },
         Err(e)=>problem=Some(e),
        },
       }
      }
      let ringed=selected.map(|i|(vehicles[i].unit.position,vehicles[i].unit.radius()*1.15))
       .or_else(||figures.iter().find(|f|Some(f.thing)==person).map(|f|(f.unit.position,PERSON_BOUNDS.1[0]*1.5)));
-     renderer.set_instance(selection_ring,0,ring_matrix(ringed));
+     for slot in 0..CHOSEN {
+      let place=if slot==0{ringed}else{also.get(slot-1).and_then(|&id|vehicles.iter().find(|v|v.thing==Some(id)).map(|v|(v.unit.position,v.unit.radius()*1.15))
+       .or_else(||figures.iter().find(|f|f.thing==id).map(|f|(f.unit.position,PERSON_BOUNDS.1[0]*1.5))))};
+      renderer.set_instance(selection_ring,slot as u32,ring_matrix(place));
+     }
      // The banks where the selected bridge layer can still lay its bridge.
      if let Some(scripts)=&mut scripts {
       let lays=selected.and_then(|i|vehicles[i].thing).is_some_and(|id|scripts.stage().can_bridge(id));
@@ -2823,9 +2923,12 @@ mod tests {
   assert!(!grid.is_free([-100.0,100.0])&&!grid.is_free([-150.0,-150.0])&&grid.is_free([100.0,100.0]));
  }
  #[test] fn a_click_means_the_nearest_object_within_reach(){
-  let objects=[(1,[0.0,0.0,0.0]),(2,[60.0,0.0,0.0]),(3,[500.0,0.0,0.0])];
-  assert_eq!(object_at(objects.into_iter(),[50.0,10.0,0.0]),Some(2));
-  assert_eq!(object_at(objects.into_iter(),[300.0,0.0,0.0]),None);
+  let objects=[(1,[0.0,0.0,0.0],true),(2,[60.0,0.0,0.0],true),(3,[500.0,0.0,0.0],true),(4,[50.0,10.0,0.0],false)];
+  assert_eq!(object_at(objects.into_iter(),[50.0,10.0,0.0],|_|false),Some(2));
+  assert_eq!(object_at(objects.into_iter(),[300.0,0.0,0.0],|_|true),None);
+  // What a command asks for goes before what lies nearer.
+  assert_eq!(object_at(objects.into_iter(),[50.0,10.0,0.0],|id|id==1),Some(1));
+  assert_eq!(object_at(objects.into_iter(),[50.0,10.0,0.0],|id|id==4),Some(4));
  }
  #[test] fn an_outline_is_cut_into_triangles_that_fill_it(){
   // An L, once in each direction round.

@@ -1,11 +1,13 @@
 //! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
 use egui::{Align2,Color32,RichText};
-use crate::{assets::UnitSpec,funds::Funds,game::{Incident,SERVICES},scripts::Outcome,settings::Settings};
+use crate::{assets::UnitSpec,funds::Funds,game::{Incident,SERVICES},scripts::{Desk,Outcome},settings::Settings};
 
 /// A vehicle of the world; `own` if it is one the player commands, the others are not listed.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8,pub own:bool}
 /// Rows of vehicles shown at once; a mod's fleet is longer than the screen.
 const FLEET_HEIGHT:f32=420.0;
+/// The folders the units of the game are filed under, with what the player reads for them. Missions ask about the first two.
+const FLEETS:[(&str,&str);4]=[("Fire Department","Feuerwehr"),("Ambulance","Rettungsdienst"),("Police","Polizei"),("TEC","THW")];
 
 /// What the windows show in one frame.
 pub struct View<'a> {
@@ -21,8 +23,8 @@ pub struct View<'a> {
  pub person:Option<(&'a str,bool)>,
  /// The commands scripts offer the selected vehicle or person, each with whether a click runs it at once.
  pub commands:&'a [(String,bool)],
- /// The pictures of these commands, where they have one.
- pub pictures:Vec<Option<egui::TextureId>>,
+ /// What the player reads of these commands, and their pictures where they have one.
+ pub faces:Vec<(&'a str,Option<egui::TextureId>)>,
  /// The command that waits for its target.
  pub armed:Option<&'a str>,
  /// What scripts tell the player, the newest last.
@@ -42,19 +44,53 @@ pub struct View<'a> {
  pub briefing:Option<(&'a str,&'a str)>,
  /// How much of its half of the picture each black bar of a scene covers.
  pub bars:f32,
+ /// What the mission knows of these windows and does with them.
+ pub desk:Option<&'a Desk>,
+}
+impl View<'_> {
+ fn blinks(&self,what:&str)->bool{self.desk.is_some_and(|desk|desk.blinks(what))}
+ fn shut(&self,what:&str)->bool{self.desk.is_some_and(|desk|desk.shut(what))}
+ fn teaches(&self)->bool{self.desk.is_some_and(|desk|desk.teaches)}
+}
+/// Draws the player's eye to a place on the screen.
+fn glow(painter:&egui::Painter,on:bool,place:egui::Rect){
+ if !on{return;}
+ let beat=(painter.ctx().input(|input|input.time)*6.0).sin()*0.5+0.5;
+ painter.rect_stroke(place.expand(2.0),4.0,egui::Stroke::new(3.0f32,Color32::from_rgba_unmultiplied(255,215,60,(80.0+175.0*beat) as u8)));
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
 pub enum Action {Pause,Menu,Save,Load,Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Command(usize),
- /// A vehicle of the catalog, with the prototypes of its crew.
- Spawn(usize,Vec<String>),Buy(usize),Sell(usize)}
+ /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
+ Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
+ /// The answer to the question of the mission.
+ Answer(bool)}
 
 /// `shown` is the selected vehicle the list has already brought into view, `staffed` the one of the catalog whose crew
-/// the player puts together, with how many he wants of each he can choose.
-pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(usize,Vec<usize>)>}
+/// the player puts together, with how many he wants of each he can choose, `fleet` the folder whose units are listed or
+/// nothing for all of them. While he `aims`, that vehicle comes with a right click on the place it is to go to.
+pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,tasks:bool}
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
- pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None,staffed:None}}
+ pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None,staffed:None,fleet:String::new(),aims:false,tasks:false}}
+ /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
+ pub fn close(&mut self){
+  self.calling=false;self.fleet.clear();
+  if !self.aims{self.staffed=None;}
+ }
+ /// Tells the mission which windows are open and what is chosen in them.
+ pub fn report(&self,desk:&mut Desk,catalog:&[UnitSpec]){
+  let staffed=self.staffed.as_ref().filter(|_|self.calling);
+  (desk.tasks,desk.aims,desk.fleet)=(self.tasks,self.aims,FLEETS[..2].iter().position(|fleet|self.calling&&fleet.0==self.fleet));
+  desk.chosen=staffed.and_then(|(i,_)|catalog.get(*i)).map_or(String::new(),|unit|unit.name.clone());
+  desk.riders=staffed.map_or(0,|(_,counts)|counts.iter().sum());
+ }
+ /// The vehicle that waits for its place on the map, with its crew.
+ pub fn aimed(&self,catalog:&[UnitSpec])->Option<(usize,Vec<String>)>{
+  let (i,counts)=self.staffed.as_ref().filter(|_|self.aims)?;
+  Some((*i,crew(catalog.get(*i)?,counts)))
+ }
+ pub fn sent(&mut self){self.aims=false;}
  /// Lets the player put together who comes with a vehicle.
  fn staff(&mut self,ui:&mut egui::Ui,view:&View,actions:&mut Vec<Action>){
   let Some((i,counts))=&mut self.staffed else{return};
@@ -67,15 +103,20 @@ impl Hud {
    ui.horizontal(|ui|{
     if ui.add_enabled(counts[c]>0,egui::Button::new("-").min_size(egui::vec2(24.0,0.0))).on_hover_text(format!("{name} weglassen")).clicked(){counts[c]-=1;}
     ui.label(RichText::new(counts[c].to_string()).monospace());
-    if ui.add_enabled(taken<seats,egui::Button::new("+").min_size(egui::vec2(24.0,0.0))).on_hover_text(format!("{name} mitnehmen")).on_disabled_hover_text("Alle Plätze sind besetzt.").clicked(){counts[c]+=1;}
+    let more=ui.add_enabled(taken<seats,egui::Button::new("+").min_size(egui::vec2(24.0,0.0))).on_hover_text(format!("{name} mitnehmen")).on_disabled_hover_text("Alle Plätze sind besetzt.");
+    glow(ui.painter(),c==0&&view.blinks("crew"),more.rect);
+    if more.clicked(){counts[c]+=1;}
     ui.label(name);
    });
   }
   ui.horizontal(|ui|{
-   if ui.add_enabled(view.funds.is_none_or(|funds|funds.offer(unit).ready>0),egui::Button::new("Rufen")).clicked() {
-    let crew=unit.choices.iter().zip(counts.iter()).flat_map(|((_,prototype,_),&count)|std::iter::repeat(prototype.clone()).take(count)).collect();
-    actions.push(Action::Spawn(*i,crew));
-   }
+   let ready=view.funds.is_none_or(|funds|funds.offer(unit).ready>0);
+   let send=ui.add_enabled(ready,egui::Button::new("Rufen"));
+   glow(ui.painter(),view.blinks("send"),send.rect);
+   if send.clicked(){actions.push(Action::Spawn(*i,crew(unit,counts),None));}
+   let aim=ui.add_enabled(ready,egui::Button::new("Gezielt rufen").selected(self.aims)).on_hover_text("Danach mit Rechtsklick auf der Karte zeigen, wohin es fahren soll.");
+   glow(ui.painter(),view.blinks("aim"),aim.rect);
+   if aim.clicked(){self.aims=!self.aims;}
    ui.label(format!("{} von {seats} Plätzen besetzt",counts.iter().sum::<usize>()));
    if view.funds.is_some() {
     ui.label(format!("{} Credits",unit.price+unit.choices.iter().zip(counts.iter()).map(|(choice,&count)|choice.2*count as i64).sum::<i64>()));
@@ -84,18 +125,25 @@ impl Hud {
  }
 }
 
+/// The prototypes of so many of each a unit can take along.
+fn crew(unit:&UnitSpec,counts:&[usize])->Vec<String>{
+ unit.choices.iter().zip(counts).flat_map(|((_,prototype,_),&count)|std::iter::repeat(prototype.clone()).take(count)).collect()
+}
 /// The files of command pictures are 64 pixels square and hold the picture in their top left corner, this wide and high.
 const ICON:[f32;2]=[46.0,35.0];
 
 /// The buttons for what scripts offer the selected vehicle or person.
 fn commands(ui:&mut egui::Ui,view:&View,actions:&mut Vec<Action>){
  ui.horizontal_wrapped(|ui|for (c,(command,direct)) in view.commands.iter().enumerate() {
-  let button=match view.pictures.get(c).copied().flatten() {
+  let (title,picture)=view.faces.get(c).copied().unwrap_or((command,None));
+  let button=match picture {
    Some(picture)=>egui::Button::image(egui::Image::new(egui::load::SizedTexture::new(picture,ICON)).uv(egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(ICON[0]/64.0,ICON[1]/64.0)))),
-   None=>egui::Button::new(command).small(),
+   None=>egui::Button::new(title).small(),
   };
   let hint=if *direct{"Läuft sofort."}else{"Danach mit Rechtsklick das Ziel auf der Karte wählen."};
-  if ui.add(button.selected(view.armed==Some(command.as_str()))).on_hover_text(format!("{command}\n{hint}")).clicked(){actions.push(Action::Command(c));}
+  let button=ui.add(button.selected(view.armed==Some(command.as_str()))).on_hover_text(format!("{title}\n{hint}"));
+  glow(ui.painter(),view.blinks(&format!("command:{command}"))||view.blinks(&format!("gear:{command}")),button.rect);
+  if button.clicked(){actions.push(Action::Command(c));}
  });
 }
 /// The window of a game that waits, which also says what the mission is about.
@@ -131,7 +179,7 @@ fn status_look(status:u8)->(Color32,&'static str){
 impl Hud {
  pub fn draw(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
   // A scene has the picture to itself, but for what is said in it.
-  let mut actions=if view.bars<=0.0||view.outcome.is_some(){self.windows(ctx,view)}else{
+  let mut actions=if view.outcome.is_some()||view.bars<=0.0&&!view.shut("windows"){self.windows(ctx,view)}else{
    let screen=ctx.screen_rect();
    let (black,high)=(ctx.layer_painter(egui::LayerId::background()),screen.height()/2.0*view.bars);
    for bar in [screen.with_max_y(screen.top()+high),screen.with_min_y(screen.bottom()-high)]{black.rect_filled(bar,0.0,Color32::BLACK);}
@@ -147,12 +195,20 @@ impl Hud {
     });
    });
   }
+  if let Some(question)=view.desk.and_then(|desk|desk.notice.as_deref()) {
+   egui::Window::new("Training").anchor(Align2::CENTER_CENTER,[0.0,0.0]).resizable(false).collapsible(false).show(ctx,|ui|{
+    ui.label(RichText::new(question).strong());
+    ui.add_space(8.0);
+    ui.horizontal(|ui|for (text,yes) in [("Starten",true),("Überspringen",false)]{if ui.button(text).clicked(){actions.push(Action::Answer(yes));}});
+   });
+  }
   if view.paused{pause(ctx,view,&mut actions);}
   actions
  }
  fn windows(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
   let mut actions=Vec::new();
-  egui::Window::new("Einsätze").anchor(Align2::LEFT_TOP,[12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
+  // A mission that explains the windows lets the player open this one, so there it begins closed.
+  let tasks=egui::Window::new("Einsätze").id(egui::Id::new(("tasks",view.teaches()))).default_open(!view.teaches()).anchor(Align2::LEFT_TOP,[12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
    if let Some(Outcome{won,reason,score})=view.outcome {
     let (text,colour)=if *won{("Mission erfüllt",Color32::from_rgb(110,200,120))}else{("Mission gescheitert",Color32::from_rgb(235,120,100))};
     ui.label(RichText::new(text).heading().color(colour));
@@ -200,9 +256,13 @@ impl Hud {
    if let Some(funds)=view.funds.filter(|funds|funds.trades()){ui.label(format!("Punkte: {}",funds.points));}
    if ui.small_button("Pause").on_hover_text("Esc").clicked(){actions.push(Action::Pause);}
   });
+  self.tasks=tasks.as_ref().is_some_and(|window|window.inner.is_some());
+  if let Some(window)=tasks{glow(&ctx.layer_painter(window.response.layer_id),view.blinks("tasks"),egui::Rect::from_min_size(window.response.rect.min,egui::vec2(30.0,30.0)));}
   egui::Window::new("Fahrzeuge").anchor(Align2::RIGHT_TOP,[-12.0,12.0]).resizable(false).default_width(260.0).show(ctx,|ui|{
    if let Some(funds)=view.funds{ui.label(RichText::new(format!("Budget: {} Credits",funds.budget)).strong());}
-   if ui.button("Fahrzeug rufen").clicked(){self.calling=!self.calling;}
+   let call=ui.button("Fahrzeug rufen");
+   glow(ui.painter(),!self.calling&&(view.blinks("list:0")||view.blinks("list:1")),call.rect);
+   if call.clicked(){self.calling=!self.calling;}
    if let Some(problem)=view.problem{ui.colored_label(Color32::from_rgb(235,120,100),problem);}
    if !view.units.iter().any(|unit|unit.own){ui.label("Noch kein Fahrzeug im Dienst.");}
    if view.selected.is_none(){self.shown=None;}
@@ -234,9 +294,20 @@ impl Hud {
   let mut open=self.calling;
   egui::Window::new("Fahrzeug rufen").open(&mut open).default_width(if view.funds.is_some(){560.0}else{340.0}).default_pos([300.0,60.0]).show(ctx,|ui|{
    ui.label("Das Fahrzeug erscheint in der Bildmitte, dort ist dann seine Wache.");
+   ui.horizontal(|ui|{
+    if !view.teaches()&&ui.selectable_label(self.fleet.is_empty(),"Alle").clicked(){self.fleet.clear();}
+    for (i,(folder,name)) in FLEETS.into_iter().enumerate() {
+     if !view.catalog.iter().any(|unit|unit.group==folder){continue;}
+     let list=format!("list:{i}");
+     let tab=ui.add_enabled(!view.shut(&list),egui::SelectableLabel::new(self.fleet==folder,name));
+     glow(ui.painter(),view.blinks(&list),tab.rect);
+     if tab.clicked(){self.fleet=folder.into();}
+    }
+   });
    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Suchen").desired_width(f32::INFINITY));
    let wanted=self.search.to_lowercase();
    let rows:Vec<usize>=(0..view.catalog.len())
+    .filter(|&i|if self.fleet.is_empty(){!view.teaches()}else{view.catalog[i].group==self.fleet})
     .filter(|&i|view.catalog[i].name.to_lowercase().contains(&wanted)||view.catalog[i].label.to_lowercase().contains(&wanted)||view.catalog[i].group.to_lowercase().contains(&wanted)).collect();
    let height=ui.text_style_height(&egui::TextStyle::Button)+6.0;
    egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false,true]).show_rows(ui,height,rows.len(),|ui,range|{
@@ -244,9 +315,14 @@ impl Hud {
      ui.horizontal(|ui|{
       let unit=&view.catalog[i];
       let offer=view.funds.map(|funds|(funds.offer(unit),funds.budget));
-      if ui.add_enabled(offer.is_none_or(|(offer,budget)|offer.ready>0&&offer.sending<=budget),egui::Button::new(&unit.label)).on_hover_text(&unit.group).clicked(){actions.push(Action::Spawn(i,unit.crew.clone()));}
-      if unit.places[0]>0&&unit.choices.len()>1&&ui.small_button("Besatzung").on_hover_text("Selbst wählen, wer mitfährt.").clicked() {
-       self.staffed=Some((i,unit.choices.iter().map(|(_,prototype,_)|unit.crew.iter().filter(|rider|*rider==prototype).count()).collect()));
+      let call=ui.add_enabled(offer.is_none_or(|(offer,budget)|offer.ready>0&&offer.sending<=budget),egui::Button::new(&unit.label));
+      glow(ui.painter(),view.blinks(&format!("unit:{}",unit.name)),call.rect);
+      let call=call.on_hover_text(&unit.group).clicked();
+      if call&&!view.teaches(){actions.push(Action::Spawn(i,unit.crew.clone(),None));}
+      if ui.small_button("Auswählen").on_hover_text("Bestimmen, wer mitfährt und wohin es fährt.").clicked()||call&&view.teaches() {
+       // Who learns to fill the seats finds one of each kind on board.
+       let most=if view.teaches(){1}else{usize::MAX};
+       (self.staffed,self.aims)=(Some((i,unit.choices.iter().map(|(_,prototype,_)|unit.crew.iter().filter(|rider|*rider==prototype).count().min(most)).collect())),false);
       }
       if let Some((offer,budget))=offer {
        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
@@ -261,6 +337,8 @@ impl Hud {
    });
    self.staff(ui,view,&mut actions);
   });
+  // Who closes the list himself does not want the vehicle that waits for its place either.
+  if self.calling&&!open{self.aims=false;}
   self.calling=open;
   actions
  }
@@ -273,7 +351,7 @@ mod tests {
   let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let outcome=Outcome{won:false,reason:"Zu viele Opfer!".into(),score:None};
-  let view=View{paused:false,fresh:false,saved:false,settings:Settings::default(),briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],pictures:Vec::new(),armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some(&outcome),awards:&[],messages:vec!["Status 3"]};
+  let view=View{paused:false,fresh:false,saved:false,settings:Settings::default(),briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some(&outcome),awards:&[],messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{
@@ -291,7 +369,7 @@ mod tests {
     let pos=egui::pos2(x as f32,y as f32);
     frame(vec![egui::Event::PointerMoved(pos)]);
     frame(vec![button(pos,true)]);
-    spawned|=frame(vec![button(pos,false)]).iter().any(|action|matches!(action,Action::Spawn(0,crew) if *crew==["fire.e4p"]));
+    spawned|=frame(vec![button(pos,false)]).iter().any(|action|matches!(action,Action::Spawn(0,crew,None) if *crew==["fire.e4p"]));
    }
   }
   assert!(spawned);
@@ -306,13 +384,11 @@ mod tests {
    let _=ctx.run(input,|ctx|actions=hud.draw(ctx,&view));
    actions
   };
-  for y in (150..500).step_by(4) {
-   // Right of the buttons that take somebody away.
-   for x in [320.0,365.0] {
-    let pos=egui::pos2(x,y as f32);
-    frame(vec![egui::Event::PointerMoved(pos)]);
-    for pressed in [true,false]{for action in frame(vec![button(pos,pressed)]){if let Action::Spawn(0,crew)=action{crews.push(crew);}}}
-   }
+  // Down the buttons that take somebody along, which end at the vehicle's own, then up from there to the one that calls it.
+  let calls=(150..500).step_by(4).map(|y|egui::pos2(365.0,y as f32)).chain((150..500).rev().step_by(4).map(|y|egui::pos2(320.0,y as f32)));
+  for pos in calls {
+   frame(vec![egui::Event::PointerMoved(pos)]);
+   for pressed in [true,false]{for action in frame(vec![button(pos,pressed)]){if let Action::Spawn(0,crew,_)=action{crews.push(crew);}}}
   }
   assert!(crews.iter().any(|crew|crew.len()==2)&&crews.iter().all(|crew|crew.len()<=2));
  }

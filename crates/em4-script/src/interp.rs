@@ -750,10 +750,11 @@ impl<H:Host> Interp<H> {
      let class=instance.borrow().class.clone();
      if let Some(function)=Self::method(&class,name,args.len()){return self.call_script(&function,&class.scope,Some(instance.clone()),args);}
     }
-    // The game's `Vector` hands out the vector of length one that points its way.
-    if let (Value::List(list),"GetNormal")=(&on,name.as_str()) {
+    // The game's `Vector` tells how long it is and hands out the vector of length one that points its way.
+    if let (Value::List(list),"GetNormal"|"GetLen")=(&on,name.as_str()) {
      let v:Vec<f64>=list.borrow().iter().map(Value::float).collect();
      let length=v.iter().map(|n|n*n).sum::<f64>().sqrt();
+     if let ([_,_,_],"GetLen")=(&v[..],name.as_str()){return Ok(Value::Float(length));}
      if let [x,y,z]=v[..]{return Ok(Value::vector(if length>0.0{[x/length,y/length,z/length]}else{[0.0;3]}));}
     }
     if let Some(value)=self.host.call(Some(&on),name,&plain(&args)) {

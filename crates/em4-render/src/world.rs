@@ -80,9 +80,9 @@ struct CameraUniform {view_proj:Mat4,terrain:[f32;4],
  /// For how long the water has run.
  water:[f32;4],
  light:[[f32;4];STEPS],spots:[[[f32;4];3];SPOTS]}
-/// How a texture's surfaces are drawn: opaque, opaque with the sky on them, as water, blended with the sky on them, blended over what is behind them, or added to it as light, always or at night.
+/// How a texture's surfaces are drawn: opaque, opaque with the sky on them, as water, blended with the sky on them, blended over what is behind them, brightening that by its own colour, or added to it as light, always or at night.
 #[derive(Clone,Copy,PartialEq)]
-enum Surface {Solid,Shiny,Water,Glass,Blended,Glow,Lamp}
+enum Surface {Solid,Shiny,Water,Glass,Blended,Pane,Glow,Lamp}
 struct Texture {view:wgpu::TextureView,bind:wgpu::BindGroup,surface:Surface}
 struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,instances:wgpu::Buffer,
  /// Where each instance stands, and 0 for one that is not drawn.
@@ -96,7 +96,7 @@ pub struct WorldRenderer {
  gpu:crate::Gpu,depth:wgpu::TextureView,
  camera_buffer:wgpu::Buffer,camera_layout:wgpu::BindGroupLayout,camera_bind:wgpu::BindGroup,lamps:wgpu::TextureView,beam:wgpu::TextureView,terrain_params:[f32;4],
  texture_layout:wgpu::BindGroupLayout,shiny_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
- solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,water:wgpu::RenderPipeline,glass:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
+ solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,water:wgpu::RenderPipeline,glass:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,pane:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
  smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,fall:wgpu::RenderPipeline,
  pub weather:Weather,
  /// The colours of the light, from a side that is turned away from the sun to one that faces it.
@@ -212,6 +212,8 @@ impl WorldRenderer {
   let blended=pipeline("blended models",&texture_layout,"vs_model","fs_blended",&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
   // Light hides nothing, and neither does a particle, so they leave the depth alone.
   let glow=pipeline("glowing models",&texture_layout,"vs_model","fs_glow",&model_buffers,light(false),false);
+  let pane=pipeline("ceiling lights",&texture_layout,"vs_model","fs_glow",&model_buffers,wgpu::BlendState{alpha:keep,color:wgpu::BlendComponent{
+   src_factor:wgpu::BlendFactor::Dst,dst_factor:wgpu::BlendFactor::One,operation:wgpu::BlendOperation::Add}},false);
   let lamp=pipeline("lit windows",&texture_layout,"vs_model","fs_lamp",&model_buffers,light(false),false);
   let terrain_pipeline=pipeline("terrain",&floor_layout,"vs_terrain","fs_terrain",&terrain_buffers,wgpu::BlendState::REPLACE,true);
   let smoke=pipeline("covering particles",&texture_layout,"vs_particle","fs_particle",&particle_buffers,wgpu::BlendState::ALPHA_BLENDING,false);
@@ -219,7 +221,7 @@ impl WorldRenderer {
   let fall=pipeline("rain and snow",&texture_layout,"vs_fall","fs_fall",&[],wgpu::BlendState::ALPHA_BLENDING,false);
   let depth=depth_view(device,&gpu.config);
   Ok(Self{gpu,depth,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   solid,shiny,water,glass,blended,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),terrain_pipeline,smoke,fire,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
+   solid,shiny,water,glass,blended,pane,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),terrain_pipeline,smoke,fire,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -313,6 +315,12 @@ impl WorldRenderer {
   Ok(id)
  }
 
+ /// A plain colour, 0xRRGGBB, whose surfaces brighten what is behind them by that share of itself.
+ pub fn add_pane_texture(&mut self,colour:u32)->Result<TextureId,String>{
+  let id=self.add_lamp_texture(colour,true)?;
+  self.textures[id.0].surface=Surface::Pane;
+  Ok(id)
+ }
  /// A plain colour, 0xRRGGBB, whose surfaces add it to what is behind them, some of them at night only.
  pub fn add_lamp_texture(&mut self,colour:u32,always:bool)->Result<TextureId,String>{
   let id=self.add_texture(1,1,&[(colour>>16) as u8,(colour>>8) as u8,colour as u8,255])?;
@@ -413,7 +421,7 @@ impl WorldRenderer {
     pass.draw_indexed(0..t.index_count,0,0..1);
    }
    // Blended surfaces and light go last so they see everything solid behind them.
-   for (pipeline,wanted) in [(&self.solid,Surface::Solid),(&self.shiny,Surface::Shiny),(&self.water,Surface::Water),(&self.glass,Surface::Glass),(&self.blended,Surface::Blended),(&self.glow,Surface::Glow),(&self.lamp,Surface::Lamp)] {
+   for (pipeline,wanted) in [(&self.solid,Surface::Solid),(&self.shiny,Surface::Shiny),(&self.water,Surface::Water),(&self.glass,Surface::Glass),(&self.blended,Surface::Blended),(&self.pane,Surface::Pane),(&self.glow,Surface::Glow),(&self.lamp,Surface::Lamp)] {
     if wanted==Surface::Lamp&&self.night<=0.0{continue;}
     pass.set_pipeline(pipeline);
     for m in &self.models {

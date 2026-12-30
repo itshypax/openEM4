@@ -9,9 +9,9 @@ use crate::{assets,overlay::Overlay,scripts,settings::Settings};
 struct Entry{label:String,map:PathBuf}
 /// The game or a mod with its missions in the order of the campaign and its other maps.
 struct Source{name:String,awards:Vec<String>,missions:Vec<Entry>,maps:Vec<Entry>}
-/// Maps nobody plays alone, by how their names begin: those of the multiplayer, what the editor saved, the picture behind
-/// the campaign and the training, which explains windows openEM4 does not have.
-const LEFT_OUT:[&str;4]=["multiplayer","autosave","campaign","tutorial"];
+/// Maps nobody plays alone, by how their names begin: those of the multiplayer, what the editor saved and the picture behind
+/// the campaign.
+const LEFT_OUT:[&str;3]=["multiplayer","autosave","campaign"];
 
 /// The folder that keeps what openEM4 remembers of the player.
 pub(crate) fn state_dir()->Option<PathBuf>{
@@ -110,10 +110,10 @@ fn source(name:String,root:&Path)->Source{
   let stem=map.file_stem()?.to_string_lossy().into_owned();
   let lower=stem.to_lowercase();
   if !map.extension()?.eq_ignore_ascii_case("e4m")||LEFT_OUT.iter().any(|name|lower.starts_with(name))||missions.iter().any(|mission|mission.map==map){return None;}
-  Some(Entry{label:match lower.as_str(){"freeplay"=>"Freies Spiel".into(),"dfreeplay"=>"Freies Spiel Deluxe".into(),_=>stem},map})
+  Some(Entry{label:match lower.as_str(){"freeplay"=>"Freies Spiel".into(),"dfreeplay"=>"Freies Spiel Deluxe".into(),"tutorial"=>"Training".into(),_=>stem},map})
  }).collect();
- // The free play goes before maps that only have a file name.
- maps.sort_by_key(|entry|(!entry.label.starts_with("Freies Spiel"),entry.label.to_lowercase()));
+ // The training comes first, and the free play before maps that only have a file name.
+ maps.sort_by_key(|entry|(entry.label!="Training",!entry.label.starts_with("Freies Spiel"),entry.label.to_lowercase()));
  Source{awards:awards(root,&won()),name,missions,maps}
 }
 /// The game first, then its mods by name, each if it has something to play.
@@ -264,7 +264,7 @@ mod tests {
   let labels=|entries:&[Entry]|entries.iter().map(|entry|entry.label.clone()).collect::<Vec<_>>();
   let found:Vec<_>=sources(&game).iter().map(|source|(source.name.clone(),labels(&source.missions),labels(&source.maps))).collect();
   let words=|words:&[&str]|words.iter().map(|word|word.to_string()).collect::<Vec<_>>();
-  assert_eq!(found,vec![("Hauptspiel".into(),words(&["MISSION02","Kirche"]),words(&["Freies Spiel","Freies Spiel Deluxe"])),("Stadt".into(),words(&["Kirche"]),words(&["Freies Spiel","Alt"]))]);
+  assert_eq!(found,vec![("Hauptspiel".into(),words(&["MISSION02","Kirche"]),words(&["Training","Freies Spiel","Freies Spiel Deluxe"])),("Stadt".into(),words(&["Kirche"]),words(&["Freies Spiel","Alt"]))]);
   assert_eq!(mark(&game.join("Mods/Stadt/Maps/M01.e4m")).as_deref(),Some("stadt/m01"));
   fs::remove_dir_all(&game).unwrap();
  }
