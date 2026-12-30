@@ -1,7 +1,7 @@
 //! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
 use std::path::PathBuf;
 use egui::{Align2,Color32,RichText};
-use crate::{assets::UnitSpec,chart::{Chart,Look,Marks},funds::Funds,game::{Incident,SERVICES},menu::{choose,Kept},scripts::{Desk,Outcome},settings::Settings};
+use crate::{assets::UnitSpec,chart::{Chart,Look,Marks},funds::Funds,game::{Incident,SERVICES},menu::{self,choose,Kept},scripts::{Desk,Outcome},settings::Settings};
 
 /// A vehicle of the world; `own` if it is one the player commands, the others are not listed.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8,pub own:bool}
@@ -71,7 +71,7 @@ fn glow(painter:&egui::Painter,on:bool,place:egui::Rect){
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
-pub enum Action {Skip,Pause,Menu,Save,Load(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
+pub enum Action {Skip,Pause,Menu,Save(String),Load(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
  /// The answer to the question of the mission.
@@ -88,10 +88,12 @@ fn load(ui:&mut egui::Ui,saved:&[Kept],actions:&mut Vec<Action>){
 /// `shown` is the selected vehicle the list has already brought into view, `staffed` the one of the catalog whose crew
 /// the player puts together, with how many he wants of each he can choose, `fleet` the folder whose units are listed or
 /// nothing for all of them. While he `aims`, that vehicle comes with a right click on the place it is to go to.
-pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,tasks:bool,marks:Marks}
+pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,tasks:bool,marks:Marks,
+ /// What the next saved game is to be called.
+ title:String}
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
- pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None,staffed:None,fleet:String::new(),aims:false,tasks:false,marks:Marks::default()}}
+ pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None,staffed:None,fleet:String::new(),aims:false,tasks:false,marks:Marks::default(),title:String::new()}}
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
   self.calling=false;self.fleet.clear();
@@ -166,7 +168,7 @@ fn commands(ui:&mut egui::Ui,view:&View,actions:&mut Vec<Action>){
  });
 }
 /// The window of a game that waits, which also says what the mission is about.
-fn pause(ctx:&egui::Context,view:&View,actions:&mut Vec<Action>){
+fn pause(ctx:&egui::Context,view:&View,name:&mut String,actions:&mut Vec<Action>){
  let screen=ctx.screen_rect();
  ctx.layer_painter(egui::LayerId::background()).rect_filled(screen,0.0,Color32::from_black_alpha(140));
  let title=view.briefing.map(|(title,_)|title).filter(|title|!title.is_empty()).unwrap_or("Pause");
@@ -177,7 +179,11 @@ fn pause(ctx:&egui::Context,view:&View,actions:&mut Vec<Action>){
   }
   ui.horizontal(|ui|{
    if ui.button(if view.fresh{"Einsatz beginnen"}else{"Weiterspielen"}).on_hover_text("Esc").clicked(){actions.push(Action::Pause);}
-   if view.outcome.is_none()&&ui.button("Speichern").on_hover_text("F5").clicked(){actions.push(Action::Save);}
+   if view.outcome.is_none() {
+    let field=ui.add(egui::TextEdit::singleline(name).hint_text("Name des Spielstands").char_limit(menu::NAME).desired_width(150.0)).on_hover_text("Ein Spielstand gleichen Namens wird ersetzt. Ohne Namen bleiben die letzten zehn.");
+    let entered=field.lost_focus()&&ui.input(|input|input.key_pressed(egui::Key::Enter));
+    if ui.button("Speichern").on_hover_text("F5 speichert ohne Namen").clicked()||entered{actions.push(Action::Save(std::mem::take(name)));}
+   }
    load(ui,view.saved,actions);
    if ui.button("Zum Hauptmenü").clicked(){actions.push(Action::Menu);}
   });
@@ -241,7 +247,7 @@ impl Hud {
     ui.horizontal(|ui|for (text,yes) in [("Starten",true),("Überspringen",false)]{if ui.button(text).clicked(){actions.push(Action::Answer(yes));}});
    });
   }
-  if view.paused{pause(ctx,view,&mut actions);}
+  if view.paused{pause(ctx,view,&mut self.title,&mut actions);}
   actions
  }
  fn windows(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{

@@ -2056,12 +2056,12 @@ fn resume(paused:&mut bool,fresh:&mut bool,scripts:&mut Option<Scripts>){
  if std::mem::take(fresh){if let Some(scripts)=scripts{scripts.stage().hush();}}
 }
 /// Saves the game and gives what the player is told about it.
-fn keep(map:&Path,scripts:&Option<Scripts>,vehicles:&[Vehicle],saved:&mut Vec<menu::Kept>)->String{
+fn keep(map:&Path,name:&str,scripts:&Option<Scripts>,vehicles:&[Vehicle],saved:&mut Vec<menu::Kept>)->String{
  let Some(scripts)=scripts else{return "Ohne Skripte gibt es nichts zu speichern.".into()};
  if scripts.outcome.is_some(){return "Der Einsatz ist vorbei und lässt sich nicht mehr speichern.".into();}
  // Those that drive for an action of theirs have their goal with it.
  let driving=vehicles.iter().filter(|v|!v.sent).filter_map(|v|{let to=v.unit.destination()?;Some((v.thing?,[to[0],to[1],v.unit.position[2]].map(f64::from)))}).collect();
- match scripts.save(driving).and_then(|game|menu::keep_game(map,&game).map_err(|error|error.to_string())) {
+ match scripts.save(driving).and_then(|game|menu::keep_game(map,name,&game).map_err(|error|error.to_string())) {
   Ok(())=>{*saved=menu::games(map);"Spielstand gespeichert.".into()},
   Err(error)=>format!("Der Spielstand lässt sich nicht speichern ({error})."),
  }
@@ -2280,7 +2280,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let pressed=event.state==ElementState::Pressed&&!is_synthetic&&!used;
      if pressed&&code==KeyCode::Escape{resume(&mut paused,&mut fresh,&mut scripts);}
      // The keys the game has for it.
-     if pressed&&code==KeyCode::F5{messages.push((keep(&map_path,&scripts,&vehicles,&mut saved),0.0));}
+     if pressed&&code==KeyCode::F5{messages.push((keep(&map_path,"",&scripts,&vehicles,&mut saved),0.0));}
      if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9){match menu::open(Some(&map_path),Some(&last.file)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let grouped=DIGITS.iter().position(|&key|key==code).filter(|_|pressed).and_then(|key|scripts.as_mut()?.stage().group(key as i64));
@@ -2865,7 +2865,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if let Err(error)=settings.save(){problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
        },
        hud::Action::Menu=>match menu::open(None,None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
-       hud::Action::Save=>messages.push((keep(&map_path,&scripts,&vehicles,&mut saved),0.0)),
+       hud::Action::Save(name)=>messages.push((keep(&map_path,&name,&scripts,&vehicles,&mut saved),0.0)),
        hud::Action::Load(game)=>match menu::open(Some(&map_path),Some(&game)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
        hud::Action::Select(i)=>if !shut(&mut scripts,"pick"){(selected,person)=(Some(i),None);also.clear();},
        hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some((command,direct)))=(&mut scripts,offered,offers.get(c)) {

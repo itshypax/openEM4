@@ -41,10 +41,12 @@ fn mark(map:&Path)->Option<String>{
  let root=assets::data_root(map).ok()?;
  Some(format!("{}/{}",root.file_name()?.to_string_lossy(),map.file_stem()?.to_string_lossy()).to_lowercase())
 }
-/// A saved game of a map and when it was saved.
+/// A saved game of a map, when it was saved, and the name the player gave it, if any.
 #[derive(Clone,Debug,PartialEq)]
-pub struct Kept{pub file:PathBuf,pub since:SystemTime}
+pub struct Kept{pub file:PathBuf,pub since:SystemTime,pub name:String}
 impl Kept {
+ /// What the player tells it from the others by.
+ fn label(&self,now:SystemTime)->String{if self.name.is_empty(){self.age(now)}else{format!("{}, {}",self.name,self.age(now))}}
  /// How long ago that was, as the player reads it.
  pub fn age(&self,now:SystemTime)->String{
   let minutes=now.duration_since(self.since).unwrap_or_default().as_secs()/60;
@@ -52,17 +54,20 @@ impl Kept {
   match minutes{0=>"gerade eben".into(),1..=59=>ago(minutes,"Minute","Minuten"),60..=1439=>ago(minutes/60,"Stunde","Stunden"),_=>ago(minutes/1440,"Tag","Tagen")}
  }
 }
-/// How many saved games of a map are kept; the oldest goes for the next one.
-// shortcut: the game keeps as many as the player names, give them names once somebody misses that.
+/// How many saved games of a map without a name are kept; the oldest goes for the next one. Those with a name all stay.
 const KEPT:usize=10;
-/// The saved games of a map in a folder, the last first. Their names are that of the map and the milliseconds since 1970.
-/// Without those it is one from when each map had only one.
+/// How long the name of a saved game may be.
+pub const NAME:usize=40;
+/// The saved games of a map in a folder, the last first. Their files are called by the map, the milliseconds since 1970 and the
+/// name the player gave them. Without those it is one from when each map had only one.
 fn games_in(folder:&Path,map:&str)->Vec<Kept>{
  let mut found:Vec<Kept>=fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|entry|{
-  let name=entry.file_name().to_string_lossy().to_lowercase();
-  let time=name.strip_prefix(map)?.strip_suffix(".save")?;
-  let since=if time.is_empty(){entry.metadata().ok()?.modified().ok()?}else{SystemTime::UNIX_EPOCH+Duration::from_millis(time.strip_prefix('.').filter(|time|time.len()==13)?.parse().ok()?)};
-  Some(Kept{file:entry.path(),since})
+  let file=entry.file_name().into_string().ok()?;
+  let rest=file.get(map.len()..).filter(|_|file[..map.len()].to_lowercase()==map)?.strip_suffix(".save")?;
+  if rest.is_empty(){return Some(Kept{file:entry.path(),since:entry.metadata().ok()?.modified().ok()?,name:String::new()});}
+  let (time,name)=rest.strip_prefix('.').map(|rest|rest.split_once('.').unwrap_or((rest,"")))?;
+  if time.len()!=13{return None;}
+  Some(Kept{file:entry.path(),since:SystemTime::UNIX_EPOCH+Duration::from_millis(time.parse().ok()?),name:name.into()})
  }).collect();
  found.sort_by(|a,b|b.since.cmp(&a.since));
  found
@@ -74,19 +79,23 @@ fn shelf(map:&Path)->Option<(PathBuf,String)>{
  Some((state_dir()?.join("saves").join(folder),name.to_string()))
 }
 pub fn games(map:&Path)->Vec<Kept>{shelf(map).map(|(folder,name)|games_in(&folder,&name)).unwrap_or_default()}
-/// Keeps a saved game beside those before. Nothing goes until this one is written whole.
-fn keep_in(folder:&Path,map:&str,game:&[u8],now:SystemTime)->std::io::Result<()>{
+/// Keeps a saved game beside those before, or in place of the one of the same name. Nothing goes until this one is written whole.
+fn keep_in(folder:&Path,map:&str,name:&str,game:&[u8],now:SystemTime)->std::io::Result<()>{
  fs::create_dir_all(folder)?;
  let time=now.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
  let new=folder.join(format!("{map}.new"));
  fs::write(&new,game)?;
- fs::rename(new,folder.join(format!("{map}.{time}.save")))?;
- for old in games_in(folder,map).into_iter().skip(KEPT){fs::remove_file(old.file)?;}
+ // What Windows does not have in the name of a file.
+ let name:String=name.trim().chars().take(NAME).map(|c|if c.is_control()||"<>:\"/\\|?*".contains(c){'_'}else{c}).collect();
+ let file=folder.join(if name.is_empty(){format!("{map}.{time}.save")}else{format!("{map}.{time}.{name}.save")});
+ fs::rename(new,&file)?;
+ let alike=games_in(folder,map).into_iter().filter(|old|old.file!=file&&old.name.to_lowercase()==name.to_lowercase());
+ for old in alike.skip(if name.is_empty(){KEPT-1}else{0}){fs::remove_file(old.file)?;}
  Ok(())
 }
-pub fn keep_game(map:&Path,game:&[u8])->std::io::Result<()>{
- let (folder,name)=shelf(map).ok_or(std::io::ErrorKind::NotFound)?;
- keep_in(&folder,&name,game,SystemTime::now())
+pub fn keep_game(map:&Path,name:&str,game:&[u8])->std::io::Result<()>{
+ let (folder,shelf)=shelf(map).ok_or(std::io::ErrorKind::NotFound)?;
+ keep_in(&folder,&shelf,name,game,SystemTime::now())
 }
 /// The missions that were won, each with how well in percent, 0 where nobody knows.
 type Won=HashMap<String,u32>;
@@ -193,7 +202,7 @@ impl Backdrop {
 /// Lists saved games and gives the file of the one the player clicked.
 pub fn choose(ui:&mut egui::Ui,kept:&[Kept])->Option<PathBuf>{
  let mut file=None;
- for one in kept{if ui.button(one.age(SystemTime::now())).clicked(){file=Some(one.file.clone());ui.close_menu();}}
+ egui::ScrollArea::vertical().max_height(300.0).show(ui,|ui|for one in kept{if ui.button(one.label(SystemTime::now())).clicked(){file=Some(one.file.clone());ui.close_menu();}});
  file
 }
 
@@ -269,7 +278,7 @@ impl Menu {
        if ui.allocate_ui_with_layout(egui::vec2(420.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|ui.button(label)).inner.clicked(){picked=Some((entry.map.clone(),None));}
        let kept=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map));
        if let Some(last)=kept.first() {
-        if ui.button("Fortsetzen").on_hover_text(format!("Spielstand laden, {}",last.age(SystemTime::now()))).clicked(){picked=Some((entry.map.clone(),Some(last.file.clone())));}
+        if ui.button("Fortsetzen").on_hover_text(format!("Spielstand laden: {}",last.label(SystemTime::now()))).clicked(){picked=Some((entry.map.clone(),Some(last.file.clone())));}
        }
        if kept.len()>1 {
         ui.menu_button("Ältere",|ui|if let Some(file)=choose(ui,&kept[1..]){picked=Some((entry.map.clone(),Some(file)));});
@@ -351,11 +360,17 @@ mod tests {
   fs::create_dir_all(&folder).unwrap();
   // What another map saved, a file half written and one with a name of its own are none of them.
   for name in ["m010.save","m01.new","m01.2.save"]{fs::write(folder.join(name),"").unwrap();}
-  for minutes in 0..12{keep_in(&folder,"m01",&[minutes as u8],at(minutes)).unwrap();}
+  for minutes in 0..12{keep_in(&folder,"m01","",&[minutes as u8],at(minutes)).unwrap();}
   let kept=games_in(&folder,"m01");
   assert_eq!(kept.iter().map(|one|one.since).collect::<Vec<_>>(),(2..12).rev().map(at).collect::<Vec<_>>());
   assert_eq!((fs::read(&kept[0].file).unwrap(),fs::read(&kept[9].file).unwrap()),(vec![11],vec![2]));
   assert_eq!([11,12,30,71,131,1451,3000].map(|minutes|kept[0].age(at(minutes))),["gerade eben","vor 1 Minute","vor 19 Minuten","vor 1 Stunde","vor 2 Stunden","vor 1 Tag","vor 2 Tagen"]);
+  // Those with a name stay whatever comes after them, until one of the same name takes their place.
+  let named=|name:&str,minutes|{keep_in(&folder,"m01",name,&[99],at(minutes)).unwrap();games_in(&folder,"m01").into_iter().filter(|one|!one.name.is_empty()).map(|one|(one.name.clone(),one.since)).collect::<Vec<_>>()};
+  named(" Vor dem Brand: 1. Versuch ",0);
+  assert_eq!(named("Größe/..\\x",13),[("Größe_.._x".to_string(),at(13)),("Vor dem Brand_ 1. Versuch".to_string(),at(0))]);
+  assert_eq!(named("größe/../x",12),[("größe_.._x".to_string(),at(12)),("Vor dem Brand_ 1. Versuch".to_string(),at(0))]);
+  assert_eq!((games_in(&folder,"m01").len(),games_in(&folder,"m01")[0].label(at(15))),(12,"größe_.._x, vor 3 Minuten".into()));
   // The one from when there was one for each map counts too.
   fs::write(folder.join("m01.save"),"").unwrap();
   assert_eq!(games_in(&folder,"m01")[0].file,folder.join("m01.save"));

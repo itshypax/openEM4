@@ -87,9 +87,9 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Menu with campaign, maps, mods and training | Saved games have no names |
+| Menu with campaign, maps, mods and training | Saved games cannot be deleted in the menu |
 | Overview map with the services, the hurt and the landing stages | |
-| Ten saved games for each map | Traffic starts anew after loading |
+| Saved games with a name, and the last ten without one | Traffic starts anew after loading |
 | Music, voices, sirens, films and the sounds of a place | Sound is not panned left or right |
 | Sounds of fire, tools and buttons | Which sample belongs to what is told by its name |
 

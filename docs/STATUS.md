@@ -423,7 +423,7 @@ The picture covers the outline that stands at the beginning of the map file; lai
 
 ### Saving
 
-F5 saves the game at any point and F9 goes back to the last one, as in the original; the pause window has buttons for both, and the menu offers "Fortsetzen" beside a map with a saved game. The last ten saved games of each map are kept, and both windows list the older ones by how long ago they were saved. They have no names of their own yet. Everything comes back but the traffic, which starts anew.
+F5 saves the game at any point and F9 goes back to the last one, as in the original; the pause window has buttons for both, and the menu offers "Fortsetzen" beside a map with a saved game. A name for the next saved game goes into the field in the pause window; those with a name all stay, and saving under the same name again replaces the old one. Of those without a name the last ten of each map are kept, and both windows list the older ones by how long ago they were saved. They have no names of their own yet. Everything comes back but the traffic, which starts anew.
 
 An openEM4 that keeps other things than the one that saved turns the file away and begins the map from the start.
 
