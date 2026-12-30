@@ -1,0 +1,456 @@
+# What works
+
+What openEM4 does today, area by area, with what is still missing and what is a guess. The [README](../README.md) has the short version. A guess is something the data of the game does not say and nobody has compared with the original yet.
+
+- [Maps, models, textures, water](#maps-models-textures-water)
+- [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic)
+- [Persons](#persons)
+- [Script API for mods](#script-api-for-mods)
+- [Incidents: fire, medical, police, technical rescue](#incidents-fire-medical-police-technical-rescue)
+- [Menus, sound, radio, saving](#menus-sound-radio-saving)
+
+## Maps, models, textures, water
+
+### Fire, smoke and other effects
+
+A place that burns shows the flames and the smoke its prototype names for it, played from the emitter files of the game: each layer of an effect is a cloud of particles that are born, rise, grow and fade along the curves of the file.
+
+While a fire is more than half as hot as it gets it shows the effects of the large fire, below that those of the small one. A map can have places that burn without an object: the oil in the stadium of mission 4 catches fire puddle by puddle, and the gas of mission 20 runs from place to place.
+
+Fire and light show through panes and glass roofs. A hose shows as a grey band from the connector of the engine to the man who holds it. The water he sprays is the effect `waterjet01` of the game and what comes out of an extinguisher is `useextinguish`; both are picked by their names, the data does not say which the game takes. Their particles are aimed: they leave at the nozzle, rise in an arc of a tenth of the way at most and come down at the fire, whatever range the file gives them.
+
+An object whose prototype is one of particles (`isparticle` 1, with the emitter where others name their model) shows that emitter where it stands and as it is turned: AUBPlus puts the mist of its extinguisher before the man that way, and the sparks and water clouds placed on a map show too.
+
+A layer of an effect either goes on or ends: every explosion, splash and firework in the files has `Type` 0 and every fire, smoke and fountain 1, so a layer of type 0 sends out as many particles as the file allows it, one after the other from its `delay` on, and is over when the last has gone. Where a layer names an `emitter`, each of its particles leaves that effect behind on its way: rockets, splashes and the burning pieces of an explosion are made so.
+
+Of a `direction` only where it points counts, the speed comes from its own curve; that is a guess from the rockets, which burst from a direction of 0. `StartParticleEffect` runs an effect from its beginning, `StopParticleEffect` ends it, and `PushActionEmitParticles` shows one where somebody stands for as long as it says, as the dust does while oil is bound.
+
+The foam carpet of AUBPlus lies under a wreck as the object the mod puts there.
+
+### Doors, gates and animations
+
+A door or a gate stands the way scripts last moved it, from the frames its model brings for that: the station gates of AUBPlus swing up when a vehicle behind them is alarmed, and a garage that was cut open stands open. The model brings the frames of the movement and the milliseconds from each to the next; between two frames every vertex goes in a straight line, and the last frame stays until a script sets another animation. Whether the game repeats an animation that ends as it began, such as a wave, is not known; here all that scripts set run once. What has an animation from the start (`defanim` in its prototype) plays it over and over, also when it is attached to a house: trees and flags move in the wind, wind engines, fans and billboards turn, neon signs blink.
+
+The same goes for what moves by bones: the lamp of a lighthouse, a radar, animals, and the persons of the map in their `idle`. `slice` and `open` are left out, they wait for a script to play them once. The objects of a prototype move out of step in four groups; whether the game does so has not been compared.
+
+The drum of a concrete mixer turns and crews shift about while they stand; those that scripts put up move in step by prototype.
+
+### Shine and transparency
+
+The alpha of a texture says how much one sees of a surface, unless the prototype has `AlphaReflection` 1: there it says how much the place shines, and the surface is drawn solid with the sky on it: `alpha_spec.dds`, a picture of a mirror ball with clouds and the sun, looked up by where the view is thrown back to. Which picture belongs to the field is taken from its name. With `Reflection` 1, which many vehicles have, the sky of `reflection_spec.dds` shows everywhere, on glass and puddles too, which stay as clear as their alpha says. Nearly all of these vehicles have doors without the field; a door takes the shine of its vehicle. How strong the original shines has not been compared.
+
+### Houses that can be entered
+
+A house that can be entered is drawn in two parts, its floor with the furniture, and on top what its prototype lists as the ceiling: the outer walls and every storey above. That top part is left out while somebody of the squad stands inside.
+
+### Limits of the effects
+
+Particles are there for fire, for the water of a hose or an extinguisher, for objects of particles and for what scripts start. A fire counts as burning since the game began, so the puff of smoke it starts with does not show, and a layer that goes on is in full swing at once, whatever its delay says; heat haze is left out, no particle spins, and smoke is not sorted by distance.
+
+### Weather
+
+A map brings its weather, and scripts read and change it (`Weather::`): it pours in mission 8, snow falls at the airport of `d03`, and the dust of mission 20 settles as time goes by. AUBPlus makes its own weather by the hour, and its calls ask for it: some come only in the rain, others only when it is dry.
+
+Fog takes on the colour the map gives it and grows with the distance. Rain and snow fall in front of the camera wherever it goes, and a storm drives them sideways; under a roof they fall as well. Lightning brightens the picture for a moment, without a bolt. How dense the original has its rain and fog has not been compared.
+
+### Light and time of day
+
+The light follows the hour: every map names a picture with the colours of its day, so a morning is blue, an evening red and a night dark enough for blue lights to stand out. Missions start at the hour the campaign gives them, the dawn of mission 6 breaks within three minutes and the free play begins at the hour of its settings.
+
+The hour a map itself was saved with is not read yet, and the sun does not move across the sky. Nested child parts, shadows and anti-aliasing are missing. From 20 to 6 o'clock the lamps are on: they light the street, the cars and the people below them, neon signs shine on the wall behind them, and about half of the windows are lit.
+
+The lamps on road blocks, cranes, aircraft and landing pads glow or flash, some by day too, and a switch a mission wants used flashes red until somebody has. Cars the map has standing about stay dark.
+
+## Vehicles, pathfinding, traffic
+
+### Calling and sending
+
+You call, select and send vehicles; they give way and park. The list names the vehicles as the texts of the game do.
+
+### Boats
+
+The two boats of the fire brigade go on water and only there, round what stands in it. You call the fire boat with the camera over the water. The motor boat comes on its truck: at a landing stage of the map, a right click on the water has the truck back up to the bank and let the boat in, and a right click with the truck on the boat takes it up again.
+
+A right click on the bank there brings the boat in, and whoever it has fished out gets off. The boat is on the truck or in the water at once, without sliding down, the stages are not marked on the ground, and where people get off is a guess. Where a house of mission 8 has gone under, boats pass over it.
+
+### Traffic
+
+Cars, buses and ships follow the map's paths, those that appear at a spawn point and those the map has standing on a road from the start (58 in the free play of the deluxe version). A police officer with the order for it stops all cars that come towards him, or turns them round into the nearest lane that leads the other way, until he gets another order; that he reaches 250 units is a guess.
+
+Scripts find each of them as a vehicle under the name of its spawn point, and one they delete or hide leaves the road.
+
+### Towing and repair
+
+A police officer of AUBPlus calls a tow truck for a parked car: it drives in at the edge of the map, takes the car on its bed under a tarpaulin and drives off the map again. An engineer repairs a vehicle of yours that stones or shots have damaged, with a right click and ten seconds of work, which is a guess; below a tenth of its strength it is past repair.
+
+The player's own tow trucks take a car or a wreck with a right click, and what they have loaded comes off behind them.
+
+### Crane
+
+A crane has to be set up first; then it lifts whatever the prototype marks for it within 700 units, holds it in the air and lets it down where the next right click says. Its arm rises, turns and slides out over the load, whose rope hangs from the end of it; it does not drive with a load on the hook, and takes the arm in before it drives without one. How high and how fast it goes is a guess.
+
+### Turntable ladder
+
+The turntable ladder parks in front of a house, stands on its supports, rises, turns and draws its four lengths out until the basket is at the window, and packs up by itself before it drives. In the open it raises the basket towards a fire, which a firefighter in it puts out or keeps cool with the cannon there. How high it goes and how far the cannon carries are guesses. How long that takes, how far from the wall it parks and in which order it moves are guesses, and the supports themselves are not seen to come out.
+
+### Bridge layer
+
+The mobile bridge vehicle lays a pontoon bridge where the map has a place for one, which is in the missions 8, 13 and 14. Two rings show the banks while the vehicle is selected. A right click between them sends it to the nearer one, and there it puts one pontoon after another on the water. Once the last lies there, vehicles cross on it and boats no longer pass.
+
+The second each pontoon takes and where the vehicle stands meanwhile are guesses, and the bridge cannot be taken in again.
+
+### Helicopters
+
+Helicopters fly straight to where a right click sends them, land there or hover, and their rotors turn. Height, speed and the time on the rope are guesses, they fly through whatever is higher, and neither the rope nor the stretcher is drawn.
+
+### Trams and trains
+
+The trams and trains of AUBPlus run their lines from one end of the map to the other, without stopping.
+
+### Doors
+
+The doors of vehicles open. Most turn about the hinge their prototype gives, sliding doors and roller shutters play the animation of their model. A person who gets in or out waits until the door for persons is open, and it shuts behind the last one; one who carries a patient takes the door at the rear. Scripts open and shut doors by name, so the compartments, crew doors and tail lifts of AUBPlus open where the mod asks for it. Its prototypes mark hardly any door as one for persons, and those vehicles let people in with the doors shut.
+
+A door plays the samples its prototype names as `OpenSound` and `CloseSound`. The base game and AUBPlus leave both empty; of the mods looked at, only FF Zinnowitz and OF Kieslingen fill them in. A door without them shuts with `CarDoorClose.wav` when somebody has boarded by it or a script moved it by its purpose: no file of the base game names that sample, but eleven mods bring their own, three of them cut down to nothing, so the game most likely plays it by itself.
+
+Doors that scripts move by name stay quiet, AUBPlus plays samples of its own for them. The number that marks a door was matched to the doors that carry it, and that a door takes a second is a guess.
+
+### Lights and traffic lights
+
+Whatever drives has its headlights and tail lights on at night, brakes with its brake lights and blinks before a sharp bend. Headlights and blue lights fall on the road and on whatever stands there, 32 such lights at most, those nearest to the middle of the view first.
+
+The light mast of the rescue vehicle goes up and lights the ground in front of it, and comes down before the vehicle drives off; helicopters have a search light. That a car signals 15 metres ahead and from 35 degrees on is a guess, and it also does so where the road only bends.
+
+Traffic lights switch and the traffic waits at red, while your own vehicles drive on. Vehicles have no turning circle.
+
+## Persons
+
+### Paths and spawn points
+
+Persons stand in their pose, and whoever the map puts on a path walks it at the speed it says: once to its end, round and round, or there and back. More of them appear at the spawn points. All of these are persons like any other, who can fall ill, flee, be selected and be arrested.
+
+### Asking, stopping, sending off
+
+The police can ask civilians with a right click, who stop for it and answer with one of the texts the map has for their group, in turn. The orders of the officers also stop everybody within 250 units or send them off to a place nearby. How long an officer waves for that is a guess.
+
+### Getting in and out
+
+A crew that scripts put into a vehicle gets out at its doors. A click selects one of them, a right click sends it to a point or into a vehicle, and it walks there and gets in through a door while there is a seat.
+
+### Ways on foot
+
+Persons walk through each other and into vehicles that stand. They go round walls, fences and furniture and through doors and gates, also inside the houses that can be entered. Out of a place that is closed all round, or into one, they go straight through the wall, because the maps put people there. Which house a person is in follows from the floor it stands on. Whoever the map puts on a roof, a stair or an oil rig stands up there, swimmers stay at the surface and gulls fly. Up there a person walks straight to where it is sent, over the edge too, and then stands on the ground below.
+
+### At work
+
+A firefighter of AUBPlus fetches binder and a broom from his vehicle and works on oil with them. A person scripts created stands in the animation they give it, so he is seen at work, with his tool in his hands: spreader, saw, axe, extinguisher, case or rifle, or the model a mod puts there. He also stands and walks the way one does with it.
+
+Kneeling down, sitting down or falling happens once and leaves him where it ends.
+
+### Carrying the hurt
+
+A stretcher team takes up a hurt person, is drawn with the patient on the stretcher and carries it into an ambulance. The patient is up at once, without the animation of lifting. A firefighter has no stretcher: he takes a hurt person over his shoulder, walks and stands in the animations for that, and the one he carries lies over his shoulder in its own. How the two fit together is read off their poses, not watched in the game. Put down, it lies in front of him.
+
+A person the map put there is scenery until scripts hurt it, move it or give it an animation; from then on it lies down, walks and is carried like any other. A witness or passer-by the mod sends home walks to the nearest path for persons and along it off the map.
+
+### Arrests
+
+An officer of the police arrests somebody with the order for it, or with a right click on one who has nothing to say: he goes there, takes hold of the wrist, or fights if the other one does, leads the arrested person behind him and puts it into his car, which takes it off the map.
+
+The police always win such a fight.
+
+### Doors and locks
+
+The doors of houses that can be entered open for whoever walks through them. Some houses are locked: your people stop at the door until a firefighter has broken it with his axe. Whoever is inside comes out as he likes, and the locked doors between rooms do not count yet.
+
+### Running from gangsters
+
+Civilians with nothing to do run from a gangster who shows a weapon and stop once they are far enough away. How near he has to be is a guess where no script says it.
+
+## Script API for mods
+
+### What runs
+
+All 4882 scripts parse and run; a mod's mission sets up its map and fleet and gets its `Update` with every frame.
+
+### Commands
+
+A selected vehicle or person shows the commands its scripts offer, only those that something on the map is there for, and of two that take turns, such as light on and light off, the one that fits; they run on a click or take a target on the map, and a script can send a vehicle on its way.
+
+### Crews, alarm and desks
+
+A script can put a crew into a vehicle, so the alarm of AUBPlus runs to its end: gong, crew, status 3, the drive, status 4. The crew gets out beside the vehicle, and a person a script sends somewhere walks there. What a script tells the player shows at the bottom of the window, and scripts switch a vehicle's blue lights, headlights, brake lights, special lights and indicators, and traffic lights.
+
+The dispatch desks of AUBPlus work: a click on a vehicle's picture puts it on the list, and the alarm command sends all on the list to the point clicked. A right click without a button picks the command with the highest priority that takes the target, as the game does.
+
+### Objects and persons
+
+Scripts play samples and ask whether they still sound. Objects have the commands their map gives them, scripts select things and put them on number keys, find what stands near a thing, and add and scale vectors. They give a thing another prototype, turn persons towards a place, keep what a person holds and put it in an animation. They hurt persons and have others treat them, mark a patient as triaged, have a stretcher team lift it and keep the patients a vehicle transports.
+
+A variable holds to the end of its function wherever it was declared, as in CINT, which the scripts of AUBPlus count on. A method can answer through its arguments, as `GetRotation` does with the nine numbers of a turn, and a thing wrapped as a vehicle or a person is valid only if it is one.
+
+Scripts hide a thing as a step of its list of actions, and a vehicle they delete takes along who sits or lies in it.
+
+### Fire and equipment
+
+A thing can burn at the places its prototype names, each as hot as `materials.xml` lets its material get; scripts light them, read and set their temperature, switch single ones off and on and put them out, and the flags of a vehicle's prototype say what it carries: extinguisher, hose, axe, saw, shears, jump pad, road block, flash grenade.
+
+`ClearFlag` takes such a thing away again, and `GetBoundingRadiusDistXYToObject` measures from the edge of one thing to the edge of another, each a circle around its model.
+
+### Physics
+
+After `StartPhysicsEvent` the mission hears back in `OnPhysicsEvent`, counted in thirtieths of a second as a comment in mission 8 has it, and an object whose physics a script switches on falls straight down to the ground or, with `SetFloatage`, onto the water; it does not tumble or push anything.
+
+### Paths and hoses
+
+Scripts find the paths of the map by name, ask for their points and the place nearest to a thing, and set a thing on a path, which it then follows to the end, where it leaves the map. A person takes a hose from an engine and couples it at the nearest of the connectors the engine's prototype names, scripts ask what a hose is coupled to and how many hang on a vehicle, and `EnableAutoTarget` has the holder of a coupled hose fight what burns near him.
+
+### Names, places and numbers
+
+`Math::RotateVector` turns a vector the way a thing is turned, and `PushActionNOP` keeps a thing where it is and as it is. `GetPrototypeName` gives the name a prototype has inside its file, "Garage 02 a" for `garage02.e4p`, which is what AUBPlus picks the objects of its calls by.
+
+`Game::GetFloorHeight` tells how high the terrain lies and `UpdatePlacement` puts a thing on it. `GetResistance` gives what a person withstands of one kind of harm, as its prototype lists it. A prototype says whether a thing is transportable, a vehicle knows whether it is parked, and `PushActionReturnToBase` sends one back to where a script first put it, where it leaves the game.
+
+### Asking the mission first
+
+Before water goes on a thing, to put it out or to cool it, the mission is asked through `OnPreAction` and can have the action left out; AUBPlus lays its foam from there. There a mission also sets how long somebody works on a thing, eight seconds for a mine.
+
+An object stays in the animation `SetAnimation` or `PushActionSwitchAnim` gave it.
+
+### Parts that are objects of their own
+
+A part that a prototype marks as an object of its own, such as each piece of the roof of a house that can burn, comes into the world with that object, under its own name, whether the map has it or a script creates it, and follows where scripts put it.
+
+Names count whatever the case of their letters.
+
+### Areas and triggers
+
+Scripts ask whether a point lies in water or in a virtual object, by its real outline, and collect what stands in one. The triggers of a map tell its mission who walks or drives into them, each for those it is meant for: vehicles, persons, crews, or only those of one name.
+
+A virtual object that is a barricade keeps vehicles and persons out until a script makes a road of it. Scripts contaminate persons and objects and clean them, give a thing a radius in which people get contaminated, take a carried person out of the arms of its carrier, change how many a vehicle seats and carries, and ask for the place in front of the door of a house or behind it.
+
+### What is missing
+
+In its first minute AUBPlus still asks for 96 names of the game in vain, among them dialogs.
+
+### Missions of the campaign
+
+The missions of the campaign run with the scripts `Specs/campaign.xml` names for their maps. They set timers and a countdown, are told when somebody enters a trigger, comes to the end of a path or is given a command, which they can refuse, and list what is to be done.
+
+A move of the camera only takes its time.
+
+## Incidents: fire, medical, police, technical rescue
+
+### Where incidents come from
+
+In the free play of the game things go wrong by themselves, as described below. In AUBPlus the mod's own call manager does that: the shift starts, calls come in, and when an alarmed vehicle arrives the mod sets up the scene, for an oil spill a vehicle, the oil and a witness.
+
+### Oil spill
+
+The oil spill can be worked to its end: a firefighter spreads binder on each patch and sweeps it up, the group leader questions the witness, and the mod reports the call as finished.
+
+### Hurt people
+
+A hurt person lies down and loses life until it is treated. A paramedic with the emergency case treats a lightly hurt person on the spot, and the mod reports that call as finished too. A badly hurt one he can only keep as it is; the emergency doctor brings it back to full life.
+
+For the way to hospital the doctor triages the patient, the second paramedic fetches the stretcher from the ambulance and comes back as a team of two, a right click on the patient has the team take it up, and one on the ambulance loads it. Once its crew is back on board, and the doctor too for a patient in a bad state, the ambulance drives to hospital and the doctor's car follows. There the mod takes the patient in, reports the call as finished and puts a rested crew into a fresh ambulance, which drives back to its station about a minute later.
+
+### Small fires
+
+Rubbish bags and camp fires burn until somebody puts them out: a firefighter takes an extinguisher from his engine, a right click on the fire has him walk there and spray it, and when nothing burns any more the mod reports the call as finished. One extinguisher is good for one fire.
+
+### Hose and hydrant
+
+For more there is the quick attack the group leader of an engine of AUBPlus orders: one firefighter takes a hose and couples it to the engine, the machinist starts the pump, and the man with the hose fights whatever burns within 15 metres of him, or walks to the fire a right click names.
+
+While he sprays, the mod counts down the water in the tank. A second hose fills it again: a firefighter couples it to a hydrant, or puts a standpipe on one that lies in the ground, and takes the other end to the engine. The mod then counts 48 or 36 units a second into the tank, and none once the hose is off. Each connector takes one hose.
+
+No file marks an object as a hydrant, so it goes by the file name of its prototype, `hydrant01` and the like, which is a guess.
+
+### Vehicle fires
+
+Of the 22 fire calls of AUBPlus, 21 set up their scene, and in twelve something burns that the quick attack puts out: rubbish, camp fires, a grill, a patch of forest, a car, a motorbike, a truck, a coach, an excursion boat. For a vehicle fire the mod takes a parked car or one out of the traffic and puts a burning wreck in its place.
+
+Sixteen of these calls end, the burning car, the motorbike and the coach among them. A wreck that is out still smokes, and the tow truck does not take it like that. So a firefighter fetches the foam pipe from the engine, couples a hose and keeps it on the wreck; the mod lets a carpet of foam rise under it, and after about a minute the smoke is gone. Then a police officer has the wreck towed, a paramedic sees to the driver if one sits beside it, and the mod reports the call as finished.
+
+A burning truck also leaves oil on the road, which has to be swept up. The electric car keeps smoking under foam: a crane lifts its wreck into a skip of water, and with that the call ends.
+
+### Garages and containers
+
+A garage, a ship container and a clothes container mostly just smoke at first. A firefighter fetches the cut-off saw from the engine, a right click on the object has him cut it open, which takes half a minute, and then it burns in the open and is put out like any other fire; these three calls end as well.
+
+### Roof fires
+
+For a fire in a roof, a shed or an industrial building the mod swaps a house of the map for one whose roof is made of pieces that are objects of their own, and sets one of them on fire. The jet reaches it from the street, and these three calls end as well; the turntable ladder is not needed for it yet.
+
+### Fires with people inside
+
+The map says for every person which of the houses that can be entered it stands in, and scripts ask such a house who is inside and whether it opens to the ground. With that the fire in a house with people comes about: the mod takes a shop or a flat with somebody in it, sets it on fire and hurts those inside, and reports the call as finished once the fire is out. Seen from the street most of that fire burns behind walls.
+
+Send a firefighter in through the door and the house opens: its outer walls and the storeys above are not drawn while he is inside, and the shop lies open with its shelves, the flames and the people in it. When the last of the squad is out, the house is closed again. That it opens for the squad and for nobody else is an assumption, the original was not watched for it. Whoever is carried out of a house is no longer counted as inside, and one who is put down in a house is. So the people in the burning shop can be fetched: a right click on one who lies there has a firefighter walk in and take it over his shoulder, he carries it out by the door, and a right click on himself lays it down in the street.
+
+While the house burns the mod takes health from everybody in it who does not withstand fire; a firefighter does, by his prototype.
+
+### How fire spreads
+
+A fire grows and spreads by what the files say. Every place that can burn has a material and two radii, and `Specs/materials.xml` says of each material how hot it gets, how long that takes, how much heat it takes up before it burns and how much of it it sheds or withstands each second.
+
+A place that burns gets to its hottest over that time unless somebody fights it, and it heats the places around it, with its whole temperature inside the inner radius and with less and less up to the outer one. What has taken up enough burns too. So a fire runs along a hedge and from a bush to the tree beside it, and a burning house sets the hedge in front of it alight, but no hedge a house: a house sheds more heat each second than a hedge gives off.
+
+Places the files mark as unlinked take no part, a thing that is being cooled takes up no heat, and the mission hears of whatever catches fire. The manual of the editor says what each number means but not how the game adds them up, so how fast a fire spreads here is a guess.
+
+### Burnt out and blown up
+
+A place burns for as many seconds as its material says, or until somebody puts it out. What has burnt out on all its places shows the burnt model its prototype names, a charred trunk where a tree stood, and does not catch fire again; when the model for half burnt down shows is a guess too.
+
+A gas bottle or an oil tank blows up instead of catching fire, unless the mission refuses, is a wreck at once and is hot enough for a moment to light what stands around it. Scripts blow things up as well, ask how far something is burnt and hear when a fire is out.
+
+### Harm by heat and blast
+
+Heat hurts whoever stands in it, vehicles and a carrier's shoulder excepted. The material of a person says what it bears, 290 degrees for a civilian and 1500 to 5000 for a firefighter, and a fire hotter than that takes health from it until it falls.
+
+An explosion hits everybody within the radius its material names, hardest in the middle. Whoever falls drops the hose and the person he carries, takes no more orders and waits for a paramedic, and the mission hears of it. How fast health goes is a guess that mission 9 narrows down, where bystanders have to outlast the drive to a burning bank, and how steeply a blast falls off is another, and walls hold nothing back.
+
+A blast moves and breaks no things yet, a vehicle that blows up shows the explosion its prototype names but keeps its looks, and the smoke of a wreck that is out is not shown.
+
+### Crashes
+
+After a crash people sit trapped in the wrecks. A firefighter looks at the car and the mod says how many; then the crew takes out the glass, puts blocks under the car, or the rescue platform in front of a truck or a bus, starts the generator and fetches spreader and cutter.
+
+The man with the spreader calls for help, a second one holds on, and after about 80 seconds the person lies beside the car. A crashed car may smoke: water or an extinguisher ends that, and otherwise it catches fire or, if it has no place that burns, blows up. When everybody is taken care of, the oil is swept up and the wrecks are towed, the mod reports the call as finished.
+
+The parts of a crashed truck need the rescue platform first, then the cut-off saw and foam before a tow truck takes them. A tram that left its rails is put on blocks and boards and lifted back with the rerailing set, for which a generator has to run; after that somebody sends it on, and it drives off along its line.
+
+### Trees, animals and children
+
+A tree that fell on the road is sawn up piece by piece, and what is cut off is no longer drawn. A branch that hangs in a tree and a cat that sits in one are reached from the basket of the turntable ladder; the test for these two calls does without the ladder.
+
+A child or a dog stuck in a swing is cut free with the shears. The mod reports all five calls as finished.
+
+### Hazardous materials
+
+Leaking tanks, barrels and dead birds contaminate whoever comes near without a suit. A man in a protective suit seals the leak or puts what lies there into a barrel, carries or leads the contaminated to the decontamination containers of AUBPlus, each staffed by two more in suits, and has himself cleaned at the end. Sealing can go wrong, then he lies there and the next one has to go.
+
+The wreck of a military plane has two bombs to be defused once nobody of the public is near. All thirteen of these calls end. Whom a contamination reaches goes by the resistances in the prototype of the person. How fast it wears somebody down until he falls is a guess, and so is that it passes to whoever carries or leads a contaminated person without a suit; walls hold nothing back.
+
+The decontamination vehicle of the base game takes in two at a time through its rear door: a firefighter in a suit leads or carries the contaminated person there, both go in, and ten seconds later both come out clean. The ten seconds are a guess.
+
+### Missions of the campaign
+
+The 20 missions of the campaign and the three on the maps `d01` to `d03` start the way their maps have them: what burns there burns, the hurt lie where they lie, and who is trapped in a car or under a plank has to be freed with the shears or by dragging the plank away before anybody can treat him.
+
+The window lists what the mission wants done and says when it is won or lost and why.
+
+### Scenes
+
+In between the missions show scenes: black bars come in, the camera flies to what happens, follows it or shakes, and goes back to where you had it. While a scene runs you cannot move the camera, and some of them run in slow motion.
+
+The tower of mission 20 and the burnt house of mission 10 come down piece by piece. The pieces fall straight, neither tilt nor stop on each other, and go through the ground where the script says so. The two scenes with a falling wagon, in missions 8 and 14, wait for it to hit something, which nothing here notices yet; they let the camera go after 30 seconds.
+
+### Crews and right clicks
+
+A vehicle you call brings its crew, and a right click gives each of them the command that fits: the engine puts out what burns, the doctor treats, the stretcher team lifts and loads the patient, who has to be looked at by a doctor first, the shears open a car and the crane lifts what lies on somebody.
+
+The multi-purpose boat picks up who is drowning, a diver swims out and brings up who is trapped in a sunken car or lies under water, and the police arrest and take away dealers, looters and hostage takers.
+
+### Roofs and upper floors
+
+Upper floors and roofs are the work of the turntable ladder: a firefighter goes up in the basket, takes a hurt person over his shoulder or an unhurt one by the hand, and both come down with it. Whoever is in a house the ladder stands at leaves it by the ladder alone.
+
+The rescue helicopter hovers over a roof, takes people up on the rope and sets them down where it lands.
+
+### Choosing a crew
+
+Divers come if you choose them: next to a vehicle in the list to call one from, `Besatzung` lets you put together who rides in it from those its unit file names, as many as it seats.
+
+### Gangsters and marksmen
+
+Gangsters open fire on whoever of the squad comes into range, with the power, reach and pace a mission sets for them; a negotiator they spare unless the mission says otherwise. Marksmen, who come with the rifle in hand, draw their pistol or aim and shoot back.
+
+The walls of a house take the shots that come from outside. Who flees runs, on the path the mission has for it, and a negotiator talks to those in a house from in front of it. How much a shot hurts where no mission says so is a guess.
+
+### Riots
+
+Rioters throw stones and burning bottles at the squad. A stone hurts whom it hits and lies about for a while, and the mission hears what it struck, which is how a shop window breaks. A bottle bursts into flames that hurt whoever stands in them and light the nearest thing that can burn.
+
+A marksman with a flash grenade blinds everybody round it who is not of the squad: they stop for eight seconds and can be arrested without a fight. How far and how fast one throws, how wide it reaches and how much it hurts are guesses.
+
+### Road blocks and the water cannon
+
+A policeman takes a road block out of a van and rolls it out towards a right click; a car that flees across it cuts its tyres and stands for good, and the mission has whoever is in it go on by foot. It can be picked up again.
+
+The player's own vehicles drive over it unharmed, which the texts of the game do not promise. The water cannon of the police, once switched on, turns to the nearest rioter by itself and drives him back; how far it carries is a guess.
+
+### Marks on the map
+
+What a mission wants you to notice has a yellow ring that flashes; how the original shows it was not watched. Round an area it warns of, such as the station square in mission 5, red strips flash on the ground. Smoke and flames grow and fade when a mission says so.
+
+On the oil rig a pipe whose valve is shut burns and no longer blows up.
+
+### Budget
+
+Each mission has the budget of `Specs/campaign.xml` and the vehicles whose unit files name it; to send one costs its price and that of its crew. The two missions and three maps with a budget of 0 have no limit here, which is a guess.
+
+The mission hears who arrives, who dies and who leaves.
+
+### Bulldozer
+
+Rubble that is too heavy for hands and wrong for the crane is work for the bulldozer: it comes on its truck, drives off it when you unload it, scoops the rubble up and drops it where you send it.
+
+### Played through by a test driver
+
+A test driver that uses nothing but such clicks wins all 20 missions of the campaign and the maps `d01`, `d02` and `d03`. On `d01` an engineer clears the mines and opens the gate, and the convoy behind it drives to the refugee camp past the rebels, halting where the mission tells it to.
+
+In mission 13 the laid bridge makes the old one come down, and whoever was on it has to be fetched out of the water. For mission 8 the test driver calls a rescue vehicle full of divers. What is still missing: a flood is no water for boats.
+
+In the eleventh mission an airliner comes down after 14 minutes; it brakes to a stop at the end of the runway, or crashes if a wreck still lies on it.
+
+## Menus, sound, radio, saving
+
+### Menu, rating and training
+
+The menu lists the missions of the campaign and the maps of the game and of each mod, and marks the missions that were won, with how well in percent and the awards earned. How well is reckoned by the table in the map of the mission, from the hurt and dead, what burnt down, the time and the money; that it goes straight from best to worst is a guess.
+
+First among the maps is "Training", the tutorial of the game: it says at the bottom what to do next, frames the button it means in yellow, lets you do only that, and opens the first mission when you are through or skip it.
+
+### Saving
+
+F5 saves the game at any point and F9 goes back to the last one, as in the original; the pause window has buttons for both, and the menu offers "Fortsetzen" beside a map with a saved game. The last ten saved games of each map are kept, and both windows list the older ones by how long ago they were saved. They have no names of their own yet. Everything comes back but the traffic, which starts anew.
+
+An openEM4 that keeps other things than the one that saved turns the file away and begins the map from the start.
+
+### Briefing and settings
+
+A mission begins with its briefing, written and spoken; Esc has the game and its sounds wait, but for the music, and shows the text again. How loud it is, how loud the music is and whether maps fill the screen is set in the menu or while the game waits, and kept in `settings.txt` beside the won missions.
+
+### Lists in the window
+
+One list shows the incidents or, in a mission, what is to be done, with its countdown, in red where the mission wants that, and the count it watches. Another shows the vehicles, each under the name its prototype has. Persons and vehicles of the original game go by the German names the game has for them.
+
+### Sound
+
+The samples scripts play are heard: the gong, the status tone and the siren of AUBPlus, quieter the farther from the camera. Trains, boats, helicopters and the bulldozer are heard while they move; the cars of the game have no such sound.
+
+### Music
+
+Each mission plays its music and changes it with what happens, up to the piece for a win or a defeat.
+
+### Hints, comments and films
+
+The hints of a mission are written at the bottom and spoken, one after the other, from the recordings of the game; one a mission puts up stays until it takes it down. The comments of the chief and of the trainer are films, which run beside the text with picture and sound; so do the calls of the free play and what the chief says when a mission is over.
+
+The film before a mission and the one in the middle of mission 20 fill the window, and Esc, space or a click skips them. The screen in the training shows its films too.
+
+### Sirens and voices
+
+Vehicles that drive with their blue lights on sound the siren their prototype names, persons confirm what the player tells them in their own voice, and civilians cry when they fall, flee, are treated or carried, and moan while they lie about.
+
+### Fire and tools
+
+What burns crackles, once for each 25 metres however many places burn there. Extinguishers, hoses and water cannons are heard while they spray, ladders, cranes and the bridge layer while they work, and there is a sound to a hose that is coupled, a tow truck that loads, a jump cushion or a road block that is laid, a tyre that bursts, a door that is broken open, a tree that is felled and somebody who lands on the cushion.
+
+Treating the hurt, a fist fight, the winch of a helicopter and the vehicle that decontaminates are heard as long as they last, and buttons click. The game does not say anywhere which sample belongs to what, so they are chosen by their names. Cars make no sound but for their sirens. How often somebody moans and that a vehicle falls silent when it stops are guesses.
+
+### Surroundings
+
+The surroundings are heard as well: a map says where which sound belongs, and what the camera looks at decides which of them play, such as the rain of mission 1, the surf at a harbour or the crowd in a shopping street. Scripts turn them up and down, so rain and thunder in AUBPlus come and go with its weather. They fade over 30 metres outside their area, which is a guess.
