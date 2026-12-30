@@ -2,6 +2,8 @@
 
 /// The number of the track of sound.
 pub const SOUND:u8=0xc0;
+/// The number of the track of pictures, for [`crate::mpv`].
+pub const PICTURES:u8=0xe0;
 const PACK:u8=0xba;
 const END:u8=0xb9;
 

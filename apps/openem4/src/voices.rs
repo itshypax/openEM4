@@ -1,5 +1,5 @@
 //! What persons say and cry, by the tables `Specs/audiocommands.xml` and `Specs/audioscreams.xml`, and the sirens.
-use em4_formats::mpg;
+use em4_formats::{mpg,mpv};
 use rodio::Source;
 use serde::{Deserialize,Serialize};
 use std::{collections::HashMap,fs,io::Cursor,path::Path};
@@ -23,6 +23,27 @@ pub fn film(path:&Path)->Option<rodio::buffer::SamplesBuffer>{
  let sound=rodio::Decoder::new(Cursor::new(mpg::track(&film,mpg::SOUND))).ok()?;
  Some(rodio::buffer::SamplesBuffer::new(sound.channels(),sound.sample_rate(),sound.collect::<Vec<_>>()))
 }
+/// The pictures of a film that runs, on a texture of the window.
+pub struct Screen {voice:i64,film:mpv::Film,shown:usize,picture:egui::TextureHandle}
+impl Screen {
+ /// The film `voice` stands for, from its beginning.
+ pub fn open(voice:i64,path:&Path,context:&egui::Context)->Option<Self>{
+  let mut film=mpv::Film::new(mpg::track(&fs::read(path).ok()?,mpg::PICTURES))?;
+  if !film.next(){return None;}
+  let picture=context.load_texture("film",image(&film),egui::TextureOptions::LINEAR);
+  Some(Self{voice,film,shown:0,picture})
+ }
+ /// Shows the picture of the second `since` it began. A film that has run out keeps its last one.
+ pub fn follow(&mut self,since:f64){
+  let due=(since*self.film.rate).max(0.0) as usize;
+  let mut new=false;
+  while self.shown<due&&self.film.next(){self.shown+=1;new=true;}
+  if new{self.picture.set(image(&self.film),egui::TextureOptions::LINEAR);}
+ }
+ pub fn voice(&self)->&i64{&self.voice}
+ pub fn picture(&self)->&egui::TextureHandle{&self.picture}
+}
+fn image(film:&mpv::Film)->egui::ColorImage{egui::ColorImage::from_rgba_unmultiplied([film.width,film.height],&film.rgba())}
 /// The folder a person has its voice in, by the `Gender` and the `Voice` of its prototype. Animals have none, and neither have some persons.
 pub fn folder(gender:i64,voice:i64)->Option<String>{
  let kind=["man","woman","child"].get(usize::try_from(gender).ok()?)?;

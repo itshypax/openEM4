@@ -120,7 +120,7 @@ The same picture explains more of what stands near the end of the file. Behind t
 
 ### Films (`.mpg`)
 
-MPEG-1 program streams. The sound is track 0xC0, MPEG-1 layer II: 32 kHz mono in the comments of the base game, 44.1 kHz stereo in those of the Deluxe missions. The comments lie in `Lang/<language>/Supervisor` under the key of their text. The clock of the stream runs up to 1.8 seconds past the end of the sound, so the length comes from the decoded sound.
+MPEG-1 program streams. The pictures are track 0xE0, MPEG-1 video with I, P and B pictures: 160 x 120 for the comments, 720 x 416 for the films of the missions, 25 a second. The sound is track 0xC0, MPEG-1 layer II: 32 kHz mono in the comments of the base game, 44.1 kHz stereo in those of the Deluxe missions. The comments lie in `Lang/<language>/Supervisor` under the key of their text. The clock of the stream runs up to 1.8 seconds past the end of the sound, so the length comes from the decoded sound.
 
 ### Unit files
 

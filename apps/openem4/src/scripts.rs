@@ -965,7 +965,9 @@ pub struct Sound {
  pub volume:f64,
  /// The thing it moves with.
  follows:Option<u64>,
- /// The second of the game at which it has run out.
+ /// The seconds of the game at which it began and at which it has run out.
+ #[serde(default)]
+ since:f64,
  ends:f64,
 }
 
@@ -2890,7 +2892,7 @@ impl Stage {
    }).unwrap_or(0.0)
   };
   self.last_sound+=1;
-  if length>0.0{self.sounds.insert(self.last_sound,Sound{file,at,looped,volume:1.0,follows:None,ends:self.seconds+length});}
+  if length>0.0{self.sounds.insert(self.last_sound,Sound{file,at,looped,volume:1.0,follows:None,since:self.seconds,ends:self.seconds+length});}
   self.last_sound
  }
  /// The thing scripts put on a number key for the player to select with it.
@@ -2898,6 +2900,11 @@ impl Stage {
  /// The samples that sound now: the number of each, the sample, and where it is heard.
  pub fn sounds(&self)->impl Iterator<Item=(i64,&Sound,Option<[f64;3]>)>{
   self.sounds.iter().map(|(&id,sound)|(id,sound,sound.follows.and_then(|thing|self.thing(thing)).map(|thing|thing.position).or(sound.at)))
+ }
+ /// The film somebody speaks from: the number of its voice, its file, and for how many seconds it has run.
+ pub fn speaker(&self)->Option<(i64,&str,f64)>{
+  let sound=self.sounds.get(&self.voice).filter(|sound|voices::is_film(&sound.file))?;
+  Some((self.voice,&sound.file,self.seconds-sound.since))
  }
  /// The ground as the target of a command: one thing that lies wherever the player clicked last.
  fn ground(&mut self,at:[f64;3])->u64{

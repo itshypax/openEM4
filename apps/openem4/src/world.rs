@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},weather::Weather};
+use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},voices::Screen,weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -1921,6 +1921,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut problem:Option<String>=None;
  // What scripts told the player, each with its age in seconds.
  let mut messages:Vec<(String,f32)>=told.into_iter().map(|text|(text,0.0)).collect();
+ // The film of the one who speaks; nothing for one that cannot be read.
+ let mut screen:Option<Result<Screen,i64>>=None;
  let mut saved=menu::has_game(map_path);
  // What scripts offer the selected vehicle, asked anew twice a second.
  let (mut offers,mut offered,mut offer_age)=(Vec::<(String,bool)>::new(),None::<u64>,0.0f32);
@@ -2472,7 +2474,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       }
      }
 
-     for (_,age) in &mut messages{*age+=dt;}
+     if let Some(scripts)=&mut scripts {
+      let stage=&*scripts.stage();
+      screen=stage.speaker().map(|(voice,file,since)|{
+       let mut screen=screen.take().filter(|screen|voice==*screen.as_ref().map_or_else(|lost|lost,Screen::voice)).unwrap_or_else(||
+        stage.root.as_deref().and_then(|root|assets::resolve_game_ref(root,file)).and_then(|path|Screen::open(voice,&path,&overlay.context)).ok_or(voice));
+       if let Ok(screen)=&mut screen{screen.follow(since);}
+       screen
+      });
+     }
+     // What is said stays to be read until it is over.
+     if screen.is_none(){for (_,age) in &mut messages{*age+=dt;}}
      messages.retain(|(_,age)|*age<MESSAGE_SECONDS);
      let first=messages.len().saturating_sub(MESSAGES);
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|thing.kind==scripts::PERSON).map(|walks|(scripts.as_mut().map_or(String::new(),|scripts|scripts.stage().title(id)),walks)));
@@ -2482,6 +2494,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       faces:offers.iter().map(|(name,_)|faces.get(name).map_or((name.as_str(),None),|(title,picture)|(title.as_str(),picture.as_ref().map(|picture|picture.id())))).collect(),desk:mission.map(|stage|&stage.desk),
+      speaker:screen.as_ref().and_then(|screen|screen.as_ref().ok()).map(|screen|(screen.picture().id(),screen.picture().aspect_ratio())),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).chain(mission.and_then(|stage|stage.instruction.as_deref()).filter(|shown|messages[first..].iter().all(|(text,_)|text!=shown))).collect(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,own:v.own,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&incidents)}).collect()};

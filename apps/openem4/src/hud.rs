@@ -29,6 +29,8 @@ pub struct View<'a> {
  pub armed:Option<&'a str>,
  /// What scripts tell the player, the newest last.
  pub messages:Vec<&'a str>,
+ /// The picture of who says it, and how wide it is for its height.
+ pub speaker:Option<(egui::TextureId,f32)>,
  /// What the mission wants done, each with whether it is, the seconds left of its countdown, and how it ended.
  pub objectives:Vec<(&'a str,bool)>,
  pub countdown:Option<f64>,
@@ -52,6 +54,8 @@ impl View<'_> {
  fn shut(&self,what:&str)->bool{self.desk.is_some_and(|desk|desk.shut(what))}
  fn teaches(&self)->bool{self.desk.is_some_and(|desk|desk.teaches)}
 }
+/// How high the picture of somebody who speaks is.
+const SPEAKER:f32=150.0;
 /// Draws the player's eye to a place on the screen.
 fn glow(painter:&egui::Painter,on:bool,place:egui::Rect){
  if !on{return;}
@@ -185,14 +189,17 @@ impl Hud {
    for bar in [screen.with_max_y(screen.top()+high),screen.with_min_y(screen.bottom()-high)]{black.rect_filled(bar,0.0,Color32::BLACK);}
    Vec::new()
   };
-  if !view.messages.is_empty() {
+  if !view.messages.is_empty()||view.speaker.is_some() {
    // Not interactable, so a click on the map behind it still reaches the map.
    egui::Area::new(egui::Id::new("messages")).anchor(Align2::CENTER_BOTTOM,[0.0,-16.0]).interactable(false).show(ctx,|ui|{
-    egui::Frame::popup(ui.style()).show(ui,|ui|for message in &view.messages {
-     let text=egui::RichText::new(*message).strong();
-     // The comments of the missions are whole sentences.
-     if message.chars().count()>100{ui.set_min_width(680.0);ui.add(egui::Label::new(text).wrap());}else{ui.add(egui::Label::new(text).extend());}
-    });
+    egui::Frame::popup(ui.style()).show(ui,|ui|ui.horizontal(|ui|{
+     if let Some((picture,shape))=view.speaker{ui.image((picture,egui::vec2(SPEAKER*shape,SPEAKER)));}
+     ui.vertical(|ui|for message in &view.messages {
+      let text=egui::RichText::new(*message).strong();
+      // The comments of the missions are whole sentences.
+      if message.chars().count()>100{ui.set_min_width(680.0);ui.add(egui::Label::new(text).wrap());}else{ui.add(egui::Label::new(text).extend());}
+     });
+    }));
    });
   }
   if let Some(question)=view.desk.and_then(|desk|desk.notice.as_deref()) {
@@ -351,7 +358,7 @@ mod tests {
   let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let outcome=Outcome{won:false,reason:"Zu viele Opfer!".into(),score:None};
-  let view=View{paused:false,fresh:false,saved:false,settings:Settings::default(),briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some(&outcome),awards:&[],messages:vec!["Status 3"]};
+  let view=View{paused:false,fresh:false,saved:false,settings:Settings::default(),briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some(&outcome),awards:&[],speaker:None,messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{
