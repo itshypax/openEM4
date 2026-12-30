@@ -123,7 +123,7 @@ Whatever drives has its headlights and tail lights on at night, brakes with its 
 
 The light mast of the rescue vehicle goes up and lights the ground in front of it, and comes down before the vehicle drives off; helicopters have a search light. That a car signals 15 metres ahead and from 35 degrees on is a guess, and it also does so where the road only bends.
 
-Traffic lights switch and the traffic waits at red, while your own vehicles drive on. Vehicles have no turning circle.
+Traffic lights switch and the traffic waits at red, while your own vehicles drive on. Vehicles turn in a circle and go backwards to turn round where there is room for it.
 
 ## Persons
 

@@ -15,7 +15,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | Area | Progress | |
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/85.svg" width="300" alt=""> | **88 %** |
-| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/80.svg" width="300" alt=""> | **80 %** |
+| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/80.svg" width="300" alt=""> | **81 %** |
 | [Persons](#persons) | <img src="docs/progress/80.svg" width="300" alt=""> | **78 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
@@ -46,7 +46,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Vehicles find their way, give way to each other and park | They turn on the spot, without a turning circle |
+| Vehicles find their way, back up to turn round, give way to each other and park | Cars of the traffic never go backwards |
 | Cars, buses, ships, trams and trains follow the map | Buses and trams do not stop at their stops |
 | Traffic lights, level crossings, making way for blue lights | Pedestrians do not wait at red |
 | Turntable ladder, crane, bridge layer and bulldozer | A laid bridge cannot be taken in again |

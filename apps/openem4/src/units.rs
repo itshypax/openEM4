@@ -36,6 +36,12 @@ pub fn overlap(a:&Quad,b:&Quad)->bool{
  }))
 }
 
+/// The radius of the circle a vehicle turns in, as a share of its length. How fast it goes backwards to turn round, how far
+/// off its way has to run for that, how much of that is left when it drives on, and how much room it wants behind it.
+// shortcut: guesses, and the circle is about half that of a real one so that no vehicle leaves its way at a corner; measure them in the game.
+const CIRCLE:f32=0.35;
+const BACKWARDS:(f32,f32,f32,f32)=(120.0,2.0,1.0,60.0);
+
 /// How far before a bend a vehicle signals, and how sharp the bend has to be: 15 metres and 35 degrees.
 // shortcut: a sharp bend in the road counts as a corner too; tell them apart once the lanes of a map say where roads meet.
 const SIGNAL_DISTANCE:f32=600.0;
@@ -50,6 +56,11 @@ pub struct Unit {
  pub top_speed:f32,
  /// Set while something is in the way ahead: the unit brakes to a stop but keeps its route.
  pub hold:bool,
+ /// The radius it turns in, 0 for one that turns on the spot. Whether something stands right behind it, which has it turn
+ /// on the spot as well, and which way it turns while it goes backwards.
+ pub circle:f32,
+ pub penned:bool,
+ pub backing:Option<f32>,
  /// How far to the right of its way it is to drive, and how far it does.
  pub aside:f32,
  pub shifted:f32,
@@ -92,7 +103,7 @@ impl Unit {
  /// `rotation` is row-major as in the map file, `ground_z` the terrain height below `position`.
  pub fn new(position:[f32;3],rotation:[f32;9],ground_z:f32,bounds:([f32;3],[f32;3]))->Self{
   let heading=rotation[3].atan2(rotation[0]);
-  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,hold:false,aside:0.0,shifted:0.0,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
+  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,hold:false,circle:0.0,penned:false,backing:None,aside:0.0,shifted:0.0,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
  }
  /// The placed orientation turned about the vertical axis to the current heading.
  pub fn rotation(&self)->[f32;9]{
@@ -100,6 +111,18 @@ impl Unit {
   let r=&self.placed_rotation;
   [c*r[0]-s*r[3],c*r[1]-s*r[4],c*r[2]-s*r[5], s*r[0]+c*r[3],s*r[1]+c*r[4],s*r[2]+c*r[5], r[6],r[7],r[8]]
  }
+ /// Has it turn in a circle that fits its length from now on.
+ pub fn wheeled(mut self)->Self{self.circle=(self.bounds.1[0]-self.bounds.0[0])*CIRCLE;self}
+ /// Whether it is slow enough to go backwards, or does.
+ pub fn slow(&self)->bool{self.circle>0.0&&self.moving()&&self.speed<=BACKWARDS.0}
+ /// Where its middle comes to on the first bit of the way backwards, up to where its rear has the room it wants.
+ pub fn behind(&self)->Vec<[f32;2]>{
+  let (s,c)=self.heading.sin_cos();
+  let far=BACKWARDS.3-self.bounds.0[0];
+  (1..=8).map(|i|far*i as f32/8.0).map(|d|[self.position[0]-c*d,self.position[1]-s*d]).collect()
+ }
+ /// The ground behind its rear that has to be empty for it to go backwards.
+ pub fn rear(&self)->Quad{let rear=self.bounds.0[0];self.quad(rear-BACKWARDS.3,rear,self.side())}
  pub fn radius(&self)->f32{
   let (low,high)=self.bounds;
   low[0].abs().max(high[0].abs()).max(low[1].abs()).max(high[1].abs())
@@ -186,11 +209,10 @@ impl Unit {
   bearing
  }
  /// Drives along the route; returns whether the unit moved.
- // shortcut: the unit turns on the spot when it stands and the wheels only show the steering, tie the turn to the speed once vehicles can reverse.
  pub fn step(&mut self,dt:f32,ground:impl Fn(f32,f32)->f32)->bool{
   let ahead=|p:[f32;2],at:&[f32;3]|(p[0]-at[0],p[1]-at[1]);
   if self.moving() {
-   // shortcut: it slides over, in a queue even while it stands; have it steer there once vehicles turn by their speed.
+   // shortcut: it slides over, in a queue even while it stands; have it steer there.
    let pace=(self.speed*SIDEWAYS.0).max(SIDEWAYS.1)*dt;
    let change=(self.aside-self.shifted).clamp(-pace,pace);
    self.shifted+=change;
@@ -205,12 +227,24 @@ impl Unit {
    if dx.hypot(dy)>=if self.route.len()==1{ARRIVAL_RADIUS}else{PASSING_RADIUS}{break;}
    self.route.pop();
   }
-  let Some(&next)=self.route.last() else{(self.speed,self.braking,self.turning)=(0.0,false,0.0);return false};
+  let Some(&next)=self.route.last() else{(self.speed,self.braking,self.turning,self.backing)=(0.0,false,0.0,None);return false};
   let (dx,dy)=ahead(beside(next),&self.position);
   let distance=dx.hypot(dy);
   let error=wrap(dy.atan2(dx)-self.heading);
-  self.heading=wrap(self.heading+error.clamp(-TURN_RATE*dt,TURN_RATE*dt));
-  self.steer+=(error.clamp(-MAX_STEER,MAX_STEER)-self.steer).clamp(-STEER_RATE*dt,STEER_RATE*dt);
+  let last=self.route.len()==1;
+  // What lies inside the circle it turns in cannot be reached forwards.
+  let (along,across)=(distance*error.cos(),distance*error.sin().abs());
+  let inside=along.hypot(across-self.circle)<self.circle-ARRIVAL_RADIUS/2.0;
+  self.backing=match self.backing {
+   _ if self.circle==0.0||self.penned=>None,
+   Some(side) if error.abs()>BACKWARDS.2||last&&inside=>Some(side),
+   None if self.speed<BACKWARDS.0&&(error.abs()>BACKWARDS.1||last&&inside)=>Some(error.signum()),
+   _=>None,
+  };
+  let rate=if self.circle==0.0||self.penned||inside&&!last{TURN_RATE}else{TURN_RATE.min(self.speed.abs()/self.circle)};
+  self.heading=wrap(self.heading+match self.backing{Some(side)=>side*rate*dt,None=>error.clamp(-rate*dt,rate*dt)});
+  let wheels=self.backing.map_or(error,|side|-side).clamp(-MAX_STEER,MAX_STEER);
+  self.steer+=(wheels-self.steer).clamp(-STEER_RATE*dt,STEER_RATE*dt);
   // Speed allowed at the next point: a crawl at the goal, less the sharper a corner is.
   let at_point=match self.route.len() {
    1=>0.2,
@@ -218,10 +252,11 @@ impl Unit {
   };
   // Crawling through sharp turns keeps the turning circle smaller than the radius a point is reached at.
   let wanted=if self.hold{0.0}else{1.0}*self.top_speed*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
-  self.braking=self.hold||wanted+1.0<self.speed;
+  let wanted=if self.backing.is_some()&&!self.hold{-BACKWARDS.0}else{wanted};
+  self.braking=self.hold||wanted.max(0.0)+1.0<self.speed;
   let bend=wrap(self.bearing(SIGNAL_DISTANCE)-self.heading);
   self.turning=if bend.abs()>SIGNAL_ANGLE{bend}else{0.0};
-  self.speed+=(wanted-self.speed).clamp(-BRAKING*dt,ACCELERATION*dt);
+  self.speed+=(wanted-self.speed).clamp(-if self.speed>0.0{BRAKING}else{ACCELERATION}*dt,ACCELERATION*dt);
   self.rolled+=self.speed*dt;
   self.position[0]+=self.heading.cos()*self.speed*dt;
   self.position[1]+=self.heading.sin()*self.speed*dt;
@@ -319,6 +354,30 @@ mod tests {
    drive(&mut unit,40.0);
    assert!(!unit.moving(),"never arrived at {goal:?}");
   }
+ }
+ #[test] fn a_vehicle_turns_round_backwards_and_never_on_the_spot(){
+  for i in 0..400 {
+   // Goals all round it and near by, those inside its circle as well.
+   let (turn,far)=(i as f32*0.7,60.0+(i%20) as f32*40.0);
+   let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX).wheeled();
+   unit.send(vec![[turn.cos()*far,turn.sin()*far]]);
+   let mut back=0.0f32;
+   for _ in 0..60*20 {
+    let (heading,at)=(unit.heading,unit.place());
+    unit.step(1.0/60.0,|_,_|0.0);
+    let (turned,moved)=(wrap(unit.heading-heading).abs(),(unit.position[0]-at[0]).hypot(unit.position[1]-at[1]));
+    assert!(turned<=moved/unit.circle+0.003,"{turned} {moved}");
+    back=back.min(unit.speed);
+   }
+   assert!(!unit.moving(),"never arrived at {turn} {far}");
+   if turn.cos()>0.8&&far>300.0{assert_eq!(back,0.0);}
+   if turn.cos()< -0.5&&far>300.0{assert!(back< -100.0);}
+  }
+  // With a wall behind it turns where it stands.
+  let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX).wheeled();
+  (unit.penned,unit.route)=(true,vec![[-900.0,0.0]]);
+  drive(&mut unit,20.0);
+  assert!(!unit.moving());
  }
  #[test] fn waits_at_a_closed_level_crossing_its_way_leads_over(){
   let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);

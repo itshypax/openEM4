@@ -1267,7 +1267,16 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[&Unit],walkers:&[[f32;3
   // Those on one line of the map stay behind each other, as the trucks of a convoy do however long the first one stands.
   let queued=vehicles[i].line.is_some()&&ahead.iter().any(|&j|vehicles[j].line==vehicles[i].line);
   let gate=!vehicles[i].aloft&&!vehicles[i].boat&&vehicles[i].unit.at_gate(rails);
-  vehicles[i].unit.hold=blocked&&(queued||vehicles[i].wait<PATIENCE)||gate;
+  if vehicles[i].unit.slow() {
+   let person=|p:&[f32;3]|[[-1.0,-1.0],[1.0,-1.0],[1.0,1.0],[-1.0,1.0]].map(|[x,y]:[f32;2]|[p[0]+x*PERSON_BOUNDS.1[0],p[1]+y*PERSON_BOUNDS.1[0]]);
+   let (unit,ground)=(&vehicles[i].unit,grid.under(vehicles[i].boat));
+   let rear=unit.rear();
+   let penned=unit.behind().iter().any(|&p|!ground.is_free(p))||bodies.iter().enumerate().any(|(j,body)|j!=i&&overlap(&rear,body))
+    ||traffic.iter().any(|car|overlap(&rear,&car.body(0.0)))||walkers.iter().any(|p|overlap(&rear,&person(p)));
+   vehicles[i].unit.penned=penned;
+  }
+  // What is ahead does not keep it from going backwards.
+  vehicles[i].unit.hold=blocked&&vehicles[i].unit.backing.is_none()&&(queued||vehicles[i].wait<PATIENCE)||gate;
   // Of two vehicles on their way that hold each other up only the later one goes round, or both would swerve to the same side.
   let turn_out=!queued&&(jam||ahead.iter().any(|&j|j<i||!vehicles[j].unit.moving()));
   // Again and again, since what stands in the way may only just have come to a stop.
@@ -1337,7 +1346,9 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
   let front=wheels.iter().fold(f32::MIN,|x,w|x.max(w.position[0]));
   for w in &mut wheels{w.steering=w.position[0]>front-w.radius;}
  }
- let unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,bounds);
+ let mut unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,bounds);
+ // One on tracks turns on the spot.
+ if kind.map(i64::from)!=Some(scripts::BULLDOZER){unit=unit.wheeled();}
  let home=if exact{near}else{parking(grid,others,None,near,unit.radius()).ok_or(if boat{"no free water nearby"}else{"no free ground nearby"})?};
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
@@ -1533,6 +1544,8 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   let yielding=calls.iter().find_map(|(way,half)|make_way(grid,&v.unit,way,*half));
   v.unit.aside=yielding.unwrap_or(0.0);
   v.unit.hold|=yielding.is_some()&&(v.unit.aside-v.unit.shifted).abs()<1.0;
+  // shortcut: a car of the traffic never goes backwards, as nothing looks behind it; let it once cars turn round in narrow streets.
+  v.unit.penned=true;
   v.unit.step(dt,ground);
   if v.unit.moving(){v.show(renderer);}else{v.remove(renderer);}
  }
@@ -3041,6 +3054,23 @@ mod tests {
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
   Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),lights:Vec::new(),panes:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat:false,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:0,supports:Vec::new(),rotors:Vec::new(),acting:None}
+ }
+ #[test] fn a_vehicle_goes_backwards_only_where_there_is_room(){
+  let backs=|grid:&Grid,mut vehicles:Vec<Vehicle>,walkers:&[[f32;3]]|{
+   vehicles[0].unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,vehicles[0].unit.bounds).wheeled();
+   vehicles[0].unit.send(vec![[-1500.0,0.0]]);
+   let mut slowest=0.0f32;
+   // A third of a second, before it has turned far enough to have room behind it.
+   for _ in 0..20 {give_way(grid,&mut vehicles,&[],walkers,&[],1.0/60.0);vehicles[0].unit.step(1.0/60.0,|_,_|0.0);slowest=slowest.min(vehicles[0].unit.speed);}
+   slowest< -50.0
+  };
+  let mut grid=Grid::new([4000.0,4000.0]);
+  // Somebody else right in front of it is no hindrance.
+  assert!(backs(&grid,vec![truck([0.0,0.0]),truck([320.0,0.0])],&[]));
+  assert!(!backs(&grid,vec![truck([0.0,0.0]),truck([-320.0,0.0])],&[]));
+  assert!(!backs(&grid,vec![truck([0.0,0.0])],&[[-180.0,20.0,0.0]]));
+  for y in -10..=10{grid.block([-200.0,y as f32*nav::CELL]);}
+  assert!(!backs(&grid,vec![truck([0.0,0.0])],&[]));
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{
