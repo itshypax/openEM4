@@ -2,7 +2,7 @@
 use em4_formats::{mpg,mpv};
 use rodio::Source;
 use serde::{Deserialize,Serialize};
-use std::{collections::HashMap,fs,io::Cursor,path::Path,time::Instant};
+use std::{collections::HashMap,fs,io::Cursor,path::Path,sync::{Arc,atomic::{AtomicU32,Ordering::Relaxed}},time::{Duration,Instant}};
 
 /// The samples of each entry of such a table, by its name in small letters.
 pub fn table(text:&str)->HashMap<String,Vec<String>>{
@@ -22,6 +22,31 @@ pub fn film(path:&Path)->Option<rodio::buffer::SamplesBuffer>{
  let film=fs::read(path).ok()?;
  let sound=rodio::Decoder::new(Cursor::new(mpg::track(&film,mpg::SOUND))).ok()?;
  Some(rodio::buffer::SamplesBuffer::new(sound.channels(),sound.sample_rate(),sound.collect::<Vec<_>>()))
+}
+/// How far to one side of the listener something sounds, from -1 for the left to 1 for the right.
+pub type Side=Arc<AtomicU32>;
+/// A sample with a place, which is louder on the side it comes from. The other ear hears it quieter, never louder than before.
+pub struct Placed<S> {sound:S,side:Side,right:Option<f32>}
+impl<S:Source> Placed<S> {
+ pub fn new(sound:S,side:Side)->Self{Self{sound,side,right:None}}
+}
+impl<S:Source> Iterator for Placed<S> {
+ type Item=f32;
+ fn next(&mut self)->Option<f32>{
+  if let Some(right)=self.right.take(){return Some(right);}
+  let channels=self.sound.channels().get();
+  let mut sum=self.sound.next()?;
+  for _ in 1..channels{sum+=self.sound.next().unwrap_or(0.0);}
+  let (one,side)=(sum/f32::from(channels),f32::from_bits(self.side.load(Relaxed)));
+  self.right=Some(one*(1.0+side).min(1.0));
+  Some(one*(1.0-side).min(1.0))
+ }
+}
+impl<S:Source> Source for Placed<S> {
+ fn current_span_len(&self)->Option<usize>{self.sound.current_span_len().map(|left|left/usize::from(self.sound.channels().get())*2+usize::from(self.right.is_some()))}
+ fn channels(&self)->rodio::ChannelCount{const{rodio::ChannelCount::new(2).unwrap()}}
+ fn sample_rate(&self)->rodio::SampleRate{self.sound.sample_rate()}
+ fn total_duration(&self)->Option<Duration>{self.sound.total_duration()}
 }
 /// The pictures of a film that runs, and how many have been shown since the first.
 pub struct Reel {pub film:mpv::Film,shown:usize}
@@ -116,6 +141,16 @@ impl State {
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn a_sample_with_a_place_is_louder_on_its_side(){
+  let side=Side::default();
+  let two=|n|rodio::ChannelCount::new(n).unwrap();
+  let mut heard=Placed::new(rodio::buffer::SamplesBuffer::new(two(2),rodio::SampleRate::new(8000).unwrap(),vec![1.0,0.0,0.5,0.5,1.0,1.0]),side.clone());
+  assert_eq!([heard.next(),heard.next()],[Some(0.5),Some(0.5)]);
+  side.store(0.5f32.to_bits(),Relaxed);
+  assert_eq!([heard.next(),heard.next()],[Some(0.25),Some(0.5)]);
+  side.store((-1.0f32).to_bits(),Relaxed);
+  assert_eq!([heard.next(),heard.next(),heard.next()],[Some(1.0),Some(0.0),None]);
+ }
  #[test] fn a_table_gives_each_entry_its_samples(){
   let found=table("<xml>\r\n <command name=\"MoveTo\" comment=\"Aktion bewege zu\">\r\n  <sample file=\"COMMAND_02.wav\"/>\r\n  <sample file=\"COMMAND_03.wav\"/>\r\n </command><reason name=\"flee\"><sample file=\"flee01.wav\"/></reason></xml>");
   assert_eq!((found["moveto"].as_slice(),found["flee"].len(),found.len()),(&["COMMAND_02.wav".to_string(),"COMMAND_03.wav".into()][..],1,2));

@@ -428,7 +428,7 @@ F1 opens a page for each vehicle, person and tool, 51 in all, with the texts the
 
 ### Saving
 
-F5 saves the game at any point and F9 goes back to the last one, as in the original; the pause window has buttons for both, and the menu offers "Fortsetzen" beside a map with a saved game. A name for the next saved game goes into the field in the pause window; those with a name all stay, and saving under the same name again replaces the old one. Of those without a name the last ten of each map are kept, and both windows list the older ones by how long ago they were saved. They have no names of their own yet. Everything comes back but the traffic, which starts anew.
+F5 saves the game at any point and F9 goes back to the last one, as in the original; the pause window has buttons for both, and the menu offers "Fortsetzen" beside a map with a saved game. A name for the next saved game goes into the field in the pause window; those with a name all stay, and saving under the same name again replaces the old one. Of those without a name the last ten of each map are kept, and both windows list the older ones by how long ago they were saved. A saved game is deleted in either window, after a second click. Everything comes back but the traffic, which starts anew.
 
 An openEM4 that keeps other things than the one that saved turns the file away and begins the map from the start.
 
@@ -442,7 +442,7 @@ One list shows the incidents or, in a mission, what is to be done, with its coun
 
 ### Sound
 
-The samples scripts play are heard: the gong, the status tone and the siren of AUBPlus, quieter the farther from the camera. Trains, boats, helicopters and the bulldozer are heard while they move; the cars of the game have no such sound.
+The samples scripts play are heard: the gong, the status tone and the siren of AUBPlus, quieter the farther from the camera and louder on the side they come from; how much louder is a guess. Trains, boats, helicopters and the bulldozer are heard while they move; the cars of the game have no such sound.
 
 ### Music
 

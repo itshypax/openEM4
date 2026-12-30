@@ -3,7 +3,7 @@
 //! which the world reads to follow them.
 use serde::{Deserialize,Serialize};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Landing,Liquid,Map,Scoring,Stop,Talk,Trigger,View,Waits},e4p_assembly::{self,FireChild},emitter};
+use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Halt,Landing,Liquid,Map,Scoring,Stop,Talk,Trigger,View,Waits},e4p_assembly::{self,FireChild},emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{funds::Funds,game::{word,Word}};
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
@@ -265,6 +265,11 @@ const SHOT_SOUND:&str="mod:Audio/FX/equipment/Shot01.wav";
 /// How long the flash shows, by its file.
 const FLASH:f64=0.35;
 const MUZZLE:&str="muzzleflash01";
+/// How long somebody waits for a bus that does not come, in seconds, how near a path has to pass a stop, and how much of
+/// the way from the kerb to the middle of the bus is left to walk. All three are guesses.
+const PATIENCE:f32=180.0;
+const TO_STOP:f64=600.0;
+const TO_DOOR:f64=0.6;
 /// How near the end of a path somebody has arrived, if a script does not say.
 const ARRIVED:f64=100.0;
 /// The areas somebody can dive in, by the terrain the maps give them.
@@ -562,6 +567,8 @@ pub enum Action {
  Delete,
  /// Has come to the end of this path of the map.
  Finish(usize),
+ /// Waits at this stop for a bus or a taxi, but no longer than this many seconds.
+ Ride(usize,f32),
 }
 
 /// A place for a bridge and how far it is done.
@@ -1183,6 +1190,11 @@ pub struct Stage {
  /// Where the map lets boats land.
  #[serde(skip)]
  landings:Vec<Landing>,
+ /// Where buses and taxis stop, and at which of these places one stands now.
+ #[serde(skip)]
+ halts:Vec<Halt>,
+ #[serde(skip)]
+ pub boarding:Vec<usize>,
  /// Where the map has those on a path stop for a while.
  #[serde(skip)]
  stops:Vec<Stop>,
@@ -1416,10 +1428,11 @@ impl Stage {
    Course::Returns=>way.extend(points.iter().skip(1)),
    Course::Forward|Course::Backward=>{},
   }
-  let mut stops=self.stops_on(id,path);
+  let (mut stops,ride)=(self.stops_on(id,path),self.ride(id,path));
   let mut way:Vec<Action>=way.into_iter().flat_map(|to|{
    let mut there=vec![Action::Move{to,going:false}];
    for (_,stop) in stops.iter_mut().filter(|stop|stop.0==to){there.extend(self.linger(stop));}
+   if let Some((_,halt))=ride.filter(|ride|ride.0==to){there.extend([Action::Move{to:self.halts[halt].kerb.map(f64::from),going:false},Action::Ride(halt,PATIENCE)]);}
    there
   }).collect();
   // The trams of AUBPlus are set on their line and never taken off the map by a script: what reaches the end of its path is gone.
@@ -3271,7 +3284,9 @@ impl Stage {
      let Some(car)=self.thing_mut(id).filter(|car|car.actions.is_empty()&&car.path.is_none()) else{continue};
      let (sin,cos)=turn.sin_cos();
      (car.position,car.rotation)=(at,[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0]);
+     let prototype=car.prototype.clone();
      self.changes.push(Change::Moved(id));
+     self.run_over(&prototype,at,turn);
     },
     Event::Crossing(crossing)=>{
      let shut=crossing.shows==signals::RED;
@@ -4799,7 +4814,7 @@ impl Scripts {
    stage.set_out(object.id.into(),&object.condition.path);
   }
   (stage.areas,stage.triggers,stage.liquids)=(map.areas.clone(),map.triggers.clone(),map.liquids.clone());
-  (stage.landings,stage.stops)=(map.landings.clone(),map.stops.clone());
+  (stage.landings,stage.stops,stage.halts)=(map.landings.clone(),map.stops.clone(),map.halts.clone());
   (stage.film.cameras,stage.film.view)=(map.cameras.clone(),map.view.unwrap_or_default());
   stage.weather=Weather::new(&map.sky);
   stage.scoring=map.scoring;
@@ -5291,6 +5306,17 @@ impl Scripts {
       // The time of this step is spent; a wait that follows starts with the next one.
       passed=0.0;
       thing.actions.pop_front();
+     },
+     Some(&mut Action::Ride(halt,ref mut left))=>{
+      *left-=passed;
+      let waits=*left>0.0;
+      let door=stage.boarding.contains(&halt).then(||stage.halts[halt].clone());
+      if waits&&door.is_none(){break;}
+      let Some(thing)=stage.thing_mut(id) else{break};
+      thing.actions.pop_front();
+      // Who has waited for nothing walks on.
+      let Some(halt)=door else{continue};
+      thing.actions=[Action::Move{to:std::array::from_fn(|i|f64::from(halt.kerb[i])+TO_DOOR*f64::from(halt.road[i]-halt.kerb[i])),going:false},Action::Delete].into();
      },
      // One that is led goes where it is led, and is not at the end of the line it was on.
      Some(Action::Move{..}|Action::Finish(_)) if thing.guard.is_some()=>{thing.actions.pop_front();},

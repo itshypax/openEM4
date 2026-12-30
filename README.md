@@ -8,18 +8,18 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**74 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**75 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/75.svg" width="640" alt="">
 
 | Area | Progress | |
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/85.svg" width="300" alt=""> | **88 %** |
-| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/80.svg" width="300" alt=""> | **82 %** |
+| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Persons](#persons) | <img src="docs/progress/80.svg" width="300" alt=""> | **81 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/75.svg" width="300" alt=""> | **76 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/80.svg" width="300" alt=""> | **80 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/60.svg" width="300" alt=""> | **58 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
@@ -49,8 +49,8 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Vehicles find their way, back up to turn round, give way to each other and park | Cars of the traffic never go backwards |
-| Cars, buses, ships, trams and trains follow the map | Buses and trams do not stop at their stops |
-| Traffic lights, level crossings, making way for blue lights | A train does no harm to whom it hits |
+| Cars, ships, trams and trains follow the map, buses and taxis stop for those who wait | Trams do not stop at their stops |
+| Traffic lights, level crossings, making way for blue lights | A train does no harm to a vehicle on the rails |
 | Turntable ladder, crane, bridge layer and bulldozer | |
 | Tow trucks, helicopters and boats | Helicopters fly through whatever is higher |
 | Doors, headlights, brake lights, indicators and light mast | |
@@ -89,11 +89,11 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Menu with campaign, maps, mods and training | Saved games cannot be deleted in the menu |
+| Menu with campaign, maps, mods and training | |
 | Overview map with the services, the hurt and the landing stages | |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
-| Saved games with a name, and the last ten without one | Traffic starts anew after loading |
-| Music, voices, sirens, films and the sounds of a place | Sound is not panned left or right |
+| Saved games with a name, and the last ten without one; the menu deletes them | Traffic starts anew after loading |
+| Music, voices, sirens, films and the sounds of a place, from the side they come from | |
 | Sounds of fire, tools and buttons | Which sample belongs to what is told by its name |
 
 ### Multiplayer, editor

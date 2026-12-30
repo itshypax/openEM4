@@ -76,13 +76,15 @@ A road under a bridge is cut off, and a vehicle under a roof can be clicked thro
 
 The map brings its own traffic. A spawn point names a path, a list of prototypes and an interval; every interval one of the prototypes appears there and follows the path to its end, at the speed the path gives (taken as metres a second). That covers cars, buses, taxis and the ships of AUBPlus, which float at the level of the water.
 
+Buses and taxis stop at the stops the map has for them. They pull over to the right, stand there for ten seconds, a taxi for six, and drive on. A spawn point for persons can say that those who appear there take the bus or a taxi: where their path passes a stop of that kind within 15 metres they go to the kerb and wait, get in with the next one that stands there, and are gone. After three minutes without one they walk on. The times and the 15 metres are guesses, and nobody is seen getting out yet.
+
 A car stops behind the one ahead and behind your vehicles, so a vehicle left on a road builds a jam, and of two cars in each other's way at a crossing the earlier one goes. Your vehicles wait for a car in their lane like for each other. Where a map has traffic lights, one road of a crossing after the other gets green, for the seconds in the name of its light; two seconds of yellow and one of red for all in between are guesses.
 
 The lights for pedestrians on the same mast show green while the cars have red. Those on posts of their own stay dark, since no map says which crossing they belong to, and nobody on foot waits for them. AUBPlus switches its lights with a script of its own.
 
 ## Trains
 
-A train the map brings along drives through every four minutes: ten seconds before it is at a level crossing the lights there flash red, the bell sounds, the gates go down and the traffic waits. Both times are guesses. Your own vehicles wait there too, blue lights or not; one that stands on the rails when the train comes is not harmed.
+A train the map brings along drives through every four minutes: ten seconds before it is at a level crossing the lights there flash red, the bell sounds, the gates go down and the traffic waits. Both times are guesses. Your own vehicles wait there too, blue lights or not; one that stands on the rails when the train comes is not harmed. Whoever stands there on foot is hurt and bleeds.
 
 ## Making way
 
@@ -92,7 +94,7 @@ At most 16 cars of one spawn point are on the road.
 
 ## Passers-by
 
-Persons have spawn points too. One of the prototypes appears there every interval and walks the path to its end, its legs moving as far as it has come. Persons walk through each other and do not look before they cross. A car stops for whoever is in its lane, your vehicles for those who walk there, and after four seconds they drive on, so that nothing is stuck for good; how long the cars of the original wait was not seen. Those that wait for a bus at the end of their path are gone when they reach it.
+Persons have spawn points too. One of the prototypes appears there every interval and walks the path to its end, its legs moving as far as it has come. Persons walk through each other and do not look before they cross. A car stops for whoever is in its lane, your vehicles for those who walk there, and after four seconds they drive on, so that nothing is stuck for good; how long the cars of the original wait was not seen.
 
 At most 6 persons of one prototype walk at a time. A spawn point that names no path is not used.
 

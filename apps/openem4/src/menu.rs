@@ -21,6 +21,8 @@ pub(crate) fn state_dir()->Option<PathBuf>{
  let base=env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(||env::var_os("HOME").map(|home|PathBuf::from(home).join(".local/share")));
  base.map(|base|base.join("openEM4"))
 }
+/// What the menu calls the maps the player changed.
+const OWN:&str="Eigene Karten";
 /// Where the maps go that the player changed.
 pub(crate) fn own_maps()->Option<PathBuf>{state_dir().map(|dir|dir.join("maps"))}
 fn is_game(folder:&Path)->bool{folder.join("Data/Specs").is_dir()&&folder.join("Data/Maps").is_dir()}
@@ -169,7 +171,7 @@ fn sources(game:&Path)->Vec<Source>{
  let mut own:Vec<Entry>=own_maps().and_then(|folder|fs::read_dir(folder).ok()).into_iter().flatten().flatten().map(|entry|entry.path()).filter(|map|map.extension().is_some_and(|kind|kind=="e4m"))
   .filter_map(|map|Some(Entry{label:map.file_stem()?.to_string_lossy().into_owned(),map})).collect();
  own.sort_by_key(|entry|entry.label.to_lowercase());
- let own=Source{name:"Eigene Karten".into(),awards:Vec::new(),missions:Vec::new(),maps:own};
+ let own=Source{name:OWN.into(),awards:Vec::new(),missions:Vec::new(),maps:own};
  [source("Hauptspiel".into(),&game.join("Data")),own].into_iter().chain(mods).filter(|source|!source.missions.is_empty()||!source.maps.is_empty()).collect()
 }
 
@@ -211,11 +213,24 @@ impl Backdrop {
  }
 }
 
-/// Lists saved games and gives the file of the one the player clicked.
-pub fn choose(ui:&mut egui::Ui,kept:&[Kept])->Option<PathBuf>{
- let mut file=None;
- egui::ScrollArea::vertical().max_height(300.0).show(ui,|ui|for one in kept{if ui.button(one.label(SystemTime::now())).clicked(){file=Some(one.file.clone());ui.close_menu();}});
- file
+/// What the player wants with a saved game: to take it up, or to be rid of it.
+pub enum Choice {Load(PathBuf),Delete(PathBuf)}
+/// Lists saved games.
+pub fn choose(ui:&mut egui::Ui,kept:&[Kept])->Option<Choice>{
+ let mut choice=None;
+ egui::ScrollArea::vertical().max_height(300.0).show(ui,|ui|for one in kept{ui.horizontal(|ui|{
+  if ui.button(one.label(SystemTime::now())).clicked(){choice=Some(Choice::Load(one.file.clone()));ui.close_menu();}
+  if delete(ui){choice=Some(Choice::Delete(one.file.clone()));}
+ });});
+ choice
+}
+/// A button for what cannot be brought back, which asks once more.
+fn delete(ui:&mut egui::Ui)->bool{
+ ui.menu_button("Löschen",|ui|{
+  let sure=ui.button("Endgültig löschen").clicked();
+  if sure{ui.close_menu();}
+  sure
+ }).inner.unwrap_or(false)
 }
 
 /// The address and the name the player last joined a game with.
@@ -252,7 +267,7 @@ impl Menu {
  }
  /// The map the player clicked, and the saved game to take up. What is behind the menu shows through it.
  fn draw(&mut self,ctx:&egui::Context,behind:Option<&egui::TextureHandle>)->Option<(PathBuf,Option<PathBuf>)>{
-  let mut picked=None;
+  let (mut picked,mut dropped)=(None,None);
   if self.game.is_none() {
    egui::CentralPanel::default().show(ctx,|ui|{
     ui.heading("openEM4");
@@ -304,7 +319,7 @@ impl Menu {
     ui.add_space(12.0);
    });
    egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (i,source) in self.sources.iter().enumerate() {
-    if i>0&&source.name!="Eigene Karten"&&(i==1||self.sources[i-1].name=="Eigene Karten"){ui.add_space(8.0);ui.weak("Mods");}
+    if i>0&&source.name!=OWN&&(i==1||self.sources[i-1].name==OWN){ui.add_space(8.0);ui.weak("Mods");}
     if ui.selectable_label(self.chosen==i,&source.name).clicked(){self.chosen=i;}
    });
   });
@@ -330,15 +345,29 @@ impl Menu {
        if let Some(last)=kept.first() {
         if ui.button("Fortsetzen").on_hover_text(format!("Spielstand laden: {}",last.label(SystemTime::now()))).clicked(){picked=Some((entry.map.clone(),Some(last.file.clone())));}
        }
-       if kept.len()>1 {
-        ui.menu_button("Ältere",|ui|if let Some(file)=choose(ui,&kept[1..]){picked=Some((entry.map.clone(),Some(file)));});
+       let mut gone=None;
+       if !kept.is_empty() {
+        ui.menu_button("Spielstände",|ui|match choose(ui,kept){Some(Choice::Load(file))=>picked=Some((entry.map.clone(),Some(file))),Some(Choice::Delete(file))=>gone=Some(file),None=>{}});
        }
+       if let Some(file)=gone {
+        if let Err(error)=fs::remove_file(&file){self.problem=Some(format!("Der Spielstand lässt sich nicht löschen ({error})."));}
+        *kept=games(&entry.map);
+       }
+       if source.name==OWN&&delete(ui){dropped=Some(entry.map.clone());}
        if let Some(percent)=done{ui.colored_label(Color32::from_rgb(110,200,120),if *percent>0{format!("☑ Erfüllt, {percent} %")}else{"☑ Erfüllt".into()});}
       });
      }
     }
    });
   });
+  if let Some(map)=dropped {
+   match fs::remove_file(&map) {
+    Ok(())=>{let _=fs::remove_file(map.with_extension("root"));},
+    Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht löschen ({error}).")),
+   }
+   self.sources=self.game.as_deref().map(sources).unwrap_or_default();
+   self.chosen=self.sources.iter().position(|source|source.name==OWN).unwrap_or(0);
+  }
   picked
  }
 }

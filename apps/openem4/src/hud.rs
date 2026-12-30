@@ -1,7 +1,7 @@
 //! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
 use std::path::PathBuf;
 use egui::{Align2,Color32,RichText};
-use crate::{assets::UnitSpec,chart::{Chart,Look,Marks},funds::Funds,game::{Incident,SERVICES},manual::Manual,menu::{self,choose,Kept},scripts::{Desk,Outcome},settings::Settings};
+use crate::{assets::UnitSpec,chart::{Chart,Look,Marks},funds::Funds,game::{Incident,SERVICES},manual::Manual,menu::{self,choose,Choice,Kept},scripts::{Desk,Outcome},settings::Settings};
 
 /// A vehicle of the world; `own` if it is one the player commands, the others are not listed.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8,pub own:bool}
@@ -74,19 +74,16 @@ fn glow(painter:&egui::Painter,on:bool,place:egui::Rect){
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
-pub enum Action {Skip,Pause,Menu,Host,Save(String),Load(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
+pub enum Action {Skip,Pause,Menu,Host,Save(String),Load(PathBuf),Forget(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
  /// The answer to the question of the mission.
  Answer(bool)}
 
-/// The button that takes up a saved game, with a list where there are several.
+/// The list of saved games, to take one up or to be rid of it.
 fn load(ui:&mut egui::Ui,saved:&[Kept],actions:&mut Vec<Action>){
- match saved {
-  []=>{},
-  [one]=>if ui.button("Spielstand laden").on_hover_text("F9").clicked(){actions.push(Action::Load(one.file.clone()));},
-  _=>{ui.menu_button("Spielstand laden",|ui|if let Some(file)=choose(ui,saved){actions.push(Action::Load(file));}).response.on_hover_text("F9 lädt den letzten");},
- }
+ if saved.is_empty(){return;}
+ ui.menu_button("Spielstand laden",|ui|actions.extend(choose(ui,saved).map(|choice|match choice{Choice::Load(file)=>Action::Load(file),Choice::Delete(file)=>Action::Forget(file)}))).response.on_hover_text("F9 lädt den letzten");
 }
 /// `shown` is the selected vehicle the list has already brought into view, `staffed` the one of the catalog whose crew
 /// the player puts together, with how many he wants of each he can choose, `fleet` the folder whose units are listed or

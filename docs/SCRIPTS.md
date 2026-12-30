@@ -102,7 +102,7 @@ What a script shows with `Game::ShowHelpTextWindow` appears at the bottom of the
 
 Scripts play samples: `Audio::PlaySample` for one that is heard everywhere, `Audio::PlaySample3D` for one at a place, repeated if the script says so. Both hand out a number, which `Audio::StopSample`, `Audio::IsPlaying`, `Audio::UpdatePos` and `Audio::SetVolume` take; `AttachSound` makes a sample move with a thing. A sample that does not repeat ends after the length its file gives, so `IsPlaying` answers the same with and without a window, and a file that is missing never plays.
 
-The window plays wave and Ogg Vorbis files through `rodio`. A sample at a place is at full volume within 2000 units of the camera, fades from there and is silent beyond 16000; it is not panned left or right. `--volume 0.5` halves everything, `--volume 0` is silent.
+The window plays wave and Ogg Vorbis files through `rodio`. A sample at a place is at full volume within 2000 units of the camera, fades from there and is silent beyond 16000; what is to the left or the right of the picture is louder on that side. `--volume 0.5` halves everything, `--volume 0` is silent.
 
 The alarm of AUBPlus now sounds: the gong of the station (`GongWache1.wav`), the tone with every change of status, and the siren, `Audio/FX/Car Sounds/<prototype>/siren.wav` on repeat. A helper object keeps the siren going: every two seconds it asks whether the vehicle still drives (`IsMoving`, `IsCurrentAction("EActionFindPath")`, `GetNumActions`) and stops the sample when it does not, so the siren ends within two seconds of the arrival.
 

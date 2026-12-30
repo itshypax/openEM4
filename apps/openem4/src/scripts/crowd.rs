@@ -21,14 +21,14 @@ impl Direct {
 }
 /// A place where persons appear one after the other to walk a path.
 #[derive(Debug,Clone,Serialize,Deserialize)]
-pub(super) struct Source {name:String,prototypes:Vec<String>,path:usize,position:[f64;3],every:f64,due:f64,pick:u32}
+pub(super) struct Source {name:String,prototypes:Vec<String>,path:usize,position:[f64;3],every:f64,due:f64,pick:u32,taxi:Option<bool>}
 
 /// Those of the map for persons.
 // shortcut: the ones without a path, 25 named `firecheck` in dfreeplay, are left out; add them once it is known what calls people there.
 pub(super) fn sources(map:&Map)->Vec<Source>{
  map.spawn_points.iter().filter(|point|!point.vehicles&&!point.prototypes.is_empty()&&point.interval>0.0).filter_map(|point|{
   let path=map.paths.iter().position(|path|path.name.eq_ignore_ascii_case(&point.path)&&path.speed>0.0)?;
-  Some(Source{name:point.name.clone(),prototypes:point.prototypes.clone(),path,position:point.position.map(f64::from),every:point.interval.into(),due:0.0,pick:point.id})
+  Some(Source{name:point.name.clone(),prototypes:point.prototypes.clone(),path,position:point.position.map(f64::from),every:point.interval.into(),due:0.0,pick:point.id,taxi:point.taxi})
  }).collect()
 }
 /// The path of a vehicle of the map that spawn points send others down too, so that it is one car of the traffic.
@@ -59,6 +59,14 @@ impl Stage {
    if distance(nearest(points,at)?.1,at)>f64::from(stop.reach){return None;}
    Some((*points.iter().min_by(|a,b|distance(**a,at).total_cmp(&distance(**b,at)))?,stop.clone()))
   }).collect()
+ }
+ /// Where a passer-by who takes the bus or a taxi leaves its path for a stop, and which one that is. Whose path begins at a
+ /// stop has just got out there.
+ pub(super) fn ride(&self,id:u64,path:usize)->Option<([f64;3],usize)>{
+  let taxi=self.sources[*self.passers.get(&id)?].taxi?;
+  let points=&self.paths[path].1;
+  let ways=self.halts.iter().enumerate().filter(|(_,halt)|halt.taxi==taxi).flat_map(|(number,halt)|points.iter().enumerate().map(move |(i,&at)|(distance(at,halt.kerb.map(f64::from)),i,at,number)));
+  ways.min_by(|a,b|a.0.total_cmp(&b.0)).filter(|way|way.0<TO_STOP&&way.1>0).map(|way|(way.2,way.3))
  }
  /// What somebody does who comes to a waiting point: nothing, if it is not their turn to stop there.
  // shortcut: two can sit in the same place; have the second pass by once benches get that crowded.
@@ -271,7 +279,7 @@ mod tests {
  }
  #[test] fn passers_by_come_and_are_forgotten_once_they_are_gone(){
   let mut scripts=street(Course::Forward);
-  scripts.stage().sources.push(Source{name:"corner".into(),prototypes:vec!["civil".into()],path:0,position:[-300.0,50.0,0.0],every:10.0,due:0.0,pick:1});
+  scripts.stage().sources.push(Source{name:"corner".into(),prototypes:vec!["civil".into()],path:0,position:[-300.0,50.0,0.0],every:10.0,due:0.0,pick:1,taxi:None});
   scripts.step(0.1);
   let (&id,before)={let stage=scripts.stage();(stage.passers.keys().next().unwrap(),stage.things.len())};
   assert_eq!(scripts.stage().thing(id).unwrap().name,"corner");

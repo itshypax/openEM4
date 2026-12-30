@@ -403,6 +403,17 @@ impl Stage {
   person.drain=drain;
   self.changes.push(Change::Child(id));
  }
+ /// A wagon that rolls over this place, turned so, hits whoever stands there.
+ // shortcut: vehicles on the rails stay whole; wreck them once it is known what the game does with them.
+ pub(super) fn run_over(&mut self,prototype:&str,at:[f64;3],turn:f64){
+  let Some([back,right,front,left])=self.extent(prototype) else{return};
+  let (sin,cos)=turn.sin_cos();
+  let hit:Vec<u64>=self.standing().filter(|person|{
+   let to:[f64;3]=std::array::from_fn(|i|person.position[i]-at[i]);
+   person.house.is_none()&&to[2].abs()<STEP&&(back..=front).contains(&(to[0]*cos+to[1]*sin))&&(right..=left).contains(&(to[1]*cos-to[0]*sin))
+  }).map(|person|person.id).collect();
+  for id in hit{self.strike(id,self.freeplay.bleeding);}
+ }
  /// Sets something on fire near a parked car.
  fn burn(&mut self,takes:impl Fn(&Thing)->bool)->Option<u64>{
   for _ in 0..16 {
@@ -1240,6 +1251,14 @@ impl Stage {
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn a_train_hits_who_stands_on_the_rails(){
+  let mut stage=Stage::default();
+  stage.extents.insert("wagon.e4p".into(),Some([-600.0,-50.0,600.0,50.0]));
+  for (id,at) in [(1,[0.0,500.0,0.0]),(2,[100.0,0.0,0.0]),(3,[0.0,-700.0,0.0]),(4,[0.0,0.0,300.0])]{stage.add(Thing::new(id,"","",PERSON,at));}
+  // It drives north, so it is long that way. The bridge above the rails is out of its reach.
+  stage.run_over("wagon.e4p",[0.0;3],std::f64::consts::FRAC_PI_2);
+  assert_eq!([1,2,3,4].map(|id|stage.thing(id).unwrap().hurt.is_some()),[true,false,false,false]);
+ }
  const LIST:&str="<p><MinDurationBetweenEvents value = \"30.0\" /><MaxIdleDuration value=\"5\"/><InitialEventWaitDuration value=\"5.0\"/><events><!-- <EFPEventFall><Enabled value=\"1\"/><AverageFrequency value=\"9\"/></EFPEventFall> -->
   <EFPEventStroke><Enabled value = \"1\" /><!-- AverageFrequency: per 10 minutes --><AverageFrequency value = \"0.6\" /><SupervisorStart value = \"ID_SUPERV_EVENT22\" /></EFPEventStroke>
   <EFPEventCarAccident><Enabled value = \"0\" /><AverageFrequency value = \"2.5\" /></EFPEventCarAccident></events></p>";
