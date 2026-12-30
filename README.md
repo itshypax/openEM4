@@ -8,7 +8,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**79 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**80 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/80.svg" width="640" alt="">
 
@@ -20,7 +20,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/90.svg" width="300" alt=""> | **88 %** |
-| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/65.svg" width="300" alt=""> | **66 %** |
+| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/70.svg" width="300" alt=""> | **70 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
 - **Free play:** incidents happen by the lists of the game, on both maps.
@@ -101,9 +101,10 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Opening a running game to up to seven others, or joining one from the menu | No password: whoever reaches the port may join |
-| Everybody selects for himself and commands every vehicle and person of the squad | Only the host buys, sells, saves and ends a pause |
-| Calling vehicles to the place one is looking at | No budget or vehicles of one's own |
+| Opening a running game to up to seven others, or joining one from the menu, with a password if the host wants one | What is sent is not encrypted |
+| Everybody selects for himself and commands every vehicle and person of the squad | Only the host saves and ends a pause |
+| Calling, buying and selling vehicles for the money everybody shares | No budget or vehicles of one's own |
+| Finding a host again after the connection broke | It gives up after about three minutes |
 | A server that shows nothing itself and waits while nobody is there | The server still needs a graphics card |
 | Editor for what stands on a map, the terrain, areas, triggers and paths, the weather and the light, with undo | The floor texture, water, spawn points and stops cannot be changed |
 | Changed maps are saved apart from the game and played from the menu | Whether the original game opens them was not tried |
@@ -173,7 +174,7 @@ In the editor:
 | `--load`, `--load-file <file.save>` | Take up the last saved game of the map, or a certain one |
 | `--host <port>` | Let others join the game of `--map` from the start |
 | `--serve` | Have the game of `--map` run for others without showing it, on port 24004 unless `--host` says otherwise |
-| `--join <address>`, `--name <name>` | Join the game somebody has running on `--map` under this name |
+| `--join <address>`, `--name <name>` | Join the game somebody has running on `--map` under this name. For this and for `--host` the password is taken from the environment variable `OPENEM4_PASSWORD` |
 | `--edit` | Change the objects of `--map` and save it as a map of your own |
 | `--no-scripts` | Open a map without the scripts of game and mod |
 | `--no-intro` | Open the menu without the film before it |

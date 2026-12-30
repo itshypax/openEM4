@@ -38,9 +38,10 @@ pub struct Options {
  pub serve:bool,
  /// Opens the map to change it instead of playing it.
  pub edit:bool,
- /// Where somebody else has the game running that is to be joined, and the name the others read.
- pub join:Option<String>,
- pub name:String,
+ /// What others have to know to join.
+ pub word:String,
+ /// The game of somebody else that was joined, and how it stood then.
+ pub join:Option<(Joined,Vec<u8>)>,
 }
 
 /// The ground of some rows of the map.
@@ -2156,8 +2157,9 @@ fn obey(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&mu
 /// A vehicle a guest calls: which of the catalog, its crew, near where and where to.
 type Called=(usize,Vec<String>,[f32;2],Option<[f32;2]>);
 /// Does what those who play along ask for, as far as the player could do it too. Gives the vehicles they call.
-fn grant(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],catalog:&[assets::UnitSpec],wishes:Vec<Wish>)->Vec<Called>{
+fn grant(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],catalog:&[assets::UnitSpec],wishes:Vec<Wish>,said:&mut Vec<String>)->Vec<Called>{
  let mut calls=Vec::new();
+ let place=|name:&str,prototype:&str|catalog.iter().position(|unit|unit.name==name&&unit.prototype==prototype);
  for wish in wishes {
   // Scripts ask who is selected, and for this order that is whom the guest has.
   let before=scripts.stage().selected.clone();
@@ -2178,13 +2180,17 @@ fn grant(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&m
    },
    Wish::Call{name,prototype,crew,near,to}=>if near.iter().chain(to.iter().flatten()).all(|v|v.is_finite())&&crew.len()<=32 {
     let rides=|unit:&assets::UnitSpec|crew.iter().all(|person|unit.crew.contains(person)||unit.choices.iter().any(|choice|choice.1==*person));
-    if let Some(i)=catalog.iter().position(|unit|unit.name==name&&unit.prototype==prototype&&rides(unit)){calls.push((i,crew,near,to));}
+    if let Some(i)=place(&name,&prototype).filter(|&i|rides(&catalog[i])){calls.push((i,crew,near,to));}
    },
    Wish::Drive{who,to}=>if to.iter().all(|v|v.is_finite()) {
     if let Some(i)=vehicles.iter().position(|v|v.own&&v.thing==Some(who)){order(grid,incidents,vehicles,i,to);}
    },
+   Wish::Trade{name,prototype,buy}=>if let Some((unit,funds))=place(&name,&prototype).map(|i|&catalog[i]).zip(scripts.stage().freeplay.funds.as_mut().filter(|funds|funds.trades())) {
+    if buy{said.push(funds.buy(unit).map_or_else(|why|why,|()|format!("Ein Mitspieler hat {} gekauft.",unit.label)));}
+    else if funds.offer(unit).ready>0{funds.sell(unit);said.push(format!("Ein Mitspieler hat {} verkauft.",unit.label));}
+   },
    Wish::Out(who)=>for who in coop::units(scripts.stage(),&[who]){alight(scripts,vehicles,who);},
-   Wish::Look(_)|Wish::Join(..)|Wish::Choose(_)=>{},
+   Wish::Look(_)|Wish::Prove(_)|Wish::Join(_)|Wish::Choose(_)=>{},
   }
   scripts.stage().selected=before;
  }
@@ -2269,14 +2275,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   }
  }
  let mut joined=None;
- if let Some((playing,address))=scripts.as_mut().zip(options.join.as_ref()) {
-  let (with,game)=Joined::join(address,&options.name,map_path)?;
+ if let Some((playing,(with,game)))=scripts.as_mut().zip(options.join) {
   playing.restore(&game)?;
   // Whom the host has selected is his affair.
   playing.stage().selected.clear();
   (joined,taken_up)=(Some(with),true);
  }
- let mut host=options.host.filter(|_|joined.is_none()).map(|port|Host::open(map_path,port)).transpose()?;
+ let mut host=options.host.filter(|_|joined.is_none()).map(|port|Host::open(map_path,port,&options.word)).transpose()?;
  if let Some(host)=&host{println!("others can join on port {}",host.port);}
  if let Some(scripts)=&mut scripts {
   if !taken_up&&!options.edit{scripts.start();}
@@ -2456,6 +2461,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let map_path=map_path.to_path_buf();
  event_loop.set_control_flow(ControlFlow::Poll);
  let serve=options.serve;
+ // Whether a host that was lost is there again.
+ let mut seeking:Option<std::sync::mpsc::Receiver<Result<(),String>>>=None;
  let addresses=coop::addresses();
  event_loop.run(move |event,target|match if serve&&matches!(event,Event::AboutToWait) {
   // A window nobody sees is never asked to draw itself.
@@ -2486,7 +2493,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if pressed&&code==KeyCode::Escape{resume(&mut paused,&mut fresh,&mut scripts);}
      // The keys the game has for it.
      if pressed&&code==KeyCode::F5&&joined.is_none(){messages.push((keep(&map_path,"",&scripts,&vehicles,&cars,&mut saved),0.0));}
-     if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9&&joined.is_none()){match menu::open(Some(&map_path),Some(&last.file)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
+     if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9&&joined.is_none()){match menu::take_up(&map_path,&last.file,host.as_ref()){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let digit=DIGITS.iter().position(|&key|key==code).filter(|_|pressed);
      if let Some((key,scripts))=digit.zip(scripts.as_mut()).filter(|_|held.contains(&KeyCode::ControlLeft)||held.contains(&KeyCode::ControlRight)) {
@@ -2620,11 +2627,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let mut summons:Vec<Called>=Vec::new();
      if let Some(scripts)=&mut scripts {
       let mut said=Vec::new();
-      if let Some(joined)=joined.as_mut().filter(|joined|!joined.lost){if let Err(error)=joined.follow(scripts,&mut said,dt){(joined.lost,joined.held)=(true,true);problem=Some(format!("Die Verbindung zum Gastgeber ist abgerissen ({error})."));}}
+      if let Some(joined)=joined.as_mut().filter(|joined|!joined.lost){if let Err(error)=joined.follow(scripts,&mut said,dt){(joined.lost,joined.held)=(true,true);seeking=Some(joined.seek(&map_path));problem=Some(format!("Die Verbindung zum Gastgeber ist abgerissen ({error}). Ich suche ihn wieder."));}}
       if let Some(host)=&mut host {
        let wishes=host.wishes(scripts,&mut said);
+       summons=grant(scripts,&grid,&incidents,&mut vehicles,&catalog,wishes,&mut said);
        for text in &said{host.say(text);}
-       summons=grant(scripts,&grid,&incidents,&mut vehicles,&catalog,wishes);
       }
       messages.extend(said.into_iter().map(|text|(text,0.0)));
       for v in vehicles.iter_mut().filter(|_|joined.is_none()&&editor.is_none()) {
@@ -3094,6 +3101,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if !runs&&*again{(reel.2,reel.3)=(stage.seconds(),open(film));}
       }
      }
+     if let Some((joined,found))=joined.as_ref().zip(seeking.as_ref()).and_then(|(joined,seeking)|Some((joined,seeking.try_recv().ok()?))) {
+      seeking=None;
+      let view=[camera.target[0],camera.target[1],camera.distance,camera.yaw.to_degrees(),camera.pitch.to_degrees()];
+      match found.and_then(|()|menu::join(&map_path,joined.host(),&joined.name,&joined.word,Some(view)).map_err(|error|error.to_string())) {
+       Ok(())=>target.exit(),
+       Err(error)=>problem=Some(format!("Der Gastgeber ist nicht wiederzufinden ({error}).")),
+      }
+     }
      // Whoever lost the game he had joined is to know that for good.
      if joined.as_ref().is_none_or(|joined|!joined.lost){messages.extend(problem.take().map(|text|(text,0.0)));}
      let chosen=person.or(selected.and_then(|i|vehicles[i].thing)).and_then(|id|scripts.as_mut()?.stage().chosen(id));
@@ -3182,9 +3197,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if let Err(error)=settings.save(){problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
        },
        hud::Action::Menu=>match menu::open(None,None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
-       hud::Action::Host=>match Host::open(&map_path,coop::PORT){Ok(open)=>host=Some(open),Err(error)=>problem=Some(format!("Das Spiel lässt sich nicht öffnen ({error})."))},
+       hud::Action::Host(word)=>match Host::open(&map_path,coop::PORT,&word){Ok(open)=>host=Some(open),Err(error)=>problem=Some(format!("Das Spiel lässt sich nicht öffnen ({error})."))},
        hud::Action::Save(name)=>messages.push((keep(&map_path,&name,&scripts,&vehicles,&cars,&mut saved),0.0)),
-       hud::Action::Load(game)=>match menu::open(Some(&map_path),Some(&game)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
+       hud::Action::Load(game)=>match menu::take_up(&map_path,&game,host.as_ref()){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
        hud::Action::Forget(game)=>{
         if let Err(error)=fs::remove_file(&game){problem=Some(format!("Der Spielstand lässt sich nicht löschen ({error})."));}
         saved=menu::games(&map_path);
@@ -3215,7 +3230,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        },
        hud::Action::Home(i)=>{let home=vehicles[i].home;drive(&mut joined,&grid,&incidents,&mut vehicles,i,home);},
        hud::Action::Alarm(i)=>if let Some(unit)=selected{drive(&mut joined,&grid,&incidents,&mut vehicles,unit,incidents[i].position);},
-       hud::Action::Buy(_)|hud::Action::Sell(_) if joined.is_some()=>messages.push(("Nur der Gastgeber kauft und verkauft Fahrzeuge.".into(),0.0)),
+       hud::Action::Buy(i)|hud::Action::Sell(i) if joined.is_some()=>if let Some(joined)=&mut joined {
+        joined.ask(&Wish::Trade{name:catalog[i].name.clone(),prototype:catalog[i].prototype.clone(),buy:matches!(action,hud::Action::Buy(_))});
+       },
        hud::Action::Buy(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){problem=funds.buy(&catalog[i]).err();},
        hud::Action::Sell(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){funds.sell(&catalog[i]);},
        hud::Action::Spawn(i,crew,to) if joined.is_some()=>if let Some(joined)=&mut joined {

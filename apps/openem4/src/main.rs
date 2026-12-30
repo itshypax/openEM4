@@ -31,8 +31,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None => serve.then_some(openem4::coop::PORT),
         };
         let scripts = !args.iter().any(|a| a == "--no-scripts");
-        return openem4::world::run(&PathBuf::from(map), openem4::world::Options { camera, nav_image, call, scripts, settings, load, background: args.iter().any(|a| a == "--background"),
-            host, serve, edit: args.iter().any(|a| a == "--edit"), join: value("--join").cloned(), name: value("--name").cloned().unwrap_or_default() });
+        let word = env::var(openem4::coop::PASSWORD).unwrap_or_default();
+        let background = args.iter().any(|a| a == "--background");
+        let name = value("--name").cloned().unwrap_or_default();
+        let join = match value("--join").map(|host| openem4::coop::Joined::join(host, &name, &word, &PathBuf::from(map))).transpose() {
+            Ok(join) => join,
+            Err(why) => {
+                eprintln!("the game cannot be joined: {why}");
+                return openem4::menu::run(value("--game").map(PathBuf::from), settings, false, background, Some(why));
+            }
+        };
+        return openem4::world::run(&PathBuf::from(map), openem4::world::Options { camera, nav_image, call, scripts, settings, load, background,
+            host, serve, edit: args.iter().any(|a| a == "--edit"), word, join });
     }
     if let Some(index) = args.iter().position(|a| a == "--scan") {
         let path = args.get(index + 1).ok_or("--scan requires a directory argument")?;
@@ -42,5 +52,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if args.iter().any(|a| a == "--headless") {
         return Err("--headless requires --scan <directory>".into());
     }
-    openem4::menu::run(value("--game").map(PathBuf::from), settings, !args.iter().any(|a| a == "--no-intro"), args.iter().any(|a| a == "--background"))
+    openem4::menu::run(value("--game").map(PathBuf::from), settings, !args.iter().any(|a| a == "--no-intro"), args.iter().any(|a| a == "--background"), None)
 }

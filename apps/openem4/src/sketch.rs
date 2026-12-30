@@ -256,7 +256,7 @@ impl Sketch {
   for (i,drawn) in self.lines.iter().enumerate().filter(|(_,drawn)|!drawn.gone) {
    let chosen=self.chosen==Some(i);
    let line=&drawn.line;
-   let stroke=Stroke::new(if chosen{3.0}else{1.5},colour(line).gamma_multiply(if chosen{1.0}else{0.75}));
+   let stroke=Stroke::new(if chosen{3.0f32}else{1.5},colour(line).gamma_multiply(if chosen{1.0}else{0.75}));
    for (n,(a,b)) in stretches(line).enumerate() {
     let Some(ends)=eye.stretch(line.points[a],line.points[b]).filter(|ends|screen.intersects(egui::Rect::from_two_pos(ends[0],ends[1]))) else{continue};
     painter.line_segment(ends,stroke);
@@ -270,7 +270,7 @@ impl Sketch {
     if n==0&&!chosen&&!line.name.is_empty()&&eye.look.eye[2]<4000.0{painter.text(ends[0],egui::Align2::LEFT_BOTTOM,&line.name,egui::FontId::proportional(12.0),stroke.color);}
    }
    if chosen{for (n,at) in line.points.iter().enumerate().filter_map(|(n,&p)|Some((n,eye.spot(p)?))){
-    painter.circle(at,5.0,if self.point==Some(n){Color32::from_rgb(255,220,80)}else{Color32::WHITE},Stroke::new(1.5,Color32::BLACK));
+    painter.circle(at,5.0,if self.point==Some(n){Color32::from_rgb(255,220,80)}else{Color32::WHITE},Stroke::new(1.5f32,Color32::BLACK));
    }}
   }
  }
@@ -407,7 +407,7 @@ mod tests {
   let camera=OrbitCamera{target:[0.0;3],yaw:0.0,pitch:1.5,distance:1000.0};
   sketch.eye=Eye{view_proj:camera.view_proj(1.0),size:[800.0;2],look:View::default()};
   let slope=|x:f32,_:f32|x/10.0;
-  let mut click=|sketch:&mut Sketch,x:f32,y:f32|{
+  let click=|sketch:&mut Sketch,x:f32,y:f32|{
    let at=sketch.eye.spot([x,y,0.0]).unwrap();
    let undo=sketch.press([at.x,at.y],Some([x,y,0.0]),&slope);
    sketch.release();

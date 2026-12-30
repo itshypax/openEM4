@@ -128,7 +128,7 @@ mod tests {
  use super::*;
  #[test] fn a_lesson_blinks_until_the_player_did_it(){
   let mut stage=Stage::default();
-  let mut asks=|stage:&mut Stage,name:&str,args:&[Value]|stage.window(&format!("ScriptInterface::{name}"),args).unwrap();
+  let asks=|stage:&mut Stage,name:&str,args:&[Value]|stage.window(&format!("ScriptInterface::{name}"),args).unwrap();
   asks(&mut stage,"EnableTutorialMode",&[]);
   asks(&mut stage,"EnableNavigatorAmbulanceButton",&[Value::Int(0)]);
   asks(&mut stage,"BlinkFireDepartmentVehicle",&[Value::text("RW"),Value::Int(1)]);

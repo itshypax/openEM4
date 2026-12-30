@@ -482,15 +482,17 @@ One openEM4 has the game: it runs the scripts, moves everybody and decides what 
 
 A game is opened in the pause window or with `--host`. The window then shows the addresses of the computer and who has joined. Others enter an address and a name in the menu. Which map is played is told by the host, and the menu looks for the file with the same content among the maps and mods that are installed, so both sides need the same version of a mod.
 
+A host can set a password. It is never sent itself: the host gives each who connects a number made for him, and what comes back is a hash of the two. A wrong one is answered after a second, but many can be tried at once, so a short word is no protection on the internet. What is played after that is not encrypted.
+
 Everybody has a selection, a camera and command windows of his own. Orders go to the host, who checks them: the vehicle has to belong to the squad and has to offer that command at the moment. Vehicles are called to the place one is looking at, for the money everybody shares. Messages of the scripts and what a called vehicle cannot do reach everybody.
 
-A pause of the host stops the game for all, one of somebody else only opens his window. Saving, loading, buying and selling vehicles are left to the host. When the connection breaks, the picture stands still and a line at the bottom says why.
+A pause of the host stops the game for all, one of somebody else only opens his window. Saving and loading are left to the host. Vehicles can be bought and sold by everybody, and all are told of it. When the connection breaks, the picture stands still and a line at the bottom says why. The host is then looked for every three seconds, 60 times, and joined again with the same view as soon as he is back. A host who loads a saved game opens it for the others on the same port with the same password, so they find it by themselves. A host who says nothing for 30 seconds counts as gone.
 
 `--serve` runs a game without showing or playing anything on that computer. It stands still while nobody has joined. A window is still made, though it is hidden, and the models are still loaded into the graphics card.
 
 On `freeplay` a report has about 12 KB, on AUBPlus 3 to 7 KB. Making it takes the host 2.5 and 6 milliseconds, ten times a second.
 
-Not there yet: a password, a budget or vehicles for each player, joining again by itself after the connection broke, and guessing ahead of the host over slow connections. The connection is not encrypted. It was tried with two and with three programs on one computer, not over the internet.
+Not there yet: a budget or vehicles for each player, and guessing ahead of the host over slow connections. It was tried with two and with three programs on one computer, not over the internet.
 
 ### Editor
 

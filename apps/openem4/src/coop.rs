@@ -1,13 +1,15 @@
 //! Playing together: the host has the game run and tells the others over TCP what changes, they send what they want done.
 //! Every message is its length in four bytes and a value in MessagePack.
-use std::{collections::BTreeSet,io::{self,Read,Write},net::{Shutdown,TcpListener,TcpStream,ToSocketAddrs},path::{Path,PathBuf},sync::{mpsc::{self,Receiver,Sender,SyncSender,TrySendError},Arc},thread,time::{Duration,Instant}};
+use std::{collections::{hash_map::RandomState,BTreeSet},hash::{BuildHasher,Hasher},io::{self,Read,Write},net::{Shutdown,TcpListener,TcpStream,ToSocketAddrs},path::{Path,PathBuf},sync::{mpsc::{self,Receiver,Sender,SyncSender,TrySendError},Arc},thread,time::{Duration,Instant}};
 use serde::{de::DeserializeOwned,Deserialize,Serialize};
 use crate::scripts::{shared::{Mirror,News,Shown},Change,Outcome,Scripts,Stage};
 
 /// Where a game is found if nobody says otherwise.
 pub const PORT:u16=24004;
 /// Both have to speak the same: it goes up whenever the messages or what is saved of a game change.
-const VERSION:u32=2;
+const VERSION:u32=3;
+/// Where a program that is started finds the word a game is guarded with. Other programs could read it among the arguments.
+pub const PASSWORD:&str="OPENEM4_PASSWORD";
 /// Most who play along, and how long the names of these and all they ask for may be, in bytes.
 const GUESTS:usize=7;
 const NAME:usize=24;
@@ -19,6 +21,14 @@ const PACE:f32=0.1;
 const BACKLOG:usize=600;
 /// How long to wait for somebody who does not answer.
 const PATIENCE:Duration=Duration::from_secs(10);
+/// How long a host may take to load his map, how often he says that he is there if nothing else is to be said, and after
+/// what silence he counts as gone.
+const LOADING:Duration=Duration::from_secs(120);
+const BEAT:Duration=Duration::from_secs(2);
+const SILENCE:Duration=Duration::from_secs(30);
+/// How often and after what pause somebody who lost the host looks for him again.
+const TRIES:usize=60;
+const PAUSE:Duration=Duration::from_secs(3);
 
 /// Where others in the same network may reach this computer. Nothing is sent to find that out. The way to the internet alone
 /// does not tell, as it may lead through a tunnel nobody else is in.
@@ -46,9 +56,10 @@ pub struct Post {pub thing:u64,pub name:String,pub job:Option<[f32;2]>,pub home:
 /// What somebody who plays along asks for.
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 pub enum Wish {
- /// Which map it is, and to join.
+ /// Which map it is, then that one knows the word, and to join under a name.
  Look(u32),
- Join(u32,String),
+ Prove([u8;32]),
+ Join(String),
  /// These are selected now, and the host is to say what they can do.
  Choose(Vec<u64>),
  /// A command that needs no target, and a click on the map with one or without.
@@ -57,13 +68,17 @@ pub enum Wish {
  /// A vehicle of the catalog by its name and prototype, with its crew, near a place and on to another.
  Call{name:String,prototype:String,crew:Vec<String>,near:[f32;2],to:Option<[f32;2]>},
  Drive{who:u64,to:[f32;2]},
+ /// Buys or sells a vehicle of the catalog.
+ Trade{name:String,prototype:String,buy:bool},
  /// Somebody is to get out of the vehicle he sits in.
  Out(u64),
 }
 /// What the host says.
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub enum Word {
- Ground(Ground),
+ /// The map, and what the word is to be mixed with, so that what is sent proves it only this once.
+ Ground(Ground,[u8;32]),
+ Open,
  Refused(String),
  /// The game as it is saved, then all that belongs to it and after that what changes.
  #[serde(with="bytes")]
@@ -112,16 +127,33 @@ fn plain(name:&str)->String{
  if name.is_empty(){"Mitspieler".into()}else{name}
 }
 
+/// What proves that somebody knows the word without saying it.
+fn proof(salt:&[u8;32],word:&str)->blake3::Hash{blake3::keyed_hash(salt,word.trim().as_bytes())}
+fn salt()->[u8;32]{
+ let mut mixed=blake3::Hasher::new();
+ for _ in 0..4{mixed.update(&RandomState::new().build_hasher().finish().to_le_bytes());}
+ *mixed.finalize().as_bytes()
+}
+
 enum Heard {Joined(String,SyncSender<Arc<[u8]>>,TcpStream),Said(Wish),Left}
 /// Answers one who has connected until he leaves.
-fn attend(mut stream:TcpStream,number:u32,ground:&Ground,to:&Sender<(u32,Heard)>)->io::Result<()>{
+// shortcut: a wrong word costs a second, but nothing keeps anybody from trying many at once, and what is played can be read on the way; encrypt it if games are open to the internet for long.
+fn attend(mut stream:TcpStream,number:u32,ground:&Ground,word:&str,to:&Sender<(u32,Heard)>)->io::Result<()>{
  stream.set_nodelay(true)?;
  stream.set_read_timeout(Some(PATIENCE))?;
  stream.set_write_timeout(Some(PATIENCE))?;
- let (version,name)=match receive(&mut stream,ASKED)?{Wish::Look(version)=>(version,None),Wish::Join(version,name)=>(version,Some(name)),_=>return Ok(())};
+ let Wish::Look(version)=receive(&mut stream,ASKED)? else{return Ok(())};
  if version!=VERSION{return stream.write_all(&packed(&Word::Refused("Der Gastgeber hat eine andere Version von openEM4.".into()))?);}
- stream.write_all(&packed(&Word::Ground(ground.clone()))?)?;
- let Some(name)=name else{return Ok(())};
+ let salt=salt();
+ stream.write_all(&packed(&Word::Ground(ground.clone(),salt))?)?;
+ let Wish::Prove(proven)=receive(&mut stream,ASKED)? else{return Ok(())};
+ if !word.trim().is_empty()&&proof(&salt,word)!=blake3::Hash::from(proven) {
+  thread::sleep(Duration::from_secs(1));
+  return stream.write_all(&packed(&Word::Refused("Das Passwort fehlt oder stimmt nicht.".into()))?);
+ }
+ stream.write_all(&packed(&Word::Open)?)?;
+ // Who only looks which map it is leaves here.
+ let Ok(Wish::Join(name))=receive(&mut stream,ASKED) else{return Ok(())};
  stream.set_read_timeout(None)?;
  let (out,messages)=mpsc::sync_channel::<Arc<[u8]>>(BACKLOG);
  let mut writer=stream.try_clone()?;
@@ -137,25 +169,26 @@ fn attend(mut stream:TcpStream,number:u32,ground:&Ground,to:&Sender<(u32,Heard)>
 
 struct Guest {number:u32,name:String,out:SyncSender<Arc<[u8]>>,stream:TcpStream,chosen:Vec<u64>,offered:Option<(Vec<u64>,Vec<(String,bool)>)>}
 /// The game others can join.
-pub struct Host {pub port:u16,from:Receiver<(u32,Heard)>,guests:Vec<Guest>,shown:Shown,since:Instant,posts:Vec<Post>,held:bool,ended:Option<Outcome>,
+pub struct Host {pub port:u16,pub word:String,from:Receiver<(u32,Heard)>,guests:Vec<Guest>,shown:Shown,since:Instant,posts:Vec<Post>,held:bool,ended:Option<Outcome>,
  /// Those who are to get all there is with the next news.
- fresh:BTreeSet<u32>,asked:Instant}
+ fresh:BTreeSet<u32>,asked:Instant,beat:Instant}
 impl Host {
- // shortcut: whoever reaches the port may join and give orders; ask for a word once games are open to the internet.
- pub fn open(map:&Path,port:u16)->io::Result<Self>{
+ /// Without a word whoever reaches the port may join.
+ pub fn open(map:&Path,port:u16,word:&str)->io::Result<Self>{
   let ground=Ground::of(map)?;
   let listener=TcpListener::bind(("0.0.0.0",port))?;
   let port=listener.local_addr()?.port();
   let (to,from)=mpsc::channel();
+  let asked=word.to_string();
   thread::spawn(move ||{
    let mut number=0;
    for stream in listener.incoming().flatten() {
     number+=1;
-    let (to,ground)=(to.clone(),ground.clone());
-    thread::spawn(move ||if let Err(error)=attend(stream,number,&ground,&to){log::info!("guest {number}: {error}");});
+    let (to,ground,word)=(to.clone(),ground.clone(),asked.clone());
+    thread::spawn(move ||if let Err(error)=attend(stream,number,&ground,&word,&to){log::info!("guest {number}: {error}");});
    }
   });
-  Ok(Self{port,from,guests:Vec::new(),shown:Shown::default(),since:Instant::now(),posts:Vec::new(),held:false,ended:None,fresh:BTreeSet::new(),asked:Instant::now()})
+  Ok(Self{port,word:word.into(),from,guests:Vec::new(),shown:Shown::default(),since:Instant::now(),posts:Vec::new(),held:false,ended:None,fresh:BTreeSet::new(),asked:Instant::now(),beat:Instant::now()})
  }
  pub fn names(&self)->Vec<&str>{self.guests.iter().map(|guest|guest.name.as_str()).collect()}
  /// Takes note of what the world is about to be told.
@@ -215,7 +248,7 @@ impl Host {
   if !fresh.is_empty(){let whole=Word::News(self.shown.whole());for &number in &fresh{self.tell(Some(number),&whole);}}
   let posts=posts();
   if posts!=self.posts||!fresh.is_empty(){self.tell(None,&Word::Posts(posts.clone()));self.posts=posts;}
-  if held!=self.held||!fresh.is_empty(){self.held=held;self.tell(None,&Word::Held(held));}
+  if held!=self.held||!fresh.is_empty()||self.beat.elapsed()>BEAT{(self.held,self.beat)=(held,Instant::now());self.tell(None,&Word::Held(held));}
   if scripts.outcome!=self.ended||!fresh.is_empty(){self.ended=scripts.outcome.clone();self.tell(None,&Word::Ended(self.ended.clone()));}
   if self.asked.elapsed().as_secs_f32()<0.5{return;}
   self.asked=Instant::now();
@@ -232,7 +265,7 @@ impl Host {
  }
 }
 
-fn connect(host:&str,wish:&Wish)->Result<(TcpStream,Ground),String>{
+fn connect(host:&str,word:&str)->Result<(TcpStream,Ground),String>{
  let host=host.trim();
  let lost=|error:io::Error|format!("{host} ist nicht zu erreichen ({error}).");
  let addresses=host.to_socket_addrs().or_else(|_|(host,PORT).to_socket_addrs()).map_err(lost)?;
@@ -243,34 +276,41 @@ fn connect(host:&str,wish:&Wish)->Result<(TcpStream,Ground),String>{
    stream.set_nodelay(true)?;
    stream.set_read_timeout(Some(PATIENCE))?;
    stream.set_write_timeout(Some(PATIENCE))?;
-   stream.write_all(&packed(wish)?)?;
-   receive::<Word>(&mut stream,ASKED)
+   stream.write_all(&packed(&Wish::Look(VERSION))?)?;
+   let Word::Ground(ground,salt)=receive(&mut stream,ASKED)? else{return Ok(None)};
+   stream.write_all(&packed(&Wish::Prove(*proof(&salt,word).as_bytes()))?)?;
+   receive::<Word>(&mut stream,ASKED).map(|word|Some((ground,word)))
   })().map_err(lost)?;
-  return match ground{Word::Ground(ground)=>Ok((stream,ground)),Word::Refused(why)=>Err(why),_=>Err(format!("{host} ist kein Spiel von openEM4."))};
+  return match ground {
+   Some((ground,Word::Open))=>Ok((stream,ground)),
+   Some((_,Word::Refused(why)))=>Err(why),
+   _=>Err(format!("{host} hat ein anderes openEM4 oder keins.")),
+  };
  }
  Err(lost(last))
 }
 /// The map a host plays on, among those that are here.
-pub fn look(host:&str,maps:impl IntoIterator<Item=PathBuf>)->Result<PathBuf,String>{
- let (_,ground)=connect(host,&Wish::Look(VERSION))?;
+pub fn look(host:&str,word:&str,maps:impl IntoIterator<Item=PathBuf>)->Result<PathBuf,String>{
+ let (_,ground)=connect(host,word)?;
  let map=maps.into_iter().find(|map|crate::menu::mark(map).as_ref()==Some(&ground.mark)).ok_or_else(||format!("Die Karte {} des Gastgebers gibt es hier nicht.",ground.mark))?;
  if Ground::of(&map).map_err(|error|error.to_string())?!=ground{return Err(format!("Der Gastgeber hat eine andere Fassung der Karte {}.",ground.mark));}
  Ok(map)
 }
 
 /// A game somebody else has running.
-pub struct Joined {stream:TcpStream,from:Receiver<Result<Word,String>>,mirror:Mirror,chosen:Vec<u64>,
+pub struct Joined {host:String,pub name:String,pub word:String,stream:TcpStream,from:Receiver<Result<Word,String>>,mirror:Mirror,chosen:Vec<u64>,
  pub offers:(Vec<u64>,Vec<(String,bool)>),pub posts:Vec<Post>,pub held:bool,
  /// Set once the host is gone, after which nothing goes on.
  pub lost:bool}
 impl Joined {
  /// Joins the game and gives it as it stands, for `Scripts::restore`.
- pub fn join(host:&str,name:&str,map:&Path)->Result<(Self,Vec<u8>),String>{
-  let (mut stream,ground)=connect(host,&Wish::Join(VERSION,name.into()))?;
+ pub fn join(host:&str,name:&str,word:&str,map:&Path)->Result<(Self,Vec<u8>),String>{
+  let (mut stream,ground)=connect(host,word)?;
   if Ground::of(map).map_err(|error|error.to_string())?!=ground{return Err("Der Gastgeber spielt eine andere Karte.".into());}
+  // The host only answers once his own map is loaded.
+  stream.set_read_timeout(Some(LOADING)).and_then(|()|stream.write_all(&packed(&Wish::Join(name.into()))?)).map_err(|error|error.to_string())?;
   let game=match receive(&mut stream,TOLD).map_err(|error|error.to_string())?{Word::Game(game)=>game,Word::Refused(why)=>return Err(why),_=>return Err("Der Gastgeber schickt kein Spiel.".into())};
-  // The host sends nothing while his game is still loading.
-  stream.set_read_timeout(None).map_err(|error|error.to_string())?;
+  stream.set_read_timeout(Some(SILENCE)).map_err(|error|error.to_string())?;
   let mut reader=stream.try_clone().map_err(|error|error.to_string())?;
   let (to,from)=mpsc::channel();
   thread::spawn(move ||loop {
@@ -278,7 +318,23 @@ impl Joined {
    let over=word.is_err();
    if to.send(word).is_err()||over{break;}
   });
-  Ok((Self{stream,from,mirror:Mirror::default(),chosen:Vec::new(),offers:Default::default(),posts:Vec::new(),held:false,lost:false},game))
+  Ok((Self{host:host.into(),name:name.into(),word:word.into(),stream,from,mirror:Mirror::default(),chosen:Vec::new(),offers:Default::default(),posts:Vec::new(),held:false,lost:false},game))
+ }
+ pub fn host(&self)->&str{&self.host}
+ /// Looks for a host that was lost until he is there again with the same map, or gives up.
+ pub fn seek(&self,map:&Path)->Receiver<Result<(),String>>{
+  let (host,word,map)=(self.host.clone(),self.word.clone(),map.to_path_buf());
+  let (to,from)=mpsc::channel();
+  thread::spawn(move ||{
+   let mut last=Ok(());
+   for _ in 0..TRIES {
+    thread::sleep(PAUSE);
+    last=look(&host,&word,[map.clone()]).map(|_|());
+    if last.is_ok(){break;}
+   }
+   let _=to.send(last);
+  });
+  from
  }
  pub fn ask(&mut self,wish:&Wish){
   if let Err(error)=packed(wish).and_then(|wish|self.stream.write_all(&wish)){log::warn!("the host does not hear: {error}");let _=self.stream.shutdown(Shutdown::Both);}
@@ -296,7 +352,7 @@ impl Joined {
     Word::Held(held)=>self.held=held,
     Word::Ended(outcome)=>scripts.outcome=outcome,
     Word::Refused(why)=>return Err(why),
-    Word::Ground(_)|Word::Game(_)=>{},
+    Word::Ground(..)|Word::Open|Word::Game(_)=>{},
    }
   }
   if !self.held{self.mirror.glide(scripts.stage(),dt);}
@@ -327,12 +383,13 @@ mod tests {
   for (file,text) in [("Data/Maps/m01.e4m","map"),("Data/Specs/x.xml",""),("Data/Maps/m02.e4m","other")]{std::fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();std::fs::write(folder.join(file),text).unwrap();}
   let maps=["m02","m01"].map(|map|folder.join(format!("Data/Maps/{map}.e4m")));
   let mut scripts=Scripts::new(Stage::default());
-  let mut host=Host::open(&maps[1],0).unwrap();
+  let mut host=Host::open(&maps[1],0,"Rose").unwrap();
   let address=format!("127.0.0.1:{}",host.port);
-  assert_eq!(look(&address,maps.clone()),Ok(maps[1].clone()));
-  assert!(look(&address,[maps[0].clone()]).is_err());
+  assert_eq!(look(&address," Rose",maps.clone()),Ok(maps[1].clone()));
+  assert!(look(&address,"Rose",[maps[0].clone()]).is_err());
+  assert!(["","rose"].iter().all(|word|look(&address,word,maps.clone()).is_err_and(|why|why.contains("Passwort"))));
   let own=maps[1].clone();
-  let joining=thread::spawn(move ||Joined::join(&address,"Eva",&own));
+  let joining=thread::spawn(move ||Joined::join(&address,"Eva","Rose",&own));
   let (mut said,since)=(Vec::new(),Instant::now());
   while said.is_empty()&&since.elapsed()<PATIENCE{host.wishes(&scripts,&mut said);thread::sleep(Duration::from_millis(5));}
   let (mut guest,game)=joining.join().unwrap().unwrap();

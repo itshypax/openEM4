@@ -8040,7 +8040,7 @@ mod tests {
   // What comes into the world starts its effect then, not with the game.
   scripts.stage().add(Thing::new(70,"bang","bang.e4p",OBJECT,[0.0;3]));
   scripts.stage().add(Thing::new(71,"mist","mist.e4p",OBJECT,[0.0;3]));
-  let mut told=|scripts:&mut Scripts,id:u64,child:i64,seconds:f32|{
+  let told=|scripts:&mut Scripts,id:u64,child:i64,seconds:f32|{
    scripts.stage().push(id,NEW_LIST,Action::Execute{command:"Effect".into(),target:id,child});
    scripts.step(seconds);
    (scripts.stage().thing(id).unwrap().data,scripts.stage().effects().iter().find(|effect|effect.0==id<<16).map(|effect|effect.4.round()))

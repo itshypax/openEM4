@@ -2,7 +2,7 @@
 use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,sync::Arc,time::{Duration,Instant,SystemTime}};
 use egui::{Color32,RichText};
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
-use crate::{assets,hud,music,overlay::Overlay,scripts,settings::Settings,voices::{Screen,Theatre}};
+use crate::{assets,coop,hud,music,overlay::Overlay,scripts,settings::Settings,voices::{Screen,Theatre}};
 
 /// A map to play, with the name the player reads.
 #[derive(Clone,Debug,PartialEq)]
@@ -193,6 +193,14 @@ pub fn open(map:Option<&Path>,game:Option<&Path>)->std::io::Result<()>{
  Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map,game)).spawn().map(|_|())
 }
 
+/// Takes up a saved game. If others play along they find it on the same port again.
+pub fn take_up(map:&Path,game:&Path,host:Option<&coop::Host>)->std::io::Result<()>{
+ let mut anew=Command::new(env::current_exe()?);
+ anew.args(arguments(env::args().skip(1),Some(map),Some(game)));
+ if let Some(host)=host{anew.args(["--host",&host.port.to_string()]).env(coop::PASSWORD,&host.word);}
+ anew.spawn().map(|_|())
+}
+
 /// Starts openEM4 anew to change a map.
 fn edit(map:&Path)->std::io::Result<()>{
  Command::new(env::current_exe()?).args(arguments(env::args().skip(1),Some(map),None)).arg("--edit").spawn().map(|_|())
@@ -235,12 +243,14 @@ fn delete(ui:&mut egui::Ui)->bool{
 
 /// The address and the name the player last joined a game with.
 #[derive(Clone,Default)]
-struct Together{address:String,name:String}
+struct Together{address:String,name:String,
+ /// Not kept, since everybody could read it there.
+ word:String}
 impl Together {
  fn load()->Self{
   let kept=state_dir().and_then(|dir|fs::read_to_string(dir.join("together.txt")).ok()).unwrap_or_default();
   let mut lines=kept.lines().map(str::to_string);
-  Self{address:lines.next().unwrap_or_default(),name:lines.next().unwrap_or_default()}
+  Self{address:lines.next().unwrap_or_default(),name:lines.next().unwrap_or_default(),word:String::new()}
  }
  fn save(&self)->std::io::Result<()>{
   let Some(dir)=state_dir() else{return Ok(())};
@@ -249,9 +259,9 @@ impl Together {
  }
 }
 /// Starts openEM4 anew to join the game of somebody else.
-fn join(map:&Path,together:&Together)->std::io::Result<()>{
- let own=["--join",together.address.trim(),"--name",together.name.trim()].map(str::to_string);
- Command::new(env::current_exe()?).args(arguments(env::args().skip(1),Some(map),None)).args(own).spawn().map(|_|())
+pub fn join(map:&Path,address:&str,name:&str,word:&str,view:Option<[f32;5]>)->std::io::Result<()>{
+ let view=view.map(|view|["--camera".to_string(),view.map(|v|v.to_string()).join(",")]);
+ Command::new(env::current_exe()?).args(arguments(env::args().skip(1),Some(map),None)).args(["--join",address.trim(),"--name",name.trim()]).args(view.into_iter().flatten()).env(coop::PASSWORD,word).spawn().map(|_|())
 }
 
 struct Menu{game:Option<PathBuf>,together:Together,
@@ -305,12 +315,13 @@ impl Menu {
     ui.weak("Bei jemandem mitspielen");
     ui.add(egui::TextEdit::singleline(&mut self.together.address).hint_text("Adresse des Gastgebers").char_limit(100)).on_hover_text("Der Gastgeber öffnet sein Spiel im Pausenfenster und liest dort die Adresse ab.");
     ui.add(egui::TextEdit::singleline(&mut self.together.name).hint_text("Dein Name").char_limit(24));
+    ui.add(egui::TextEdit::singleline(&mut self.together.word).password(true).hint_text("Passwort, wenn es eins gibt").char_limit(64));
     let ready=self.looking.is_none()&&!self.together.address.trim().is_empty();
     if ui.add_enabled(ready,egui::Button::new(if self.looking.is_some(){"Verbinde ..."}else{"Beitreten"})).clicked() {
      self.problem=self.together.save().err().map(|error|format!("Die Adresse lässt sich nicht merken ({error})."));
      let maps:Vec<PathBuf>=self.sources.iter().flat_map(|source|source.maps.iter().chain(&source.missions)).map(|entry|entry.map.clone()).collect();
-     let (address,(to,from))=(self.together.address.clone(),std::sync::mpsc::channel());
-     std::thread::spawn(move ||to.send(crate::coop::look(&address,maps)));
+     let (address,word,(to,from))=(self.together.address.clone(),self.together.word.clone(),std::sync::mpsc::channel());
+     std::thread::spawn(move ||to.send(coop::look(&address,&word,maps)));
      self.looking=Some(from);
     }
     ui.add_space(12.0);
@@ -373,9 +384,9 @@ impl Menu {
 }
 
 /// Shows the menu until the player has chosen a map or closed it.
-pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool)->Result<(),Box<dyn Error>>{
+pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,problem:Option<String>)->Result<(),Box<dyn Error>>{
  if let Some(folder)=&game{if !is_game(folder){return Err(format!("{} has no Data/Maps and Data/Specs",folder.display()).into());}}
- let mut menu=Menu::new(game.or_else(find_game),settings);
+ let mut menu=Menu{problem,..Menu::new(game.or_else(find_game),settings)};
  let event_loop=EventLoop::new()?;
  let window=Arc::new(WindowBuilder::new().with_title("openEM4").with_inner_size(winit::dpi::LogicalSize::new(1200.0,720.0)).with_active(!background).build(&event_loop)?);
  let mut renderer=pollster::block_on(em4_render::Renderer::new(window.clone()))?;
@@ -414,7 +425,7 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool)->R
     if let Some((data,mixer))=data.as_deref().zip(mixer()).filter(|_|drawn.clicked){music::click(data,mixer,menu.settings.volume);}
     if let Some(found)=menu.looking.as_ref().and_then(|looking|looking.try_recv().ok()) {
      menu.looking=None;
-     match found.and_then(|map|join(&map,&menu.together).map_err(|error|format!("Die Karte lässt sich nicht öffnen ({error})."))) {
+     match found.and_then(|map|join(&map,&menu.together.address,&menu.together.name,&menu.together.word,None).map_err(|error|format!("Die Karte lässt sich nicht öffnen ({error})."))) {
       Ok(())=>target.exit(),
       Err(problem)=>menu.problem=Some(problem),
      }

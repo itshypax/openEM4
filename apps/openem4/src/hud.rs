@@ -86,7 +86,7 @@ impl View<'_> {
 /// How high the picture of somebody who speaks is.
 const SPEAKER:f32=150.0;
 /// What the player asked for; the numbers index the lists of the `View`.
-pub enum Action {Skip,Pause,Menu,Host,Save(String),Load(PathBuf),Forget(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
+pub enum Action {Skip,Pause,Menu,Host(String),Save(String),Load(PathBuf),Forget(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
  /// The answer to the question of the mission.
@@ -186,7 +186,13 @@ fn pause(ctx:&egui::Context,skin:&Skin,view:&View,scale:f32,name:&mut String,act
     let own=if addresses.is_empty(){"dieses Rechners".to_string()}else{addresses.iter().map(|address|format!("{address}:{port}")).collect::<Vec<_>>().join(" oder ")};
     ui.label(format!("Mitspieler treten im Hauptmenü mit der Adresse {own} bei. {with}"));
    },
-   None=>if ui.button("Für Mitspieler öffnen").on_hover_text("Jeder, der diesen Rechner im Netz erreicht, kann dann beitreten und Befehle geben.").clicked(){actions.push(Action::Host);},
+   None=>{ui.horizontal(|ui|{
+    let kept=egui::Id::new("password");
+    let mut word=ui.data_mut(|data|data.get_temp::<String>(kept)).unwrap_or_default();
+    if ui.button("Für Mitspieler öffnen").on_hover_text("Wer diesen Rechner im Netz erreicht und das Passwort kennt, kann dann beitreten und Befehle geben.").clicked(){actions.push(Action::Host(word.clone()));}
+    ui.add(egui::TextEdit::singleline(&mut word).hint_text("Passwort").char_limit(64).desired_width(150.0)).on_hover_text("Ohne Passwort kann jeder beitreten, der diesen Rechner erreicht.");
+    ui.data_mut(|data|data.insert_temp(kept,word));
+   });},
   }
   ui.separator();
   let mut settings=view.settings;
