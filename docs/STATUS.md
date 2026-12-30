@@ -71,7 +71,7 @@ You call, select and send vehicles; they give way and park. The list names the v
 
 The two boats of the fire brigade go on water and only there, round what stands in it. You call the fire boat with the camera over the water. The motor boat comes on its truck: at a landing stage of the map, a right click on the water has the truck back up to the bank and let the boat in, and a right click with the truck on the boat takes it up again.
 
-A right click on the bank there brings the boat in, and whoever it has fished out gets off. The boat is on the truck or in the water at once, without sliding down, the stages are not marked on the ground, and where people get off is a guess. Where a house of mission 8 has gone under, boats pass over it.
+A right click on the bank there brings the boat in, and whoever it has fished out gets off. It slides off the truck and back up by the three places the prototype has for it there, which takes four seconds, a guess, and then lies in the water at once. The stages are not marked on the ground, and where people get off is a guess. Where a house of mission 8 has gone under, boats pass over it.
 
 ### Traffic
 
@@ -397,13 +397,13 @@ The mission hears who arrives, who dies and who leaves.
 
 ### Bulldozer
 
-Rubble that is too heavy for hands and wrong for the crane is work for the bulldozer: it comes on its truck, drives off it when you unload it, scoops the rubble up and drops it where you send it.
+Rubble that is too heavy for hands and wrong for the crane is work for the bulldozer: it comes on its truck, drives down its ramp when you unload it, scoops the rubble up and drops it where you send it.
 
 ### Played through by a test driver
 
 A test driver that uses nothing but such clicks wins all 20 missions of the campaign and the maps `d01`, `d02` and `d03`. On `d01` an engineer clears the mines and opens the gate, and the convoy behind it drives to the refugee camp past the rebels, halting where the mission tells it to.
 
-In mission 13 the laid bridge makes the old one come down, and whoever was on it has to be fetched out of the water. For mission 8 the test driver calls a rescue vehicle full of divers. What is still missing: a flood is no water for boats.
+In mission 13 the laid bridge makes the old one come down, and whoever was on it has to be fetched out of the water. For mission 8 the test driver calls a rescue vehicle full of divers.
 
 In the eleventh mission an airliner comes down after 14 minutes; it brakes to a stop at the end of the runway, or crashes if a wreck still lies on it.
 

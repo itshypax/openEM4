@@ -621,10 +621,12 @@ pub const RIDES:[(i64,i64);2]=[(BULLDOZER,BULLDOZER_TRUCK),(BOAT,BOAT_TRUCK)];
 const SHOVELING:f32=3.3;
 const SHOVEL_AHEAD:f32=200.0;
 /// The parts of the truck that show the bulldozer on its bed, half down the ramp and at the foot of it.
-// shortcut: only the first is ever shown, so it is off or on at once; run through the others once loading takes its time.
-const ON_TRUCK:[&str;3]=["rl","rl1","rl2"];
+pub const ON_TRUCK:[&str;3]=["rl","rl1","rl2"];
+/// How many seconds the way from the bed to the foot takes.
+// shortcut: a guess, time it in the game.
+const SLIDE:f64=4.0;
 /// The boat on its truck, and as it slides off.
-const BOAT_ON_TRUCK:[&str;3]=["fmb","fmb1","fmb2"];
+pub const BOAT_ON_TRUCK:[&str;3]=["fmb","fmb1","fmb2"];
 const SIGNALS:[(&str,i64);4]=[("TLT_NONE",signals::DARK as i64),("TLT_GREEN",signals::GREEN as i64),("TLT_YELLOW",signals::YELLOW as i64),("TLT_RED",signals::RED as i64)];
 /// What a level crossing sounds like while its gates are down.
 const BELL:&str="mod:Audio/FX/misc/railcrossing01.wav";
@@ -818,6 +820,9 @@ pub struct Thing {
  /// In the air: how high above the ground its origin is when it stands. The rotor is heard as this sample.
  aloft:Option<f64>,
  hum:i64,
+ /// How far what it has loaded is on its way off the bed, 0 to 1.
+ #[serde(default)]
+ slid:f64,
  /// How far its rotor has run up, 0 to 1.
  #[serde(default)]
  spin:f64,
@@ -877,7 +882,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -921,6 +926,7 @@ impl Thing {
  /// Whether it is a helicopter in the air.
  pub fn aloft(&self)->bool{self.aloft.is_some()}
  pub fn spin(&self)->f32{self.spin as f32}
+ pub fn slid(&self)->f32{self.slid as f32}
  /// Whether it sits in a vehicle. Who stands in the basket of a ladder is out in the open.
  pub fn seated(&self)->bool{self.inside.is_some()&&!self.basket}
  /// What its hose is coupled to.
@@ -2758,6 +2764,11 @@ impl Stage {
   let Some(prototype)=self.thing(vehicle).map(|v|v.prototype.clone()) else{return false};
   let hinged=&self.prototype(&prototype).hinged;
   let Some(purpose)=[DAT_SPECIAL,DAT_PERSON].into_iter().skip(usize::from(!carrying)).find(|&purpose|hinged.iter().any(|door|door.purpose==purpose)) else{return false};
+  self.hold_open(vehicle,purpose)
+ }
+ /// Opens the doors of a kind for a moment longer, and says whether they are still on their way open.
+ fn hold_open(&mut self,vehicle:u64,purpose:i64)->bool{
+  let now=self.seconds;
   let Some(v)=self.thing_mut(vehicle) else{return false};
   let ajar=v.ajar.entry(Doors::For(purpose)).or_insert(Ajar{from:now,until:now,heard:false});
   if ajar.until<now{(ajar.from,ajar.heard)=(now,false);}
@@ -2912,7 +2923,7 @@ impl Stage {
   let Some(thing)=self.thing_mut(load).filter(|load|load.carrier.is_none()) else{return};
   (thing.carrier,thing.shoulder,thing.path)=(Some(truck),false,None);
   self.changes.push(Change::Hidden(load));
-  if let Some(truck)=self.thing_mut(truck){truck.cargo=Some(load);}
+  if let Some(truck)=self.thing_mut(truck){(truck.cargo,truck.slid)=(Some(load),0.0);}
   self.show_load(truck);
  }
  /// Shows what comes on its truck there, or the empty bed.
@@ -2921,6 +2932,17 @@ impl Stage {
   let loaded=self.cargo(truck).is_some();
   if let Some(truck)=self.thing_mut(truck){truck.children.insert(part.into(),loaded);}
   self.changes.push(Change::Child(truck));
+ }
+ /// Moves what a truck has loaded on its way off the bed or up onto it, and says whether it is there.
+ fn slide(&mut self,truck:u64,seconds:f32,off:bool)->bool{
+  if self.cargo(truck).is_none()||!RIDES.iter().any(|ride|ride.1==self.vehicle_type(truck)){return true;}
+  // The ramp is a door as well.
+  let prototype=self.thing(truck).map(|truck|truck.prototype.clone()).unwrap_or_default();
+  if self.prototype(&prototype).hinged.iter().any(|door|door.purpose==DAT_SPECIAL)&&self.hold_open(truck,DAT_SPECIAL){return false;}
+  let Some(truck)=self.thing_mut(truck) else{return true};
+  let step=f64::from(seconds)/SLIDE;
+  truck.slid=(truck.slid+if off{step}else{-step}).clamp(0.0,1.0);
+  truck.slid==if off{1.0}else{0.0}
  }
  /// The type of a vehicle, as its prototype has it.
  fn vehicle_type(&mut self,id:u64)->i64{
@@ -3187,7 +3209,8 @@ impl Stage {
   let held=match thing.actions.front_mut(){Some(Action::Move{going,..}) if order==INSERT=>std::mem::take(going),_=>false};
   let dropped=held||order==NEW_LIST&&thing.actions.iter().any(|action|matches!(action,Action::Move{going:true,..}));
   let roped=match thing.actions.front(){Some(&Action::Winch{person,..}) if order==NEW_LIST=>Some(person),_=>None};
-  if order==NEW_LIST{thing.actions.clear();}
+  // What was on its way off or on lies on the bed again.
+  if order==NEW_LIST{thing.actions.clear();thing.slid=0.0;}
   if order==INSERT{thing.actions.push_front(action);}else{thing.actions.push_back(action);}
   if dropped{self.changes.push(Change::Sent(id));}
   if let Some(person)=roped{self.unwinch(person);}
@@ -5273,7 +5296,8 @@ impl Scripts {
       }
      },
      Some(&mut Action::Launch(landing))=>{
-      thing.actions.pop_front();
+      if !stage.slide(id,passed,true){break;}
+      if let Some(truck)=stage.thing_mut(id){truck.actions.pop_front();}
       if let Some(boat)=stage.launch(id,landing){self.tell_done(id,boat,"EActionUnload");}
      },
      Some(Action::Ashore)=>{
@@ -5531,7 +5555,8 @@ impl Scripts {
       if !stage.held_fast(patient){stage.lift(id,patient);self.tell_done(id,patient,"EActionLiftPerson");}
      },
      Some(Action::Unload)=>{
-      thing.actions.pop_front();
+      if !stage.slide(id,passed,true){break;}
+      if let Some(truck)=stage.thing_mut(id){truck.actions.pop_front();}
       let Some(load)=stage.cargo(id) else{if let Some(person)=stage.unload(id){self.tell_done(id,person,"EActionUnloadPerson");}continue};
       let (Some(at),Some(turn))=(stage.unload_point(id),stage.thing(id).map(|truck|truck.rotation)) else{continue};
       if let Some(truck)=stage.thing_mut(id){truck.cargo=None;}
@@ -5543,13 +5568,17 @@ impl Scripts {
       self.tell_done(id,load,"EActionUnload");
      },
      Some(&mut Action::Haul(load))=>{
-      thing.actions.pop_front();
       // A bulldozer drives up onto its truck by itself.
-      let (id,load)=if stage.vehicle_type(id)==BULLDOZER{(load,id)}else{(id,load)};
-      stage.rescue(load);
-      stage.haul(id,load);
-      let at=stage.thing(id).map(|truck|truck.position);
-      stage.play(format!("{VEHICLE_SAMPLES}towtruck01.wav"),at,false);
+      let (who,id,load)=if stage.vehicle_type(id)==BULLDOZER{(id,load,id)}else{(id,id,load)};
+      if stage.cargo(id)!=Some(load) {
+       stage.rescue(load);
+       stage.haul(id,load);
+       let at=stage.thing(id).map(|truck|truck.position);
+       stage.play(format!("{VEHICLE_SAMPLES}towtruck01.wav"),at,false);
+       if let Some(truck)=stage.thing_mut(id){truck.slid=1.0;}
+      }
+      if stage.cargo(id)==Some(load)&&!stage.slide(id,passed,false){break;}
+      if let Some(who)=stage.thing_mut(who){who.actions.pop_front();}
       self.tell_done(id,load,"EActionLoadUp");
      },
      Some(&mut Action::Hoist(load))=>{
@@ -6143,7 +6172,7 @@ mod tests {
  #[test] fn a_bulldozer_comes_on_its_truck_and_carries_rubble_away(){
   let mut stage=stage();
   stage.prototypes.insert("dozer.e4p".into(),Prototype{kind:BULLDOZER,..Default::default()});
-  stage.prototypes.insert("truck.e4p".into(),Prototype{kind:BULLDOZER_TRUCK,..Default::default()});
+  stage.prototypes.insert("truck.e4p".into(),Prototype{kind:BULLDOZER_TRUCK,hinged:vec![Hinged{name:String::new(),purpose:DAT_SPECIAL,sounds:Default::default()}],..Default::default()});
   stage.prototypes.insert("heap".into(),Prototype{flags:SHOVELABLE,..Default::default()});
   stage.add(Thing::new(7,"heap","heap",OBJECT,[900.0,0.0,0.0]));
   stage.add(Thing::new(8,"hurt","",PERSON,[900.0,0.0,0.0]));
@@ -6156,7 +6185,15 @@ mod tests {
   let shown=|scripts:&mut Scripts|scripts.stage().thing(truck).unwrap().children["rl"];
   assert!(says(&mut scripts,truck,"HasVehicleUploaded")&&shown(&mut scripts)&&!scripts.stage().thing(dozer).unwrap().visible());
   scripts.stage().method(truck,"PushActionUnload",&[Value::Int(NEW_LIST)]);
-  scripts.step(0.1);
+  // It takes its time on the ramp, and lies on the bed again if the truck is told something else.
+  let slid=|scripts:&mut Scripts|(scripts.stage().thing(truck).unwrap().slid()*10.0).round();
+  for _ in 0..8{scripts.step(0.1);}
+  assert!(slid(&mut scripts)==0.0&&scripts.stage().door_open(truck,"",DAT_SPECIAL));
+  for _ in 0..22{scripts.step(0.1);}
+  assert!(says(&mut scripts,truck,"HasVehicleUploaded")&&(4.0..=6.0).contains(&slid(&mut scripts)));
+  scripts.stage().method(truck,"PushActionUnload",&[Value::Int(NEW_LIST)]);
+  assert_eq!(slid(&mut scripts),0.0);
+  for _ in 0..41{scripts.step(0.1);}
   assert!(!says(&mut scripts,truck,"HasVehicleUploaded")&&!shown(&mut scripts)&&scripts.stage().empty_one(BULLDOZER)&&scripts.stage().thing(dozer).unwrap().visible());
   // What it takes in frees who lay under it, and it lies elsewhere afterwards.
   scripts.stage().method(dozer,"PushActionPickUp",&[Value::Int(NEW_LIST),handle(7)]);
@@ -6171,6 +6208,9 @@ mod tests {
   // It drives back onto the truck, whichever of the two is told to load.
   scripts.stage().method(dozer,"PushActionLoadUp",&[Value::Int(NEW_LIST),handle(truck)]);
   scripts.step(0.1);
+  assert!(slid(&mut scripts)==10.0&&!scripts.stage().thing(dozer).unwrap().visible());
+  for _ in 0..52{scripts.step(0.1);}
+  assert!(slid(&mut scripts)==0.0&&scripts.stage().thing(dozer).unwrap().actions.is_empty());
   assert_eq!((scripts.stage().cargo(truck),scripts.problems.len()),(Some(dozer),0));
  }
  #[test] fn a_key_that_is_held_changes_what_commands_mean(){
@@ -6919,7 +6959,7 @@ mod tests {
   assert_eq!(to.map(f64::round),[1000.0,-210.0,0.0]);
   stage.place(truck,to,[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
   assert!(stage.arrived(truck));
-  scripts.step(0.1);
+  for _ in 0..42{scripts.step(0.1);}
   let stage=scripts.stage();
   let boat=stage.things().find(|thing|thing.prototype=="fmb.e4p").map(|thing|(thing.id,thing.position.map(f64::round),thing.visible(),thing.rotation[3].round())).unwrap();
   assert_eq!((boat.1,boat.2,boat.3,ask(stage,truck,"HasBoatUploaded",&[]).truth()),([1000.0,210.0,0.0],true,1.0,false));

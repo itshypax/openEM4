@@ -51,7 +51,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Traffic lights, level crossings, making way for blue lights | Pedestrians do not wait at red |
 | Turntable ladder, crane, bridge layer and bulldozer | A laid bridge cannot be taken in again |
 | Tow trucks, helicopters and boats | The rope of the helicopter and the stretcher on it are not drawn |
-| Doors, headlights, brake lights, indicators and light mast | Boats do not slide off their truck |
+| Doors, headlights, brake lights, indicators and light mast | Landing stages are not marked |
 
 ### Persons
 
@@ -81,7 +81,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Trapped people, crashes, trees and derailed trams | A blast moves and breaks no things |
 | Hazardous materials with suits and decontamination | Walls hold neither blast nor contamination back |
 | Gangsters, marksmen, riots, road blocks and water cannon | Vehicles that blow up keep their looks |
-| Scenes, budget, rating and awards of the campaign | A flood is no water for boats |
+| Scenes, budget, rating and awards of the campaign | |
 
 ### Menus, sound, radio, saving
 

@@ -487,6 +487,8 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  ladder:Option<(Ladder,Pose)>,
  /// How far its water cannon is turned from straight ahead.
  cannon:f32,
+ /// How far what lies on its bed is on its way down, 0 to 1.
+ slid:f32,
  /// The animation of its body scripts last had it in, how many vertices the body has, and how far that is while it runs.
  act:String,count:usize,acting:Option<(f32,Vec<Vertex>,Vec<Frame>)>,supports:Vec<Supports>,rotors:Vec<Rotor>}
 /// The rotor of a helicopter, a part of its own or one with the body: how it runs up, turns and runs down, which of the
@@ -539,7 +541,20 @@ impl Supports {
   std::mem::replace(&mut self.at,at)!=at
  }
 }
+/// Where a load is on its way from the first of its places on a truck to the last one, 0 to 1 of it.
+fn sliding(places:&[([f32;3],[f32;9])],slid:f32)->Option<([f32;3],[f32;9])>{
+ let at=slid*(places.len().checked_sub(1)? as f32);
+ let (from,to)=(places[at as usize],places[(at as usize+1).min(places.len()-1)]);
+ let part=at.fract();
+ // The places differ by a few degrees, over which a straight line between the turns shows no fault.
+ Some((std::array::from_fn(|i|from.0[i]+(to.0[i]-from.0[i])*part),std::array::from_fn(|i|from.1[i]+(to.1[i]-from.1[i])*part)))
+}
 impl Vehicle {
+ /// The places on a truck of the load it shows with this part.
+ fn bed(&self,part:&Part)->Vec<([f32;3],[f32;9])>{
+  let Some(names)=[scripts::ON_TRUCK,scripts::BOAT_ON_TRUCK].into_iter().find(|names|part.name.eq_ignore_ascii_case(names[0])) else{return Vec::new()};
+  names.iter().filter_map(|name|self.parts.iter().find(|p|p.name.eq_ignore_ascii_case(name))).map(|p|(p.position,p.rotation)).collect()
+ }
  /// Puts the supports out or takes them in for a frame.
  fn brace(&mut self,renderer:&mut WorldRenderer,out:f32,dt:f32){
   for supports in &mut self.supports {
@@ -594,6 +609,7 @@ impl Vehicle {
   for p in &self.parts {
    let rotation=p.door.as_ref().map_or(p.rotation,|door|hinge_rotation(&p.rotation,door.axis,door.angle*door.at));
    let (position,rotation)=self.ladder.as_ref().and_then(|(ladder,pose)|ladder.part(p.position,*pose)).unwrap_or((p.position,if p.is_cannon(){hinge_rotation(&rotation,[0.0,0.0,1.0],self.cannon)}else{rotation}));
+   let (position,rotation)=if self.slid>0.0{sliding(&self.bed(p),self.slid)}else{None}.unwrap_or((position,rotation));
    renderer.set_instance(p.model,0,if p.shown{mul(body,model_matrix(position,&rotation))}else{NOWHERE});
   }
  }
@@ -1346,16 +1362,14 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
   let front=wheels.iter().fold(f32::MIN,|x,w|x.max(w.position[0]));
   for w in &mut wheels{w.steering=w.position[0]>front-w.radius;}
  }
- let mut unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,bounds);
- // One on tracks turns on the spot.
- if kind.map(i64::from)!=Some(scripts::BULLDOZER){unit=unit.wheeled();}
+ let unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,bounds).wheeled();
  let home=if exact{near}else{parking(grid,others,None,near,unit.radius()).ok_or(if boat{"no free water nearby"}else{"no free ground nearby"})?};
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
  supports.extend(Supports::of(loader,&spec.prototype,&SUPPORTS[..2],model,vertices.len()));
  if scripts::HELICOPTERS.iter().any(|heli|kind.map(i64::from)==Some(heli.0)){rotors.extend(Rotor::of(loader,&spec.prototype,model,vertices.len()));}
- let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,lights,panes,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:vertices.len(),supports,rotors,acting:None};
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,lights,panes,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat,aloft:false,ladder:None,cannon:0.0,slid:0.0,act:String::new(),count:vertices.len(),supports,rotors,acting:None};
  vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
  renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
@@ -2583,6 +2597,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let Some(id)=vehicle.thing else{continue};
        let stage=scripts.stage();
        if let Some(thing)=stage.thing(id){vehicle.act(&mut renderer,&loader,thing,dt);}
+       let slid=stage.thing(id).map_or(0.0,Thing::slid);
+       if std::mem::replace(&mut vehicle.slid,slid)!=slid{vehicle.show(&mut renderer);}
        vehicle.brace(&mut renderer,stage.braced(id),dt);
        vehicle.whirl(&mut renderer,stage.thing(id).map_or(0.0,Thing::spin),dt);
        vehicle.move_doors(&mut renderer,&loader,|name,purpose|stage.door_open(id,name,purpose),dt);
@@ -3053,7 +3069,14 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),lights:Vec::new(),panes:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat:false,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:0,supports:Vec::new(),rotors:Vec::new(),acting:None}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),lights:Vec::new(),panes:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat:false,aloft:false,ladder:None,cannon:0.0,slid:0.0,act:String::new(),count:0,supports:Vec::new(),rotors:Vec::new(),acting:None}
+ }
+ #[test] fn a_load_slides_by_its_places_on_the_truck(){
+  let turn=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
+  let places=[([40.0,0.0,46.0],turn),([-100.0,0.0,42.0],turn),([-220.0,0.0,10.0],turn)];
+  let at=|slid:f32|sliding(&places,slid).unwrap().0;
+  assert_eq!([at(0.0),at(0.25),at(0.5),at(0.75),at(1.0)],[[40.0,0.0,46.0],[-30.0,0.0,44.0],[-100.0,0.0,42.0],[-160.0,0.0,26.0],[-220.0,0.0,10.0]]);
+  assert!(sliding(&[],0.5).is_none());
  }
  #[test] fn a_vehicle_goes_backwards_only_where_there_is_room(){
   let backs=|grid:&Grid,mut vehicles:Vec<Vehicle>,walkers:&[[f32;3]]|{
