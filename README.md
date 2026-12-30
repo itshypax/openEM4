@@ -8,7 +8,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**55 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**56 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/55.svg" width="640" alt="">
 
@@ -19,7 +19,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Persons](#persons) | <img src="docs/progress/80.svg" width="300" alt=""> | **80 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/70.svg" width="300" alt=""> | **71 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/70.svg" width="300" alt=""> | **74 %** |
 | Multiplayer, editor | <img src="docs/progress/00.svg" width="300" alt=""> | **0 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
@@ -48,10 +48,10 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 |---|---|
 | Vehicles find their way, back up to turn round, give way to each other and park | Cars of the traffic never go backwards |
 | Cars, buses, ships, trams and trains follow the map | Buses and trams do not stop at their stops |
-| Traffic lights, level crossings, making way for blue lights | Pedestrians do not wait at red |
+| Traffic lights, level crossings, making way for blue lights | A train does no harm to whom it hits |
 | Turntable ladder, crane, bridge layer and bulldozer | A laid bridge cannot be taken in again |
 | Tow trucks, helicopters and boats | Helicopters fly through whatever is higher |
-| Doors, headlights, brake lights, indicators and light mast | Landing stages are not marked |
+| Doors, headlights, brake lights, indicators and light mast | |
 
 ### Persons
 
@@ -88,6 +88,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Menu with campaign, maps, mods and training | Saved games have no names |
+| Overview map with the services, the hurt and the landing stages | |
 | Ten saved games for each map | Traffic starts anew after loading |
 | Music, voices, sirens, films and the sounds of a place | Sound is not panned left or right |
 | Sounds of fire, tools and buttons | Which sample belongs to what is told by its name |
@@ -129,6 +130,7 @@ Files of the game and of mods are only read. Won missions, settings and saved ga
 | Space | Show the selected vehicle |
 | Home | Show where the last called vehicle appeared |
 | F5, F9 | Save, load the last saved game |
+| Click on the overview map | Show that place |
 | Esc | Pause; skip a film |
 
 ## Command line

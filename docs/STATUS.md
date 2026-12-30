@@ -71,7 +71,7 @@ You call, select and send vehicles; they give way and park. The list names the v
 
 The two boats of the fire brigade go on water and only there, round what stands in it. You call the fire boat with the camera over the water. The motor boat comes on its truck: at a landing stage of the map, a right click on the water has the truck back up to the bank and let the boat in, and a right click with the truck on the boat takes it up again.
 
-A right click on the bank there brings the boat in, and whoever it has fished out gets off. It slides off the truck and back up by the three places the prototype has for it there, which takes four seconds, a guess, and then lies in the water at once. The stages are not marked on the ground, and where people get off is a guess. Where a house of mission 8 has gone under, boats pass over it.
+A right click on the bank there brings the boat in, and whoever it has fished out gets off. It slides off the truck and back up by the three places the prototype has for it there, which takes four seconds, a guess, and then lies in the water at once. The overview map marks the stages, as the help text of the game says of its own; on the ground nothing does. Where people get off is a guess. Where a house of mission 8 has gone under, boats pass over it.
 
 ### Traffic
 
@@ -97,7 +97,7 @@ The supports of the ladder, the crane and the bridge layer slide out in the anim
 
 ### Bridge layer
 
-The mobile bridge vehicle lays a pontoon bridge where the map has a place for one, which is in the missions 8, 13 and 14. Two rings show the banks while the vehicle is selected. A right click between them sends it to the nearer one, and there it puts one pontoon after another on the water. Once the last lies there, vehicles cross on it and boats no longer pass.
+The mobile bridge vehicle lays a pontoon bridge where the map has a place for one, which is in the missions 8, 13 and 14. The overview map marks these places, and two rings show the banks while the vehicle is selected. A right click between them sends it to the nearer one, and there it puts one pontoon after another on the water. Once the last lies there, vehicles cross on it and boats no longer pass.
 
 The second each pontoon takes and where the vehicle stands meanwhile are guesses, and the bridge cannot be taken in again.
 
@@ -414,6 +414,12 @@ In the eleventh mission an airliner comes down after 14 minutes; it brakes to a 
 The menu lists the missions of the campaign and the maps of the game and of each mod, and marks the missions that were won, with how well in percent and the awards earned. How well is reckoned by the table in the map of the mission, from the hurt and dead, what burnt down, the time and the money; that it goes straight from best to worst is a guess.
 
 First among the maps is "Training", the tutorial of the game: it says at the bottom what to do next, frames the button it means in yellow, lets you do only that, and opens the first mission when you are through or skip it.
+
+### Overview map
+
+At the bottom left lies the map of the game, with the picture that comes with each map. It shows your vehicles and persons in the colours of their service, the hurt, gangsters on the run, open incidents, landing stages and places for bridges, all with the signs of the game or of the mod. A click or a drag on it moves the camera there. The three eyes keep a view each: a left click keeps the present one or goes back to it, a right click forgets it. The other three buttons hide vehicles, persons or the hurt. Mission 20 changes the picture when the wave has come.
+
+The picture covers the outline that stands at the beginning of the map file; laid over the pictures of six maps, the paths run along the streets. The camera stops at that outline too, which is a guess. The game has signs for fires as well, but gives them no size, so they are left out here. That open incidents get the orange sign is a guess.
 
 ### Saving
 

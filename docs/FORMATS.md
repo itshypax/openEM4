@@ -79,7 +79,7 @@ Both layouts were worked out from the map files themselves: the 28 maps of the o
 | width, height | u32, u32 | heightmap samples per side, 513 x 513 in every map seen |
 | heightmap | width * height * u16 | row by row |
 | floor texture | u32 length, ASCII, NUL | path of the `.eft` file |
-| boundary polygons | repeated | u32 0x102, u32 n, n * 3 floats, u32 colour, 6 floats bounding box |
+| boundary polygons | repeated | u32 0x102, u32 n, n * 3 floats, u32 colour, 6 floats bounding box; each map has two, the outline of the part to be seen and a line 354 units within it |
 | object count | u32 | from version 0x123 on |
 | prototype table | u32 count, strings | each string: u32 character count, UTF-16LE, u16 0 |
 | object records | repeated | see below |

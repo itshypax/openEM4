@@ -64,6 +64,8 @@ pub struct Map {
  #[serde(skip)]
  pub heights:Vec<u16>,
  pub floor_texture:String,
+ /// The outline of the part the player gets to see, which the picture for the overview map shows. Empty where the map has none.
+ pub outline:Vec<[f32;2]>,
  /// Object count from the file header; absent in map versions older than 0x123.
  pub declared_objects:Option<u32>,
  pub objects:Vec<Placement>,
@@ -264,6 +266,12 @@ pub struct Stop {
 pub fn height_to_z(h:u16)->f32{(h as f32-32512.0)/16.0}
 
 impl Map {
+ /// The lowest and the highest corner of the part the player gets to see.
+ pub fn bounds(&self)->[[f32;2];2]{
+  let half=self.half_extent();
+  if self.outline.is_empty(){return [half.map(|v|-v),half];}
+  self.outline.iter().fold([[f32::MAX;2],[f32::MIN;2]],|[low,high],p|[[low[0].min(p[0]),low[1].min(p[1])],[high[0].max(p[0]),high[1].max(p[1])]])
+ }
  /// The grid is centred on the origin; rows run towards -y.
  pub fn half_extent(&self)->[f32;2]{[(self.width-1) as f32*CELL/2.0,(self.height-1) as f32*CELL/2.0]}
  pub fn vertex(&self,ix:usize,iy:usize)->[f32;3]{
@@ -308,7 +316,8 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  if name_len>512{return Err(bad("implausible E4M floor texture name"));}
  let floor_texture=r.take(name_len)?.iter().map(|&b|b as char).collect();
  let mut warnings=Vec::new();
- let declared_objects=if version>=0x123{declared_count(&mut r).ok()}else{None};
+ let mut outline=Vec::new();
+ let declared_objects=if version>=0x123{declared_count(&mut r,&mut outline).ok()}else{None};
  let objects=scan_placements(&bytes[r.at.min(bytes.len())..]);
  let areas=scan_areas(&bytes[r.at.min(bytes.len())..]);
  let triggers=scan_triggers(&bytes[r.at.min(bytes.len())..]);
@@ -319,18 +328,21 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
  let (sky,light)=scan_sky(rest).unwrap_or_default();
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,stops,fires,view,cameras,talk,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
+ Ok(Map{version,width,height,heights,floor_texture,outline,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,stops,fires,view,cameras,talk,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
 }
 
-/// Skips the string terminator and the boundary polygons that precede the object count.
-fn declared_count(r:&mut Reader)->io::Result<u32>{
+/// Reads past the string terminator and the boundary polygons that precede the object count. Of the two the maps have, the first
+/// is the outline; the second runs 354 units within it.
+fn declared_count(r:&mut Reader,outline:&mut Vec<[f32;2]>)->io::Result<u32>{
  r.take(1)?;
  loop {
   let tag=r.u32()?;
   if tag!=0x102{return Ok(tag);}
   let points=r.u32()? as usize;
   if points>4096{return Err(bad("implausible E4M boundary polygon"));}
-  r.take(points*12+4+24)?;
+  let line=r.take(points*12)?.chunks_exact(12).map(|p|[0,4].map(|at|f32::from_le_bytes(p[at..at+4].try_into().unwrap()))).collect();
+  if outline.is_empty(){*outline=line;}
+  r.take(4+24)?;
  }
 }
 
@@ -691,8 +703,9 @@ mod tests {
   for h in [32512u16,32528,32512,32512]{b.extend_from_slice(&h.to_le_bytes());}
   let name=b"mod:Maps/test.eft";
   b.extend_from_slice(&(name.len() as u32).to_le_bytes());b.extend_from_slice(name);b.push(0);
-  b.extend_from_slice(&0x102u32.to_le_bytes());b.extend_from_slice(&1u32.to_le_bytes());
-  b.extend_from_slice(&[0;12+4+24]);
+  b.extend_from_slice(&0x102u32.to_le_bytes());b.extend_from_slice(&2u32.to_le_bytes());
+  for v in [-20.0f32,-10.0,5.0,24.0,16.0,5.0]{b.extend_from_slice(&v.to_le_bytes());}
+  b.extend_from_slice(&[0;4+24]);
   b.extend_from_slice(&(objects.len() as u32).to_le_bytes());b.extend_from_slice(&1u32.to_le_bytes());
   wide("mod:Prototypes/table_entry.e4p",&mut b);
   for (prototype,position) in objects {
@@ -912,6 +925,7 @@ mod tests {
  #[test] fn heights_and_grid_orientation(){
   let map=parse(&sample(0x123,&[])).unwrap();
   assert_eq!(map.vertex(0,0),[-32.0,32.0,0.0]);
+  assert_eq!((map.outline.len(),map.bounds()),(2,[[-20.0,-10.0],[24.0,16.0]]));
   assert_eq!(map.vertex(1,0),[32.0,32.0,1.0]);
   assert_eq!(map.ground_z(32.0,32.0),1.0);
   assert_eq!(map.ground_z(0.0,32.0),0.5);

@@ -1,7 +1,7 @@
 //! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
 use std::path::PathBuf;
 use egui::{Align2,Color32,RichText};
-use crate::{assets::UnitSpec,funds::Funds,game::{Incident,SERVICES},menu::{choose,Kept},scripts::{Desk,Outcome},settings::Settings};
+use crate::{assets::UnitSpec,chart::{Chart,Look,Marks},funds::Funds,game::{Incident,SERVICES},menu::{choose,Kept},scripts::{Desk,Outcome},settings::Settings};
 
 /// A vehicle of the world; `own` if it is one the player commands, the others are not listed.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8,pub own:bool}
@@ -49,6 +49,8 @@ pub struct View<'a> {
  pub saved:&'a [Kept],
  pub settings:Settings,
  pub briefing:Option<(&'a str,&'a str)>,
+ /// The overview map with the signs on it, and where the player looks.
+ pub chart:Option<(&'a Chart,&'a [(&'static str,[f32;2])],Look)>,
  /// How much of its half of the picture each black bar of a scene covers.
  pub bars:f32,
  /// What the mission knows of these windows and does with them.
@@ -69,7 +71,7 @@ fn glow(painter:&egui::Painter,on:bool,place:egui::Rect){
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
-pub enum Action {Skip,Pause,Menu,Save,Load(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Command(usize),
+pub enum Action {Skip,Pause,Menu,Save,Load(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
  /// The answer to the question of the mission.
@@ -86,10 +88,10 @@ fn load(ui:&mut egui::Ui,saved:&[Kept],actions:&mut Vec<Action>){
 /// `shown` is the selected vehicle the list has already brought into view, `staffed` the one of the catalog whose crew
 /// the player puts together, with how many he wants of each he can choose, `fleet` the folder whose units are listed or
 /// nothing for all of them. While he `aims`, that vehicle comes with a right click on the place it is to go to.
-pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,tasks:bool}
+pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,tasks:bool,marks:Marks}
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
- pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None,staffed:None,fleet:String::new(),aims:false,tasks:false}}
+ pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None,staffed:None,fleet:String::new(),aims:false,tasks:false,marks:Marks::default()}}
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
   self.calling=false;self.fleet.clear();
@@ -332,6 +334,11 @@ impl Hud {
     commands(ui,view,&mut actions);
    }
   });
+  if let Some((chart,signs,look))=view.chart {
+   egui::Window::new("Übersichtskarte").anchor(Align2::LEFT_BOTTOM,[12.0,-12.0]).resizable(false).show(ctx,|ui|{
+    if let Some(look)=self.marks.draw(ui,chart,signs,view.incidents.iter().map(|incident|[incident.at[0],incident.at[1]]),look){actions.push(Action::Look(look));}
+   });
+  }
   let mut open=self.calling;
   egui::Window::new("Fahrzeug rufen").open(&mut open).default_width(if view.funds.is_some(){560.0}else{340.0}).default_pos([300.0,60.0]).show(ctx,|ui|{
    ui.label("Das Fahrzeug erscheint in der Bildmitte, dort ist dann seine Wache.");
@@ -392,7 +399,7 @@ mod tests {
   let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let outcome=Outcome{won:false,reason:"Zu viele Opfer!".into(),score:None};
-  let view=View{paused:false,fresh:false,saved:&[],settings:Settings::default(),briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some((75.0,Some([1.0,0.0,0.0]))),tally:Some(("Not in car",3)),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"]};
+  let view=View{paused:false,fresh:false,saved:&[],settings:Settings::default(),briefing:None,chart:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some((75.0,Some([1.0,0.0,0.0]))),tally:Some(("Not in car",3)),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{

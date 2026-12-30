@@ -12,6 +12,7 @@ mod desk;
 mod exists;
 mod freeplay;
 mod saved;
+mod signs;
 pub use crowd::{lane_of,Direct};
 pub use desk::Desk;
 use crowd::Source;
@@ -1173,6 +1174,8 @@ pub struct Stage {
  rails:Rails,
  /// The bell of each closed level crossing, by its first gate.
  bells:HashMap<u64,i64>,
+ /// The picture a script gave the overview map.
+ pub radar:Option<String>,
  /// Where the map lets boats land.
  #[serde(skip)]
  landings:Vec<Landing>,
@@ -3297,6 +3300,7 @@ impl Stage {
     self.instruction=Some(self.strings.get(&key.to_lowercase()).cloned().unwrap_or(key));
     Value::Int(self.voice)
    },
+   "ScriptInterface::SetRadarTexture"=>{self.radar=Some(text(0));Value::Void},
    "ScriptInterface::CloseTutorialInstruction"=>{self.instruction=None;Value::Void},
    // One that runs already starts anew.
    "Mission::StartSingleTimer"|"Mission::StartIntervalTimer"=>{
