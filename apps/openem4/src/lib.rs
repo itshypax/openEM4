@@ -7,6 +7,7 @@ pub mod game;
 pub mod hud;
 pub mod ladder;
 pub mod lamps;
+pub mod manual;
 pub mod menu;
 pub mod music;
 pub mod nav;

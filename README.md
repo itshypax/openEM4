@@ -19,7 +19,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Persons](#persons) | <img src="docs/progress/80.svg" width="300" alt=""> | **80 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/70.svg" width="300" alt=""> | **74 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/75.svg" width="300" alt=""> | **76 %** |
 | Multiplayer, editor | <img src="docs/progress/00.svg" width="300" alt=""> | **0 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
@@ -89,6 +89,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 |---|---|
 | Menu with campaign, maps, mods and training | Saved games cannot be deleted in the menu |
 | Overview map with the services, the hurt and the landing stages | |
+| Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
 | Saved games with a name, and the last ten without one | Traffic starts anew after loading |
 | Music, voices, sirens, films and the sounds of a place | Sound is not panned left or right |
 | Sounds of fire, tools and buttons | Which sample belongs to what is told by its name |
@@ -129,6 +130,7 @@ Files of the game and of mods are only read. Won missions, settings and saved ga
 | H | Send the selected vehicle home |
 | Space | Show the selected vehicle |
 | Home | Show where the last called vehicle appeared |
+| F1 | Open and close the handbook |
 | F5, F9 | Save, load the last saved game |
 | Click on the overview map | Show that place |
 | Esc | Pause; skip a film |

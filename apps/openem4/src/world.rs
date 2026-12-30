@@ -2188,6 +2188,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
 
  let mut overlay=Overlay::new(&window,renderer.device(),renderer.format());
  let mut hud=Hud::new(options.call.is_empty()&&scripts.is_none());
+ hud.manual=crate::manual::Manual::load(&loader.root);
  let (mut incidents,mut finished)=(Vec::new(),0);
  let mut vehicles:Vec<Vehicle>=Vec::new();
  let (mut lanes,mut cars)=(spawn_lanes(&map),Vec::<Car>::new());

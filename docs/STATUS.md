@@ -421,6 +421,10 @@ At the bottom left lies the map of the game, with the picture that comes with ea
 
 The picture covers the outline that stands at the beginning of the map file; laid over the pictures of six maps, the paths run along the streets. The camera stops at that outline too, which is a guess. The game has signs for fires as well, but gives them no size, so they are left out here. That open incidents get the orange sign is a guess.
 
+### Handbook
+
+F1 opens a page for each vehicle, person and tool, 51 in all, with the texts the game brings for them. Coloured words lead to a hint on how to do that. The question marks beside a vehicle in the lists, beside who is selected and beside each kind of crew open the page about them. Vehicles that a mod names differently have no question mark, and the pages stay those of the base game.
+
 ### Saving
 
 F5 saves the game at any point and F9 goes back to the last one, as in the original; the pause window has buttons for both, and the menu offers "Fortsetzen" beside a map with a saved game. A name for the next saved game goes into the field in the pause window; those with a name all stay, and saving under the same name again replaces the old one. Of those without a name the last ten of each map are kept, and both windows list the older ones by how long ago they were saved. They have no names of their own yet. Everything comes back but the traffic, which starts anew.

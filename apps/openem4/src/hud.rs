@@ -1,7 +1,7 @@
 //! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
 use std::path::PathBuf;
 use egui::{Align2,Color32,RichText};
-use crate::{assets::UnitSpec,chart::{Chart,Look,Marks},funds::Funds,game::{Incident,SERVICES},menu::{self,choose,Kept},scripts::{Desk,Outcome},settings::Settings};
+use crate::{assets::UnitSpec,chart::{Chart,Look,Marks},funds::Funds,game::{Incident,SERVICES},manual::Manual,menu::{self,choose,Kept},scripts::{Desk,Outcome},settings::Settings};
 
 /// A vehicle of the world; `own` if it is one the player commands, the others are not listed.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8,pub own:bool}
@@ -90,10 +90,11 @@ fn load(ui:&mut egui::Ui,saved:&[Kept],actions:&mut Vec<Action>){
 /// nothing for all of them. While he `aims`, that vehicle comes with a right click on the place it is to go to.
 pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,tasks:bool,marks:Marks,
  /// What the next saved game is to be called.
- title:String}
+ title:String,
+ pub manual:Manual}
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
- pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None,staffed:None,fleet:String::new(),aims:false,tasks:false,marks:Marks::default(),title:String::new()}}
+ pub fn new(calling:bool)->Self{Hud{calling,search:String::new(),shown:None,staffed:None,fleet:String::new(),aims:false,tasks:false,marks:Marks::default(),title:String::new(),manual:Manual::default()}}
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
   self.calling=false;self.fleet.clear();
@@ -128,6 +129,7 @@ impl Hud {
     glow(ui.painter(),c==0&&view.blinks("crew"),more.rect);
     if more.clicked(){counts[c]+=1;}
     ui.label(name);
+    self.manual.button(ui,name);
    });
   }
   ui.horizontal(|ui|{
@@ -329,13 +331,18 @@ impl Hud {
       ui.label(meaning);
       if ui.small_button("Zeigen").on_hover_text("Leertaste").clicked(){actions.push(Action::ShowUnit(i));}
       if ui.small_button("Zur Wache").on_hover_text("Taste H").clicked(){actions.push(Action::Home(i));}
+      self.manual.button(ui,unit.name);
      });
      commands(ui,view,&mut actions);
     }
    });
    if let Some((name,walks))=view.person {
     ui.separator();
-    let label=ui.label(RichText::new(if walks{format!("Person {name}")}else{name.to_string()}).strong());
+    let label=ui.horizontal(|ui|{
+     let label=ui.label(RichText::new(if walks{format!("Person {name}")}else{name.to_string()}).strong());
+     self.manual.button(ui,name);
+     label
+    }).inner;
     if walks{label.on_hover_text("Rechtsklick auf die Karte schickt sie dorthin, Rechtsklick auf ein Fahrzeug lässt sie einsteigen.");}
     commands(ui,view,&mut actions);
    }
@@ -378,6 +385,7 @@ impl Hud {
        let most=if view.teaches(){1}else{usize::MAX};
        (self.staffed,self.aims)=(Some((i,unit.choices.iter().map(|(_,prototype,_)|unit.crew.iter().filter(|rider|*rider==prototype).count().min(most)).collect())),false);
       }
+      self.manual.button(ui,&unit.name);
       if let Some((offer,budget))=offer {
        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
         if !view.funds.is_some_and(Funds::trades){ui.weak(format!("{} Credits",offer.sending));return;}
@@ -394,6 +402,7 @@ impl Hud {
   // Who closes the list himself does not want the vehicle that waits for its place either.
   if self.calling&&!open{self.aims=false;}
   self.calling=open;
+  self.manual.draw(ctx);
   actions
  }
 }
