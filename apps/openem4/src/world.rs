@@ -1565,6 +1565,8 @@ fn nearest(line:&[[f32;2]],p:[f32;2])->Option<([f32;2],[f32;2])>{
   ([leg[0][0]+way[0]*part,leg[0][1]+way[1]*part],[way[0]/long,way[1]/long])
  }).min_by(|a,b|gap(a.0).total_cmp(&gap(b.0)))
 }
+/// In how many frames everybody on foot looks once for vehicles on his way.
+const LOOKS:usize=12;
 /// How near its goal somebody of the squad no longer makes way for others.
 const KEEPS_ON:f32=200.0;
 /// How far a car can move over to the right where it is, or to the left below 0, when it wants to go so far.
@@ -2468,6 +2470,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let map_path=map_path.to_path_buf();
  event_loop.set_control_flow(ControlFlow::Poll);
  let serve=options.serve;
+ let mut looked=0;
  // Whether a host that was lost is there again.
  let mut seeking:Option<std::sync::mpsc::Receiver<Result<(),String>>>=None;
  let addresses=coop::addresses();
@@ -2903,6 +2906,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        (i,if strolls||aside==0.0{aside}else{room(&feet.ground,unit,aside)})
       }).collect();
       for (i,aside) in asides.into_iter().filter(|_|joined.is_none()){figures[i].unit.aside=aside;}
+      if joined.is_none() {
+       let standing:Vec<&Unit>=vehicles.iter().filter(|v|!v.aloft&&!v.boat&&v.unit.speed.abs()<=STANDING_SPEED).map(|v|&v.unit).collect();
+       looked=(looked+1)%LOOKS;
+       for &i in upright.iter().filter(|&&i|i%LOOKS==looked) {
+        let f=&mut figures[i];
+        if f.sent&&f.unit.moving()&&stage.swims(f.thing).is_none()&&stage.thing(f.thing).is_some_and(|thing|thing.house().is_none()) {
+         let left_out=f.unit.round(standing.iter().copied(),|p|feet.ground.is_free(p));
+         if stage.thing(f.thing).is_some_and(Thing::passes){for _ in 0..left_out{stage.arrived(f.thing);}}
+        }
+       }
+      }
       if !decks.is_empty()&&joined.is_none() {
        // Who swims passes below it.
        let (afoot,driving)=((0..figures.len()).filter(|&i|figures[i].sent&&stage.swims(figures[i].thing).is_none()).collect::<Vec<_>>(),(0..vehicles.len()).filter(|&i|!vehicles[i].aloft&&!vehicles[i].boat).collect::<Vec<_>>());

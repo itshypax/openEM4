@@ -47,6 +47,18 @@ pub fn dodge<'a>(me:&Unit,others:impl IntoIterator<Item=&'a Unit>)->f32{
   if other.speed<me.speed*0.95||!meets&&other.speed<me.speed*1.05&&(0.0..DODGE.1).contains(&ahead){Some(room)}else{meets.then_some(room/2.0)}
  }).fold(0.0,|most:f32,room|if room.abs()>most.abs(){room}else{most})
 }
+/// How far ahead somebody on foot sees a vehicle that stands on his way, how near he passes its corners, and how much nearer
+/// his way may come before he leaves it.
+const ROUND:(f32,f32,f32)=(300.0,28.0,10.0);
+/// How far from the vehicle the way round it has to be free. Beyond that it is no worse than the one he was sent on.
+const BESIDE:f32=60.0;
+/// Whether a straight line on the ground crosses a rectangle.
+fn crosses(quad:&Quad,[a,b]:[[f32;2];2])->bool{
+ let (dx,dy)=(b[0]-a[0],b[1]-a[1]);
+ let length=dx.hypot(dy).max(1.0);
+ let (x,y)=(-dy/length,dx/length);
+ overlap(&[[a[0]-x,a[1]-y],[b[0]-x,b[1]-y],[b[0]+x,b[1]+y],[a[0]+x,a[1]+y]],quad)
+}
 /// Which of these have to wait at a laid bridge, as only one at a time may be on it. The nearest goes next. Each bridge comes
 /// with its height: a motorway may lead over it.
 // shortcut: whoever stands still on the bridge is not waited for, so that nobody parked there shuts it; watch the game for what it does.
@@ -110,6 +122,8 @@ pub struct Unit {
  pub rolled:f32,
  /// Remaining corner points of the way, the next one last.
  route:Vec<[f32;2]>,
+ /// How many of the next corners only lead round a vehicle.
+ detour:usize,
  /// Model-space bounding box, for picking.
  pub bounds:([f32;3],[f32;3]),
  placed_rotation:[f32;9],
@@ -140,7 +154,7 @@ impl Unit {
  /// `rotation` is row-major as in the map file, `ground_z` the terrain height below `position`.
  pub fn new(position:[f32;3],rotation:[f32;9],ground_z:f32,bounds:([f32;3],[f32;3]))->Self{
   let heading=rotation[3].atan2(rotation[0]);
-  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,hold:false,circle:0.0,penned:false,backing:None,aside:0.0,shifted:0.0,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
+  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,hold:false,circle:0.0,penned:false,backing:None,aside:0.0,shifted:0.0,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),detour:0,bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
  }
  /// The placed orientation turned about the vertical axis to the current heading.
  pub fn rotation(&self)->[f32;9]{
@@ -213,7 +227,7 @@ impl Unit {
   (self.bounds.0[0]-along).max(along-self.bounds.1[0]).max(0.0).hypot((across.abs()-self.side()).max(0.0))
  }
  /// Sends the unit along these corner points, the goal last. An empty list stops it.
- pub fn send(&mut self,mut corners:Vec<[f32;2]>){corners.reverse();self.route=corners;}
+ pub fn send(&mut self,mut corners:Vec<[f32;2]>){corners.reverse();(self.route,self.detour)=(corners,0);}
  /// Puts it where somebody else has it drive or walk to, for a frame.
  pub fn shown(&mut self,position:[f32;3],heading:f32,speed:f32,goal:Option<[f32;2]>,dt:f32){
   let turn=wrap(heading-self.heading);
@@ -241,6 +255,38 @@ impl Unit {
    if left<=0.0{break;}
   }
   way
+ }
+ /// Has somebody on foot walk round a vehicle that stands across his way, by the shorter side that is `free`. Who starts
+ /// or ends inside of one goes straight, and so does everybody if neither side is free. Gives how many corners of the
+ /// way it was sent on are left out.
+ pub fn round<'a>(&mut self,standing:impl IntoIterator<Item=&'a Unit>,free:impl Fn([f32;2])->bool)->usize {
+  let (from,length)=(self.place(),|way:&[[f32;2]]|way.windows(2).map(|leg|(leg[1][0]-leg[0][0]).hypot(leg[1][1]-leg[0][1])).sum::<f32>());
+  let ahead=self.ahead(ROUND.0);
+  if ahead.len()<2{return 0;}
+  for other in standing.into_iter().filter(|other|(other.position[2]-self.position[2]).abs()<HEADROOM) {
+   let near=other.body(ROUND.2);
+   // What stands behind the next corner waits until he is there.
+   if !crosses(&near,[ahead[0],ahead[1]]){continue;}
+   let inside=|p:[f32;2]|crosses(&near,[p,[p[0]+1.0,p[1]]]);
+   // Corners under the vehicle give way to those round it.
+   let Some(last)=(0..self.route.len()).rev().find(|&i|!inside(self.route[i])) else{continue};
+   if inside(from){continue;}
+   let (to,corners)=(self.route[last],other.body(ROUND.1));
+   let ways=(0..4).flat_map(|first|[1,3].into_iter().flat_map(move |turn|(1..=3).map(move |count|(0..count).map(|i|corners[(first+i*turn)%4]).collect::<Vec<_>>())));
+   let best=ways.map(|round|[&[from][..],&round,&[to]].concat()).filter(|way|way.windows(2).all(|leg|{
+    let steps=(length(leg)/16.0).ceil().max(1.0);
+    !crosses(&near,[leg[0],leg[1]])&&(1..steps as usize).all(|i|{let t=i as f32/steps;let p=[leg[0][0]+(leg[1][0]-leg[0][0])*t,leg[0][1]+(leg[1][1]-leg[0][1])*t];other.clearance(p)>BESIDE||free(p)})
+   })).min_by(|a,b|length(a).total_cmp(&length(b)));
+   if let Some(way)=best {
+    let gone=self.route.len()-last-1;
+    let left_out=gone.saturating_sub(self.detour);
+    self.detour=self.detour.saturating_sub(gone)+way.len()-2;
+    self.route.truncate(last+1);
+    self.route.extend(way[1..way.len()-1].iter().rev());
+    return left_out;
+   }
+  }
+  0
  }
  /// The direction in which the way runs so far ahead.
  fn bearing(&self,distance:f32)->f32{
@@ -274,6 +320,7 @@ impl Unit {
    let (dx,dy)=ahead(beside(next),&self.position);
    if dx.hypot(dy)>=if self.route.len()==1{ARRIVAL_RADIUS}else{PASSING_RADIUS}{break;}
    self.route.pop();
+   self.detour=self.detour.saturating_sub(1);
   }
   let Some(&next)=self.route.last() else{(self.speed,self.braking,self.turning,self.backing)=(0.0,false,0.0,None);return false};
   let (dx,dy)=ahead(beside(next),&self.position);
@@ -337,6 +384,33 @@ mod tests {
  use super::*;
  const IDENTITY:[f32;9]=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
  const BOX:([f32;3],[f32;3])=([-150.0,-60.0,0.0],[150.0,60.0,120.0]);
+ #[test] fn somebody_walks_round_what_is_parked_on_his_way(){
+  let level=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
+  let truck=Unit::new([300.0,20.0,0.0],level,0.0,([-100.0,-40.0,0.0],[100.0,40.0,100.0]));
+  let walks=|way:&[[f32;2]],shut:&dyn Fn([f32;2])->bool|{
+   let mut person=Unit::new([0.0;3],level,0.0,([-20.0,-20.0,0.0],[20.0,20.0,80.0]));
+   person.top_speed=80.0;
+   person.send(way.to_vec());
+   let (mut side,mut closest,mut left_out)=(0.0f32,f32::MAX,0);
+   for _ in 0..4000 {
+    left_out+=person.round([&truck],|p|!shut(p));
+    if !person.step(0.02,|_,_|0.0){break;}
+    closest=closest.min(truck.clearance(person.place()));
+    if (person.position[0]-300.0).abs()<50.0&&(side.abs()..200.0).contains(&person.position[1].abs()){side=person.position[1];}
+   }
+   assert_eq!(left_out,usize::from(way.len()==2));
+   (closest,side,person.place())
+  };
+  // The way ends behind it, has a corner in the middle of it, or ends inside of it.
+  for way in [vec![[600.0,0.0]],vec![[300.0,0.0],[600.0,0.0]],vec![[600.0,0.0],[600.0,300.0],[0.0,300.0],[0.0,0.0],[600.0,0.0]]] {
+   let (closest,side,end)=walks(&way,&|_|false);
+   assert!(closest>0.0&&side.abs()>20.0&&(end[0]-600.0).abs()<60.0,"{closest} {side} {end:?}");
+  }
+  let (closest,side,_)=walks(&[[600.0,0.0]],&|p|p[1]< -10.0);
+  assert!(closest>0.0&&side>60.0,"{closest} {side}");
+  assert_eq!(walks(&[[600.0,0.0]],&|p|p[1].abs()>10.0).0,0.0);
+  assert_eq!(walks(&[[300.0,0.0]],&|_|false).0,0.0);
+ }
  #[test] fn wheels_roll_forwards_and_steer_left_whichever_way_they_are_attached(){
   let apply=|r:[f32;9],p:[f32;3]|->[f32;3]{std::array::from_fn(|i|r[i*3]*p[0]+r[i*3+1]*p[1]+r[i*3+2]*p[2])};
   let close=|a:[f32;3],b:[f32;3]|a.iter().zip(b).all(|(x,y)|(x-y).abs()<1e-5);
