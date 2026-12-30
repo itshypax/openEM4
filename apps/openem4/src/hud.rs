@@ -35,7 +35,9 @@ pub struct View<'a> {
  pub speaker:Option<(egui::TextureId,f32)>,
  /// What the mission wants done, each with whether it is, the seconds left of its countdown, and how it ended.
  pub objectives:Vec<(&'a str,bool)>,
- pub countdown:Option<f64>,
+ pub countdown:Option<(f64,Option<[f32;3]>)>,
+ /// A count the mission shows, by its name in the scripts.
+ pub tally:Option<(&'a str,i64)>,
  pub outcome:Option<&'a Outcome>,
  /// The awards the player got for this mission.
  pub awards:&'a [String],
@@ -252,7 +254,11 @@ impl Hud {
     if ui.button("Zum Hauptmenü").clicked(){actions.push(Action::Menu);}
     ui.separator();
    }
-   if let Some(left)=view.countdown{ui.label(RichText::new(format!("Noch {}:{:02}",left as u64/60,left as u64%60)).strong());}
+   if let Some((left,colour))=view.countdown {
+    let text=RichText::new(format!("Noch {}:{:02}",left as u64/60,left as u64%60)).strong();
+    ui.label(match colour{Some([r,g,b])=>text.color(egui::Rgba::from_rgb(r,g,b)),None=>text});
+   }
+   if let Some((name,count))=view.tally{ui.label(format!("{}: {count}",if name.eq_ignore_ascii_case("Not in car"){"Verletzte außerhalb der Fahrzeuge"}else{name}));}
    for (text,done) in &view.objectives {
     let (mark,colour)=if *done{("☑",Color32::from_rgb(110,200,120))}else{("☐",ui.visuals().strong_text_color())};
     ui.label(RichText::new(format!("{mark} {text}")).color(colour));
@@ -377,7 +383,7 @@ mod tests {
   let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let outcome=Outcome{won:false,reason:"Zu viele Opfer!".into(),score:None};
-  let view=View{paused:false,fresh:false,saved:false,settings:Settings::default(),briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"]};
+  let view=View{paused:false,fresh:false,saved:false,settings:Settings::default(),briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some((75.0,Some([1.0,0.0,0.0]))),tally:Some(("Not in car",3)),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{

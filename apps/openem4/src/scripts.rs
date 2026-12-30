@@ -101,10 +101,11 @@ const GEAR_GROUP:i64=1;
 /// The restriction of a command for a hydrant that one also gives by a click on oneself, as taking the hose off.
 const HYDRANT_OR_SELF:i64=4;
 pub const FETCH:&str="GetEquipment";
+const NEGOTIATOR:&str="profiler";
 /// Who somebody of the squad is, by how the name of his prototype begins.
 // shortcut: no prototype says it in a number, and mods may name theirs otherwise; ask the units who rides in what once one does.
 const PERSON_TYPES:[(&str,&str);13]=[("doctor","PT_DOCTOR"),("paramedic","PT_PARAMEDIC"),("firefighternorm","PT_FIREFIGHTER_NORMAL"),("firefightermask","PT_FIREFIGHTER_MASK"),
- ("firefighterabc","PT_FIREFIGHTER_ABC"),("diver","PT_DIVER"),("leaderrescuedog","PT_LEADERRESCUEDOG"),("policeman","PT_POLICEMEN"),("profiler","PT_PSYCHOLOGIST"),
+ ("firefighterabc","PT_FIREFIGHTER_ABC"),("diver","PT_DIVER"),("leaderrescuedog","PT_LEADERRESCUEDOG"),("policeman","PT_POLICEMEN"),(NEGOTIATOR,"PT_PSYCHOLOGIST"),
  ("scout","PT_SCOUT"),("sharpshooter","PT_SHARPSHOOTER"),("shooter","PT_SHOOTER"),("engineer","PT_ENGINEER")];
 /// Life a treatment gives back each second.
 // shortcut: a guess that takes a badly hurt person half a minute, measure it in the game.
@@ -818,6 +819,10 @@ pub struct Thing {
  aiming:bool,
  favours:Option<u64>,
  shots:[Option<f64>;3],
+ /// Whether it shoots at a negotiator as at any other of the squad.
+ ruthless:bool,
+ /// The type of vehicle a script made of it.
+ service:Option<i64>,
  /// When it last fired.
  fired:Option<f64>,
  /// How near civilians let it come before they run, if a script said so.
@@ -863,7 +868,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -1126,6 +1131,9 @@ pub struct Stage {
  passers:BTreeMap<u64,usize>,
  /// When the countdown the mission shows is up.
  countdown:Option<f64>,
+ /// The colour it is shown in, if the mission said so, and the count the mission shows next to its aims.
+ pub alarm:Option<[f32;3]>,
+ tally:Option<String>,
  /// The scenes the mission shows.
  pub film:Film,
  pub weather:Weather,
@@ -1508,6 +1516,8 @@ impl Stage {
   if self.sounds.contains_key(&self.voice){return;}
   if let Some(file)=self.to_say.pop_front(){self.voice=self.play(file,None,false);}
  }
+ /// The name of the count the mission shows, and how much it is.
+ pub fn tally(&self)->Option<(&str,i64)>{self.tally.as_deref().map(|name|(name,self.count(name)))}
  /// How many seconds the countdown of the mission has left.
  pub fn countdown(&self)->Option<f64>{self.countdown.map(|due|(due-self.seconds).max(0.0))}
  /// What a mission counts. "Injured" and "Dead" are those who lie there now, "injuries" and "deaths" all there ever were.
@@ -1521,24 +1531,21 @@ impl Stage {
   let bedded=|thing:&Thing|thing.house.is_some()&&thing.flags.get(&TRAPPED)==Some(&true);
   let lying=|dead:bool,role:Option<i64>|self.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&!bedded(thing)&&thing.role!=ANIMAL&&thing.hurt.is_some()&&thing.dead==dead&&role.is_none_or(|role|thing.role==role)).count();
   let ever=|all:&HashMap<u64,i64>,role:Option<i64>|all.values().filter(|had|role.is_none_or(|role|**had==role)).count();
+  let role=[("civil",CIVILIAN),("squad",SQUAD),("gangster",GANGSTER),("animal",ANIMAL)].iter().find(|(name,_)|what.contains(name)).map(|role|role.1);
   let counted=match what.as_str() {
    "burning objects"=>self.things().filter(|thing|burns(thing)&&object(thing)).count(),
    "burning houses"=>self.things().filter(|thing|burns(thing)&&house(thing)).count(),
    "burnt objects"=>self.things().filter(|thing|thing.burnt==BURNT&&object(thing)).count(),
+   "burnt vehicles"=>self.things().filter(|thing|thing.burnt==BURNT&&thing.kind==VEHICLE).count(),
    "burnt houses"=>self.things().filter(|thing|thing.burnt==BURNT&&house(thing)).count(),
    "contaminated persons"=>self.things().filter(|thing|!thing.tainted.is_empty()).count(),
-   "injured persons"=>lying(false,None),
-   "injured civils"=>lying(false,Some(CIVILIAN)),
-   "injured squads"=>lying(false,Some(SQUAD)),
-   "injured gangsters"=>lying(false,Some(GANGSTER)),
-   "dead persons"=>lying(true,None),
-   "dead civils"=>lying(true,Some(CIVILIAN)),
-   "dead squads"=>lying(true,Some(SQUAD)),
+   "contaminated civils"|"contaminated squads"|"contaminated gangsters"|"contaminated animals"=>self.things().filter(|thing|!thing.tainted.is_empty()&&Some(thing.role)==role).count(),
+   "injured persons"|"injured civils"|"injured squads"|"injured gangsters"=>lying(false,role),
+   "dead persons"|"dead civils"|"dead squads"|"dead gangsters"=>lying(true,role),
+   "dead animals"=>self.things().filter(|thing|thing.role==ANIMAL&&!thing.hidden&&thing.dead).count(),
    "drowning"=>self.things().filter(|thing|thing.hurt==Some(DROWNED)&&!thing.dead&&!thing.carried()&&self.is_water(thing.position)).count(),
-   "person injuries"=>ever(&self.injured,None),
-   "person deaths"=>ever(&self.killed,None),
-   "civil deaths"=>ever(&self.killed,Some(CIVILIAN)),
-   "squad deaths"=>ever(&self.killed,Some(SQUAD)),
+   "person injuries"|"civil injuries"|"squad injuries"|"gangster injuries"|"animal injuries"=>ever(&self.injured,role),
+   "person deaths"|"civil deaths"|"squad deaths"|"gangster deaths"|"animal deaths"=>ever(&self.killed,role),
    _=>0,
   };
   counted as i64+self.counted.get(&what).copied().unwrap_or(0)
@@ -1771,7 +1778,7 @@ impl Stage {
  /// Has gunmen with nothing else to do turn on whom they were told to, or on the nearest of the squad they can reach.
  // shortcut: they see through walls but not into houses, never take cover, and the squad does not shoot back unasked.
  fn attack(&mut self){
-  let marks:Vec<(u64,[f64;3],Option<u64>)>=self.standing().filter(|person|person.role==SQUAD).map(|person|(person.id,person.position,person.house)).collect();
+  let marks:Vec<(u64,[f64;3],Option<u64>,bool)>=self.standing().filter(|person|person.role==SQUAD).map(|person|(person.id,person.position,person.house,file_stem(&person.prototype).to_lowercase().starts_with(NEGOTIATOR))).collect();
   let named=|thing:&Thing|usize::try_from(thing.behaviour-BEHAVIOURS).ok().and_then(|at|GANGSTERS.get(at)).copied().unwrap_or_default();
   let throws=|thing:&Thing|match named(thing){"THROWMOLOTOV"=>Some(MOLOTOV),"THROWSTONES"=>Some(STONE),_=>None};
   let hostile=|thing:&Thing|thing.dazed.is_none()&&(HOSTILE.contains(&named(thing))||throws(thing).is_some());
@@ -1781,7 +1788,7 @@ impl Stage {
    let reach=if what.is_some(){THROW.0}else{armed.as_ref().map_or(WEAPONS[0].reach,|weapon|weapon.reach)};
    let near=|at:[f64;3]|distance(thing.position,at)<=reach;
    let favoured=thing.favours.filter(|&mark|self.is_mark(mark)&&self.thing(mark).is_some_and(|mark|mark.house==thing.house&&near(mark.position)));
-   let nearest=||marks.iter().filter(|mark|mark.2==thing.house&&near(mark.1)).min_by(|a,b|distance(thing.position,a.1).total_cmp(&distance(thing.position,b.1))).map(|mark|mark.0);
+   let nearest=||marks.iter().filter(|mark|mark.2==thing.house&&near(mark.1)&&(thing.ruthless||!mark.3)).min_by(|a,b|distance(thing.position,a.1).total_cmp(&distance(thing.position,b.1))).map(|mark|mark.0);
    Some((thing.id,favoured.or_else(nearest)?,armed.is_some(),what))
   }).collect();
   for (id,target,armed,what) in orders {
@@ -3135,6 +3142,8 @@ impl Stage {
     Value::Void
    },
    "Mission::StartCountDown"=>{self.countdown=Some(self.seconds+args.first().map_or(0.0,Value::float));Value::Void},
+   "Mission::SetCountDownColor"=>{self.alarm=Some(std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float) as f32));Value::Void},
+   "Game::SetNavigatorCounter"=>{self.tally=Some(text(0)).filter(|name|!name.is_empty());Value::Void},
    "Mission::StopTimer"=>{self.timers.retain(|timer|!timer.name.eq_ignore_ascii_case(&text(0)));Value::Void},
    "Mission::TimerIsStarted"=>truth(self.timers.iter().any(|timer|timer.name.eq_ignore_ascii_case(&text(0)))),
    "Mission::AddObjective"=>{
@@ -3876,8 +3885,8 @@ impl Stage {
   if name=="SetSmoking"{self.fire_places(id);}
   if ["GetVehicleType","IsCivilCar","IsPolice","IsFirefighter","IsAmbulance","IsThw"].contains(&name) {
    let thing=self.thing(id)?;
-   let (prototype,vehicle)=(thing.prototype.clone(),thing.kind==VEHICLE);
-   let kind=self.prototype(&prototype).kind;
+   let (prototype,vehicle,service)=(thing.prototype.clone(),thing.kind==VEHICLE,thing.service);
+   let kind=service.unwrap_or_else(||self.prototype(&prototype).kind);
    let service=match name {
     "GetVehicleType"=>return Some(Value::Int(kind)),
     "IsCivilCar"=>return Some(truth(vehicle&&CIVIL_CARS.contains(&kind))),
@@ -4145,6 +4154,8 @@ impl Stage {
    "GetAimTargetID"=>Value::Int(match thing.actions.front(){Some(&Action::Shoot{target,..}|&Action::Throw{at:Some(target),..})=>target as i64,_=>-1}),
    "SetPrimaryTarget"=>{thing.favours=id_of(args.first());Value::Void},
    "SetSpeed"=>{thing.speed=args.first().map(Value::float);Value::Void},
+   "SetShootAtPsychologist"=>{thing.ruthless=args.first().is_none_or(Value::truth);Value::Void},
+   "SetVehicleRole"=>{thing.service=Some(flag);Value::Void},
    "SetShootPower"=>{thing.shots[0]=args.first().map(Value::float);Value::Void},
    "SetShootRange"=>{thing.shots[1]=args.first().map(|range|range.float()*SHOOT_UNIT);Value::Void},
    "SetShootFrequency"=>{thing.shots[2]=args.first().map(|pause|pause.float()/1000.0);Value::Void},
@@ -6646,7 +6657,8 @@ mod tests {
   scripts.mission=Some(scripts.add("object M01 : MissionScript {
     int rings, ends, here; bool lost;
     M01() : rings(0), ends(0), here(0), lost(false) {}
-    void Start() { Mission::StartSingleTimer(\"once\", 1.0f); Mission::StartIntervalTimer(\"often\", 0.5f); Mission::AddObjective(\"FIRES\", \"AGAIN\", \"WELL_DONE\"); Mission::StartCountDown(2.0f); }
+    void Start() { Mission::StartSingleTimer(\"once\", 1.0f); Mission::StartIntervalTimer(\"often\", 0.5f); Mission::AddObjective(\"FIRES\", \"AGAIN\", \"WELL_DONE\"); Mission::StartCountDown(2.0f); Mission::SetCountDownColor(1.0f, 0.0f, 0.0f);
+     Mission::SetCounter(\"Not in car\", 3); Mission::SetCounter(\"Not in car\", 2); Game::SetNavigatorCounter(\"Not in car\"); }
     void OnTimer(const char *Name, float Time) {
      switch (Name) { case \"once\": rings += 10; Mission::SetObjectiveAccomplished(\"FIRES\", true); break; case \"often\": rings++; if (rings == 13) Mission::StopTimer(\"often\"); break; } }
     void OnTrigger(const char *Name, Actor *Who) { here++; Game::DeactivateTrigger(Name); }
@@ -6660,6 +6672,7 @@ mod tests {
   scripts.start();
   let shown=scripts.stage();
   assert_eq!((shown.objectives[0].text.as_str(),shown.objectives[0].done,shown.countdown()),("Alle löschen!",false,Some(2.0)));
+  assert_eq!((shown.alarm,shown.tally()),(Some([1.0,0.0,0.0]),Some(("Not in car",2))));
   for id in [80,81]{scripts.stage().follow(id,0,true,NEW_LIST);}
   for _ in 0..24 {
    scripts.step(0.25);
@@ -7022,6 +7035,17 @@ mod tests {
   stage.method(80,"SetBehaviour",&[gangster]);
   stage.method(80,"SetShootPower",&[Value::Float(500.0)]);
   stage.method(80,"SetShootFrequency",&[Value::Float(2000.0)]);
+  // Who talks to them is spared, unless they were told otherwise.
+  let mut talker=Thing::new(84,"talker","mod:Prototypes/Persons/Police/profiler.e4p",PERSON,[100.0,0.0,0.0]);
+  talker.role=SQUAD;
+  stage.add(talker);
+  for (ruthless,aim) in [(false,81),(true,84)] {
+   stage.method(80,"SetShootAtPsychologist",&[truth(ruthless)]);
+   stage.attack();
+   assert_eq!(stage.method(80,"GetAimTargetID",&[]).unwrap().int(),aim);
+   stage.thing_mut(80).unwrap().actions.clear();
+  }
+  stage.thing_mut(84).unwrap().hidden=true;
   scripts.step(0.1);
   assert_eq!(scripts.stage().method(80,"GetAimTargetID",&[]).unwrap().int(),81);
   for _ in 0..30{scripts.step(0.1);}
