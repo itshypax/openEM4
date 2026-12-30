@@ -246,6 +246,10 @@ impl WorldRenderer {
  }
 
  /// `half_extent` is the distance from the map centre to its edge along x and y.
+ /// Puts other vertices in place of those from `first` on.
+ pub fn reshape_terrain(&mut self,first:usize,vertices:&[TerrainVertex]){
+  if let Some(terrain)=&self.terrain{self.gpu.queue.write_buffer(&terrain.vertices,(first*size_of::<TerrainVertex>()) as u64,bytemuck::cast_slice(vertices));}
+ }
  pub fn set_terrain(&mut self,vertices:&[TerrainVertex],indices:&[u32],half_extent:[f32;2],floor:FloorTiles)->Result<(),String>{
   let (device,queue)=(&self.gpu.device,&self.gpu.queue);
   if !device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC){return Err("GPU lacks BC texture compression, needed for the floor texture".into());}
@@ -271,7 +275,7 @@ impl WorldRenderer {
    wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::Sampler(&clamp)}]});
   self.terrain_params=[half_extent[0],half_extent[1],floor.tiles_x as f32,floor.tiles_y as f32];
   self.terrain=Some(Terrain{
-   vertices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("terrain vertices"),contents:bytemuck::cast_slice(vertices),usage:wgpu::BufferUsages::VERTEX}),
+   vertices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("terrain vertices"),contents:bytemuck::cast_slice(vertices),usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST}),
    indices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("terrain indices"),contents:bytemuck::cast_slice(indices),usage:wgpu::BufferUsages::INDEX}),
    index_count:indices.len() as u32,bind});
   Ok(())

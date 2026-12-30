@@ -337,7 +337,7 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let triggers=scan_triggers(&bytes[r.at.min(bytes.len())..]);
  let rest=&bytes[r.at.min(bytes.len())..];
  let (liquids,paths,spawn_points,bridge_points,landings,stops,halts,fires)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest),scan_landings(rest),scan_stops(rest),scan_halts(rest),scan_fires(rest));
- let (view,cameras,talk)=scan_cameras(rest).map_or((None,Vec::new(),Talk::default()),|(view,cameras,at)|(Some(view),cameras,talk(rest,at).unwrap_or_default()));
+ let (view,cameras,talk)=scan_cameras(rest).map_or((None,Vec::new(),Talk::default()),|(view,cameras,[at,_])|(Some(view),cameras,talk(rest,at).unwrap_or_default()));
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
@@ -487,7 +487,7 @@ fn head_before(bytes:&[u8],path:usize)->Option<(String,u32,u32,[f32;6])>{
 }
 /// The records of one kind, found by their head as the placements are by their shape: name, id,
 /// bounding box and where the rest of the record starts.
-fn records(bytes:&[u8],kind:u32)->Vec<(String,u32,[f32;6],usize)>{
+pub(crate) fn records(bytes:&[u8],kind:u32)->Vec<(String,u32,[f32;6],usize)>{
  let mark=[RECORD.to_le_bytes(),kind.to_le_bytes()].concat();
  let mut out=Vec::new();
  let mut at=0;
@@ -514,7 +514,7 @@ fn scan_areas(bytes:&[u8])->Vec<Area>{
   let (terrain,points)=(||{
    let start=body+12;
    let end=start+u32_at(bytes,body+8)? as usize;
-   Some((String::from_utf8_lossy(bytes.get(start..end)?).into_owned(),line(bytes,end+1)?.0))
+   Some((String::from_utf8_lossy(bytes.get(start..end)?).into_owned(),line_at(bytes,end+1)?.0))
   })().unwrap_or_default();
   Area{name,id,min:[f[0],f[1],f[2]],max:[f[3],f[4],f[5]],terrain,points}
  }).collect()
@@ -524,7 +524,7 @@ fn scan_triggers(bytes:&[u8])->Vec<Trigger>{
   // A number and the height stand before whom it is for.
   let by=u32_at(bytes,body+8)?;
   let (only,end)=text_at(bytes,body+12)?;
-  let points=line(bytes,end+2)?.0;
+  let points=line_at(bytes,end+2)?.0;
   Some(Trigger{area:Area{name,id,min:[f[0],f[1],f[2]],max:[f[3],f[4],f[5]],terrain:String::new(),points},by,name:only})
  }).collect()
 }
@@ -535,7 +535,7 @@ pub(crate) fn text_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
  Some((wide_text(bytes.get(at+4..at+4+chars*2)?)?,at+4+chars*2))
 }
 /// The points of a line as a boundary polygon has them (mark, count, points, colour, box), and where the record goes on.
-fn line(bytes:&[u8],at:usize)->Option<(Vec<[f32;3]>,usize)>{
+pub(crate) fn line_at(bytes:&[u8],at:usize)->Option<(Vec<[f32;3]>,usize)>{
  (u32_at(bytes,at)?==0x102).then_some(())?;
  let count=u32_at(bytes,at+4)? as usize;
  if count>4096{return None;}
@@ -544,10 +544,10 @@ fn line(bytes:&[u8],at:usize)->Option<(Vec<[f32;3]>,usize)>{
 }
 fn scan_paths(bytes:&[u8])->Vec<Path>{
  records(bytes,PATH).into_iter().filter_map(|(name,id,_,body)|{
-  let (points,rest)=line(bytes,body+4)?;
-  // The direction, a number for each stretch between two points, and the speed.
-  let speed=f32_at(bytes,rest+points.len().checked_sub(1)?*4+4)?;
+  let (points,rest)=line_at(bytes,body+4)?;
+  // The direction, a number for each stretch between two points, and the speed. A circle has a stretch back to its start.
   let course=match u32_at(bytes,rest)?{1=>Course::Backward,2=>Course::Circle,3=>Course::Returns,_=>Course::Forward};
+  let speed=f32_at(bytes,rest+points.len().checked_sub(usize::from(course!=Course::Circle))?*4+4)?;
   Some(Path{name,id,points,course,speed})
  }).collect()
 }
@@ -617,8 +617,8 @@ fn view_at(bytes:&[u8],at:usize)->Option<View>{
 }
 /// The start view and the cameras after it. The block has no mark of its own: a view, a count, that many names each with
 /// a view, and the number of groups of texts with the name of the first one. One place in a map is like that, near its end.
-/// Says too where those groups begin.
-fn scan_cameras(bytes:&[u8])->Option<(View,Vec<(String,View)>,usize)>{
+/// Says too where those groups begin, and where the start view does.
+fn scan_cameras(bytes:&[u8])->Option<(View,Vec<(String,View)>,[usize;2])>{
  let name=|at:usize|narrow_at(bytes,at).filter(|(name,_)|!name.is_empty());
  (24..bytes.len().saturating_sub(8)).rev().find_map(|at|{
   if bytes[at]>64||bytes[at+1..at+4]!=[0;3]{return None;}
@@ -627,9 +627,11 @@ fn scan_cameras(bytes:&[u8])->Option<(View,Vec<(String,View)>,usize)>{
   let mut cameras=Vec::new();
   for _ in 0..bytes[at]{let (own,end)=name(next)?;cameras.push((own,view_at(bytes,end)?));next=end+24;}
   u32_at(bytes,next).filter(|n|*n<=64)?;
-  name(next+4).map(|_|(view,cameras,next))
+  name(next+4).map(|_|(view,cameras,[next,at-24]))
  })
 }
+/// Where the start view stands.
+pub(crate) fn view_place(bytes:&[u8])->Option<usize>{scan_cameras(bytes).map(|(..,[_,at])|at)}
 /// A name of one byte for a character with its length in front and a zero behind, and where it ends.
 pub(crate) fn narrow_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
  let end=at+4+u32_at(bytes,at).filter(|&n|n<=64)? as usize;
@@ -650,10 +652,14 @@ fn talk(bytes:&[u8],at:usize)->Option<Talk>{
  }
  Some(Talk{groups,default:narrow_at(bytes,at)?.0})
 }
-/// The weather stands before the picture that says how light it is at each hour, the only TGA a map names.
-fn scan_sky(bytes:&[u8])->Option<(Sky,String)>{
+/// Where the picture stands that says how light it is at each hour, the only TGA a map names. The weather is ahead of it.
+pub(crate) fn sky_at(bytes:&[u8])->Option<usize>{
  let end=bytes.windows(5).position(|w|w.eq_ignore_ascii_case(b".tga\0"))?+4;
- let start=(4..256).map_while(|chars|end.checked_sub(chars+4).map(|at|(at,chars))).find(|&(at,chars)|u32_at(bytes,at)==Some(chars as u32))?.0;
+ Some((4..256).map_while(|chars|end.checked_sub(chars+4).map(|at|(at,chars))).find(|&(at,chars)|u32_at(bytes,at)==Some(chars as u32))?.0)
+}
+fn scan_sky(bytes:&[u8])->Option<(Sky,String)>{
+ let start=sky_at(bytes)?;
+ let end=start+4+u32_at(bytes,start)? as usize;
  let fog_color=bytes.get(start.checked_sub(3)?..start)?.try_into().ok()?;
  let mut strength=[0.0;5];
  for (i,value) in strength.iter_mut().enumerate(){*value=f32_at(bytes,start.checked_sub(23)?+i*4).filter(|v|(0.0..=1.0).contains(v))?;}
@@ -699,13 +705,13 @@ fn scan_fires(bytes:&[u8])->Vec<FireChild>{
 }
 fn scan_ambience(bytes:&[u8])->Vec<Ambience>{
  records(bytes,AMBIENCE).into_iter().filter_map(|(name,_,_,body)|{
-  let (points,rest)=line(bytes,body+4)?;
+  let (points,rest)=line_at(bytes,body+4)?;
   Some(Ambience{name,file:text_at(bytes,rest)?.0,points})
  }).collect()
 }
 fn scan_liquids(bytes:&[u8])->Vec<Liquid>{
  records(bytes,LIQUID).into_iter().filter_map(|(name,id,_,body)|{
-  let (points,rest)=line(bytes,body+4)?;
+  let (points,rest)=line_at(bytes,body+4)?;
   // Two numbers, whether it is a river, and the look as plain text. For a river the first number is how far it reaches to each side.
   let river=u32_at(bytes,rest+8)?==1;
   let chars=u32_at(bytes,rest+12)? as usize;
@@ -759,7 +765,7 @@ mod tests {
   let name=|text:&str|[(text.len() as u32).to_le_bytes().to_vec(),text.as_bytes().to_vec(),vec![0]].concat();
   let bytes=[vec![9;40],view([1.0,2.0,900.0,-90.0,47.0,0.0]),1u32.to_le_bytes().to_vec(),name("cs1"),view([5.0,6.0,700.0,10.0,40.0,0.0]),
    2u32.to_le_bytes().to_vec(),name("Civil"),vec![7;40]].concat();
-  assert_eq!(scan_cameras(&bytes),Some((View{eye:[1.0,2.0,900.0],yaw:-90.0,pitch:47.0},vec![("cs1".to_string(),View{eye:[5.0,6.0,700.0],yaw:10.0,pitch:40.0})],100)));
+  assert_eq!(scan_cameras(&bytes),Some((View{eye:[1.0,2.0,900.0],yaw:-90.0,pitch:47.0},vec![("cs1".to_string(),View{eye:[5.0,6.0,700.0],yaw:10.0,pitch:40.0})],[100,40])));
   assert_eq!(scan_cameras(&bytes[..80]),None);
  }
  #[test] fn the_answers_of_the_public_are_read(){

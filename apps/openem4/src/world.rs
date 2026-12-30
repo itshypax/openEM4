@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,chart::{self,Chart},editor::{Act,Editor},coop::{self,Host,Joined,Post,Wish},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
+use crate::{assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -43,17 +43,23 @@ pub struct Options {
  pub name:String,
 }
 
-pub fn terrain_mesh(map:&Map)->(Vec<TerrainVertex>,Vec<u32>){
+/// The ground of some rows of the map.
+fn terrain_rows(map:&Map,rows:std::ops::Range<usize>)->Vec<TerrainVertex>{
  let (w,h)=(map.width,map.height);
  let z=|ix:usize,iy:usize|map.vertex(ix,iy)[2];
- let mut vertices=Vec::with_capacity(w*h);
- for iy in 0..h{for ix in 0..w{
+ let mut vertices=Vec::with_capacity(w*rows.len());
+ for iy in rows{for ix in 0..w{
   // Central differences; rows run towards -y, so the previous row is the +y neighbour.
   let dx=(z((ix+1).min(w-1),iy)-z(ix.saturating_sub(1),iy))/((ix+1).min(w-1)-ix.saturating_sub(1)) as f32/e4m::CELL;
   let dy=(z(ix,iy.saturating_sub(1))-z(ix,(iy+1).min(h-1)))/((iy+1).min(h-1)-iy.saturating_sub(1)) as f32/e4m::CELL;
   let len=(dx*dx+dy*dy+1.0).sqrt();
   vertices.push(TerrainVertex{pos:map.vertex(ix,iy),normal:[-dx/len,-dy/len,1.0/len]});
  }}
+ vertices
+}
+pub fn terrain_mesh(map:&Map)->(Vec<TerrainVertex>,Vec<u32>){
+ let (w,h)=(map.width,map.height);
+ let vertices=terrain_rows(map,0..h);
  let mut indices=Vec::with_capacity((w-1)*(h-1)*6);
  for iy in 0..h-1{for ix in 0..w-1{
   let a=(iy*w+ix) as u32;let (b,c,d)=(a+1,a+w as u32,a+w as u32+1);
@@ -2285,7 +2291,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background).with_visible(!options.serve)
   .with_fullscreen((options.settings.fullscreen&&!options.background&&!options.serve).then_some(winit::window::Fullscreen::Borderless(None))).build(&event_loop)?);
  let mut renderer=pollster::block_on(WorldRenderer::new(window.clone()))?;
- let daylight=Daylight::load(&root,&map.light);
+ let mut daylight=Daylight::load(&root,&map.light);
  let (vertices,indices)=terrain_mesh(&map);
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
@@ -2474,7 +2480,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let either=|a,b|held.contains(&a)||held.contains(&b);
       let (control,shift)=(either(KeyCode::ControlLeft,KeyCode::ControlRight),either(KeyCode::ShiftLeft,KeyCode::ShiftRight));
       // The letter moves the camera only by itself.
-      if pressed&&editor.key(scripts.stage(),code,control,shift)&&control{held.remove(&code);}
+      if pressed&&editor.key(scripts.stage(),&map,code,control,shift)&&control{held.remove(&code);}
       return;
      }
      if pressed&&code==KeyCode::Escape{resume(&mut paused,&mut fresh,&mut scripts);}
@@ -2518,8 +2524,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let (w,h)=renderer.size();
      let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
      if let Some((editor,scripts))=editor.as_mut().zip(scripts.as_mut()).filter(|_|button==MouseButton::Left) {
-      if pressed{editor.press(scripts.stage(),origin,direction,ground_hit(map.half_extent(),|x,y|surface_z(&map,&grid,x,y),origin,direction));}
-      else if state==ElementState::Released{editor.release(scripts.stage());}
+      if pressed{let height=|x:f32,y:f32|surface_z(&map,&grid,x,y);editor.press(scripts.stage(),&map,[cursor.0 as f32/scale,cursor.1 as f32/scale],(origin,direction),ground_hit(map.half_extent(),height,origin,direction),height);}
+      else if state==ElementState::Released{editor.release(scripts.stage(),&map);}
       return;
      }
      match button {
@@ -2604,6 +2610,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      while let Some(file)=scripts.as_mut().filter(|_|theatre.is_none()).and_then(|scripts|scripts.stage().cinema.pop_front()) {
       theatre=assets::resolve_game_ref(&loader.root,&file).and_then(|path|Theatre::open(&path,&overlay.context,speaker.as_ref().map(|speaker|speaker.device.mixer()),settings.volume));
      }
+     // The world stands still in the editor, but not who works in it.
+     let real=dt;
      // Slow motion is for the world and not for the player: the missions reckon their timers in it.
      let waits=paused||theatre.is_some()||editor.is_some()||serve&&host.as_ref().is_some_and(|host|host.names().is_empty());
      // With others in the game nobody decides for them how fast it runs.
@@ -3113,10 +3121,20 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let drawn=if editor.is_some() {
       let Some((editor,scripts))=editor.as_mut().zip(scripts.as_mut()) else{return};
       let mut act=None;
-      let drawn=overlay.lay_out(&window,|ctx|act=act.take().or(editor.draw(ctx,scripts.stage())));
+      if let Some(rows)=editor.sketch.shape(&mut map,editor.aim,real) {
+       // The slope of a row depends on its neighbours.
+       let rows=rows.start.saturating_sub(1)..(rows.end+1).min(map.height);
+       renderer.reshape_terrain(rows.start*map.width,&terrain_rows(&map,rows));
+      }
+      if let Some(light)=editor.sketch.relit(){daylight=Daylight::load(&loader.root,light);}
+      let (wide,high)=renderer.size();
+      let scale=overlay.context.pixels_per_point();
+      let eye=Eye{view_proj,size:[wide as f32/scale,high as f32/scale],look:viewed(&camera)};
+      let drawn=overlay.lay_out(&window,|ctx|act=act.take().or(editor.draw(ctx,scripts.stage(),&map,eye)));
       let next=match act {
        Some(Act::Menu)=>Some(menu::open(None,None)),
        Some(Act::Try(map))=>Some(menu::open(Some(&map),None)),
+       Some(Act::Look(at))=>{camera.target=sight(&map,&grid,[at[0],at[1]]);None},
        None=>None,
       };
       match next{Some(Ok(()))=>target.exit(),Some(Err(error))=>editor.say(format!("Das lässt sich nicht öffnen ({error}).")),None=>{}}

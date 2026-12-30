@@ -1,8 +1,8 @@
 //! Changes a map: places, moves, turns and removes its objects. Nothing of the game is written; the changed map goes to a folder
 //! of openEM4 and says which game or mod it belongs to.
 use std::{collections::{BTreeSet,HashMap,HashSet},fs,path::{Path,PathBuf}};
-use em4_formats::{e4m::Map,e4m_write::{self,Added,Edit,Moved},e4p_assembly};
-use crate::{assets,menu,scripts::{Stage,Thing,HOUSE,OBJECT,OPEN_HOUSE,PERSON,VEHICLE}};
+use em4_formats::{e4m::Map,e4m_draw,e4m_write::{self,Added,Edit,Moved},e4p_assembly};
+use crate::{assets,menu,sketch::{Eye,Sketch,Undo},scripts::{Stage,Thing,HOUSE,OBJECT,OPEN_HOUSE,PERSON,VEHICLE}};
 
 /// How far one press of a key or a button turns, and lifts.
 pub const TURN:f64=std::f64::consts::PI/12.0;
@@ -16,11 +16,14 @@ const SHELVES:[(&str,&str,i64);5]=[("Objects","Objekte",OBJECT),("Houses","Häus
 
 /// What takes one change back.
 #[derive(Debug,PartialEq)]
-enum Step {Moved(u64,[f64;3],[f64;9]),Added(u64),Gone(u64),Named(u64,String)}
+enum Step {Moved(u64,[f64;3],[f64;9]),Added(u64),Gone(u64),Named(u64,String),Drawn(Undo)}
+/// What the left button works on.
+#[derive(Clone,Copy,PartialEq)]
+enum Tool {Objects,Ground,Lines,Setting}
 /// A prototype one can place.
 #[derive(Clone,Debug,PartialEq)]
 struct Ware {shelf:usize,label:String,prototype:String}
-pub enum Act {Menu,Try(PathBuf)}
+pub enum Act {Menu,Try(PathBuf),Look([f32;3])}
 
 pub struct Editor {
  root:PathBuf,
@@ -30,6 +33,12 @@ pub struct Editor {
  /// The map of the game or mod it came from.
  home:PathBuf,
  pub chosen:Option<u64>,
+ tool:Tool,
+ pub sketch:Sketch,
+ /// What takes the drag back that is under way.
+ dragged:Option<Undo>,
+ /// Where on the ground the pointer is.
+ pub aim:Option<[f32;3]>,
  /// What the next click on the ground places, and which way it faces.
  placing:Option<(Ware,[f64;9])>,
  /// Where the pointer took hold of what is chosen, from its middle, and where that was before.
@@ -104,7 +113,7 @@ impl Editor {
  pub fn new(root:&Path,file:&Path,map:&Map,bytes:Vec<u8>)->Self{
   let own=menu::own_maps().is_some_and(|folder|file.starts_with(folder));
   let name=file.file_stem().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default();
-  Self{root:root.to_path_buf(),bytes,file:file.to_path_buf(),home:assets::home(file),chosen:None,placing:None,held:None,undo:Vec::new(),moved:BTreeSet::new(),added:BTreeSet::new(),gone:BTreeSet::new(),named:BTreeSet::new(),
+  Self{root:root.to_path_buf(),bytes,file:file.to_path_buf(),home:assets::home(file),chosen:None,tool:Tool::Objects,sketch:Sketch::new(root,map),dragged:None,aim:None,placing:None,held:None,undo:Vec::new(),moved:BTreeSet::new(),added:BTreeSet::new(),gone:BTreeSet::new(),named:BTreeSet::new(),
    boxes:map.objects.iter().map(|object|(u64::from(object.id),(object.bounds,object.position.map(f64::from),object.rotation.map(f64::from)))).collect(),
    sizes:HashMap::new(),wares:wares(root),search:String::new(),name:if own{name}else{format!("{name} bearbeitet")},said:String::new(),warned:None,saved:true}
  }
@@ -124,6 +133,7 @@ impl Editor {
  }
  /// Where the ring around what is chosen goes, and how wide it is.
  pub fn ring(&mut self,stage:&Stage)->Option<([f32;3],f32)>{
+  match self.tool{Tool::Objects=>{},Tool::Ground=>return self.sketch.ring(self.aim),_=>return None}
   let thing=stage.thing(self.chosen?)?;
   let bounds=self.bounds(thing);
   Some(([(bounds[0]+bounds[3])/2.0,(bounds[1]+bounds[4])/2.0,bounds[2].max(single(thing.position)[2])],((bounds[3]-bounds[0]).hypot(bounds[4]-bounds[1])/2.0).clamp(15.0,4000.0)))
@@ -144,7 +154,14 @@ impl Editor {
   best.map(|best|best.1)
  }
  /// The left button goes down: places what is held ready, takes hold of what is chosen, or chooses.
- pub fn press(&mut self,stage:&mut Stage,origin:[f32;3],direction:[f32;3],ground:Option<[f32;3]>){
+ /// `at` is where the pointer is in the window, in points.
+ pub fn press(&mut self,stage:&mut Stage,map:&Map,at:[f32;2],(origin,direction):([f32;3],[f32;3]),ground:Option<[f32;3]>,height:impl Fn(f32,f32)->f32){
+  match self.tool {
+   Tool::Objects=>{},
+   Tool::Ground=>{self.aim=ground;if let Some(ground)=ground{self.sketch.dig(map,ground);}return;},
+   Tool::Lines=>{self.dragged=self.sketch.press(at,ground,&height);return;},
+   Tool::Setting=>return,
+  }
   let Some(ground)=ground else{return};
   if let Some((ware,rotation))=self.placing.clone() {
    let id=stage.build(&ware.prototype,SHELVES[ware.shelf].2,ground.map(f64::from),rotation);
@@ -161,13 +178,18 @@ impl Editor {
  }
  /// The pointer moves with the button down. What is held keeps its height above the ground.
  pub fn drag(&mut self,stage:&mut Stage,ground:Option<[f32;3]>,height:impl Fn(f32,f32)->f32){
+  self.aim=ground;
+  if let Some(ground)=ground{self.sketch.drag(ground,&height);}
   let (Some(id),Some((from,..)),Some(ground))=(self.chosen,self.held,ground) else{return};
   let Some((was,rotation))=stage.thing(id).map(|thing|(thing.position,thing.rotation)) else{return};
   let (x,y)=(f64::from(ground[0])+from[0],f64::from(ground[1])+from[1]);
   let above=was[2]-f64::from(height(was[0] as f32,was[1] as f32));
   stage.shift(id,[x,y,f64::from(height(x as f32,y as f32))+above],rotation);
  }
- pub fn release(&mut self,stage:&Stage){
+ pub fn release(&mut self,stage:&mut Stage,map:&Map){
+  self.sketch.release();
+  let drawn=self.dragged.take().filter(|undo|!self.sketch.idle(undo)).or_else(||self.sketch.rest(stage,map));
+  if let Some(undo)=drawn{self.done(Step::Drawn(undo));}
   let (Some(id),Some((_,position,rotation)))=(self.chosen,self.held.take()) else{return};
   if stage.thing(id).is_some_and(|thing|thing.position!=position){self.moved.insert(id);self.done(Step::Moved(id,position,rotation));}
  }
@@ -188,13 +210,16 @@ impl Editor {
   self.named.insert(id);
  }
  pub fn turn(&mut self,stage:&mut Stage,by:f64){
+  if self.tool!=Tool::Objects{return;}
   if let Some((_,rotation))=&mut self.placing{*rotation=turned_by(rotation,by);return;}
   if let Some((position,rotation))=self.chosen.and_then(|id|stage.thing(id)).map(|thing|(thing.position,turned_by(&thing.rotation,by))){self.put(stage,position,rotation);}
  }
  pub fn lift(&mut self,stage:&mut Stage,by:f64){
+  if self.tool!=Tool::Objects{return;}
   if let Some(([x,y,z],rotation))=self.chosen.and_then(|id|stage.thing(id)).map(|thing|(thing.position,thing.rotation)){self.put(stage,[x,y,z+by],rotation);}
  }
  pub fn remove(&mut self,stage:&mut Stage){
+  if self.tool==Tool::Lines{if let Some(undo)=self.sketch.remove(){self.done(Step::Drawn(undo));}return;}
   let Some(id)=self.chosen.take() else{return};
   stage.take_away(id);
   self.gone.insert(id);
@@ -206,15 +231,18 @@ impl Editor {
   let Some(shelf)=SHELVES.iter().position(|shelf|shelf.2==thing.kind) else{return};
   self.placing=Some((Ware{shelf,label:thing.prototype.clone(),prototype:thing.prototype.clone()},thing.rotation));
  }
- pub fn drop_it(&mut self){if self.placing.take().is_none(){self.chosen=None;}}
+
+ pub fn drop_it(&mut self){if self.tool==Tool::Lines{self.sketch.stop();}else if self.placing.take().is_none(){self.chosen=None;}}
  pub fn undo(&mut self,stage:&mut Stage){
   let Some(step)=self.undo.pop() else{return};
   self.saved=false;
+  let step=match step{Step::Drawn(undo)=>return self.sketch.undo(stage,undo),step=>step};
   self.chosen=Some(match step {
    Step::Moved(id,position,rotation)=>{stage.shift(id,position,rotation);id},
    Step::Added(id)=>{stage.take_away(id);self.added.remove(&id);self.chosen=None;return;},
    Step::Named(id,name)=>{stage.rename(id,name);id},
    Step::Gone(id)=>{stage.bring_back(id);self.gone.remove(&id);id},
+   Step::Drawn(_)=>return,
   });
  }
  /// What has changed about the map, as its file is told.
@@ -234,7 +262,7 @@ impl Editor {
   edit
  }
  /// Writes the map into the folder for the player's own, and which game or mod it belongs to next to it.
- fn save(&mut self,stage:&Stage,folder:&Path)->Result<(),String>{
+ fn save(&mut self,stage:&Stage,map:&Map,folder:&Path)->Result<(),String>{
   let name:String=self.name.trim().chars().map(|c|if c.is_control()||"<>:\"/\\|?*".contains(c){'_'}else{c}).collect();
   if name.trim_matches('.').is_empty(){return Err("Die Karte braucht einen Namen.".into());}
   let file=folder.join(format!("{name}.e4m"));
@@ -243,7 +271,7 @@ impl Editor {
    return Err(format!("Es gibt schon eine Karte \"{name}\". Noch einmal auf Speichern überschreibt sie."));
   }
   let edit=self.edit(stage);
-  let (map,_)=e4m_write::rewrite(&self.bytes,&edit).map_err(|error|format!("Die Karte lässt sich nicht schreiben ({error})."))?;
+  let (map,_)=e4m_draw::redraw(&self.bytes,&self.sketch.drawing(map)).and_then(|bytes|e4m_write::rewrite(&bytes,&edit)).map_err(|error|format!("Die Karte lässt sich nicht schreiben ({error})."))?;
   let write=||{
    fs::create_dir_all(folder)?;
    let new=folder.join("new.tmp");
@@ -255,22 +283,23 @@ impl Editor {
   (self.file,self.saved,self.warned)=(file,true,None);
   Ok(())
  }
- fn keep(&mut self,stage:&Stage)->bool{
-  let kept=menu::own_maps().ok_or_else(||"Es gibt keinen Ordner für eigene Karten.".to_string()).and_then(|folder|self.save(stage,&folder));
+ fn keep(&mut self,stage:&Stage,map:&Map)->bool{
+  let kept=menu::own_maps().ok_or_else(||"Es gibt keinen Ordner für eigene Karten.".to_string()).and_then(|folder|self.save(stage,map,&folder));
   let good=kept.is_ok();
   self.said=kept.map_or_else(|error|error,|()|"Gespeichert. Die Karte steht im Hauptmenü unter Eigene Karten.".into());
   good
  }
  pub fn say(&mut self,what:String){self.said=what;}
- pub fn draw(&mut self,ctx:&egui::Context,stage:&mut Stage)->Option<Act>{
+ pub fn draw(&mut self,ctx:&egui::Context,stage:&mut Stage,map:&Map,eye:Eye)->Option<Act>{
   let mut act=None;
+  if self.tool==Tool::Lines{self.sketch.show(ctx,eye);}else{self.sketch.see(eye);}
   egui::SidePanel::right("editor").resizable(false).exact_width(340.0).show(ctx,|ui|{
    ui.add_space(8.0);
    ui.heading("Karte bearbeiten");
    ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Name der Karte").char_limit(60).desired_width(f32::INFINITY));
    ui.horizontal(|ui|{
-    if ui.button("Speichern").on_hover_text("Strg+S").clicked(){self.keep(stage);}
-    if ui.button("Speichern und spielen").clicked()&&self.keep(stage){act=Some(Act::Try(self.file.clone()));}
+    if ui.button("Speichern").on_hover_text("Strg+S").clicked(){self.keep(stage,map);}
+    if ui.button("Speichern und spielen").clicked()&&self.keep(stage,map){act=Some(Act::Try(self.file.clone()));}
     if ui.add_enabled(!self.undo.is_empty(),egui::Button::new("Rückgängig")).on_hover_text("Strg+Z").clicked(){self.undo(stage);}
    });
    ui.menu_button("Zum Hauptmenü",|ui|{
@@ -279,9 +308,25 @@ impl Editor {
    });
    if !self.said.is_empty(){ui.label(&self.said);}
    ui.separator();
-   self.about(ui,stage);
+   ui.horizontal(|ui|for (tool,label) in [(Tool::Objects,"Objekte"),(Tool::Ground,"Gelände"),(Tool::Lines,"Flächen und Wege"),(Tool::Setting,"Karte")] {
+    if ui.selectable_label(self.tool==tool,label).clicked()&&self.tool!=tool{self.sketch.stop();self.placing=None;self.tool=tool;}
+   });
    ui.separator();
-   self.shop(ui);
+   // The last change goes along, since typing and dragging go on with it.
+   let mut drawn:Vec<Undo>=self.undo.pop_if(|step|matches!(step,Step::Drawn(_))).and_then(|step|if let Step::Drawn(undo)=step{Some(undo)}else{None}).into_iter().collect();
+   match self.tool {
+    Tool::Objects=>{},
+    Tool::Ground=>self.sketch.tools(ui),
+    Tool::Lines=>if let Some(at)=self.sketch.list(ui,&mut drawn){act=Some(Act::Look(at));},
+    Tool::Setting=>self.sketch.setting(ui,stage,&mut drawn),
+   }
+   self.undo.extend(drawn.into_iter().map(Step::Drawn));
+   if std::mem::take(&mut self.sketch.changed){(self.saved,self.warned)=(false,None);self.said.clear();}
+   if self.tool==Tool::Objects {
+    self.about(ui,stage);
+    ui.separator();
+    self.shop(ui);
+   }
   });
   act
  }
@@ -335,17 +380,17 @@ impl Editor {
   });
  }
  /// The keys of the editor. Gives whether one was meant for it.
- pub fn key(&mut self,stage:&mut Stage,code:winit::keyboard::KeyCode,control:bool,shift:bool)->bool{
+ pub fn key(&mut self,stage:&mut Stage,map:&Map,code:winit::keyboard::KeyCode,control:bool,shift:bool)->bool{
   use winit::keyboard::KeyCode as Key;
   match code {
-   Key::KeyS if control=>{self.keep(stage);},
+   Key::KeyS if control=>{self.keep(stage,map);},
    Key::KeyZ if control=>self.undo(stage),
    Key::KeyD if control=>self.copy(stage),
    Key::KeyR=>self.turn(stage,if shift{-TURN}else{TURN}),
    Key::PageUp=>self.lift(stage,LIFT),
    Key::PageDown=>self.lift(stage,-LIFT),
    Key::Delete=>self.remove(stage),
-   Key::Escape=>self.drop_it(),
+   Key::Escape|Key::Enter=>self.drop_it(),
    _=>return false,
   }
   true
@@ -372,19 +417,20 @@ mod tests {
   let (origin,down)=([12.0,22.0,500.0],[0.0,0.0,-1.0]);
   // The first click chooses, the second holds.
   editor.chosen=Some(ids[0].into());
-  editor.press(&mut stage,origin,down,Some([12.0,22.0,0.0]));
+  let flat=|_:f32,_:f32|0.0;
+  editor.press(&mut stage,&map,[0.0;2],(origin,down),Some([12.0,22.0,0.0]),flat);
   editor.drag(&mut stage,Some([112.0,22.0,0.0]),|_,_|0.0);
-  editor.release(&stage);
+  editor.release(&mut stage,&map);
   assert_eq!(stage.thing(ids[0].into()).unwrap().position,[110.0,20.0,3.0]);
   for name in ["l","la"]{editor.rename(&mut stage,ids[0].into(),name.into());}
   editor.chosen=Some(ids[1].into());
   editor.remove(&mut stage);
   editor.placing=Some((Ware{shelf:4,label:"man".into(),prototype:"mod:Prototypes/Persons/Civil/man.e4p".into()},UPRIGHT));
-  editor.press(&mut stage,origin,down,Some([-50.0,0.0,0.0]));
+  editor.press(&mut stage,&map,[0.0;2],(origin,down),Some([-50.0,0.0,0.0]),flat);
   editor.turn(&mut stage,TURN);
   editor.placing=None;
   editor.turn(&mut stage,TURN*6.0);
-  assert_eq!(editor.save(&stage,&folder),Ok(()));
+  assert_eq!(editor.save(&stage,&map,&folder),Ok(()));
   let kept=em4_formats::e4m::parse(&fs::read(&editor.file).unwrap()).unwrap();
   let found:Vec<_>=kept.objects.iter().map(|object|(object.kind,object.position.map(|v|v.round()))).collect();
   assert_eq!(found,[(16,[-50.0,0.0,0.0]),(2,[110.0,20.0,3.0])]);

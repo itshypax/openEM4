@@ -36,14 +36,14 @@ struct Record {start:usize,id:u32,bounds:usize,position:usize,
  /// Where the record ends, as far as its kind says that itself.
  end:Option<usize>}
 
-fn wide(text:&str,out:&mut Vec<u8>){
+pub(crate) fn wide(text:&str,out:&mut Vec<u8>){
  let units:Vec<u16>=text.encode_utf16().collect();
  out.extend((units.len() as u32).to_le_bytes());
  for unit in units.into_iter().chain([0]){out.extend(unit.to_le_bytes());}
 }
-fn narrow(text:&str,out:&mut Vec<u8>){out.extend((text.len() as u32).to_le_bytes());out.extend(text.bytes());out.push(0);}
-fn floats(values:&[f32],out:&mut Vec<u8>){for value in values{out.extend(value.to_le_bytes());}}
-fn numbers(values:&[u32],out:&mut Vec<u8>){for value in values{out.extend(value.to_le_bytes());}}
+pub(crate) fn narrow(text:&str,out:&mut Vec<u8>){out.extend((text.len() as u32).to_le_bytes());out.extend(text.bytes());out.push(0);}
+pub(crate) fn floats(values:&[f32],out:&mut Vec<u8>){for value in values{out.extend(value.to_le_bytes());}}
+pub(crate) fn numbers(values:&[u32],out:&mut Vec<u8>){for value in values{out.extend(value.to_le_bytes());}}
 fn overwrite(out:&mut [u8],at:usize,values:&[f32]){for (i,value) in values.iter().enumerate(){out[at+i*4..at+i*4+4].copy_from_slice(&value.to_le_bytes());}}
 
 /// The smallest map there is: flat, without a floor texture and without objects.
@@ -56,7 +56,7 @@ pub fn empty()->Vec<u8>{
  out
 }
 /// The offsets of the next free id, the number of objects and the table of prototypes, that table, and where the objects start.
-fn head(bytes:&[u8])->Option<([usize;3],Vec<String>,usize)>{
+pub(crate) fn head(bytes:&[u8])->Option<([usize;3],Vec<String>,usize)>{
  let version=u32_at(bytes,8)?;
  let next=12+usize::from(version>=0x124);
  let (width,height)=(u32_at(bytes,next+4)? as usize,u32_at(bytes,next+8)? as usize);
@@ -68,6 +68,11 @@ fn head(bytes:&[u8])->Option<([usize;3],Vec<String>,usize)>{
  let mut names=Vec::new();
  for _ in 0..u32_at(bytes,table)?{let (name,end)=text_at(bytes,at)?;names.push(name);at=end+2;}
  Some(([next,count,table],names,at))
+}
+/// The first id nothing on the map has. All records have ids, which are found by their heads.
+pub(crate) fn free_id(bytes:&[u8],next:usize)->u32{
+ let highest=bytes.windows(12).filter(|w|w[..4]==RECORD.to_le_bytes()&&u32_at(w,4).is_some_and(|kind|kind.is_power_of_two())).filter_map(|w|u32_at(w,8)).filter(|&id|id<1<<30).max().unwrap_or(0);
+ u32_at(bytes,next).unwrap_or(0).max(highest+1)
 }
 /// Reads the record whose number of its kind, which stands ahead of it once more, is at `start`.
 fn record(bytes:&[u8],start:usize)->Option<Record>{
@@ -198,9 +203,7 @@ pub fn rewrite(bytes:&[u8],edit:&Edit)->io::Result<(Vec<u8>,Vec<u32>)>{
  let all=records(bytes,first,u32_at(bytes,count).ok_or_else(unread)? as usize).ok_or_else(unread)?;
  let known:HashSet<u32>=all.iter().map(|record|record.id).collect();
  if let Some(id)=edit.moved.iter().map(|moved|&moved.id).chain(&edit.gone).chain(edit.named.keys()).find(|id|!known.contains(id)){return Err(bad_map(&format!("the map has no object {id}")));}
- // Other records have ids too, which are found by their heads.
- let highest=bytes.windows(12).filter(|w|w[..4]==RECORD.to_le_bytes()&&u32_at(w,4).is_some_and(|kind|kind.is_power_of_two())).filter_map(|w|u32_at(w,8)).filter(|&id|id<1<<30).max().unwrap_or(0);
- let mut free=u32_at(bytes,next).unwrap_or(0).max(highest+1);
+ let mut free=free_id(bytes,next);
 
  let mut out=bytes[..count].to_vec();
  let used:Vec<&String>=edit.added.iter().map(|new|&new.prototype).collect();

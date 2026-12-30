@@ -500,4 +500,12 @@ Of several objects under the pointer the one with the smallest box is taken, so 
 
 A map is saved in the folder `maps` next to the saved games, and never in the folders of the game or a mod. A file next to it says which map it came from, so it keeps the scripts, the overview map and the models of that one. The menu lists it under "Eigene Karten", where it can be played and changed again. To give a map to somebody else, both files have to be copied and the paths in the smaller one adjusted.
 
-Only objects, houses, vehicles and persons can be changed. Terrain, floor texture, paths, areas, triggers, spawn points, fires, lights and water stay as they are. A person that is the very last record of a map cannot be removed, since where it ends is not known. Clicks and keys were called from a test, not made with a mouse.
+The terrain is raised, lowered, smoothed or levelled with a brush, whose size and strength can be set. What stood on the ground goes up and down with it.
+
+Areas, triggers and paths are shown as lines over the map: paths green with marks for their direction, triggers orange, water blue, and what bars the way red. A click chooses one, its points can be dragged, and a click on the chosen line sets another point. New ones are drawn point by point. For an area one picks the ground from `Specs/terrain.xml`, for a trigger whom it tells the mission of, and for a path its speed and which way it is followed. An area lies at its lowest point, as those of the game do.
+
+The weather at the start, the colour of the fog, the picture for the light through the day and the first view can be changed too.
+
+All 230 maps of the game and the installed mods were written again with every area, trigger and path rewritten, and came out as they had been but for the last digits of some boxes and the boxes of areas without points.
+
+Floor texture, spawn points, stops, fires and water stay as they are. A person that is the very last record of a map cannot be removed, since where it ends is not known. Clicks and keys were called from a test, not made with a mouse.
