@@ -601,6 +601,8 @@ const HELICOPTERS:[(i64,&str);4]=[(16,"sekrotor01"),(22,"Rotor02"),(29,"Rotor02"
 // shortcut: nothing in the data says which sample is whose, the deeper one is taken for the diesel, and the cars of the game have none; listen to the game for the trains.
 const ENGINES:[&str;4]=["Train01","Train04","Motorboat02","caterpillar02"];
 const BRIDGE_LAYER:i64=2;
+/// What burns sounds like one of these, and once in each square of the map this wide.
+const FIRE_SOUND:([&str;3],f64)=(["Fire01","Fire02","Fire03"],1000.0);
 /// The bulldozer and the truck that brings it.
 pub const BULLDOZER:i64=100;
 pub const BULLDOZER_TRUCK:i64=101;
@@ -1093,6 +1095,9 @@ pub struct Stage {
  /// The samples that sound now, by the number scripts know each by.
  sounds:BTreeMap<i64,Sound>,
  last_sound:i64,
+ /// What is heard of those at work and of fires: the sample and the number of its sound, by who works or where it burns.
+ #[serde(default)]
+ bustling:BTreeMap<(u64,i64),(String,i64)>,
  /// The samples of `audioscreams.xml` and `audiocommands.xml`, once read, and the number of what was last answered.
  #[serde(skip)]
  lines:Option<[HashMap<String,Vec<String>>;2]>,
@@ -1481,6 +1486,43 @@ impl Stage {
    if let Some(thing)=self.thing_mut(id){thing.hum=hum;}
   }
  }
+ /// Lets water and foam be heard while they spray, ladders, cranes and the bridge layer while they work, and what burns.
+ // shortcut: which sample is whose is told by its name, and which of the three a fire has by where it is; listen to the game for both.
+ fn bustle(&mut self){
+  let mut heard:BTreeMap<(u64,i64),(&str,[f64;3])>=BTreeMap::new();
+  for thing in self.things().filter(|thing|thing.visible()) {
+   let sample=match thing.actions.front(){
+    Some(Action::Bridge(_))=>"Vehicles/Thwbridge01",
+    Some(Action::Hoist(_)|Action::Lower(_)|Action::Deinstall) if thing.boom.is_some()=>"Vehicles/crane01",
+    Some(Action::Install(_)|Action::Basket(_)|Action::Swing(_)|Action::Deinstall)=>"Vehicles/Basket01",
+    _=>continue,
+   };
+   heard.insert((thing.id,0),(sample,thing.position));
+  }
+  for (who,at,_,water) in self.jets() {
+   let vehicle=self.thing(who).is_some_and(|who|who.kind==VEHICLE);
+   heard.insert((who,0),(if vehicle{"Vehicles/extinguish02"}else if water{"equipment/Hose01"}else{"equipment/fireextinguisher02"},at));
+  }
+  // A house that burns in ten places is one fire to the ear.
+  for at in self.flames() {
+   let [x,y]=[at[0],at[1]].map(|v|(v/FIRE_SOUND.1).floor() as i64);
+   heard.entry((u64::MAX,x*100_000+y)).or_insert((FIRE_SOUND.0[(x+y).rem_euclid(3) as usize],at));
+  }
+  let before=std::mem::take(&mut self.bustling);
+  for (key,(sample,sound)) in before {
+   if heard.get(&key).is_some_and(|(now,_)|*now==sample){self.bustling.insert(key,(sample,sound));}else{self.sounds.remove(&sound);}
+  }
+  let heard:Vec<_>=heard.into_iter().map(|(key,(sample,at))|(key,sample.to_string(),at)).collect();
+  for (key,sample,at) in heard {
+   if let Some((_,sound))=self.bustling.get(&key) {
+    if let Some(sound)=self.sounds.get_mut(sound){sound.at=Some(at);}
+    continue;
+   }
+   let folder=if sample.starts_with("Fire"){"Ambient"}else{"FX"};
+   let sound=self.play(format!("mod:Audio/{folder}/{sample}.wav"),Some(at),true);
+   self.bustling.insert(key,(sample,sound));
+  }
+ }
  /// Lets those cry who fall, flee, are treated or die, and those moan who lie about.
  // shortcut: one moans every 12 to 30 seconds, which is a guess; count it in the game.
  fn cry(&mut self){
@@ -1611,6 +1653,7 @@ impl Stage {
    piece.rotation=turn;
    self.add(piece);
    self.changes.push(Change::Created(id));
+   self.play("mod:Audio/FX/misc/splashponton.wav".into(),Some([x,y,level]),false);
   }
   if let Some(vehicle)=self.thing_mut(vehicle){vehicle.children.insert("boat".into(),false);}
   self.changes.push(Change::Child(vehicle));
@@ -1677,6 +1720,7 @@ impl Stage {
   block.rotation=layer.rotation;
   block.flags.insert(HAS_ROADBLOCK,true);
   (block.animation,block.unrolls)=("rollout".into(),Some(self.seconds+BLOCKS.3));
+  self.play(format!("{TOOL_SOUNDS}Roadblock01.wav"),Some(block.position),false);
   self.add(block);
   self.changes.push(Change::Created(id));
   Some(id)
@@ -1707,6 +1751,7 @@ impl Stage {
    });
    if !hit{continue;}
    if let Some(vehicle)=self.thing_mut(id){(vehicle.flat,vehicle.path)=(true,None);}
+   self.play("mod:Audio/FX/destruction/tiredamage01.wav".into(),Some(at),false);
    self.push(id,NEW_LIST,Action::Wait(0.0));
   }
  }
@@ -2375,6 +2420,8 @@ impl Stage {
  /// Opens the door of a house for good.
  fn break_open(&mut self,house:u64){
   let now=self.seconds;
+  let at=self.thing(house).map(|house|house.position);
+  self.play("mod:Audio/FX/destruction/doordown01.wav".into(),at,false);
   if let Some(house)=self.thing_mut(house) {
    house.flags.insert(LOCKED,false);
    house.ajar.insert(Doors::For(0),Ajar{from:now,until:f64::INFINITY,heard:false});
@@ -4947,6 +4994,7 @@ impl Scripts {
   self.interp.host.sound_doors();
   self.interp.host.wail();
   self.interp.host.rumble();
+  self.interp.host.bustle();
   self.interp.host.cry();
   self.interp.host.weather.step(f64::from(dt));
   self.interp.host.hear_weather();
@@ -5468,6 +5516,8 @@ impl Scripts {
       let (id,load)=if stage.vehicle_type(id)==BULLDOZER{(load,id)}else{(id,load)};
       stage.rescue(load);
       stage.haul(id,load);
+      let at=stage.thing(id).map(|truck|truck.position);
+      stage.play(format!("{VEHICLE_SAMPLES}towtruck01.wav"),at,false);
       self.tell_done(id,load,"EActionLoadUp");
      },
      Some(&mut Action::Hoist(load))=>{
@@ -5590,6 +5640,7 @@ impl Scripts {
        let plug=stage.thing(to).and_then(|to|stage.connector(to,at));
        if let Some(thing)=stage.thing_mut(id){(thing.hose,thing.plug)=(Some(to),plug);}
       }
+      stage.play(format!("{TOOL_SOUNDS}hosecoupling.wav"),Some(at),false);
       self.tell_with(id,[to as f64,0.0,HOSE as f64,0.0],"EActionUseEquipment");
      },
      Some(&mut Action::Extinguish{target,energy})=>{
@@ -8023,6 +8074,39 @@ mod tests {
   for _ in 0..220{scripts.step(0.1);}
   assert_eq!(burning(&mut scripts),[false,false,true]);
   assert!(scripts.stage().thing(53).unwrap().actions.is_empty());
+ }
+ #[test] fn fires_and_those_at_work_are_heard(){
+  let mut stage=stage();
+  stage.prototypes.insert("bin.e4p".into(),Prototype{fires:vec![place("FireObject",[0.0;3],200.0)],..Prototype::default()});
+  // Two bins side by side sound as one fire, the third is one of its own.
+  for (id,x) in [(52,100.0),(54,300.0),(55,3100.0)] {
+   stage.add(Thing::new(id,"bin","bin.e4p",OBJECT,[x,0.0,0.0]));
+   stage.thing_mut(id).unwrap().fires=vec![(true,200.0)];
+  }
+  stage.add(Thing::new(53,"man","",PERSON,[50.0,0.0,0.0]));
+  stage.add(Thing::new(56,"ladder","",VEHICLE,[900.0,0.0,0.0]));
+  let mut scripts=Scripts::new(stage);
+  let heard=|scripts:&mut Scripts|{
+   scripts.step(0.01);
+   let mut all:Vec<(i64,String,f64)>=scripts.stage().sounds().map(|(id,sound,at)|(id,sound.file.rsplit('/').next().unwrap().to_string(),at.unwrap()[0])).collect();
+   all.sort_by(|a,b|a.1.cmp(&b.1));
+   all
+  };
+  let named=|all:&[(i64,String,f64)]|all.iter().map(|(_,name,x)|(name.clone(),*x)).collect::<Vec<_>>();
+  let fires=heard(&mut scripts);
+  assert_eq!(named(&fires),[("Fire01.wav".to_string(),100.0),("Fire01.wav".to_string(),3100.0)]);
+  scripts.stage().push(53,NEW_LIST,Action::Extinguish{target:52,energy:1.0});
+  scripts.stage().push(56,NEW_LIST,Action::Install(None));
+  scripts.step(0.01);
+  let all=heard(&mut scripts);
+  assert_eq!(named(&all),[("Basket01.wav".to_string(),900.0),("Fire01.wav".to_string(),100.0),("Fire01.wav".to_string(),3100.0),("fireextinguisher02.wav".to_string(),50.0)]);
+  // They sound on as they are and do not begin anew.
+  assert_eq!(heard(&mut scripts),all);
+  assert_eq!([all[1].0,all[2].0],[fires[0].0,fires[1].0]);
+  for id in [52,54]{scripts.stage().thing_mut(id).unwrap().fires=vec![(false,0.0)];}
+  for id in [53,56]{scripts.stage().thing_mut(id).unwrap().actions.clear();}
+  scripts.step(0.01);
+  assert_eq!(named(&heard(&mut scripts)),[("Fire01.wav".to_string(),3100.0)]);
  }
  #[test] fn a_fire_burns_until_it_is_put_out(){
   let mut stage=stage();

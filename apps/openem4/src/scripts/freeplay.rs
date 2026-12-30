@@ -758,6 +758,7 @@ impl Stage {
  pub(super) fn lay_cushion(&mut self,house:u64){
   let Some(place)=self.cushion_place(house) else{return};
   let laid=self.appear(CUSHION_LAID,OBJECT,place);
+  self.play(format!("{TOOL_SOUNDS}Cushion01.wav"),Some(place),false);
   self.freeplay.cushions.push(house);
   self.freeplay.litter.push((self.seconds+LITTER,vec![laid]));
  }
