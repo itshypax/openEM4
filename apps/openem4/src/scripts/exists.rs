@@ -21,7 +21,7 @@ impl Stage {
  /// Whether one of the things asked for is there. What has a name nobody here knows counts as there.
  pub(super) fn exists(&mut self,what:i64)->bool{
   if what==0||what>>ASKED.len()!=0{return true;}
-  let ids:Vec<u64>=self.things().filter(|thing|!thing.hidden).map(|thing|thing.id).collect();
+  let ids:Vec<u64>=self.things().filter(|thing|!thing.hidden&&thing.kind!=LOOSE_FIRE).map(|thing|thing.id).collect();
   (0..ASKED.len()).filter(|at|what>>at&1==1).any(|at|ids.iter().any(|&id|self.is_one(id,ASKED[at])))
  }
  fn is_one(&mut self,id:u64,what:&str)->bool{

@@ -2,6 +2,7 @@
 //! Layout learned from the map files of the game and of mods, checked against all of them.
 use std::io::{self,ErrorKind};
 use serde::{Deserialize,Serialize};
+use crate::e4p_assembly::{FireChild,FireEffect};
 
 /// World units between two heightmap samples.
 pub const CELL:f32=64.0;
@@ -74,6 +75,8 @@ pub struct Map {
  pub spawn_points:Vec<SpawnPoint>,
  pub bridge_points:Vec<BridgePoint>,
  pub landings:Vec<Landing>,
+ /// The places where the map itself can burn, such as a puddle of oil. `position` is on the map, the rest is as on a prototype.
+ pub fires:Vec<FireChild>,
  /// Where the camera stands when the map starts; absent where the block of the cameras was not found.
  pub view:Option<View>,
  /// The cameras scenes fly to, by name.
@@ -290,13 +293,13 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let areas=scan_areas(&bytes[r.at.min(bytes.len())..]);
  let triggers=scan_triggers(&bytes[r.at.min(bytes.len())..]);
  let rest=&bytes[r.at.min(bytes.len())..];
- let (liquids,paths,spawn_points,bridge_points,landings)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest),scan_landings(rest));
+ let (liquids,paths,spawn_points,bridge_points,landings,fires)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest),scan_landings(rest),scan_fires(rest));
  let (view,cameras,talk)=scan_cameras(rest).map_or((None,Vec::new(),Talk::default()),|(view,cameras,at)|(Some(view),cameras,talk(rest,at).unwrap_or_default()));
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
  let (sky,light)=scan_sky(rest).unwrap_or_default();
- Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,view,cameras,talk,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
+ Ok(Map{version,width,height,heights,floor_texture,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,fires,view,cameras,talk,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
 }
 
 /// Skips the string terminator and the boundary polygons that precede the object count.
@@ -399,6 +402,7 @@ const RECORD:u32=0x103;
 const VEHICLE_PART:u32=0x108;
 const PERSON_PART:u32=0x10c;
 const VIRTUAL:u32=64;
+const FIRE:u32=128;
 const TRIGGER:u32=2048;
 const LIQUID:u32=32;
 const PATH:u32=256;
@@ -597,6 +601,31 @@ fn scan_scoring(bytes:&[u8])->Option<Scoring>{
   (shares==100&&rows.iter().all(|row|row[0]<=row[1])&&award<=6&&least<=100).then_some(Scoring{rows})
  })
 }
+/// A text of one byte a letter with its length before it and a zero behind it, and where it goes on after that.
+fn narrow_text(bytes:&[u8],at:usize)->Option<(String,usize)>{
+ let end=at+4+u32_at(bytes,at)? as usize;
+ (end-at<=260&&bytes.get(end)==Some(&0)).then(||(bytes[at+4..end].iter().map(|&b|b as char).collect(),end+1))
+}
+fn scan_fires(bytes:&[u8])->Vec<FireChild>{
+ records(bytes,FIRE).into_iter().filter_map(|(name,id,_,body)|{
+  let float=|at:usize|f32_at(bytes,at);
+  let place=|at:usize|Some([float(at)?,float(at+4)?,float(at+8)?]);
+  let (material,after)=narrow_text(bytes,body+24)?;
+  // A number that is 0 in all maps, then what the small and what the large fire shows.
+  let (mut effects,mut at)=(Vec::new(),after+4);
+  for large in [false,true] {
+   let count=u32_at(bytes,at)?;
+   at+=4;
+   if count>64{return None;}
+   for _ in 0..count {
+    let (name,after)=narrow_text(bytes,at)?;
+    effects.push(FireEffect{large,name,position:place(after)?,turn:float(after+12)?});
+    at=after+24;
+   }
+  }
+  Some(FireChild{name,id,position:place(body+4)?,reach:[float(body+16)?,float(body+20)?],unlinked:false,inside:false,material,effects})
+ }).collect()
+}
 fn scan_ambience(bytes:&[u8])->Vec<Ambience>{
  records(bytes,AMBIENCE).into_iter().filter_map(|(name,_,_,body)|{
   let (points,rest)=line(bytes,body+4)?;
@@ -770,6 +799,25 @@ mod tests {
   let map=parse(&bytes).unwrap();
   let area=Area{name:"tdealer1".into(),id:9,min:[1.0,2.0,3.0],max:[4.0,5.0,6.0],terrain:String::new(),points};
   assert_eq!((map.areas,map.triggers),(vec![],vec![Trigger{area,by:12,name:"customer".into()}]));
+ }
+ #[test] fn reads_places_that_burn_with_what_they_show(){
+  let mut bytes=sample(0x123,&[]);
+  let text=|text:&str|[&(text.len() as u32).to_le_bytes()[..],text.as_bytes(),&[0]].concat();
+  let floats=|all:&[f32]|all.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<u8>>();
+  let puddle=|small:u32|{
+   let mut puddle:Vec<u8>=[RECORD,FIRE,9].iter().flat_map(|v|v.to_le_bytes()).collect();
+   wide("oil",&mut puddle);
+   puddle.extend(floats(&[-1.0,-2.0,-3.0,1.0,2.0,3.0]));
+   puddle.extend(0x104u32.to_le_bytes());
+   puddle.extend([floats(&[10.0,20.0,-5.0,150.0,230.0]),text("Oilm04"),vec![0;4],small.to_le_bytes().to_vec(),text("smoke"),floats(&[1.0,2.0,3.0,90.0,0.0,0.0]),1u32.to_le_bytes().to_vec(),text("blaze"),floats(&[0.0;6])].concat());
+   puddle
+  };
+  bytes.extend(puddle(1));
+  // One that ends too early is none.
+  bytes.extend(puddle(5000));
+  let map=parse(&bytes).unwrap();
+  assert_eq!(map.fires,vec![FireChild{name:"oil".into(),id:9,position:[10.0,20.0,-5.0],reach:[150.0,230.0],unlinked:false,inside:false,material:"Oilm04".into(),effects:vec![
+   FireEffect{large:false,name:"smoke".into(),position:[1.0,2.0,3.0],turn:90.0},FireEffect{large:true,name:"blaze".into(),position:[0.0;3],turn:0.0}]}]);
  }
  #[test] fn reads_lakes_and_rivers(){
   let mut bytes=sample(0x123,&[]);

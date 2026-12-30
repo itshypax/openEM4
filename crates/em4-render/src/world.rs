@@ -96,7 +96,7 @@ pub struct WorldRenderer {
  gpu:crate::Gpu,depth:wgpu::TextureView,
  camera_buffer:wgpu::Buffer,camera_layout:wgpu::BindGroupLayout,camera_bind:wgpu::BindGroup,lamps:wgpu::TextureView,beam:wgpu::TextureView,terrain_params:[f32;4],
  texture_layout:wgpu::BindGroupLayout,shiny_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
- solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,water:wgpu::RenderPipeline,glass:wgpu::RenderPipeline,blended:wgpu::RenderPipeline,pane:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
+ solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,water:wgpu::RenderPipeline,glass:[wgpu::RenderPipeline;2],blended:[wgpu::RenderPipeline;2],pane:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
  smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,fall:wgpu::RenderPipeline,
  pub weather:Weather,
  /// The colours of the light, from a side that is turned away from the sun to one that faces it.
@@ -208,8 +208,8 @@ impl WorldRenderer {
   let solid=pipeline("solid models",&texture_layout,"vs_model","fs_solid",&model_buffers,wgpu::BlendState::REPLACE,true);
   let shiny=pipeline("shiny models",&shiny_layout,"vs_shiny","fs_shiny",&model_buffers,wgpu::BlendState::REPLACE,true);
   let water=pipeline("water",&shiny_layout,"vs_model","fs_water",&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
-  let glass=pipeline("glass models",&shiny_layout,"vs_shiny","fs_glass",&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
-  let blended=pipeline("blended models",&texture_layout,"vs_model","fs_blended",&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
+  let glass=[("fs_glass_firm",true),("fs_glass",false)].map(|(fs,firm)|pipeline("glass models",&shiny_layout,"vs_shiny",fs,&model_buffers,wgpu::BlendState::ALPHA_BLENDING,firm));
+  let blended=[("fs_blended_firm",true),("fs_blended",false)].map(|(fs,firm)|pipeline("blended models",&texture_layout,"vs_model",fs,&model_buffers,wgpu::BlendState::ALPHA_BLENDING,firm));
   // Light hides nothing, and neither does a particle, so they leave the depth alone.
   let glow=pipeline("glowing models",&texture_layout,"vs_model","fs_glow",&model_buffers,light(false),false);
   let pane=pipeline("ceiling lights",&texture_layout,"vs_model","fs_glow",&model_buffers,wgpu::BlendState{alpha:keep,color:wgpu::BlendComponent{
@@ -427,7 +427,7 @@ impl WorldRenderer {
     pass.draw_indexed(0..t.index_count,0,0..1);
    }
    // Blended surfaces and light go last so they see everything solid behind them.
-   for (pipeline,wanted) in [(&self.solid,Surface::Solid),(&self.shiny,Surface::Shiny),(&self.water,Surface::Water),(&self.glass,Surface::Glass),(&self.blended,Surface::Blended),(&self.pane,Surface::Pane),(&self.glow,Surface::Glow),(&self.lamp,Surface::Lamp)] {
+   for (pipeline,wanted) in [(&self.solid,Surface::Solid),(&self.shiny,Surface::Shiny),(&self.water,Surface::Water),(&self.glass[0],Surface::Glass),(&self.blended[0],Surface::Blended),(&self.glass[1],Surface::Glass),(&self.blended[1],Surface::Blended),(&self.pane,Surface::Pane),(&self.glow,Surface::Glow),(&self.lamp,Surface::Lamp)] {
     if wanted==Surface::Lamp&&self.night<=0.0{continue;}
     pass.set_pipeline(pipeline);
     for m in &self.models {

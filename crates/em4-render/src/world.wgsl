@@ -68,9 +68,14 @@ fn placed(v: ModelIn) -> ModelOut {
  if (texel.a < 0.5) { discard; }
  return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal) + lamps(v.world))), 1.0);
 }
-@fragment fn fs_blended(v: ModelOut) -> @location(0) vec4<f32> {
+// Blended surfaces are drawn twice: first where they cover what is behind them, then where one looks through them.
+// Only the first hides what is drawn later, or a fire would vanish behind a pane.
+const FIRM: f32 = 0.9;
+@fragment fn fs_blended_firm(v: ModelOut) -> @location(0) vec4<f32> { return blended(v, FIRM, 2.0); }
+@fragment fn fs_blended(v: ModelOut) -> @location(0) vec4<f32> { return blended(v, 0.05, FIRM); }
+fn blended(v: ModelOut, least: f32, most: f32) -> vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
- if (texel.a < 0.05) { discard; }
+ if (texel.a < least || texel.a >= most) { discard; }
  return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal) + lamps(v.world))), texel.a);
 }
 struct ShinyOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) seen: vec3<f32>, @location(3) facing: vec3<f32>, @location(4) world: vec3<f32> };
@@ -101,10 +106,12 @@ fn mirrored(v: ShinyOut, color: vec3<f32>, amount: f32) -> vec3<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
  return vec4<f32>(fogged(v.position, mirrored(v, texel.rgb, texel.a)), 1.0);
 }
-@fragment fn fs_glass(v: ShinyOut) -> @location(0) vec4<f32> {
+@fragment fn fs_glass_firm(v: ShinyOut) -> @location(0) vec4<f32> { return glass(v, FIRM, 2.0); }
+@fragment fn fs_glass(v: ShinyOut) -> @location(0) vec4<f32> { return glass(v, 0.05, FIRM); }
+fn glass(v: ShinyOut, least: f32, most: f32) -> vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
  let color = mirrored(v, texel.rgb, 1.0);
- if (texel.a < 0.05) { discard; }
+ if (texel.a < least || texel.a >= most) { discard; }
  return vec4<f32>(fogged(v.position, color), texel.a);
 }
 // Four waves that run in different ways tilt the water. Far away they are smaller than a pixel and would only flicker.

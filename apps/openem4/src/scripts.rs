@@ -3,7 +3,7 @@
 //! which the world reads to follow them.
 use serde::{Deserialize,Serialize};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
-use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Landing,Liquid,Map,Scoring,Talk,Trigger,View},e4p_assembly,emitter};
+use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Landing,Liquid,Map,Scoring,Talk,Trigger,View},e4p_assembly::{self,FireChild},emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{funds::Funds,game::{word,Word}};
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
@@ -38,6 +38,8 @@ const LONGEST:f64=500.0;
 const FLOOR:i64=1;
 const STREET:i64=1<<20;
 const VIRTUAL:i64=64;
+/// A place of the map that can burn, apart from every object.
+const LOOSE_FIRE:i64=128;
 /// The lines of a map are no things. The number is this engine's own.
 const PATH:i64=0x7005;
 /// Where a new action goes in the list of a thing. Scripts only pass these names on, so the numbers are free.
@@ -1244,8 +1246,10 @@ impl Floor {
  }
 }
 fn distance(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f64>().sqrt()}
-/// How much of the heat of a fire reaches a place: all within the first radius and none beyond the second.
-fn arriving(from:[f64;3],at:[f64;3],reach:[f64;2])->f64{((reach[1]-distance(from,at))/(reach[1]-reach[0]).max(1e-3)).clamp(0.0,1.0)}
+/// How much of the heat of a fire reaches something of a size: all within the first radius and none beyond the second.
+/// A place that can burn is as large as its own first radius. Only so do the fires that the maps lay out in a row, such as
+/// the oil of mission 4, light each other: from middle to middle most of them are too far apart.
+fn arriving(from:[f64;3],at:[f64;3],reach:[f64;2],size:f64)->f64{((reach[1]-distance(from,at)+size)/(reach[1]-reach[0]).max(1e-3)).clamp(0.0,1.0)}
 /// The way of a thing to another: the speed it ends with, how long it turns on the spot, and once it is under way where
 /// it began, how it was turned, how fast it was and for how long it has been going.
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
@@ -1311,21 +1315,13 @@ impl Stage {
    let stem=path.strip_suffix(".e4p").unwrap_or(path);
    let other=Some(stem.strip_suffix("injured").map_or_else(||format!("{stem}injured.e4p"),|empty|format!("{empty}.e4p")))
     .filter(|other|self.root.as_ref().is_some_and(|root|assets::resolve_game_ref(root,other).is_some()));
-   if self.materials.is_none() {
-    let text=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,"Specs/materials.xml")).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
-    self.materials=Some(materials(&text));
-   }
-   let (fires,effects)=e4p_assembly::fire_children(&bytes).into_iter().map(|fire|{
-    let material=self.materials.as_ref().and_then(|materials|materials.get(&fire.material.to_lowercase())).copied().unwrap_or_default();
-    (Place{name:fire.name,id:fire.id,at:fire.position,material,reach:fire.reach.map(f64::from),linked:!fire.unlinked,inside:fire.inside},
-     fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
-   }).unzip();
+   let (fires,effects)=e4p_assembly::fire_children(&bytes).into_iter().map(|fire|self.fire_place(fire)).unzip();
    let particle=e4p_assembly::particle(&bytes);
    let lasts=particle.as_ref().and_then(|name|{
     let file=assets::resolve_game_ref(self.root.as_ref()?,&format!("Emitters/{name}.xml"))?;
     emitter::duration(&emitter::layers(&assets::read_text(&file).ok()?)).map(f64::from)
    });
-   let made=e4p_assembly::material(&bytes).and_then(|name|self.materials.as_ref()?.get(&name.to_lowercase())).copied().unwrap_or_default();
+   let made=e4p_assembly::material(&bytes).map(|name|self.material(&name)).unwrap_or_default();
    let (doors,cushion)=(e4p_assembly::entrances(&bytes),e4p_assembly::jump_target(&bytes));
    let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
    let [siren,gender,voice]=e4p_assembly::sounds(&bytes).map(i64::from);
@@ -1333,6 +1329,24 @@ impl Stage {
     passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,explosion:e4p_assembly::explosion(&bytes),resistance:e4p_assembly::resistances(&bytes),made,doors,cushion,hinged,floor});
   }
   &self.prototypes[path]
+ }
+ /// What the game says of a material.
+ fn material(&mut self,name:&str)->Material{
+  let root=&self.root;
+  self.materials.get_or_insert_with(||materials(&root.as_ref().and_then(|root|assets::resolve_game_ref(root,"Specs/materials.xml")).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default()))
+   .get(&name.to_lowercase()).copied().unwrap_or_default()
+ }
+ /// A place that can burn and what it shows then.
+ fn fire_place(&mut self,fire:FireChild)->(Place,Vec<(bool,String,[f32;3],f32)>){
+  (Place{material:self.material(&fire.material),name:fire.name,id:fire.id,at:fire.position,reach:fire.reach.map(f64::from),linked:!fire.unlinked,inside:fire.inside},
+   fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
+ }
+ /// Adds a place of the map that can burn: a thing nobody sees or clicks, with a prototype of its own that has just this place.
+ fn add_fire(&mut self,fire:&FireChild){
+  let (place,effects)=self.fire_place(FireChild{position:[0.0;3],..fire.clone()});
+  let prototype=format!("fire {}",fire.id);
+  self.prototypes.insert(prototype.clone(),Prototype{fires:vec![place],effects:vec![effects],..Prototype::default()});
+  self.add(Thing::new(fire.id.into(),&fire.name,&prototype,LOOSE_FIRE,fire.position.map(f64::from)));
  }
  /// The places where a thing can burn as its prototype has them; the thing gets one fire for each.
  fn fire_places(&mut self,id:u64)->Vec<Place>{
@@ -1502,14 +1516,15 @@ impl Stage {
   let what=what.to_lowercase();
   let burns=|thing:&&Thing|thing.burning();
   let house=|thing:&&Thing|matches!(thing.kind,HOUSE|OPEN_HOUSE);
+  let object=|thing:&&Thing|!house(thing)&&thing.kind!=LOOSE_FIRE;
   // Whom a mission beds down in a house and leaves blocked there is seen to: d03 is won with five of them in its tent.
   let bedded=|thing:&Thing|thing.house.is_some()&&thing.flags.get(&TRAPPED)==Some(&true);
   let lying=|dead:bool,role:Option<i64>|self.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&!bedded(thing)&&thing.role!=ANIMAL&&thing.hurt.is_some()&&thing.dead==dead&&role.is_none_or(|role|thing.role==role)).count();
   let ever=|all:&HashMap<u64,i64>,role:Option<i64>|all.values().filter(|had|role.is_none_or(|role|**had==role)).count();
   let counted=match what.as_str() {
-   "burning objects"=>self.things().filter(|thing|burns(thing)&&!house(thing)).count(),
+   "burning objects"=>self.things().filter(|thing|burns(thing)&&object(thing)).count(),
    "burning houses"=>self.things().filter(|thing|burns(thing)&&house(thing)).count(),
-   "burnt objects"=>self.things().filter(|thing|thing.burnt==BURNT&&!house(thing)).count(),
+   "burnt objects"=>self.things().filter(|thing|thing.burnt==BURNT&&object(thing)).count(),
    "burnt houses"=>self.things().filter(|thing|thing.burnt==BURNT&&house(thing)).count(),
    "contaminated persons"=>self.things().filter(|thing|!thing.tainted.is_empty()).count(),
    "injured persons"=>lying(false,None),
@@ -1867,6 +1882,16 @@ impl Stage {
  /// What scripts ask of one place where a thing can burn.
  fn fire(&mut self,id:u64,index:usize,name:&str,args:&[Value])->Option<Value>{
   let Place{name:label,at:place,material,..}=self.fire_places(id).get(index)?.clone();
+  if name=="GetEnergy"||name=="HasName"||name=="HasNamePrefix" {
+   let spent=self.thing(id)?.spent.get(index).copied().unwrap_or(0.0);
+   let asked=args.first().map_or(String::new(),Value::to_text).to_lowercase();
+   return Some(match name {
+    // What is left to burn, from 1 down to 0.
+    "GetEnergy"=>Value::Float(if material.burns>0.0{(1.0-spent/material.burns).max(0.0)}else{1.0}),
+    "HasName"=>truth(label.to_lowercase()==asked),
+    _=>truth(label.to_lowercase().starts_with(&asked)),
+   });
+  }
   let now=self.seconds;
   let thing=self.thing_mut(id)?;
   if name=="Burn"&&!thing.burning()&&!thing.quiet.contains(&index){thing.effect=Some(now);}
@@ -1966,8 +1991,8 @@ impl Stage {
   // shortcut: walls hold no heat back; ask for the house a person and a fire are in once somebody is seen to fall behind one.
   let scorched:Vec<(u64,f64,[f64;3],f64)>=self.standing().filter_map(|person|{
    let bears=self.prototypes.get(&person.prototype).map_or(0.0,|prototype|prototype.made.resistance);
-   let heat:f64=sources.iter().map(|&(from,heat,reach,_)|(heat*arriving(from,person.position,reach)-bears).max(0.0)).sum();
-   let (from,_,reach,_)=sources.iter().max_by(|a,b|(a.1*arriving(a.0,person.position,a.2)).total_cmp(&(b.1*arriving(b.0,person.position,b.2))))?;
+   let heat:f64=sources.iter().map(|&(from,heat,reach,_)|(heat*arriving(from,person.position,reach,0.0)-bears).max(0.0)).sum();
+   let (from,_,reach,_)=sources.iter().max_by(|a,b|(a.1*arriving(a.0,person.position,a.2,0.0)).total_cmp(&(b.1*arriving(b.0,person.position,b.2,0.0))))?;
    (heat>0.0).then_some((person.id,heat,*from,reach[1]))
   }).collect();
   for (id,heat,from,reach) in scorched {
@@ -1982,7 +2007,7 @@ impl Stage {
    for (number,place) in prototype.fires.iter().enumerate().filter(|(number,place)|place.linked&&!thing.quiet.contains(number)&&!thing.fires.get(*number).is_some_and(|fire|fire.0)
     &&!thing.spent.get(*number).is_some_and(|&spent|place.material.burns>0.0&&spent>=place.material.burns)) {
     let at=world(thing.position,&thing.rotation,place.at);
-    let reaching:f64=sources.iter().map(|&(from,heat,reach,_)|heat*arriving(from,at,reach)).sum();
+    let reaching:f64=sources.iter().map(|&(from,heat,reach,_)|heat*arriving(from,at,reach,place.reach[0])).sum();
     let material=place.material;
     let taken=(reaching-material.resistance).max(0.0);
     let has=(self.heated.get(&(thing.id,number)).copied().unwrap_or(0.0)+(taken-material.cooling)*dt).max(0.0);
@@ -2983,7 +3008,7 @@ impl Stage {
   // A number asks for a kind, a text for a name.
   let (name,kind)=match which.map(Value::plain){Some(Value::Int(kind))=>(None,Some(kind)),other=>(other.as_ref().map(Value::to_text),None)};
   if actors&&kind==Some(PATH){return Value::List(Rc::new((0..self.paths.len() as u64).map(|path|Value::Native(Rc::from("Path"),path)).collect::<Vec<_>>().into()));}
-  Value::List(Rc::new(self.things().filter(|t|(actors||t.kind!=VIRTUAL)&&t.kind!=FLOOR&&name.as_ref().is_none_or(|n|t.is_named(n))&&kind.is_none_or(|k|t.kind==k))
+  Value::List(Rc::new(self.things().filter(|t|(actors||t.kind&(VIRTUAL|LOOSE_FIRE)==0)&&t.kind!=FLOOR&&name.as_ref().is_none_or(|n|t.is_named(n))&&kind.is_none_or(|k|t.kind==k))
    .map(|t|handle(t.id)).collect::<Vec<_>>().into()))
  }
  /// Has a thing put water on another: until its fire is out, or with `cool` for as long as it is left to.
@@ -3254,7 +3279,7 @@ impl Stage {
    },
    "Game::GetGameObjects"=>self.list(args.first(),false),
    "Game::GetActors"=>self.list(args.first(),true),
-   "Game::GetGameObjectsWithPrefix"=>Value::List(Rc::new(self.things().filter(|t|t.kind!=VIRTUAL&&t.kind!=FLOOR&&t.begins(&text(0))).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
+   "Game::GetGameObjectsWithPrefix"=>Value::List(Rc::new(self.things().filter(|t|t.kind&(VIRTUAL|LOOSE_FIRE|FLOOR)==0&&t.begins(&text(0))).map(|t|handle(t.id)).collect::<Vec<_>>().into())),
    "Game::GetSelectedGameObjects"=>Value::List(Rc::new(self.selected.iter().filter(|&&id|self.thing(id).is_some()).map(|&id|handle(id)).collect::<Vec<_>>().into())),
    "Game::GetNumSelectedGameObjects"=>Value::Int(self.selected.iter().filter(|&&id|self.thing(id).is_some()).count() as i64),
    _ if name.starts_with("Input::")&&name.ends_with("Pressed")=>Value::Int(self.keys.contains(&name) as i64),
@@ -3379,7 +3404,7 @@ impl Stage {
      let kinds=args.get(2).map_or(!0,Value::int);
      // What is hidden stands in nobody's way: mission 13 keeps replacements in the area it lets fall. Who sits in a vehicle
      // is in there: mission 19 looks into the vehicles itself and takes any other driver for somebody left in the tunnel.
-     let found:Vec<Value>=self.things().filter(|t|!t.hidden&&!t.seated()&&t.kind&kinds!=0&&t.kind!=VIRTUAL&&t.kind!=FLOOR&&(if name.ends_with("Trigger"){self.trips(&text(0),t.position)}else{self.within(&text(0),t.position)})).map(|t|handle(t.id)).collect();
+     let found:Vec<Value>=self.things().filter(|t|!t.hidden&&!t.seated()&&t.kind&kinds&!(VIRTUAL|LOOSE_FIRE|FLOOR)!=0&&(if name.ends_with("Trigger"){self.trips(&text(0),t.position)}else{self.within(&text(0),t.position)})).map(|t|handle(t.id)).collect();
      out.borrow_mut().extend(found);
     }
     Value::Void
@@ -4359,9 +4384,9 @@ impl Host for Stage {
    Some(Value::Native(kind,fire)) if &**kind=="Fire"=>self.fire(fire/FIRES,(fire%FIRES) as usize,name,args),
    Some(Value::Native(kind,path)) if &**kind=="Path"=>self.path(*path as usize,name,args),
    Some(Value::List(list))=>match name {
-    "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"|"GetNumPaths"|"GetNumOpenHouses"=>Some(Value::Int(list.borrow().len() as i64)),
+    "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"|"GetNumPaths"|"GetNumOpenHouses"|"GetNumFireObjects"=>Some(Value::Int(list.borrow().len() as i64)),
     "GetNumBurningObjects"=>Some(Value::Int(list.borrow().iter().filter(|value|id_of(Some(value)).and_then(|id|self.thing(id)).is_some_and(Thing::burning)).count() as i64)),
-    "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"|"GetPath"|"GetOpenHouse"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
+    "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"|"GetPath"|"GetOpenHouse"|"GetFireObject"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
     "ContainsSquad"|"ContainsNonSquad"|"ContainsPoliceSquad"=>{
      let list=list.borrow();
      let mut things=list.iter().filter_map(|value|self.thing(id_of(Some(value))?)).filter(|thing|matches!(thing.kind,PERSON|VEHICLE));
@@ -4417,6 +4442,8 @@ impl Host for Stage {
    // All of these are the same thing seen as what it is, as in `Vehicle v(Caller);`.
    "PathList"=>Some(Value::List(Rc::new(self.paths.iter().enumerate().filter(|(_,path)|args.first().is_some_and(|name|path.0.eq_ignore_ascii_case(&name.to_text())))
     .map(|(i,_)|Value::Native(Rc::from("Path"),i as u64)).collect::<Vec<_>>().into()))),
+   "FireObjectList"=>Some(Value::List(Rc::new(self.things().filter(|t|t.kind==LOOSE_FIRE&&args.first().is_some_and(|name|t.is_named(&name.to_text()))).map(|t|Value::Native(Rc::from("Fire"),t.id*FIRES)).collect::<Vec<_>>().into()))),
+   "FireObject" if id_of(args.first()).and_then(|id|self.thing(id)).is_some_and(|thing|thing.kind==LOOSE_FIRE)=>Some(Value::Native(Rc::from("Fire"),id_of(args.first())?*FIRES)),
    "GameObject"|"Actor"|"House"|"FireObject"|"Path"=>Some(args.first().map_or(Value::Void,Value::plain)),
    // A thing seen as what it is not is no thing: scripts wrap all of a name as vehicles and go on with those that are valid.
    "Vehicle"|"Person"|"OpenHouse"=>{
@@ -4575,6 +4602,7 @@ impl Scripts {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
    stage.add(Thing::new(area.id as u64,&area.name,"",VIRTUAL,centre));
   }
+  for fire in &map.fires{stage.add_fire(fire);}
   for object in &map.objects{stage.divide(object.id as u64);}
   let mut scripts=Scripts::new(stage);
   let bases=[assets::base_data(root).filter(|base|base!=root),Some(root.to_path_buf())];
@@ -4919,7 +4947,9 @@ impl Scripts {
   self.attend(dt);
   // The mission hears what fire does to things, and may say no to an explosion.
   for (event,id) in self.interp.host.spread(f64::from(dt)) {
-   let refused=self.ask_mission(event,vec![handle(id)]).is_some_and(|answer|!answer.truth());
+   // What the mission is asked about is an object, and a place of the map that burns is none.
+   let object=self.interp.host.thing(id).is_some_and(|thing|thing.kind!=LOOSE_FIRE);
+   let refused=object&&self.ask_mission(event,vec![handle(id)]).is_some_and(|answer|!answer.truth());
    if event!="OnExplode"{continue;}
    let stage=&mut self.interp.host;
    if !refused {
@@ -4965,7 +4995,7 @@ impl Scripts {
   let aiming:Vec<(u64,[f64;3])>=stage.things().filter(|t|t.auto&&t.hose.is_some()&&t.actions.is_empty()).map(|t|(t.id,t.position)).collect();
   for (id,at) in aiming {
    let far=|t:&Thing|(t.position[0]-at[0]).hypot(t.position[1]-at[1]);
-   let Some((target,to))=stage.things().filter(|t|!t.hidden&&t.burning()&&far(t)<=JET.0).min_by(|a,b|far(a).total_cmp(&far(b))).map(|t|(t.id,t.position)) else{continue};
+   let Some((target,to))=stage.things().filter(|t|!t.hidden&&t.burning()&&t.kind!=LOOSE_FIRE&&far(t)<=JET.0).min_by(|a,b|far(a).total_cmp(&far(b))).map(|t|(t.id,t.position)) else{continue};
    stage.push(id,NEW_LIST,Action::Turn(to,target));
    stage.fight(id,APPEND,target,JET.1,false);
   }
@@ -5699,6 +5729,7 @@ pub fn strings(xml:&str)->Vec<(String,String)>{
 #[cfg(test)]
 mod tests {
  use super::*;
+ use em4_formats::e4p_assembly::FireEffect;
 
  fn place(name:&str,at:[f32;3],hottest:f64)->Place{Place{name:name.into(),at,material:Material{hottest,..Material::default()},..Place::default()}}
  fn stage()->Stage{
@@ -5796,6 +5827,26 @@ mod tests {
   stage.fire(80,0,"Restart",&[]);
   stage.method(80,"Burn",&[]);
   assert_eq!(state(&stage),(true,0));
+ }
+ #[test] fn a_fire_of_the_map_itself_burns_on_to_the_next(){
+  let mut stage=Stage::default();
+  stage.materials=Some(HashMap::from([("oil".into(),Material{hottest:5000.0,combustion:2000.0,burns:4.0,..Material::default()})]));
+  let puddle=|id,name:&str,x|FireChild{name:name.into(),id,position:[x,0.0,0.0],reach:[150.0,230.0],unlinked:false,inside:false,material:"Oil".into(),effects:vec![FireEffect{large:true,name:"blaze".into(),position:[0.0,0.0,9.0],turn:0.0}]};
+  for fire in [puddle(60,"oil",0.0),puddle(61,"oil_",350.0),puddle(62,"far",900.0)]{stage.add_fire(&fire);}
+  let mut scripts=Scripts::new(stage);
+  let burning=|scripts:&mut Scripts|[60,61,62].map(|id|scripts.stage().thing(id).unwrap().burning());
+  scripts.add("object M : MissionScript { FireObject mOil; int seen; void Start() { FireObjectList all(\"oil\"); seen = all.GetNumFireObjects(); mOil = *all.GetFireObject(0); GameObjectList things = Game::GetGameObjects(\"oil\"); seen += 100 * things.GetNumObjects(); mOil.Burn(); }
+   void Look() { ActorList all(\"oil\"); FireObject one = FireObject(all.GetActor(0)); System::Log(\"%d %d %d %d\", seen, (int)(one.GetEnergy() * 100.0f), mOil.IsBurning(), Mission::GetCounter(\"Burning Objects\")); } };").unwrap();
+  scripts.start();
+  assert_eq!((burning(&mut scripts),scripts.stage().effects().len()),([true,false,false],1));
+  for _ in 0..20{scripts.step(0.1);}
+  assert_eq!(burning(&mut scripts),[true,true,false]);
+  scripts.ask_mission("Look",Vec::new());
+  let said=scripts.stage().log.last().cloned();
+  assert!(said.as_deref().is_some_and(|line|line=="1 49 1 0"),"{said:?}");
+  // It burns out and does not count as something that burnt down.
+  for _ in 0..80{scripts.step(0.1);}
+  assert_eq!((burning(&mut scripts),scripts.stage().count("Burnt Objects")),([false;3],0));
  }
  #[test] fn nothing_harms_whom_a_script_spares(){
   let mut stage=Stage::default();
@@ -6517,7 +6568,7 @@ mod tests {
    reach:[50.0,200.0],linked,..Place::default()}],..Prototype::default()};
   stage.prototypes.insert("bush.e4p".into(),bush(true));
   stage.prototypes.insert("stone.e4p".into(),bush(false));
-  for (id,prototype,x) in [(71,"bush.e4p",0.0),(72,"bush.e4p",100.0),(73,"bush.e4p",260.0),(74,"stone.e4p",-100.0)]{stage.add(Thing::new(id,"bush",prototype,OBJECT,[x,0.0,0.0]));}
+  for (id,prototype,x) in [(71,"bush.e4p",0.0),(72,"bush.e4p",150.0),(73,"bush.e4p",360.0),(74,"stone.e4p",-100.0)]{stage.add(Thing::new(id,"bush",prototype,OBJECT,[x,0.0,0.0]));}
   stage.method(71,"Burn",&[]);
   let burning=|stage:&Stage|[71,72,73,74].map(|id|stage.thing(id).unwrap().burning());
   // It starts cold and is half as hot as it gets after half its time.

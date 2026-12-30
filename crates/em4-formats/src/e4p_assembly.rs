@@ -245,12 +245,12 @@ pub fn default_animation(bytes:&[u8])->Option<String>{names(bytes,"defanim").int
 pub fn commands(bytes:&[u8])->Vec<String>{names(bytes,"command")}
 /// What a fire shows: the name of an emitter, where it sits on the model and how far it is turned about
 /// the upright axis, in degrees. `large` ones belong to the fire at its height, the others to a small one.
-#[derive(Debug,Clone,PartialEq)]
+#[derive(Debug,Clone,PartialEq,serde::Serialize)]
 pub struct FireEffect {pub large:bool,pub name:String,pub position:[f32;3],pub turn:f32}
 /// A place on a prototype where its objects can burn: its name for scripts, the `ID` by which maps call it, where it sits on the
 /// model, the material that says how hot it gets, and what burning there looks like. `reach` is its
 /// `InnerRadius` and its `OuterRadius`, `unlinked` whether its `Unlink` is set and `inside` whether its `Inhouse` is.
-#[derive(Debug,Clone,PartialEq)]
+#[derive(Debug,Clone,PartialEq,serde::Serialize)]
 pub struct FireChild {pub name:String,pub id:u32,pub position:[f32;3],pub reach:[f32;2],pub unlinked:bool,pub inside:bool,pub material:String,pub effects:Vec<FireEffect>}
 /// The places where the objects of a prototype can burn.
 pub fn fire_children(bytes:&[u8])->Vec<FireChild>{
