@@ -1688,6 +1688,8 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
 /// Most objects of one prototype that scripts have in the world at a time, and most of the map that show as another model.
 // shortcut: the 65th tree of a kind that burns down keeps its leaves; let instances grow once a fire gets that far in play.
 const PROPS:usize=64;
+/// The stretcher helicopters let down on the rope, empty and with somebody on it, and how many can hang at a time.
+const LITTERS:([&str;2],usize)=(["mod:Models/Objects/ObjectChildren/fgr_t_stretcher01.V3O","mod:Models/Objects/ObjectChildren/fgr_t_stretcher02.V3O"],4);
 /// An object scripts created: which model shows it and which instance of that.
 struct Prop {thing:u64,kind:usize,slot:u32}
 /// How an object of a prototype shows: as it is, without the parts that are objects of their own or are switched off, as a
@@ -1799,6 +1801,11 @@ fn due(cycles:f32,count:usize,once:bool)->usize{
  let part=if once{cycles.min(1.0)}else{cycles.fract()};
  ((part*count as f32) as usize).min(count-1)
 }
+/// The pair of animations in which this person takes somebody over the shoulder or down from there, if it does.
+fn heaves(stage:&Stage,id:u64)->Option<(&'static str,&'static str,f32)>{
+ let animation=stage.thing(id)?.animation();
+ scripts::HEAVES.into_iter().find(|pair|pair.0==animation)
+}
 /// Walks the persons scripts sent somewhere, and tells scripts where they are and when they are there.
 /// The others stand in the animation scripts gave them.
 // shortcut: they walk through each other and through vehicles; give them ground of their own once crowds are looked at.
@@ -1806,8 +1813,13 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
  // Who has somebody over the shoulder walks and stands with it, and the one carried hangs there in the pose that goes
  // with his: the animations of the game come in such pairs. It is where he was a frame ago.
  let carried:Vec<(u64,u64)>=figures.iter().filter_map(|f|Some((stage.thing(f.thing)?.shouldered()?,f.thing))).collect();
- let bearers:Vec<(u64,Mat4,bool,f32)>=figures.iter().filter(|f|carried.iter().any(|pair|pair.0==f.thing))
-  .map(|f|(f.thing,model_matrix(f.unit.position,&f.unit.rotation()),f.sent,if f.sent{f.unit.rolled/f.unit.top_speed}else{f.since})).collect();
+ let bearers:Vec<(u64,Mat4,bool,f32,&str)>=figures.iter().filter(|f|carried.iter().any(|pair|pair.0==f.thing)).map(|f|{
+  // The pair starts together, so one who has only now been told to begins this frame.
+  let heaves=heaves(stage,f.thing).filter(|_|!f.sent);
+  let begun=heaves.is_none_or(|pair|f.playing.is_some_and(|at|looks[f.kind].moves[at].0==pair.0));
+  (f.thing,model_matrix(f.unit.position,&f.unit.rotation()),f.sent,if f.sent{f.unit.rolled/f.unit.top_speed}else if begun{f.since}else{0.0},heaves.map_or("idleinjured02",|pair|pair.1))
+ }).collect();
+ let roped=stage.roped();
  // Who is under arrest walks behind the one who leads it, in step with him.
  let guards:Vec<(u64,Mat4,[f32;9],bool,f32)>=figures.iter().filter(|f|figures.iter().any(|led|stage.thing(led.thing).and_then(|led|led.guard())==Some(f.thing)))
   .map(|f|(f.thing,model_matrix(f.unit.position,&f.unit.rotation()),f.unit.rotation(),f.sent,f.unit.rolled/f.unit.top_speed)).collect();
@@ -1815,9 +1827,9 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
   let look=&mut looks[f.kind];
   let place=|f:&Figure|model_matrix(f.unit.position,&f.unit.rotation());
   let bearer=carried.iter().find(|pair|pair.1==f.thing).and_then(|pair|bearers.iter().find(|bearer|bearer.0==pair.0));
-  if let Some(&(_,mut at,walking,seconds))=bearer {
+  if let Some(&(_,mut at,walking,seconds,rests))=bearer {
    for axis in 0..3{at[3][axis]+=at[0][axis]*scripts::BURDEN_AHEAD;}
-   let hangs=animation(renderer,loader,look,if walking{"walkinjured02"}else{"idleinjured02"});
+   let hangs=animation(renderer,loader,look,if walking{"walkinjured02"}else{rests});
    let model=look.moves[hangs].1.as_ref().map(|gait|pose(gait,seconds)).or(look.still);
    f.show(renderer,model,at);
    f.playing=None;
@@ -1834,6 +1846,15 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    if !walking{f.since+=dt;}
    let model=gait.map(|gait|pose(gait,if walking{seconds}else{f.since})).or(look.still);
    f.show(renderer,model,at);
+   f.playing=None;
+   continue;
+  }
+  if let Some(&(_,hangs))=roped.iter().find(|roped|roped.0==f.thing) {
+   let mut at=place(f);
+   at[3][2]+=scripts::HARNESS as f32;
+   f.since+=dt;
+   let model=hangs.map(|hangs|animation(renderer,loader,look,hangs)).map(|at|look.moves[at].1.as_ref().map(|gait|pose(gait,f.since)).or(look.still));
+   f.show(renderer,model.flatten(),at);
    f.playing=None;
    continue;
   }
@@ -1860,7 +1881,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    continue;
   }
   let name=stage.thing(f.thing).map_or("",|thing|match thing.animation(){"" =>thing.stance().map_or("",|(stand,_)|stand),name=>name});
-  let name=match stage.swims(f.thing){Some((idle,_)) if name.is_empty()||bears=>idle,_ if bears=>"idleinjured",_=>name};
+  let name=match stage.swims(f.thing){Some((idle,_)) if name.is_empty()||bears=>idle,_ if bears=>heaves(stage,f.thing).map_or("idleinjured",|pair|pair.0),_=>name};
   let playing=(!name.is_empty()).then(||animation(renderer,loader,look,name));
   if playing!=f.playing{f.playing=playing;f.since=0.0;}
   // The next shot is the same animation from its start.
@@ -2738,6 +2759,18 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let stage=scripts.stage();
       let mut hanging:Vec<_>=vehicles.iter().filter(|vehicle|vehicle.thing.is_some_and(|id|stage.stands(id))).filter_map(Vehicle::rope).collect();
       hanging.extend(vehicles.iter().filter_map(|vehicle|Some((vehicle.reel(),stage.hook_end(vehicle.thing?)?.map(|v|v as f32)))));
+      let litters:Vec<(bool,Mat4)>=vehicles.iter().filter_map(|vehicle|{
+       let (full,mut at)=(stage.litter(vehicle.thing?)?,stage.hook_end(vehicle.thing?)?.map(|v|v as f32));
+       at[2]-=scripts::LITTER as f32;
+       Some((full,model_matrix(at,&vehicle.unit.rotation())))
+      }).collect();
+      for (full,path) in LITTERS.0.into_iter().enumerate() {
+       let mut shown=litters.iter().filter(|litter|usize::from(litter.0)==full).map(|litter|litter.1);
+       // Nothing is read for one that never hung on a rope.
+       if litters.is_empty()&&!loader.tools.contains_key(path){continue;}
+       let Some(model)=loader.tool(&mut renderer,path) else{continue};
+       for slot in PROPS-LITTERS.1..PROPS{renderer.set_instance(model,slot as u32,shown.next().unwrap_or(NOWHERE));}
+      }
       let mut hanging=hanging.into_iter();
       for i in 0..ROPES{renderer.set_instance(ropes,i as u32,hanging.next().map_or(NOWHERE,|(a,b)|strip(a,b,right.map(|v|v*ROPE))));}
       let bands=[scripts.stage().hoses()];

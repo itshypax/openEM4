@@ -7,8 +7,6 @@ const PASSERS:usize=16;
 const HAILED:f64=400.0;
 /// How far a policeman turns cars round, as scripts give no distance for that, unlike for stopping them.
 const TURNS:f64=250.0;
-/// How far ahead the place is that somebody at a waiting point looks at.
-const AHEAD:f64=100.0;
 /// How long the animations `sitdown` and `standup2` of the game take.
 const SITS_DOWN:f32=1.667;
 /// The name missions hear it by when somebody is asked.
@@ -67,7 +65,7 @@ impl Stage {
  pub(super) fn linger(&mut self,stop:&Stop)->Vec<Action>{
   if self.freeplay.random()>=f64::from(stop.chance){return Vec::new();}
   let at=stop.position.map(f64::from);
-  let look=Action::Turn(std::array::from_fn(|i|at[i]+f64::from(stop.towards[i])*AHEAD),0);
+  let look=Action::Turn(std::array::from_fn(|i|at[i]+f64::from(stop.towards[i]*AHEAD)),0);
   let wait=Action::Wait((stop.seconds+stop.spread*(self.freeplay.random() as f32*2.0-1.0)).max(0.0));
   if stop.waits!=Waits::Sitting{return vec![look,wait];}
   vec![Action::Move{to:at,going:false},look,Action::Animate("sitdown".into()),Action::Wait(SITS_DOWN),Action::Animate("sit".into()),wait,Action::Animate("standup2".into()),Action::Wait(SITS_DOWN),Action::Animate(String::new())]

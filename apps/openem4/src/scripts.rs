@@ -114,6 +114,14 @@ const HEALING:f64=25.0;
 /// made with the hurt person lying before the one who takes it up, and they keep that distance.
 // shortcut: read off the poses, where 55 puts the body on the bearer's shoulder; measure it in the game.
 pub const BURDEN_AHEAD:f32=55.0;
+/// How far from its bearer somebody lies before and after that. The poses of lying begin 10 further ahead than the pair does.
+const LAID:f32=45.0;
+/// How far ahead the place is that somebody looks at who is to look in a direction.
+const AHEAD:f32=100.0;
+/// The animation of who takes somebody over the shoulder or down from there, the one that goes with it, and its seconds.
+pub const HEAVES:[(&str,&str,f32);2]=[("getinjuredup","getinjuredup02",2.134),("putinjuredup","putinjuredup02",4.167)];
+/// How a stretcher team lifts the stretcher and sets it down, whether somebody lies on it or not.
+const STRETCHER:[(&str,f32);2]=[("paramedicget",1.168),("paramedicput",1.167)];
 /// The animations of a person that lies hurt and of one that treats it.
 // shortcut: one for every injury, pick it by the reason of the injury once it is known which the game takes.
 const LYING:&str="layingwounded01";
@@ -335,8 +343,10 @@ const SPOUT:(f64,f64,f64,f64)=(350.0,400.0,1000.0,0.5);
 /// height and turns, each in a second, and the seconds somebody is on its rope.
 // shortcut: guesses, and it goes straight through what is higher than it flies; measure them in the game.
 const FLIGHT:(f64,f64,f64,f64,f64,f32)=(500.0,600.0,200.0,150.0,1.2,8.0);
-/// How high above the feet of a person the rope holds.
-const HARNESS:f64=50.0;
+/// How high above the feet of a person the rope holds: at the hip, which is the origin of the two animations for that.
+pub const HARNESS:f64=54.0;
+/// How far below its end the middle of the stretcher hangs.
+pub const LITTER:f64=16.0;
 /// How many seconds the vehicle for it takes to decontaminate whom it takes in at a time.
 // shortcut: a guess, and nothing shows the time that is left; measure it in the game.
 const WASHING:f32=10.0;
@@ -460,8 +470,8 @@ pub enum Action {
  Animate(String),
  /// Treats this hurt person until it is whole, or with `hold` keeps it from getting worse for as long as it stays.
  Heal{patient:u64,hold:bool},
- /// Takes up this hurt person to carry it.
- Lift(u64),
+ /// Takes up this hurt person to carry it, once it stands where it can.
+ Lift(u64,bool),
  /// Puts down what it carries: a person the one on its arms, a vehicle its load.
  Unload,
  /// Puts this person under arrest, who may fight back: the seconds that takes from now on, and how often it is still followed.
@@ -2769,7 +2779,6 @@ impl Stage {
  /// Opens the door of a vehicle a person boards or leaves by, the one for stretchers if it carries somebody, and says whether it
  /// is still on its way open. A vehicle with no such door lets everybody in at once.
  fn at_door(&mut self,person:u64,vehicle:u64)->bool{
-  let now=self.seconds;
   let carrying=self.thing(person).is_some_and(|p|p.carries.is_some())||self.washes(person,vehicle);
   let Some(prototype)=self.thing(vehicle).map(|v|v.prototype.clone()) else{return false};
   let hinged=&self.prototype(&prototype).hinged;
@@ -2784,13 +2793,25 @@ impl Stage {
  /// Where the rope of a helicopter ends that somebody is on or that comes for them.
  pub fn hook_end(&self,heli:u64)->Option<[f64;3]>{
   let thing=self.thing(heli)?;
-  let (person,left,down)=match *thing.actions.front()?{Action::Winch{person,left,..}=>(person,left,false),Action::LetDown{engineer:Some(person),left}=>(person,left,true),_=>return None};
+  let (person,left,down,litter)=match *thing.actions.front()?{Action::Winch{person,left,stretcher}=>(person,left,false,stretcher),Action::LetDown{engineer:Some(person),left}=>(person,left,true,false),_=>return None};
   let mut end=self.thing(person)?.position;
-  end[2]+=HARNESS;
+  end[2]+=if litter{2.0*LITTER}else{HARNESS};
   let half=FLIGHT.5/2.0;
   // The way with nobody on it: down to the hurt, or up from the engineer.
   let empty=f64::from(if down{(half-left)/half}else{(left-half)/half}).max(0.0);
   Some(std::array::from_fn(|i|end[i]+(thing.position[i]-end[i])*empty))
+ }
+ /// Whether a helicopter has the stretcher on its rope, and if so whether somebody lies on it.
+ pub fn litter(&self,heli:u64)->Option<bool>{
+  match *self.thing(heli)?.actions.front()?{Action::Winch{left,stretcher:true,..}=>Some(left<FLIGHT.5/2.0),_=>None}
+ }
+ /// Who hangs on the rope of a helicopter, and in which animation. Who lies on the stretcher has none, that has a model with somebody on it.
+ pub fn roped(&self)->Vec<(u64,Option<&'static str>)>{
+  self.things().filter_map(|heli|match *heli.actions.front()? {
+   Action::Winch{person,stretcher,left} if left<FLIGHT.5/2.0=>Some((person,(!stretcher).then_some("victim_roping"))),
+   Action::LetDown{engineer:Some(engineer),left} if left>FLIGHT.5/2.0=>Some((engineer,Some("engineer_roping"))),
+   _=>None,
+  }).collect()
  }
  /// Opens the doors of a kind for a moment longer, and says whether they are still on their way open.
  fn hold_open(&mut self,vehicle:u64,purpose:i64)->bool{
@@ -2929,12 +2950,28 @@ impl Stage {
  fn free(&mut self,officer:u64){
   if let Some(target)=self.let_go(officer).and_then(|target|self.thing_mut(target)){target.arrested=false;target.animation.clear();}
  }
+ /// Whether somebody carries the hurt with a second one, on a stretcher.
+ fn team(&mut self,id:u64)->bool{self.thing(id).map(|c|c.prototype.clone()).is_some_and(|prototype|self.prototype(&prototype).other.is_some())}
+ /// Whether somebody stands on firm ground, where it can bend down.
+ fn stoops(&self,id:u64)->bool{self.thing(id).is_some_and(|thing|thing.kind==PERSON&&thing.inside.is_none()&&!thing.basket)&&self.swims(id).is_none()}
+ /// What somebody does before it takes up a hurt person: it goes where that is within its grip, and a team sets the stretcher down.
+ fn stoop(&mut self,id:u64,patient:u64)->Vec<Action>{
+  let Some((at,turn))=self.thing(patient).filter(|patient|patient.carrier.is_none()).map(|patient|(patient.position,patient.rotation)) else{return Vec::new()};
+  if !self.stoops(id){return Vec::new();}
+  let team=self.team(id);
+  let mut steps=vec![Action::Move{to:world(at,&turn,[if team{0.0}else{-LAID},0.0,0.0]),going:false},Action::Turn(world(at,&turn,[AHEAD,0.0,0.0]),0)];
+  if team{steps.extend([Action::Animate(STRETCHER[1].0.into()),Action::Wait(STRETCHER[1].1)]);}
+  steps
+ }
+ /// Has somebody do this before anything else it has been told.
+ fn first(&mut self,id:u64,steps:impl IntoIterator<Item=Action,IntoIter:DoubleEndedIterator>){
+  if let Some(thing)=self.thing_mut(id){for step in steps.into_iter().rev(){thing.actions.push_front(step);}}
+ }
  /// Has a person take up a hurt one.
- // shortcut: the patient is up at once; play `getinjuredup` and `paramedicget` once the taking up is to be seen.
  fn lift(&mut self,carrier:u64,patient:u64){
   if self.thing(carrier).map_or(true,|c|c.carries.is_some())||self.thing(patient).map_or(true,|p|p.carrier.is_some()||p.inside.is_some()){return;}
   // Only a stretcher team has a second prototype, the one with a patient on the stretcher.
-  let team=self.thing(carrier).map(|c|c.prototype.clone()).is_some_and(|prototype|self.prototype(&prototype).other.is_some());
+  let team=self.team(carrier);
   self.swap(carrier);
   if let Some(c)=self.thing_mut(carrier){c.carries=Some(patient);}
   // One who is carried is in no house until it is put down.
@@ -3066,7 +3103,7 @@ impl Stage {
   let (patient,place,turn)=self.thing_mut(carrier).and_then(|c|Some((c.carries.take()?,c.position,c.rotation)))?;
   self.swap(carrier);
   // From the shoulder it comes down in front of him, as in the animation of that.
-  if let Some(p)=self.thing_mut(patient){p.carrier=None;p.position=if p.shoulder{world(place,&turn,[BURDEN_AHEAD,0.0,0.0])}else{place};}
+  if let Some(p)=self.thing_mut(patient){(p.carrier,p.rotation,p.position)=(None,turn,if p.shoulder{world(place,&turn,[LAID,0.0,0.0])}else{place});}
   self.rehouse(patient);
   self.changes.push(Change::Moved(patient));
   Some(patient)
@@ -4345,7 +4382,7 @@ impl Stage {
    "SetClassified"=>{thing.classified=args.first().is_some_and(Value::truth);Value::Void},
    "IsClassified"=>truth(thing.classified),
    "PushActionLift"=>{
-    if let Some(patient)=id_of(args.get(1)){self.push(id,order,Action::Lift(patient));}
+    if let Some(patient)=id_of(args.get(1)){self.push(id,order,Action::Lift(patient,false));}
     Value::Void
    },
    "PushActionLoadUp"|"PushActionLiftWithCrane"=>{
@@ -5588,9 +5625,29 @@ impl Scripts {
       if let Some(to)=next{stage.push(id,INSERT,Action::Move{to,going:false});}
       break;
      },
-     Some(&mut Action::Lift(patient))=>{
+     Some(&mut Action::Lift(patient,ready))=>{
       thing.actions.pop_front();
-      if !stage.held_fast(patient){stage.lift(id,patient);self.tell_done(id,patient,"EActionLiftPerson");}
+      if stage.held_fast(patient){continue;}
+      if !ready {
+       let steps=stage.stoop(id,patient);
+       stage.first(id,steps.into_iter().chain([Action::Lift(patient,true)]).collect::<Vec<_>>());
+       continue;
+      }
+      stage.lift(id,patient);
+      if stage.stoops(id) {
+       let (animation,seconds)=if stage.team(id){STRETCHER[0]}else{(HEAVES[0].0,HEAVES[0].2)};
+       stage.first(id,[Action::Animate(animation.into()),Action::Wait(seconds),Action::Animate(String::new())]);
+      }
+      self.tell_done(id,patient,"EActionLiftPerson");
+     },
+     Some(Action::Unload) if thing.carries.is_some()=>{
+      let (team,stoops)=(stage.team(id),stage.stoops(id));
+      let (animation,seconds)=if team{STRETCHER[1]}else{(HEAVES[1].0,HEAVES[1].2)};
+      if stoops&&stage.thing(id).is_some_and(|thing|thing.animation!=animation){stage.first(id,[Action::Animate(animation.into()),Action::Wait(seconds)]);continue;}
+      let person=stage.unload(id);
+      if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+      stage.first(id,if team&&stoops{vec![Action::Animate(STRETCHER[0].0.into()),Action::Wait(STRETCHER[0].1),Action::Animate(String::new())]}else{vec![Action::Animate(String::new())]});
+      if let Some(person)=person{self.tell_done(id,person,"EActionUnloadPerson");}
      },
      Some(Action::Unload)=>{
       if !stage.slide(id,passed,true){break;}
@@ -6616,7 +6673,28 @@ mod tests {
   assert_eq!((carried(&stage,62),carried(&stage,63)),(Some((true,Some(60))),Some((true,None))));
   stage.unload(60);
   stage.unload(61);
-  assert_eq!((carried(&stage,62),stage.thing(62).unwrap().position,stage.thing(63).unwrap().position),(Some((false,None)),[55.0,0.0,0.0],[0.0;3]));
+  assert_eq!((carried(&stage,62),stage.thing(62).unwrap().position,stage.thing(63).unwrap().position),(Some((false,None)),[45.0,0.0,0.0],[0.0;3]));
+  // He goes to where the hurt person's feet are, turns to it and takes his time. Put down again it lies as it did.
+  let turned=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
+  stage.place(62,[500.0,0.0,0.0],turned);
+  let mut scripts=Scripts::new(stage);
+  let told=|scripts:&mut Scripts,action|{
+   scripts.stage().push(60,NEW_LIST,action);
+   let mut seen=Vec::new();
+   for _ in 0..80 {
+    scripts.step(0.1);
+    let stage=scripts.stage();
+    if let Some(to)=stage.goal(60){assert_eq!(to.map(f64::round),[500.0,-45.0,0.0]);stage.place(60,to,turned);stage.arrived(60);}
+    let man=stage.thing(60).unwrap();
+    if seen.last().is_none_or(|last:&(String,bool)|*last!=(man.animation().to_string(),man.carries.is_some())){seen.push((man.animation().to_string(),man.carries.is_some()));}
+   }
+   seen
+  };
+  let seen=|steps:&[(&str,bool)]|steps.iter().map(|&(name,carries)|(name.to_string(),carries)).collect::<Vec<_>>();
+  assert_eq!(told(&mut scripts,Action::Lift(62,false)),seen(&[("",false),("getinjuredup",true),("",true)]));
+  assert_eq!(told(&mut scripts,Action::Unload),seen(&[("putinjuredup",true),("",false)]));
+  let patient=scripts.stage().thing(62).unwrap();
+  assert_eq!((patient.position.map(f64::round),patient.rotation.map(f64::round)),([500.0,0.0,0.0],turned));
  }
  #[test] fn a_person_withstands_fire_as_its_prototype_says(){
   let mut stage=stage();
@@ -7497,9 +7575,10 @@ mod tests {
   pass(&mut scripts,2.0);
   let on=height(&mut scripts);
   assert!(!scripts.stage().thing(80).unwrap().seated()&&on.0>150.0&&on.0<350.0&&on.1==on.0+HARNESS,"{on:?}");
+  assert_eq!((scripts.stage().roped(),scripts.stage().litter(60)),(vec![(80,Some("engineer_roping"))],None));
   pass(&mut scripts,4.0);
   let off=height(&mut scripts);
-  assert!(off.0==0.0&&off.1>150.0&&off.1<350.0,"{off:?}");
+  assert!(off.0==0.0&&off.1>150.0&&off.1<350.0&&scripts.stage().roped().is_empty(),"{off:?}");
   pass(&mut scripts,30.0);
   let man=scripts.stage().thing(80).unwrap();
   assert_eq!((man.position,man.seated()),([500.0,400.0,0.0],false));
@@ -7529,7 +7608,7 @@ mod tests {
   assert!(says(&mut scripts,50,"HasEnclosedPerson")&&says(&mut scripts,51,"HasBlockedPerson"));
   // Nobody can treat or lift one who is trapped.
   scripts.stage().push(55,NEW_LIST,Action::Heal{patient:53,hold:false});
-  scripts.stage().push(55,APPEND,Action::Lift(53));
+  scripts.stage().push(55,APPEND,Action::Lift(53,false));
   scripts.step(0.5);
   let still=scripts.stage();
   assert_eq!((still.thing(53).unwrap().life,still.thing(55).unwrap().carries),(600.0,None));
@@ -8339,6 +8418,12 @@ mod tests {
      if (childID == 4) { v.RemoveTransport(&t); t.SetPosition(p.GetPosition()); p.PushActionLift(ACTION_NEWLIST, &t); p.PushActionUnloadPerson(ACTION_APPEND); } };").unwrap();
   let order=|scripts:&mut Scripts,caller,target,child|{scripts.stage().push(caller,INSERT,Action::Execute{command:"Carry".into(),target,child});scripts.step(0.1);};
   order(&mut scripts,11,12,0);
+  let lifts=|scripts:&mut Scripts|for _ in 0..60 {
+   let stage=scripts.stage();
+   if let Some(to)=stage.goal(11){stage.place(11,to,[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);stage.arrived(11);}
+   scripts.step(0.1);
+  };
+  lifts(&mut scripts);
   order(&mut scripts,11,12,1);
   let stage=scripts.stage();
   let (team,victim)=(stage.thing(11).unwrap(),stage.thing(12).unwrap());
@@ -8354,6 +8439,7 @@ mod tests {
   let place=scripts.stage().thing(11).unwrap().position;
   scripts.stage().push(11,INSERT,Action::Execute{command:"Carry".into(),target:12,child:4});
   scripts.step(0.1);
+  lifts(&mut scripts);
   scripts.stage().push(11,INSERT,Action::Execute{command:"Carry".into(),target:13,child:3});
   scripts.step(0.1);
   let stage=scripts.stage();
