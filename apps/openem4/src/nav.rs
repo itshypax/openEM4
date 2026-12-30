@@ -1,5 +1,5 @@
 //! What the ground is like for vehicles: obstacles, bridge decks and shortest paths across the map.
-use std::{cmp::Reverse,collections::{BinaryHeap,HashMap,VecDeque},rc::Rc};
+use std::{cmp::Reverse,collections::{BinaryHeap,HashMap,VecDeque},sync::Arc};
 
 /// Side of one grid cell in world units, half a heightmap cell.
 pub const CELL:f32=32.0;
@@ -9,68 +9,83 @@ const SEARCH_RADIUS:usize=60;
 /// What a person steps up without a ladder, and how far down the next surface may be: half a metre and two.
 pub const STEP:f32=20.0;
 const JUMP:f32=80.0;
+/// How high above the ground the floor of a house may lie that one walks into: a flight of steps.
+pub const STAIR:f32=60.0;
 
 #[derive(Clone)]
-pub struct Grid {width:usize,height:usize,half:[f32;2],blocked:Vec<bool>,
+pub struct Grid {cell:f32,width:usize,height:usize,half:[f32;2],blocked:Vec<bool>,
  /// Height of a surface built over the terrain, `f32::MIN` where there is none.
  decks:Vec<f32>,
  /// Heights in a cell where somebody can stand on a thing, such as a roof or a platform.
- storeys:Rc<HashMap<usize,Vec<f32>>>,
+ storeys:Arc<HashMap<usize,Vec<f32>>>,
  /// The same map for boats, for which everything but the water is in the way.
- pub water:Option<Rc<Grid>>}
+ pub water:Option<Arc<Grid>>}
 
 impl Grid {
  pub fn new(half:[f32;2])->Self{
-  let (width,height)=((half[0]*2.0/CELL).ceil() as usize,(half[1]*2.0/CELL).ceil() as usize);
-  Grid{width,height,half,blocked:vec![false;width*height],decks:vec![f32::MIN;width*height],storeys:Rc::default(),water:None}
+  Self::of(half,CELL)
+ }
+ fn of(half:[f32;2],cell:f32)->Self{
+  let (width,height)=((half[0]*2.0/cell).ceil() as usize,(half[1]*2.0/cell).ceil() as usize);
+  Grid{cell,width,height,half,blocked:vec![false;width*height],decks:vec![f32::MIN;width*height],storeys:Arc::default(),water:None}
  }
  /// The ground a vehicle moves on, which for a boat is the water.
  pub fn under(&self,boat:bool)->&Grid{self.water.as_deref().filter(|_|boat).unwrap_or(self)}
- fn cell(&self,p:[f32;2])->Option<usize>{
-  let (x,y)=((p[0]+self.half[0])/CELL,(p[1]+self.half[1])/CELL);
+ fn at(&self,p:[f32;2])->Option<usize>{
+  let (x,y)=((p[0]+self.half[0])/self.cell,(p[1]+self.half[1])/self.cell);
   (x>=0.0&&y>=0.0&&(x as usize)<self.width&&(y as usize)<self.height).then(||y as usize*self.width+x as usize)
  }
  fn centre(&self,cell:usize)->[f32;2]{
-  [((cell%self.width) as f32+0.5)*CELL-self.half[0],((cell/self.width) as f32+0.5)*CELL-self.half[1]]
+  [((cell%self.width) as f32+0.5)*self.cell-self.half[0],((cell/self.width) as f32+0.5)*self.cell-self.half[1]]
  }
  pub fn centres(&self)->impl Iterator<Item=[f32;2]>+'_{(0..self.blocked.len()).map(|c|self.centre(c))}
- pub fn block(&mut self,p:[f32;2]){if let Some(c)=self.cell(p){self.blocked[c]=true;}}
- pub fn open(&mut self,p:[f32;2]){if let Some(c)=self.cell(p){self.blocked[c]=false;}}
+ pub fn block(&mut self,p:[f32;2]){if let Some(c)=self.at(p){self.blocked[c]=true;}}
+ pub fn open(&mut self,p:[f32;2]){if let Some(c)=self.at(p){self.blocked[c]=false;}}
  pub fn block_disc(&mut self,p:[f32;2],radius:f32){
-  let steps=(radius/CELL).ceil() as i32;
+  let steps=(radius/self.cell).ceil() as i32;
   for dy in -steps..=steps {for dx in -steps..=steps {
-   let (x,y)=(dx as f32*CELL,dy as f32*CELL);
-   if x.hypot(y)<=radius+CELL/2.0{self.block([p[0]+x,p[1]+y]);}
+   let (x,y)=(dx as f32*self.cell,dy as f32*self.cell);
+   if x.hypot(y)<=radius+self.cell/2.0{self.block([p[0]+x,p[1]+y]);}
   }}
  }
  /// Cells per row and the blocked flag of every cell, rows running towards +y.
  pub fn cells(&self)->(usize,&[bool]){(self.width,&self.blocked)}
  /// Records a drivable surface above the terrain; the highest one per cell wins.
- pub fn raise(&mut self,p:[f32;2],z:f32){if let Some(c)=self.cell(p){self.decks[c]=self.decks[c].max(z);}}
+ pub fn raise(&mut self,p:[f32;2],z:f32){if let Some(c)=self.at(p){self.decks[c]=self.decks[c].max(z);}}
  /// Records a surface of a thing to stand on. Ones closer together than a step count as one.
  pub fn floor(&mut self,p:[f32;2],z:f32){
-  let Some(cell)=self.cell(p) else{return};
-  let storeys=Rc::make_mut(&mut self.storeys).entry(cell).or_default();
+  let Some(cell)=self.at(p) else{return};
+  let storeys=Arc::make_mut(&mut self.storeys).entry(cell).or_default();
   match storeys.iter_mut().find(|storey|(**storey-z).abs()<STEP/2.0){Some(storey)=>*storey=storey.max(z),None=>storeys.push(z)}
  }
  /// The surface somebody at the height `z` stands on: the highest one no more than a step above the feet and no further
  /// below them than one can jump, in the cell or, where it has none, in those around it.
  pub fn storey(&self,p:[f32;2],z:f32)->Option<f32>{
-  let cell=self.cell(p)?;
+  let cell=self.at(p)?;
   let of=|cell:usize|self.storeys.get(&cell)?.iter().copied().filter(|&storey|storey<=z+STEP&&storey>=z-JUMP).reduce(f32::max);
   of(cell).or_else(||self.neighbours(cell).filter_map(|(next,_)|of(next)).reduce(f32::max))
  }
- pub fn deck(&self,p:[f32;2])->Option<f32>{self.cell(p).map(|c|self.decks[c]).filter(|&z|z>f32::MIN)}
+ /// Where one stands who comes in from the ground at the height `z`: on a floor a few steps up, if there is one.
+ pub fn entry(&self,p:[f32;2],z:f32)->f32{
+  self.at(p).and_then(|cell|self.storeys.get(&cell)).and_then(|storeys|storeys.iter().copied().filter(|&storey|storey>z&&storey<=z+STAIR).reduce(f32::min)).unwrap_or(z)
+ }
+ pub fn deck(&self,p:[f32;2])->Option<f32>{self.at(p).map(|c|self.decks[c]).filter(|&z|z>f32::MIN)}
  /// Blocks every free cell that cannot be reached from the largest connected free area,
  /// such as the inside of buildings and river beds.
  pub fn keep_largest_region(&mut self){
+  let (region,sizes)=self.regions();
+  let best=(0..sizes.len()).rev().max_by_key(|&at|sizes[at]).unwrap_or(0) as u32;
+  for (blocked,region) in self.blocked.iter_mut().zip(region) {if region!=best{*blocked=true;}}
+ }
+ /// Which free cells hang together: a number for each, 0 for the blocked ones, and how many cells each number has.
+ fn regions(&self)->(Vec<u32>,Vec<u32>){
   let mut region=vec![0u32;self.blocked.len()];
-  let (mut best,mut best_size,mut next)=(0u32,0usize,0u32);
+  let (mut sizes,mut next)=(vec![0u32],0u32);
   for start in 0..self.blocked.len() {
    if self.blocked[start]||region[start]!=0{continue;}
    next+=1;
    region[start]=next;
-   let (mut stack,mut size)=(vec![start],0usize);
+   let (mut stack,mut size)=(vec![start],0u32);
    while let Some(cell)=stack.pop() {
     size+=1;
     // Only straight neighbours, the way a path may not cut blocked corners either.
@@ -78,12 +93,12 @@ impl Grid {
      if step==10&&!self.blocked[n]&&region[n]==0{region[n]=next;stack.push(n);}
     }
    }
-   if size>best_size{best=next;best_size=size;}
+   sizes.push(size);
   }
-  for (blocked,region) in self.blocked.iter_mut().zip(region) {if region!=best{*blocked=true;}}
+  (region,sizes)
  }
  /// Points outside the map count as blocked.
- pub fn is_free(&self,p:[f32;2])->bool{self.cell(p).is_some_and(|c|!self.blocked[c])}
+ pub fn is_free(&self,p:[f32;2])->bool{self.at(p).is_some_and(|c|!self.blocked[c])}
  /// Grows every obstacle by `cells`, so a path keeps a vehicle's half width away from it.
  pub fn inflate(&mut self,cells:usize){
   for _ in 0..cells {
@@ -107,7 +122,7 @@ impl Grid {
  /// The centre of a free cell near `p` that `accept` lets through, such as one no other vehicle stands on.
  /// The search spreads over free ground only, so a spot behind a wall counts as far as the way round to it.
  pub fn free_near(&self,p:[f32;2],accept:impl Fn([f32;2])->bool)->Option<[f32;2]>{
-  let start=self.nearest_free(self.cell(p)?)?;
+  let start=self.nearest_free(self.at(p)?)?;
   self.nearest(start,false,|cell|accept(self.centre(cell))).map(|cell|self.centre(cell))
  }
  fn nearest(&self,start:usize,through_obstacles:bool,accept:impl Fn(usize)->bool)->Option<usize>{
@@ -124,36 +139,42 @@ impl Grid {
   None
  }
  fn line_free(&self,a:[f32;2],b:[f32;2])->bool{
-  let steps=((b[0]-a[0]).hypot(b[1]-a[1])/(CELL/2.0)).ceil().max(1.0) as usize;
+  let steps=((b[0]-a[0]).hypot(b[1]-a[1])/(self.cell/2.0)).ceil().max(1.0) as usize;
   (0..=steps).all(|i|{let t=i as f32/steps as f32;self.is_free([a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t])})
  }
  /// Corner points of a short way from `from` to `to` around the obstacles, ending at `to` or at the
  /// free spot closest to it. None if no such way exists.
  pub fn path(&self,from:[f32;2],to:[f32;2])->Option<Vec<[f32;2]>>{
-  let start=self.nearest_free(self.cell(from)?)?;
-  let wanted=self.cell(to)?;
-  let goal=self.nearest_free(wanted)?;
+  let start=self.nearest_free(self.at(from)?)?;
+  self.way(start,self.nearest_free(self.at(to)?)?,from,to,4)
+ }
+ /// The same between two cells. With an `eagerness` over 4 the search heads for the goal rather than for the shortest
+ /// way, which is then up to that many quarters as long.
+ fn way(&self,start:usize,goal:usize,from:[f32;2],to:[f32;2],eagerness:u32)->Option<Vec<[f32;2]>>{
+  let wanted=self.at(to)?;
   let column=|c:usize|((c%self.width) as i32,(c/self.width) as i32);
   let estimate=|c:usize|{
    let ((x,y),(gx,gy))=(column(c),column(goal));
    let (dx,dy)=((x-gx).unsigned_abs(),(y-gy).unsigned_abs());
-   10*dx.max(dy)+4*dx.min(dy)
+   (10*dx.max(dy)+4*dx.min(dy))*eagerness/4
   };
-  let mut cost=vec![u32::MAX;self.blocked.len()];
-  let mut parent=vec![u32::MAX;self.blocked.len()];
+  // The cost is one more than it is, for 0 to say that nobody was there: memory full of zeros costs nothing until it is
+  // touched, and most ways touch few of the cells of a map.
+  let (mut cost,mut parent,mut done)=(vec![0u32;self.blocked.len()],vec![0u32;self.blocked.len()],vec![false;self.blocked.len()]);
   let mut open=BinaryHeap::from([Reverse((estimate(start),start))]);
-  cost[start]=0;
+  cost[start]=1;
   while let Some(Reverse((_,cell)))=open.pop() {
    if cell==goal{break;}
+   if std::mem::replace(&mut done[cell],true){continue;}
    for (next,step) in self.neighbours(cell) {
-    if self.blocked[next]{continue;}
+    if self.blocked[next]||done[next]{continue;}
     // A diagonal step must not squeeze between two blocked corners.
     if step==14&&(self.blocked[cell-cell%self.width+next%self.width]||self.blocked[next-next%self.width+cell%self.width]){continue;}
     let total=cost[cell]+step;
-    if total<cost[next]{cost[next]=total;parent[next]=cell as u32;open.push(Reverse((total+estimate(next),next)));}
+    if cost[next]==0||total<cost[next]{cost[next]=total;parent[next]=cell as u32;open.push(Reverse((total+estimate(next),next)));}
    }
   }
-  if cost[goal]==u32::MAX{return None;}
+  if cost[goal]==0{return None;}
   let mut cells=vec![goal];
   while *cells.last().unwrap()!=start{cells.push(parent[*cells.last().unwrap()] as usize);}
   let mut points:Vec<[f32;2]>=cells.iter().rev().map(|&c|self.centre(c)).collect();
@@ -168,6 +189,67 @@ impl Grid {
    i=j+1;
   }
   Some(corners)
+ }
+}
+
+/// Side of a cell of the ground persons walk on: a door is two or three of them wide.
+pub const FOOT_CELL:f32=16.0;
+/// How far beside a wall somebody can stand or want to go, in those cells.
+const FOOT_SEARCH:i32=40;
+/// A person may take a slightly longer way if it is found in a fraction of the time.
+const EAGER:u32=6;
+/// A gap between things with fewer cells than this is no room.
+const POCKET:u32=16;
+/// Where persons walk: between walls and through doors, which are too narrow for the grid of the vehicles.
+pub struct Footways {pub ground:Grid,
+ /// Which cells can be reached from one another, 0 for the blocked ones, and how many there are of each.
+ regions:Vec<u32>,sizes:Vec<u32>}
+impl Footways {
+ pub fn new(half:[f32;2])->Self{Footways{ground:Grid::of(half,FOOT_CELL),regions:Vec::new(),sizes:Vec::new()}}
+ /// Changes a cell of the vehicles' grid, which is four of these.
+ pub fn set(&mut self,p:[f32;2],blocked:bool){
+  for (dx,dy) in [(-1.0,-1.0),(1.0,-1.0),(-1.0,1.0),(1.0,1.0)] {
+   let at=[p[0]+dx*FOOT_CELL/2.0,p[1]+dy*FOOT_CELL/2.0];
+   if blocked{self.ground.block(at);}else{self.ground.open(at);}
+  }
+ }
+ /// Opens a cell that something left. It joins the ground beside it.
+ // shortcut: two places that were apart stay so until the next `join`, which takes too long for every car that drives off; join once a car is seen to block a door.
+ pub fn clear(&mut self,p:[f32;2]){
+  let Some(cell)=self.ground.at(p).filter(|&cell|self.ground.blocked[cell]) else{return};
+  self.ground.blocked[cell]=false;
+  let beside=self.ground.neighbours(cell).map(|(next,_)|self.regions[next]).max_by_key(|&region|self.sizes[region as usize]);
+  self.regions[cell]=beside.unwrap_or(0);
+ }
+ /// Has to follow every other change of the ground.
+ pub fn join(&mut self){(self.regions,self.sizes)=self.ground.regions();}
+ /// The closest cell of a region, as the crow flies, so that nobody next to a wall counts as behind it.
+ fn near(&self,p:[f32;2],accept:impl Fn(u32)->bool)->Option<usize>{
+  let mut best:Option<(f32,usize)>=None;
+  for ring in 0..=FOOT_SEARCH {
+   if best.is_some_and(|(far,_)|far<(ring-1) as f32*FOOT_CELL){break;}
+   for dy in -ring..=ring {
+    let step=if dy.abs()==ring{1}else{2*ring};
+    for dx in (-ring..=ring).step_by(step.max(1) as usize) {
+     let Some(cell)=self.ground.at([p[0]+dx as f32*FOOT_CELL,p[1]+dy as f32*FOOT_CELL]).filter(|&cell|accept(self.regions[cell])) else{continue};
+     let at=self.ground.centre(cell);
+     let far=(at[0]-p[0]).hypot(at[1]-p[1]);
+     if best.is_none_or(|(least,_)|far<least){best=Some((far,cell));}
+    }
+   }
+  }
+  best.map(|(_,cell)|cell)
+ }
+ /// The corners of the way somebody walks. Out of a place that is closed all round, or into one, it goes straight
+ /// through the wall: scripts send persons there, and no door says how they get in. None if there is no way at all.
+ pub fn path(&self,from:[f32;2],to:[f32;2])->Option<Vec<[f32;2]>>{
+  let room=|region:u32|self.sizes[region as usize]>=POCKET;
+  let (start,goal)=(self.near(from,room)?,self.near(to,room)?);
+  let (a,b)=(self.regions[start],self.regions[goal]);
+  if a==b{return self.ground.way(start,goal,from,to,EAGER);}
+  let wide=if self.sizes[a as usize]>self.sizes[b as usize]{a}else{b};
+  let (start,goal)=(self.near(from,|region|region==wide)?,self.near(to,|region|region==wide)?);
+  self.ground.way(start,goal,from,to,EAGER)
  }
 }
 
@@ -242,6 +324,35 @@ mod tests {
   // A roof over the head does not count, nor one far below the feet; the cell next to it still holds.
   assert_eq!([110.0,85.0,310.0,60.0,250.0].map(|z|grid.storey([10.0,10.0],z)),[Some(104.0),Some(104.0),Some(300.0),None,None]);
   assert_eq!((grid.storey([40.0,10.0],100.0),grid.storey([90.0,10.0],100.0)),(Some(104.0),None));
+ }
+ #[test] fn a_person_goes_through_a_door_and_stays_on_its_side_of_a_wall(){
+  let mut ways=Footways::new([800.0,800.0]);
+  // A room of 200 by 200 with a door of 48 in the wall on the right, and a chest nobody can get into.
+  for i in 0..=26 {
+   let t=i as f32*8.0-104.0;
+   for p in [[t,-104.0],[t,104.0],[-104.0,t]]{ways.ground.block(p);}
+   if t.abs()>24.0{ways.ground.block([104.0,t]);}
+  }
+  for t in -3..=3{for p in [[t as f32*8.0,24.0],[t as f32*8.0,-24.0],[24.0,t as f32*8.0],[-24.0,t as f32*8.0]]{ways.ground.block(p);}}
+  ways.join();
+  let straight=|way:&[[f32;2]],from:[f32;2]|way.iter().fold((from,0.0),|(at,length),&next|(next,length+(next[0]-at[0]).hypot(next[1]-at[1]))).1;
+  // From behind the room into it: round it and in by the door.
+  let way=ways.path([-200.0,0.0],[-60.0,60.0]).unwrap();
+  assert!(way.last()==Some(&[-60.0,60.0])&&way.iter().any(|p|p[0]>=80.0&&p[1].abs()<=32.0)&&straight(&way,[-200.0,0.0])>450.0,"{way:?}");
+  // Somebody who leans on the outside of the wall is not taken for one inside.
+  assert_eq!(ways.path([-113.0,40.0],[-300.0,40.0]).unwrap(),[[-300.0,40.0]]);
+  // Into what is closed all round there is no way but up to it.
+  let to=ways.path([-60.0,60.0],[0.0,0.0]).unwrap();
+  assert!(to.last().is_some_and(|p|p[0].hypot(p[1])<60.0&&*p!=[0.0,0.0]),"{to:?}");
+  // A car drives off that stood out there.
+  for i in 0..4{ways.ground.block([200.0+i as f32*16.0,0.0]);}
+  ways.join();
+  for i in 0..4{ways.clear([200.0+i as f32*16.0,0.0]);}
+  assert_eq!(ways.path([216.0,40.0],[216.0,0.0]).unwrap(),[[216.0,0.0]]);
+  // The door shut and joined anew, the room is closed as well.
+  for i in -3..=3{ways.ground.block([104.0,i as f32*8.0]);}
+  ways.join();
+  assert!(straight(&ways.path([200.0,0.0],[60.0,60.0]).unwrap(),[200.0,0.0])<160.0);
  }
  #[test] fn inflating_widens_obstacles_by_whole_cells(){
   let mut grid=Grid::new([320.0,320.0]);

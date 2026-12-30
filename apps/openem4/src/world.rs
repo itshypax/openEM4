@@ -1,6 +1,6 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
-use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},rc::Rc,sync::{mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
+use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
 use em4_formats::{e4m::{self,Area,BridgePoint,Liquid,Map,View},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,Spot,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
+use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -104,24 +104,66 @@ fn opens(prototype:&str)->bool{
  let name=prototype.rsplit('/').next().unwrap_or(prototype);
  ["gate","schranke","barrier","tor_"].iter().any(|word|name.contains(word))
 }
-/// Where one placed model has something between `band.0` and `band.1` above the ground there.
-fn footprint(vertices:&[ModelVertex],indices:&[u32],transform:Mat4,band:(f32,f32),ground:impl Fn(f32,f32)->f32)->Vec<[f32;2]>{
+/// Between what heights something stands in the way of a person.
+const BODY:(f32,f32)=(25.0,70.0);
+/// Where one placed model has something between `band.0` and `band.1` above the ground there or above what `floors` have a
+/// few steps up, for a grid of such cells.
+fn footprint(vertices:&[ModelVertex],indices:&[u32],transform:Mat4,band:(f32,f32),cell:f32,floors:Option<&Grid>,ground:impl Fn(f32,f32)->f32)->Vec<[f32;2]>{
  let mut points=Vec::new();
+ let top=band.1+if floors.is_some(){nav::STAIR}else{0.0};
  let world:Vec<[f32;4]>=vertices.iter().map(|v|transform_point(transform,v.pos)).collect();
  for triangle in indices.chunks_exact(3) {
   let [a,b,c]=[world[triangle[0] as usize],world[triangle[1] as usize],world[triangle[2] as usize]];
   let (u,v)=([b[0]-a[0],b[1]-a[1],b[2]-a[2]],[c[0]-a[0],c[1]-a[1],c[2]-a[2]]);
   // Sample the whole face finer than the grid: a long wall has no edge inside the band except at its ends.
   let length=|e:[f32;3]|(e[0]*e[0]+e[1]*e[1]+e[2]*e[2]).sqrt();
-  let steps=(length(u).max(length(v))/(nav::CELL/2.0)).ceil().max(1.0) as usize;
-  for i in 0..=steps {for j in 0..=steps-i {
-   let (s,t)=(i as f32/steps as f32,j as f32/steps as f32);
-   let p=[a[0]+u[0]*s+v[0]*t,a[1]+u[1]*s+v[1]*t,a[2]+u[2]*s+v[2]*t];
+  let size=length(u).max(length(v));
+  // Most faces are roofs, upper floors and crowns: far above the ground, which rises no faster than they are long.
+  let level=ground(a[0],a[1]);
+  if a[2].min(b[2]).min(c[2])>level+size+top||a[2].max(b[2]).max(c[2])<level-size+band.0{continue;}
+  spread([a,b,c],cell/2.0,length,|p|{
    let above=p[2]-ground(p[0],p[1]);
+   if above<band.0||above>top{return;}
+   let above=floors.map_or(above,|floors|p[2]-floors.entry([p[0],p[1]],p[2]-above));
    if above>=band.0&&above<=band.1{points.push([p[0],p[1]]);}
-  }}
+  });
  }
  points
+}
+/// Hands on points of a triangle no further apart than `fine`, measured by `length`.
+fn spread(corners:[[f32;4];3],fine:f32,length:impl Fn([f32;3])->f32,mut take:impl FnMut([f32;3])){
+ let edge=|from:usize,to:usize|{let (a,b)=(corners[from%3],corners[to%3]);[b[0]-a[0],b[1]-a[1],b[2]-a[2]]};
+ // It is gone over from an end of its shortest side, or a wire across the whole map would take as many points as a square that size.
+ let first=(0..3).min_by(|&i,&j|length(edge(i,i+2)).total_cmp(&length(edge(j,j+2)))).unwrap_or(0);
+ let (a,u,v)=(corners[first],edge(first,first+1),edge(first,first+2));
+ let steps=[u,v].map(|side|(length(side)/fine).ceil().max(1.0));
+ for i in 0..=steps[0] as usize {
+  let s=i as f32/steps[0];
+  for j in 0..=((1.0-s)*steps[1]).ceil() as usize {
+   let t=(j as f32/steps[1]).min(1.0-s);
+   take([a[0]+u[0]*s+v[0]*t,a[1]+u[1]*s+v[1]*t,a[2]+u[2]*s+v[2]*t]);
+  }
+ }
+}
+/// What stands about on a map for persons to walk round: a model, everywhere it stands, and the heights it counts at.
+type Wall=(Vec<ModelVertex>,Vec<u32>,Vec<Mat4>,(f32,f32));
+/// Blocks the ground of the persons where something stands. That takes seconds, so all cores share it.
+// shortcut: as the map begins; what scripts put there, move or take away changes nothing. Block and join again once somebody is seen to walk round a thing that is gone.
+fn wall_off(feet:&mut Footways,walls:&[Wall],grid:&Grid,map:&Map){
+ let jobs:Vec<(&Wall,&Mat4)>=walls.iter().flat_map(|wall|wall.2.iter().map(move |place|(wall,place))).collect();
+ let next=AtomicUsize::new(0);
+ let work=||{
+  let mut cells=HashSet::new();
+  while let Some(((vertices,indices,_,band),place))=jobs.get(next.fetch_add(1,Ordering::Relaxed)) {
+   cells.extend(footprint(vertices,indices,**place,*band,nav::FOOT_CELL,Some(grid),|x,y|surface_z(map,grid,x,y)).into_iter().map(|p|p.map(|v|(v/nav::FOOT_CELL).floor() as i32)));
+  }
+  cells
+ };
+ let blocked:Vec<HashSet<[i32;2]>>=thread::scope(|scope|{
+  let workers:Vec<_>=(0..thread::available_parallelism().map_or(1,usize::from)).map(|_|scope.spawn(work)).collect();
+  workers.into_iter().map(|worker|worker.join().unwrap()).collect()
+ });
+ for cell in blocked.into_iter().flatten(){feet.ground.block(cell.map(|v|(v as f32+0.5)*nav::FOOT_CELL));}
 }
 /// Prototypes whose top side vehicles drive on.
 // shortcut: told by name, and one level only, so a road under such a bridge is cut; read the real marker once it is known.
@@ -133,22 +175,12 @@ fn upward(vertices:&[ModelVertex],indices:&[u32],transform:Mat4,mut take:impl Fn
  let world:Vec<[f32;4]>=vertices.iter().map(|v|transform_point(transform,v.pos)).collect();
  for triangle in indices.chunks_exact(3) {
   let corners=[0,1,2].map(|i|world[triangle[i] as usize]);
-  // It is gone over from an end of its shortest side, or a wire across the whole map would take as many points as a square that size.
-  let side=|i:usize|{let (a,c)=(corners[i],corners[(i+2)%3]);(c[0]-a[0]).hypot(c[1]-a[1])};
-  let first=(0..3).min_by(|&i,&j|side(i).total_cmp(&side(j))).unwrap_or(0);
-  let [a,b,c]=[0,1,2].map(|i|corners[(first+i)%3]);
+  let [a,b,c]=corners;
   let (u,v)=([b[0]-a[0],b[1]-a[1],b[2]-a[2]],[c[0]-a[0],c[1]-a[1],c[2]-a[2]]);
   let normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
   let area=(normal[0].powi(2)+normal[1].powi(2)+normal[2].powi(2)).sqrt();
   if area<1e-3||normal[2].abs()/area<0.7{continue;}
-  let steps=[u,v].map(|side|(side[0].hypot(side[1])/(nav::CELL/2.0)).ceil().max(1.0));
-  for i in 0..=steps[0] as usize {
-   let s=i as f32/steps[0];
-   for j in 0..=((1.0-s)*steps[1]).ceil() as usize {
-    let t=(j as f32/steps[1]).min(1.0-s);
-    take([a[0]+u[0]*s+v[0]*t,a[1]+u[1]*s+v[1]*t],a[2]+u[2]*s+v[2]*t);
-   }
-  }
+  spread(corners,nav::CELL/2.0,|side|side[0].hypot(side[1]),|p|take([p[0],p[1]],p[2]));
  }
 }
 /// Height vehicles drive at: the terrain or a bridge deck above it.
@@ -196,12 +228,9 @@ fn block_slopes(grid:&mut Grid,map:&Map){
  for p in steep{grid.block(p);}
 }
 /// Blocks the ground that lies under the water of the map. A bridge deck over the water stays open.
-fn block_water(grid:&mut Grid,map:&Map){
- for liquid in &map.liquids {
-  let Some(level)=liquid.points.first().map(|p|p[2]) else{continue};
-  let wet:Vec<[f32;2]>=grid.centres().filter(|&p|surface_z(map,grid,p[0],p[1])<level&&liquid.covers(p)).collect();
-  for p in wet{grid.block(p);}
- }
+fn block_water(grid:&mut Grid,map:&Map){for p in soaked(grid,map){grid.block(p);}}
+fn soaked(grid:&Grid,map:&Map)->Vec<[f32;2]>{
+ map.liquids.iter().filter_map(|liquid|Some((liquid,liquid.points.first()?[2]))).flat_map(|(liquid,level)|grid.centres().filter(move |&p|surface_z(map,grid,p[0],p[1])<level&&liquid.covers(p))).collect()
 }
 /// The cells vehicles cross a laid bridge on, with the banks on both sides, which are steep.
 fn crossing(place:&BridgePoint)->Vec<[f32;2]>{
@@ -216,7 +245,7 @@ fn open_bridge(grid:&mut Grid,map:&Map,place:&BridgePoint){
  for p in crossing(place) {
   grid.open(p);
   if map.ground_z(p[0],p[1])<level+PONTOON_TOP{grid.raise(p,level+PONTOON_TOP);}
-  if let Some(water)=&mut grid.water{Rc::make_mut(water).block(p);}
+  if let Some(water)=&mut grid.water{Arc::make_mut(water).block(p);}
  }
 }
 /// Where boats go: on the water, clear of the things that stand in it. Its surface is what they float on.
@@ -602,13 +631,13 @@ impl Vehicle {
  }
 }
 
-/// How many times the straight line a person's way along the lanes may be before it walks straight.
-const DETOUR:f32=2.0;
-/// The way a person walks, given the way the lanes offer.
+/// How many times the straight line a person's way may be before it climbs over what stands between.
+// shortcut: a guess, for fences without a gate and gaps the grid is too coarse for; drop it once no map needs it.
+const DETOUR:f32=8.0;
+/// The way a person walks, given the one round all walls.
 fn on_foot(mut way:Vec<[f32;2]>,from:[f32;2],to:[f32;2])->Vec<[f32;2]>{
- // The grid ends at the roadside, a patient may lie in a house.
+ // The way ends in front of what is closed all round, where a patient may lie all the same.
  if way.last()!=Some(&to){way.push(to);}
- // The lanes lead a vehicle around the block where a person just walks across.
  let (length,_)=way.iter().fold((0.0,from),|(length,at),&next|(length+(next[0]-at[0]).hypot(next[1]-at[1]),next));
  if length>DETOUR*(to[0]-from[0]).hypot(to[1]-from[1]){way=vec![to];}
  way
@@ -931,7 +960,7 @@ impl Blinker {
   thing.visible()&&match self.kind{lamps::PLAIN=>self.by_day||night>0.0,lamps::SPECIAL=>thing.lights.special,kind=>thing.signal==kind}
  }
 }
-struct LoadReport {grid:Grid,
+struct LoadReport {grid:Grid,feet:Footways,
  /// What the things of the map cover, without the ground and the water: boats go wherever this and the banks leave them.
  things:Grid,
  /// Where each object of the map is drawn, by its id: the model, the instance and its place.
@@ -953,7 +982,7 @@ fn reshape(grid:&mut Grid,area:&Area){
  for p in ground_of(grid,area) {
   if !bridged(grid,area,p){if flooded||scripts::bars(area){grid.block(p);}else{grid.open(p);}}
   // What the water took no longer stands in the way of boats.
-  if let Some(water)=grid.water.as_mut().filter(|_|flooded){Rc::make_mut(water).open(p);}
+  if let Some(water)=grid.water.as_mut().filter(|_|flooded){Arc::make_mut(water).open(p);}
  }
 }
 /// Whether a bridge leads over an area here. The maps bar the river under theirs, and the traffic drives across.
@@ -971,7 +1000,7 @@ fn ground_of(grid:&Grid,area:&Area)->Vec<[f32;2]>{
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
 fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
- let mut report=LoadReport{grid:Grid::new(map.half_extent()),things:Grid::new([0.0;2]),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
+ let mut report=LoadReport{grid:Grid::new(map.half_extent()),feet:Footways::new(map.half_extent()),things:Grid::new([0.0;2]),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
  let mut order=Vec::new();
  for (index,object) in map.objects.iter().enumerate() {
@@ -984,6 +1013,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  // shortcut: what a lamp throws is there for the whole game, so it stays when the lamp is gone; draw it anew once many burn down.
  let mut lamps=Lamps::new(map.half_extent());
  let mut pictures:HashMap<String,Option<(u32,u32,Vec<u8>)>>=HashMap::new();
+ let (mut walls,mut entries)=(Vec::new(),Vec::new());
  for key in &order {
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
@@ -1059,9 +1089,14 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
    // shortcut: trees are told by their folder, a tree model elsewhere blocks with its whole crown.
    let band=(OBSTACLE_BAND.0,if key.contains("/trees/"){TRUNK_TOP}else{OBSTACLE_BAND.1});
    for &transform in &transforms {
-    let points=footprint(&vertices,&indices,transform,band,|x,y|surface_z(map,&report.grid,x,y));
+    let points=footprint(&vertices,&indices,transform,band,nav::CELL,None,|x,y|surface_z(map,&report.grid,x,y));
     for p in points{report.grid.block(p);}
    }
+   if key.contains("/openhouses/") {
+    let ways=assets::resolve_game_ref(&loader.root,prototype).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_assembly::entrances(&bytes)).unwrap_or_default();
+    entries.extend(transforms.iter().flat_map(|&place|ways.iter().map(move |&door|transform_point(place,door))));
+   }
+   walls.push((vertices,indices,transforms.clone(),(BODY.0,BODY.1.min(band.1))));
    // The vehicles a map comes with are scenery: they stand in the way and incidents happen at them.
   }
   report.models+=1;report.objects+=transforms.len();
@@ -1082,9 +1117,21 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,unseen:&
  report.grid.keep_largest_region();
  for p in shut.into_iter().chain(barred){report.grid.block(p);}
  report.grid.water=Some(water.into());
+ wall_off(&mut report.feet,&walls,&report.things,map);
+ // Some doors have a sill or a frame that is too narrow for the grid. A flat upstairs has its door up there.
+ for door in entries.iter().filter(|door|door[2]<surface_z(map,&report.grid,door[0],door[1])+nav::STAIR) {
+  for dx in -1..=1 {for dy in -1..=1 {report.feet.ground.open([door[0]+dx as f32*nav::FOOT_CELL,door[1]+dy as f32*nav::FOOT_CELL]);}}
+ }
+ for p in soaked(&report.things,map){report.feet.set(p,true);}
+ report.feet.join();
  Ok(report)
 }
 
+/// Opens the ground a vehicle of the map stood on, which was as much in the way as a house until it drove off.
+fn leave(grid:&mut Grid,feet:&mut Footways,unit:&Unit){
+ for p in fill(&unit.body(nav::CELL*2.0)){grid.open(p);}
+ for p in fill(&unit.body(nav::FOOT_CELL)){for (dx,dy) in [(0.0,0.0),(0.5,0.0),(0.0,0.5),(0.5,0.5)]{feet.clear([p[0]+dx*nav::FOOT_CELL,p[1]+dy*nav::FOOT_CELL]);}}
+}
 /// The free spot closest to `goal` where a vehicle of this radius, whichever way it ends up facing, touches
 /// none of the others, neither where they stand nor where they are heading.
 fn parking(grid:&Grid,vehicles:&[Vehicle],except:Option<usize>,goal:[f32;2],radius:f32)->Option<[f32;2]>{
@@ -1970,6 +2017,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  for warning in std::mem::take(&mut loader.warnings){eprintln!("warning: {warning}");}
  let mut woken:HashSet<u64>=HashSet::new();
  let things=report.things;
+ let mut feet=report.feet;
  let (mut grid,mut placed,lids,mut house_doors,shining,lights,mut blinkers)=(report.grid,report.placed,report.lids,report.house_doors,report.shining,report.signals,report.blinkers);
  // The lights round an area a mission warns of: strips on the ground that flash.
  // shortcut: only those made before the window opened, which all missions of the game do, and in the plain colour of the
@@ -2252,7 +2300,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let stage=scripts.stage();
       if stage.film.steers(){camera=orbit(&map,&grid,&stage.film.seen(stage.seconds()));}
       for span in scripts.stage().spans.iter().filter(|span|span.done()) {
-       if !bridges.contains(&span.place.id){bridges.push(span.place.id);open_bridge(&mut grid,&map,&span.place);}
+       if !bridges.contains(&span.place.id){bridges.push(span.place.id);open_bridge(&mut grid,&map,&span.place);for p in crossing(&span.place){feet.set(p,false);}feet.join();}
       }
       // Scripts select and deselect too: AUBPlus selects the object that starts the shift.
       if scripts.stage().selected!=all {
@@ -2307,6 +2355,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         map.liquids=there;
         for (name,sheet) in &sheets{renderer.set_instance(*sheet,0,if stage.flows(name){SHEET}else{NOWHERE});}
         rise(&mut grid,&map,&things);
+        for p in soaked(&things,&map){feet.set(p,true);}
+        feet.join();
         continue;
        }
        let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id)|Change::Ground(id))=change else{continue};
@@ -2347,22 +2397,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
           vehicles[i].sent=true;
          },
          (Some(i),_,None)=>vehicles[i].unit.send(Vec::new()),
-         // shortcut: a person takes the way of the vehicles and from its end the straight line, through walls; give persons a grid of their own once walls are to stop them.
          (None,Some(f),_)=>{
           let goal=scripts.stage().goal(id);
           let line=scripts.stage().thing(id).filter(|thing|goal.is_some()&&thing.line().is_some()).map(Thing::way);
           f.unit.send(line.unwrap_or_else(||goal.map_or(Vec::new(),|goal|{
-           // Out of a house and into one it goes by the door.
-           let doors=scripts.stage().doors(f.unit.position.map(f64::from),goal);
-           let mut from=f.unit.place();
-           let raised=f.unit.position[2]>surface_z(&map,&grid,from[0],from[1])+nav::STEP;
-           doors.iter().chain([&goal]).flat_map(|stop|{
-            let to=[stop[0] as f32,stop[1] as f32];
-            // shortcut: up on a roof or a platform a person walks straight, over its edge too; give storeys ways of their own once somebody has to walk round there.
-            let leg=on_foot(if raised{Vec::new()}else{grid.path(from,to).unwrap_or_default()},from,to);
-            from=to;
-            leg
-           }).collect()
+           let (from,to)=(f.unit.place(),[goal[0] as f32,goal[1] as f32]);
+           // shortcut: up on a roof or a platform a person walks straight, over its edge too, and by the door of a house as the crow flies; give storeys ways of their own once somebody has to walk round there.
+           let raised=f.unit.position[2]>grid.entry(from,surface_z(&map,&grid,from[0],from[1]))+nav::STEP;
+           if raised{scripts.stage().doors(f.unit.position.map(f64::from),goal).iter().chain([&goal]).map(|stop|[stop[0] as f32,stop[1] as f32]).collect()}
+           else{on_foot(feet.path(from,to).unwrap_or_default(),from,to)}
           })));
           f.sent=true;
          },
@@ -2444,7 +2487,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            vehicle.show(&mut renderer);
            vehicle.own=scripts.stage().unit(id);
            // shortcut: a wall right beside it is opened with the ground it stood on, keep what blocks each cell once somebody drives through one.
-           if woken.remove(&id){for p in fill(&vehicle.unit.body(nav::CELL*2.0)){grid.open(p);}}
+           if woken.remove(&id){leave(&mut grid,&mut feet,&vehicle.unit);}
            vehicles.push(vehicle);
           },
           Err(error)=>{eprintln!("script vehicle {}: {error}",thing.prototype);reported.insert(thing.prototype.clone());},
@@ -2510,7 +2553,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         let unit=&mut vehicle.unit;
         (unit.position,unit.heading,unit.top_speed)=([at[0],at[1],float_z(&map,&grid,at[0],at[1])],turn,lanes[*lane].speed);
         unit.send(rest_of(&lanes[*lane].line,at).map(|(route,_)|route.to_vec()).unwrap_or_default());
-        for p in fill(&vehicle.unit.body(nav::CELL*2.0)){grid.open(p);}
+        leave(&mut grid,&mut feet,&vehicle.unit);
         renderer.set_instance(model,instance,NOWHERE);
         placed.remove(id);
         cars.push(Car{vehicle,lane:*lane,prototype:prototype.clone(),thing:scripts.is_some().then_some(*id)});
@@ -2808,7 +2851,7 @@ mod tests {
   // Along the lane, then the last steps to a goal off the road.
   assert_eq!(on_foot(vec![[50.0,10.0],[90.0,0.0]],from,to),vec![[50.0,10.0],[90.0,0.0],to]);
   // Around the block: 100 up, 100 across, 100 down for 100 straight.
-  assert_eq!(on_foot(vec![[0.0,100.0],[100.0,100.0],to],from,to),vec![to]);
+  assert_eq!(on_foot(vec![[0.0,400.0],[100.0,400.0],to],from,to),vec![to]);
   assert_eq!(on_foot(Vec::new(),from,to),vec![to]);
  }
  #[test] fn a_laid_bridge_carries_vehicles_and_stops_boats(){
@@ -2836,7 +2879,7 @@ mod tests {
   let mut grid=Grid::new([1000.0,1000.0]);
   let mut water=Grid::new([1000.0,1000.0]);
   water.block([50.0,50.0]);
-  grid.water=Some(Rc::new(water));
+  grid.water=Some(Arc::new(water));
   let mut area=Area{name:"house".into(),id:1,min:[0.0;3],max:[200.0,200.0,10.0],terrain:"Deep Water".into(),points:vec![[0.0,0.0,0.0],[200.0,0.0,0.0],[200.0,200.0,0.0],[0.0,200.0,0.0]]};
   reshape(&mut grid,&area);
   assert!(!grid.is_free([50.0,50.0])&&grid.under(true).is_free([50.0,50.0]));
@@ -2883,12 +2926,12 @@ mod tests {
   let mut walls=Grid::new(map.half_extent());
   let ground=|x:f32,y:f32|map.ground_z(x,y);
   let place=|z:f32|model_matrix([0.0,-100.0,z],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
-  assert!(footprint(&deck,&[0,1,2,0,2,3],place(10.0),(OBSTACLE_BAND.0,TRUNK_TOP),ground).is_empty());
-  assert!(footprint(&deck,&[0,1,2,0,2,3],place(200.0),OBSTACLE_BAND,ground).is_empty());
-  for p in footprint(&deck,&[0,1,2,0,2,3],place(0.0),OBSTACLE_BAND,ground){walls.block(p);}
+  assert!(footprint(&deck,&[0,1,2,0,2,3],place(10.0),(OBSTACLE_BAND.0,TRUNK_TOP),nav::CELL,None,ground).is_empty());
+  assert!(footprint(&deck,&[0,1,2,0,2,3],place(200.0),OBSTACLE_BAND,nav::CELL,None,ground).is_empty());
+  for p in footprint(&deck,&[0,1,2,0,2,3],place(0.0),OBSTACLE_BAND,nav::CELL,None,ground){walls.block(p);}
   assert!(!walls.is_free([0.0,-100.0])&&!walls.is_free([90.0,-70.0])&&walls.is_free([0.0,-200.0]));
   // Under the deck nothing blocks the road on top of it.
-  assert!(footprint(&deck,&[0,1,2,0,2,3],model_matrix([0.0,100.0,-20.0],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]),OBSTACLE_BAND,
+  assert!(footprint(&deck,&[0,1,2,0,2,3],model_matrix([0.0,100.0,-20.0],&[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]),OBSTACLE_BAND,nav::CELL,None,
    |x,y|surface_z(&map,&grid,x,y)).is_empty());
   assert!(opens("mod:prototypes/objects/_auenburg/schranke_a.e4p")&&!opens("mod:prototypes/houses/gate house/wall.e4p"));
   assert!(is_deck("mod:prototypes/objects/bridges/bridge02c.e4p")&&!is_deck("mod:prototypes/objects/bridges/railwaybridge02.e4p"));

@@ -2352,7 +2352,7 @@ impl Stage {
   self.house_at(at).is_some_and(|house|!self.entered().contains(&house))
  }
  /// The doors a person goes through on its way: out of the house it stands in and into the one its goal lies in.
- // shortcut: one door for each house, the one that keeps the way shortest as the crow flies, and the walls between rooms do not count. The world keeps a walker on the ground, so nobody gets into a flat upstairs; walk the rooms and the stairs once persons have a grid of their own.
+ // shortcut: one door for each house, the one that keeps the way shortest as the crow flies, for those upstairs, whose walls do not count. The world keeps a walker on the ground, so nobody gets into a flat up there; walk the rooms and the stairs once storeys have grids of their own.
  pub fn doors(&mut self,from:[f64;3],to:[f64;3])->Vec<[f64;3]>{
   let (out,into)=(self.house_at(from),self.house_at(to));
   if out==into{return Vec::new();}
