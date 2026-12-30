@@ -91,7 +91,9 @@ A crane has to be set up first; then it lifts whatever the prototype marks for i
 
 ### Turntable ladder
 
-The turntable ladder parks in front of a house, stands on its supports, rises, turns and draws its four lengths out until the basket is at the window, and packs up by itself before it drives. In the open it raises the basket towards a fire, which a firefighter in it puts out or keeps cool with the cannon there. How high it goes and how far the cannon carries are guesses. How long that takes, how far from the wall it parks and in which order it moves are guesses, and the supports themselves are not seen to come out.
+The turntable ladder parks in front of a house, stands on its supports, rises, turns and draws its four lengths out until the basket is at the window, and packs up by itself before it drives. In the open it raises the basket towards a fire, which a firefighter in it puts out or keeps cool with the cannon there. How high it goes and how far the cannon carries are guesses. How long that takes, how far from the wall it parks and in which order it moves are guesses.
+
+The supports of the ladder, the crane and the bridge layer slide out in the animation their models bring for it and go back in before the vehicle drives. The crane and the bridge layer put them out while they already move; whether the original waits for them was not watched.
 
 ### Bridge layer
 

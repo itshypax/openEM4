@@ -490,8 +490,34 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  /// How far its water cannon is turned from straight ahead.
  cannon:f32,
  /// The animation of its body scripts last had it in, how many vertices the body has, and how far that is while it runs.
- act:String,count:usize,acting:Option<(f32,Vec<Vertex>,Vec<Frame>)>}
+ act:String,count:usize,acting:Option<(f32,Vec<Vertex>,Vec<Frame>)>,supports:Vec<Supports>}
+/// What a ladder, a crane or a bridge layer puts out to stand on: the model it is part of, how that moves, and how many
+/// seconds of it are done.
+struct Supports{model:ModelId,still:Vec<Vertex>,frames:Vec<Frame>,at:f32}
+/// How the animations are called that put supports out. The last one is for parts, others have it for something else.
+const SUPPORTS:[&str;3]=["dlk_support_out","supports_out","out"];
+impl Supports {
+ fn of(loader:&Loader,prototype:&str,names:&[&str],model:ModelId,count:usize)->Option<Self>{
+  let (mut still,frames)=names.iter().find_map(|name|assets::load_animation(&loader.root,prototype,name).ok().flatten())?;
+  still.truncate(count);
+  Some(Supports{model,still,frames,at:0.0})
+ }
+ /// Moves on for a frame to how far out they are to be, 0 to 1. Gives whether anything moved.
+ fn go(&mut self,out:f32,dt:f32)->bool{
+  let whole=v3o_mesh::duration(&self.frames);
+  // Those of some mods take longer than a ladder does before it rises.
+  let step=dt*(whole/scripts::BRACING).max(1.0);
+  let at=self.at+(out*whole-self.at).clamp(-step,step);
+  std::mem::replace(&mut self.at,at)!=at
+ }
+}
 impl Vehicle {
+ /// Puts the supports out or takes them in for a frame.
+ fn brace(&mut self,renderer:&mut WorldRenderer,out:f32,dt:f32){
+  for supports in &mut self.supports {
+   if supports.go(out,dt){renderer.set_vertices(supports.model,&model_vertices(&v3o_mesh::pose(&supports.still,&supports.frames,supports.at)));}
+  }
+ }
  /// Moves the body on for a frame in the animation a script has it in, and leaves it in the last one.
  fn act(&mut self,renderer:&mut WorldRenderer,loader:&Loader,thing:&Thing,dt:f32){
   if self.act!=thing.animation() {
@@ -1239,7 +1265,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  let (vertices,indices,batches)=loader.buffers(renderer,&body)?;
  let mut bounds=vertices.iter().fold(([f32::MAX;3],[f32::MIN;3]),|(low,high),v|
   (std::array::from_fn(|i|low[i].min(v.pos[i])),std::array::from_fn(|i|high[i].max(v.pos[i]))));
- let (mut wheels,mut named)=(Vec::new(),Vec::new());
+ let (mut wheels,mut named,mut supports)=(Vec::new(),Vec::new(),Vec::new());
  for (place,mesh) in parts {
   let Ok((vertices,indices,batches))=loader.buffers(renderer,&mesh) else{continue};
   if place.category!="wheel" {
@@ -1248,6 +1274,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
     .map(|(mut still,frames)|{still.truncate(vertices.len());(0.0,still,frames)});
    let model=renderer.add_model(&vertices,&indices,batches,&[transform]);
    loader.sways.extend(Sway::of(mesh).map(|sway|Swaying::new(model,sway)));
+   if place.name.to_lowercase().starts_with("support"){supports.extend(Supports::of(loader,&place.prototype,&SUPPORTS,model,vertices.len()));}
    // A shut door is part of the body; other parts can be switched off and do not count.
    if place.name.is_empty(){for v in &vertices{let at=transform_point(transform,v.pos);for i in 0..3{bounds.0[i]=bounds.0[i].min(at[i]);bounds.1[i]=bounds.1[i].max(at[i]);}}}
    // A mast moves as a door does that plays an animation.
@@ -1292,7 +1319,8 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  // shortcut: every vehicle uploads its own copy of the model; share one through instances once fleets grow.
  let model=renderer.add_model(&vertices,&indices,batches,&[model_matrix(unit.position,&unit.rotation())]);
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
- let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,lights,panes,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:vertices.len(),acting:None};
+ supports.extend(Supports::of(loader,&spec.prototype,&SUPPORTS[..2],model,vertices.len()));
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,lights,panes,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:vertices.len(),supports,acting:None};
  vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
  renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
@@ -2518,6 +2546,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let Some(id)=vehicle.thing else{continue};
        let stage=scripts.stage();
        if let Some(thing)=stage.thing(id){vehicle.act(&mut renderer,&loader,thing,dt);}
+       vehicle.brace(&mut renderer,stage.braced(id),dt);
        vehicle.move_doors(&mut renderer,&loader,|name,purpose|stage.door_open(id,name,purpose),dt);
        if stage.stands(id)||vehicle.ladder.is_some() {
         let ladder=stage.ladder(id).map(|(ladder,pose)|(ladder.clone(),pose));
@@ -2876,6 +2905,19 @@ mod tests {
   assert_eq!(on_foot(vec![[0.0,400.0],[100.0,400.0],to],from,to),vec![to]);
   assert_eq!(on_foot(Vec::new(),from,to),vec![to]);
  }
+ #[test] fn supports_go_out_and_in_again(){
+  let frame=|lasts:f32|Frame{name:String::new(),lasts,moved:Vec::new()};
+  let of=|seconds:f32|Supports{model:ModelId::default(),still:Vec::new(),frames:vec![frame(seconds),frame(0.0)],at:0.0};
+  let mut quick=of(1.0);
+  assert!(!quick.go(0.0,0.5)&&quick.go(1.0,0.75)&&quick.at==0.75&&quick.go(1.0,0.75)&&quick.at==1.0&&!quick.go(1.0,0.75));
+  assert!(quick.go(0.0,0.75)&&quick.at==0.25);
+  // Eight seconds of a mod are over when the ladder rises, and one that is half out waits there.
+  let mut slow=of(8.0);
+  for _ in 0..4{slow.go(1.0,scripts::BRACING/4.0);}
+  assert_eq!(slow.at,8.0);
+  assert!(slow.go(0.5,1.0)&&slow.go(0.5,1.0));
+  assert_eq!((slow.go(0.5,1.0),slow.at),(false,4.0));
+ }
  #[test] fn a_laid_bridge_carries_vehicles_and_stops_boats(){
   let rim=|x:f32,y:f32|[x,y,-60.0];
   let river=Liquid{name:"river".into(),id:0,points:vec![rim(-300.0,-1000.0),rim(300.0,-1000.0),rim(300.0,1000.0),rim(-300.0,1000.0)],half_width:None,material:String::new()};
@@ -2963,7 +3005,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),lights:Vec::new(),panes:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat:false,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:0,acting:None}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),lights:Vec::new(),panes:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat:false,aloft:false,ladder:None,cannon:0.0,act:String::new(),count:0,supports:Vec::new(),acting:None}
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{

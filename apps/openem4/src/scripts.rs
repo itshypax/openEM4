@@ -325,6 +325,8 @@ const PHYSICS:(f64,f64)=(1.0/30.0,392.0);
 /// the basket stops, and the seconds it takes to stand on its supports and to get the basket up.
 // shortcut: guesses from the length of the vehicle; measure them in the game.
 const LADDER:(f64,f64,f64,f32,f32)=(330.0,190.0,60.0,4.0,10.0);
+/// The seconds a vehicle takes to stand on its supports.
+pub const BRACING:f32=LADDER.3;
 /// Where the basket of a ladder that stands in the open goes to fight a fire: how far ahead of the turntable and how high.
 /// Then how far its cannon carries and how fast the ladder turns to the next fire, in radians a second.
 // shortcut: guesses as well.
@@ -2521,6 +2523,12 @@ impl Stage {
  }
  /// Whether a vehicle is a turntable ladder or a crane that does not stand as it drives.
  pub fn stands(&self,id:u64)->bool{self.thing(id).is_some_and(|thing|thing.ladder.is_some()||thing.boom.is_some())}
+ /// How far the supports of a vehicle are to be out, 0 to 1.
+ // shortcut: a crane and a bridge layer put them out while they already work; have them wait once that is seen in the game.
+ pub fn braced(&self,id:u64)->f32{
+  let Some(thing)=self.thing(id) else{return 0.0};
+  match thing.ladder{Some(stand)=>stand.out,None=>f32::from(u8::from(thing.boom.is_some()||matches!(thing.actions.front(),Some(Action::Bridge(_)))))}
+ }
  /// Who stands in the basket of a ladder.
  fn in_basket(&self,ladder:u64)->Option<u64>{self.things().find(|thing|thing.basket&&thing.inside==Some(ladder)).map(|thing|thing.id)}
  /// What somebody in the basket of a ladder can get out into: a house, or nothing for the ground. `None` while it moves or for others.
@@ -6097,7 +6105,8 @@ mod tests {
   let drive=Action::Move{to:[-500.0,0.0,0.0],going:false};
   scripts.stage().push(6,NEW_LIST,Action::Hoist(7));
   // Nothing leaves the ground before the arm is there.
-  assert_eq!((run(&mut scripts,5),scripts.stage().cargo(6),scripts.stage().stands(6)),([400.0,0.0,0.0],None,true));
+  assert_eq!(scripts.stage().braced(6),0.0);
+  assert_eq!((run(&mut scripts,5),scripts.stage().cargo(6),scripts.stage().stands(6),scripts.stage().braced(6)),([400.0,0.0,0.0],None,true,1.0));
   assert_eq!((run(&mut scripts,4),scripts.stage().cargo(6)),([400.0,0.0,150.0],Some(7)));
   let at=hook(&mut scripts);
   assert!((at[0]-400.0).abs()<5.0&&(at[2]-208.0).abs()<5.0,"{at:?}");
@@ -6109,7 +6118,7 @@ mod tests {
   // Without one it takes the arm in first.
   scripts.stage().push(6,NEW_LIST,drive);
   assert_eq!((run(&mut scripts,5),scripts.stage().stands(6)),([0.0,400.0,0.0],true));
-  assert_eq!((run(&mut scripts,2),scripts.stage().stands(6)),([0.0,400.0,0.0],false));
+  assert_eq!((run(&mut scripts,2),scripts.stage().stands(6),scripts.stage().braced(6)),([0.0,400.0,0.0],false,0.0));
   assert_eq!(hook(&mut scripts),[158.0,0.0,53.0]);
  }
  #[test] fn a_bulldozer_comes_on_its_truck_and_carries_rubble_away(){
