@@ -129,7 +129,7 @@ Traffic lights switch and the traffic waits at red, while your own vehicles driv
 
 ### Paths and spawn points
 
-Persons stand in their pose, and whoever the map puts on a path walks it at the speed it says: once to its end, round and round, or there and back. More of them appear at the spawn points. At a waiting point beside their path they stop as often and as long as the map says, in front of a bench they sit down on it, and some are for gangsters only. Nobody stops while fleeing. All of these are persons like any other, who can fall ill, flee, be selected and be arrested.
+Persons stand in their pose, and whoever the map puts on a path walks it at the speed it says: once to its end, round and round, or there and back. More of them appear at the spawn points. At a waiting point beside their path they stop as often and as long as the map says, in front of a bench they sit down on it, and some are for gangsters only. Nobody stops while fleeing. They make way for each other: two who meet each step aside by half, and who comes up behind somebody slower goes round. In a minute on the map `dfreeplay` one pair still came through each other instead of 52. How the original does it was not watched, and the squad, gangsters on the run and others off a path make no way. All of these are persons like any other, who can fall ill, flee, be selected and be arrested.
 
 ### Asking, stopping, sending off
 

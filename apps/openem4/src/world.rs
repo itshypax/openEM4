@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,chart::{self,Chart},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
+use crate::{assets,chart::{self,Chart},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -1886,7 +1886,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    f.playing=None;
    let corner=stage.thing(f.thing).is_some_and(Thing::passes).then(||stage.goal(f.thing)).flatten();
    if !walking{f.sent=false;stage.arrived(f.thing);}
-   else if corner.is_some_and(|to|(to[0] as f32-f.unit.position[0]).hypot(to[1] as f32-f.unit.position[1])<CORNER){stage.arrived(f.thing);}
+   else if corner.is_some_and(|to|(to[0] as f32-f.unit.position[0]).hypot(to[1] as f32-f.unit.position[1])<CORNER+f.unit.shifted.abs()){stage.arrived(f.thing);}
    continue;
   }
   let name=stage.thing(f.thing).map_or("",|thing|match thing.animation(){"" =>thing.stance().map_or("",|(stand,_)|stand),name=>name});
@@ -2654,8 +2654,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if !stage.stands(id){vehicle.ladder=None;}
        }
       }
+      let stage=scripts.stage();
+      let strolls:Vec<usize>=(0..figures.len()).filter(|&i|stage.thing(figures[i].thing).is_some_and(|thing|thing.line().is_some()&&thing.visible()&&!thing.flees())).collect();
+      let asides:Vec<f32>=strolls.iter().map(|&i|dodge(&figures[i].unit,strolls.iter().filter(|&&j|j!=i).map(|&j|&figures[j].unit))).collect();
+      for (&i,aside) in strolls.iter().zip(asides){figures[i].unit.aside=aside;}
       if !decks.is_empty() {
-       let stage=scripts.stage();
        // Who swims passes below it.
        let (afoot,driving)=((0..figures.len()).filter(|&i|figures[i].sent&&stage.swims(figures[i].thing).is_none()).collect::<Vec<_>>(),(0..vehicles.len()).filter(|&i|!vehicles[i].aloft&&!vehicles[i].boat).collect::<Vec<_>>());
        let waits=queue(&decks,&afoot.iter().map(|&i|&figures[i].unit).chain(driving.iter().map(|&i|&vehicles[i].unit)).collect::<Vec<_>>());

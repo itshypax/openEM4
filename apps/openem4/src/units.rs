@@ -17,6 +17,8 @@ const LANE_GAP:f32=40.0;
 /// Half the width of a person, and how far above or below a vehicle somebody is no longer in its way.
 const SHOULDERS:f32=8.0;
 const HEADROOM:f32=80.0;
+/// From how far somebody on foot makes way for another, and how much room two need side by side.
+const DODGE:(f32,f32)=(160.0,26.0);
 /// How far before the ground of a level crossing its gates stand at most, with some room.
 const GATE:f32=300.0;
 /// How far above or below a laid bridge its banks may be.
@@ -27,6 +29,24 @@ const SIDEWAYS:(f32,f32)=(0.3,30.0);
 /// The corners of a rectangle on the ground, in order round it.
 pub type Quad=[[f32;2];4];
 
+/// How far to the right somebody on foot moves over for one of the others, to the left if less than nothing. One who stands,
+/// is slower or walks right in front is given all the room, and half of it one who comes the other way and does the same.
+// shortcut: how the game keeps passers-by apart is not known, nor is the place beside the path looked at; watch it there.
+pub fn dodge<'a>(me:&Unit,others:impl IntoIterator<Item=&'a Unit>)->f32{
+ // Where each would be without moving over, or two who made way would see no need for it any more.
+ let line=|unit:&Unit|{let (s,c)=unit.heading.sin_cos();[unit.position[0]-s*unit.shifted,unit.position[1]+c*unit.shifted]};
+ let ((s,c),from)=(me.heading.sin_cos(),line(me));
+ others.into_iter().filter(|other|(other.position[2]-me.position[2]).abs()<HEADROOM).filter_map(|other|{
+  let at=line(other);
+  let (dx,dy)=(at[0]-from[0],at[1]-from[1]);
+  let (ahead,right)=(c*dx+s*dy,s*dx-c*dy);
+  if !(-SHOULDERS..DODGE.0).contains(&ahead)||right.abs()>=DODGE.1{return None;}
+  // Two who meet head on both keep to the right.
+  let room=if right>1.0{right-DODGE.1}else{right+DODGE.1};
+  let meets=(other.heading-me.heading).cos()<0.0;
+  if other.speed<me.speed*0.95||!meets&&other.speed<me.speed*1.05&&(0.0..DODGE.1).contains(&ahead){Some(room)}else{meets.then_some(room/2.0)}
+ }).fold(0.0,|most:f32,room|if room.abs()>most.abs(){room}else{most})
+}
 /// Which of these have to wait at a laid bridge, as only one at a time may be on it. The nearest goes next. Each bridge comes
 /// with its height: a motorway may lead over it.
 // shortcut: whoever stands still on the bridge is not waited for, so that nobody parked there shuts it; watch the game for what it does.
@@ -317,6 +337,31 @@ mod tests {
   }
   // Steering left points the front of the wheel to the left.
   assert!(close(apply(wheel_rotation(&IDENTITY,PI/2.0,0.0),[1.0,0.0,0.0]),[0.0,1.0,0.0]));
+ }
+ #[test] fn passers_by_do_not_walk_through_each_other(){
+  let walker=|x:f32,to:f32,speed:f32|{let mut unit=Unit::new([x,0.0,0.0],IDENTITY,0.0,([-25.0,-25.0,0.0],[25.0,25.0,80.0]));unit.top_speed=speed;if to!=x{unit.heading=if to>x{0.0}else{PI};unit.send(vec![[to,0.0]]);}unit};
+  let nearest=|mut a:Unit,mut b:Unit|{
+   let mut nearest=f32::MAX;
+   for _ in 0..1200 {
+    (a.aside,b.aside)=(dodge(&a,[&b]),dodge(&b,[&a]));
+    for unit in [&mut a,&mut b]{unit.step(1.0/60.0,|_,_|0.0);}
+    nearest=nearest.min((a.position[0]-b.position[0]).hypot(a.position[1]-b.position[1]));
+   }
+   assert!(a.shifted.abs()<0.01&&a.position[0]>250.0&&a.position[1].abs()<2.0,"{:?} {}",a.position,a.shifted);
+   nearest
+  };
+  assert!(nearest(walker(-300.0,300.0,70.0),walker(300.0,-300.0,70.0))>20.0);
+  assert!(nearest(walker(-300.0,300.0,70.0),walker(0.0,0.0,70.0))>20.0);
+  assert!(nearest(walker(-300.0,300.0,90.0),walker(-150.0,600.0,40.0))>20.0);
+  // Where the lines lie apart already, they only make up for what is missing.
+  let askew=|y:f32|{let mut unit=walker(0.0,0.0,70.0);unit.position[1]=y;unit};
+  let mut comes=walker(-100.0,300.0,70.0);
+  comes.speed=70.0;
+  assert_eq!([askew(-20.0),askew(20.0),askew(30.0)].map(|other|dodge(&comes,[&other]).round()),[-6.0,6.0,0.0]);
+  // Two of one pace, one right behind the other, go side by side.
+  let (mut a,mut b)=(walker(-300.0,900.0,70.0),walker(-290.0,900.0,70.0));
+  for _ in 0..240{(a.aside,b.aside)=(dodge(&a,[&b]),dodge(&b,[&a]));for unit in [&mut a,&mut b]{unit.step(1.0/60.0,|_,_|0.0);}}
+  assert!((a.position[1]-b.position[1]).abs()>20.0&&b.shifted==0.0);
  }
  #[test] fn a_vehicle_signals_before_a_corner_and_brakes_into_it(){
   let mut unit=Unit::new([0.0;3],IDENTITY,0.0,BOX);
