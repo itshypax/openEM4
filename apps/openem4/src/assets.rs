@@ -280,6 +280,13 @@ impl UnitSpec {
 /// The vehicles under `Units/Vehicles/<group>/<unit>/unit.xml`, in the order of their folders.
 /// A mod that brings units of its own replaces the ones of the base game.
 pub fn units(root:&Path)->Vec<UnitSpec>{units_of(root,None)}
+/// What the player reads for the persons and vehicles of the game, by the prototypes in lower case. A mod has names of its
+/// own in its prototypes, down to the call signs of its vehicles.
+pub fn labels(root:&Path)->HashMap<String,String>{
+ if is_mod_root(root){return HashMap::new();}
+ units(root).into_iter().flat_map(|unit|unit.choices.into_iter().map(|(label,prototype,_)|(prototype,label)).chain([(unit.prototype,unit.name)]))
+  .map(|(prototype,label)|(prototype.to_lowercase(),label)).collect()
+}
 /// The vehicles that can be had in the mission of this number. A mod whose units know no missions offers all of them.
 pub fn mission_units(root:&Path,index:u32)->Vec<UnitSpec>{
  let some=units_of(root,Some(index));

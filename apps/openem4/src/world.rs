@@ -2451,7 +2451,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for (_,age) in &mut messages{*age+=dt;}
      messages.retain(|(_,age)|*age<MESSAGE_SECONDS);
      let first=messages.len().saturating_sub(MESSAGES);
-     let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|(thing.name.clone(),thing.kind==scripts::PERSON)));
+     let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|thing.kind==scripts::PERSON).map(|walks|(scripts.as_mut().map_or(String::new(),|scripts|scripts.stage().title(id)),walks)));
      if let Some(scripts)=&mut scripts{if std::mem::take(&mut scripts.stage().desk.close){hud.close();}}
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
      let view=hud::View{paused,fresh,saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),

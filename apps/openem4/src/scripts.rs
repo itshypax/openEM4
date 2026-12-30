@@ -9,6 +9,7 @@ use crate::{funds::Funds,game::{word,Word}};
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
 mod crowd;
 mod desk;
+mod exists;
 mod freeplay;
 mod saved;
 pub use crowd::{lane_of,Direct};
@@ -77,7 +78,10 @@ const UNCOUPLED:i64=2;
 /// What a command asks of who carries it out and of its target, besides what its own script checks. The game's commands
 /// leave to this what mods still have in `CheckPossible`.
 #[derive(Clone,Default)]
-struct Rules {restrictions:i64,equipment:Option<i64>,callers:Option<i64>,hose:i64,source:i64,
+struct Rules {
+ /// What has to be on the map for the player to be shown it.
+ exists:i64,
+ restrictions:i64,equipment:Option<i64>,callers:Option<i64>,hose:i64,source:i64,
  /// Whether it fetches equipment, which the game keeps in a menu of its own, and whether a double click has it done to oneself.
  fetches:bool,twice:bool}
 /// What a mission answers to have an action left out.
@@ -950,6 +954,9 @@ pub struct Stage {
  /// The texts of the game by their keys, which `Game::GetGameString` hands out.
  #[serde(skip)]
  pub strings:HashMap<String,String>,
+ /// What the player reads for the units of the game, by their prototypes.
+ #[serde(skip)]
+ pub labels:HashMap<String,String>,
  /// Script objects with the name their constructor gave to `CommandScript`.
  #[serde(skip)]
  named:Vec<(Value,String)>,
@@ -2187,6 +2194,7 @@ impl Stage {
  /// and AUBPlus calls its whole fleet `DummyInit`.
  pub fn title(&mut self,id:u64)->String{
   let Some((name,prototype))=self.thing(id).map(|thing|(thing.name.clone(),thing.prototype.clone())) else{return String::new()};
+  if let Some(label)=self.labels.get(&prototype.to_lowercase()){return label.clone();}
   self.prototype(&prototype).name.clone().filter(|title|!title.trim().is_empty()).unwrap_or(name)
  }
  /// Tells scripts where a thing is now that the world has moved it.
@@ -3223,6 +3231,7 @@ impl Stage {
     let dead:Vec<u64>=self.things().filter(|thing|thing.kind==PERSON&&thing.role==ANIMAL&&thing.dead&&!thing.hidden).map(|thing|thing.id).collect();
     truth(dead.into_iter().any(|id|self.marked(id,PULLABLE)))
    },
+   _ if name.strip_prefix("Game::").is_some_and(|name|exists::question(name).is_some())=>{let what=exists::question(&name[6..])?;truth(self.exists(what))},
    "Game::ExistsFreeRescueDog"=>truth(self.stray_dog([0.0;3]).is_some()),
    "Game::IsHomicideEventRunning"=>truth(!self.freeplay.murdered.is_empty()),
    "Game::ExistsDrowningPerson"=>truth(self.count("drowning")>0),
@@ -4208,7 +4217,7 @@ impl Host for Stage {
    Some(object @ Value::Object(_)) if name=="SetPriority"=>{
     self.priorities.retain(|(set,_)|!same(set,object));
     self.priorities.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
-   Some(object @ Value::Object(_)) if ["SetGroupID","SetDoubleClickable","SetRestrictions","SetRestrictions2","SetPossibleEquipment","SetPossibleCallers","SetNeedsConnectedHose","SetNeedsCarWithFlagSet"].contains(&name)=>{
+   Some(object @ Value::Object(_)) if ["SetGroupID","SetDoubleClickable","SetRestrictions","SetRestrictions2","SetPossibleEquipment","SetPossibleCallers","SetNeedsConnectedHose","SetNeedsCarWithFlagSet","SetPossibleExists"].contains(&name)=>{
     let what=args.first().map_or(0,Value::int);
     let at=self.rules.iter().position(|(set,_)|same(set,object)).unwrap_or_else(||{self.rules.push((object.clone(),Rules::default()));self.rules.len()-1});
     let rules=&mut self.rules[at].1;
@@ -4217,6 +4226,7 @@ impl Host for Stage {
      "SetDoubleClickable"=>rules.twice|=what!=0,
      "SetRestrictions2"=>rules.twice|=what==HYDRANT_OR_SELF,
      "SetRestrictions"=>rules.restrictions=what,
+     "SetPossibleExists"=>rules.exists=what,
      "SetPossibleEquipment"=>rules.equipment=Some(what),
      "SetPossibleCallers"=>rules.callers=Some(what),
      "SetNeedsConnectedHose"=>rules.hose=what,
@@ -4229,7 +4239,7 @@ impl Host for Stage {
  }
  fn constant(&self,name:&str)->Option<Value>{
   if let Some(at)=name.strip_prefix("BEHAVIOUR_GANGSTER_").and_then(|name|GANGSTERS.iter().position(|known|*known==name)){return Some(Value::Int(BEHAVIOURS+at as i64));}
-  if let Some(bit)=restriction(name){return Some(Value::Int(bit));}
+  if let Some(bit)=restriction(name).or_else(||exists::bit(name)){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
   if let Some(kind)=PERSON_TYPES.iter().position(|kind|kind.1==name){return Some(Value::Int(kind as i64+1));}
@@ -4404,6 +4414,7 @@ impl Scripts {
     for file in files(&base.join(folder),"xml"){scripts.interp.host.strings.extend(strings(&assets::read_text(&file).unwrap_or_default()));}
    }
   }
+  scripts.interp.host.labels=assets::labels(root);
   // A mod's script replaces the game's script of the same name.
   let mut commands=BTreeMap::new();
   for base in bases.iter().flatten() {
@@ -4504,17 +4515,23 @@ impl Scripts {
  }
 
  /// The commands of a thing that the player can give it now, each with whether a click runs it at
- /// once: those it has switched on, that a script shows and that this script holds possible.
+ /// once: those it has switched on, that a script shows and holds possible, and that have something on the map to be aimed at.
  pub fn offers(&mut self,id:u64)->Vec<(String,bool)>{
   let Some(thing)=self.interp.host.thing(id) else{return Vec::new()};
   let has:Vec<String>=thing.commands.iter().filter(|command|!thing.disabled.contains(&command.to_lowercase())).cloned().collect();
   has.into_iter().filter_map(|name|{
    let direct=self.commands.get(&name.to_lowercase()).filter(|command|command.shown)?.direct;
-   if !self.possible(id,&name){return None;}
+   if !self.possible(id,&name)||!self.shows(id,&name){return None;}
    // What is done with a double click on oneself takes one click here, and equipment comes from the nearest vehicle that has it.
    let direct=direct||self.commands[&name.to_lowercase()].rules.fetches||self.commands[&name.to_lowercase()].rules.twice&&self.takes(id,&name,id);
    Some((name,direct))
   }).collect()
+ }
+ /// Whether a command that is possible has its button. Those of one group share a place, such as switching a light on and
+ /// off, and each says when it is the one to be there.
+ fn shows(&mut self,id:u64,command:&str)->bool{
+  let Some((object,what))=self.commands.get(&command.to_lowercase()).map(|command|(command.object.clone(),command.rules.exists)) else{return false};
+  (!self.interp.has_method(&object,"CheckGroupVisibility")||self.interp.call(&object,"CheckGroupVisibility",vec![handle(id)]).is_ok_and(|shown|shown.truth()))&&self.interp.host.exists(what)
  }
  /// The same with what fetches equipment folded away behind a button, unless the player has that open.
  pub fn buttons(&mut self,id:u64)->Vec<(String,bool)>{
@@ -5559,6 +5576,19 @@ mod tests {
   assert_eq!(scripts.stage().changes[3..],[Change::Moved(8),Change::Moved(8),Change::Child(8)]);
   // What a command hands on without a wait runs in the same step.
   assert_eq!(scripts.problems.iter().collect::<Vec<_>>(),["no command Missing"]);
+ }
+ #[test] fn of_a_group_of_commands_only_the_one_that_fits_has_a_button(){
+  let mut stage=stage();
+  stage.add(Thing::new(9,"rw","",VEHICLE,[0.0;3]));
+  stage.thing_mut(9).unwrap().commands.extend(["On".to_string(),"Off".to_string()]);
+  let mut scripts=Scripts::new(stage);
+  for (name,not) in [("On","!"),("Off","")] {
+   scripts.add(&format!("object {name} : CommandScript {{ {name}() {{ SetIcon(\"lamp\"); SetGroupID(CGROUP_LIGHT); }}
+    bool CheckGroupVisibility(GameObject *Caller) {{ return {not}Caller->HasCommand(\"Lit\"); }} }};")).unwrap();
+  }
+  assert_eq!(scripts.offers(9),[("On".to_string(),false)]);
+  scripts.stage().thing_mut(9).unwrap().commands.insert("Lit".into());
+  assert_eq!(scripts.offers(9),[("Off".to_string(),false)]);
  }
  #[test] fn a_command_takes_the_ground_as_its_target_and_the_world_drives(){
   let mut stage=stage();
@@ -7263,6 +7293,8 @@ mod tests {
   stage.prototypes.insert("hlf.e4p".into(),Prototype{name:Some("FW 01 HLF 01".into()),..Prototype::default()});
   for (id,prototype) in [(71,"hlf.e4p"),(72,"")]{stage.add(Thing::new(id,"DummyInit",prototype,VEHICLE,[0.0;3]));}
   assert_eq!([71,72,73].map(|id|stage.title(id)),["FW 01 HLF 01","DummyInit",""]);
+  stage.labels.insert("hlf.e4p".into(),"Löschfahrzeug".into());
+  assert_eq!(stage.title(71),"Löschfahrzeug");
  }
  #[test] fn a_person_holds_the_model_of_its_equipment_or_the_one_a_script_puts_in_its_hand(){
   let mut stage=stage();
