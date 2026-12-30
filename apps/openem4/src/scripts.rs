@@ -1009,6 +1009,9 @@ pub struct Stage {
  /// What scripts put up for the player with `ScriptInterface::ShowTutorialInstruction` and have not taken down.
  pub instruction:Option<String>,
  pub desk:desk::Desk,
+ /// The films that are to run in the whole window before the game goes on.
+ #[serde(skip)]
+ pub cinema:VecDeque<String>,
  /// Title and text of what the mission is about.
  pub briefing:Option<(String,String)>,
  /// The sample of whoever speaks to the player now, and those that wait for their turn.
@@ -3164,6 +3167,7 @@ impl Stage {
    name if name.starts_with("Weather::")=>self.weather.call(&name[9..],args),
    "Audio::PlaySample"=>Value::Int(self.play(text(0),None,false)),
    "Audio::PlaySample3D"=>Value::Int(self.play(text(0),args.get(1).and_then(Value::as_vector),args.get(2).is_some_and(Value::truth))),
+   "Audio::PlayVideo"=>{self.cinema.push_back(text(0));Value::Void},
    "Audio::PlaySoundtrack"=>{self.music=self.root.as_ref().and_then(|root|Music::load(root,&text(0),args.get(1).map_or(0.0,Value::float)));Value::Void},
    "Audio::SetMusicLevel"=>{if let Some(music)=&mut self.music{music.set_level(args.first().map_or(0.0,Value::float));}Value::Void},
    "Audio::StopSample"=>{self.sounds.remove(&args.first().map_or(0,Value::int));Value::Void},

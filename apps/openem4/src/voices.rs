@@ -2,7 +2,7 @@
 use em4_formats::{mpg,mpv};
 use rodio::Source;
 use serde::{Deserialize,Serialize};
-use std::{collections::HashMap,fs,io::Cursor,path::Path};
+use std::{collections::HashMap,fs,io::Cursor,path::Path,time::Instant};
 
 /// The samples of each entry of such a table, by its name in small letters.
 pub fn table(text:&str)->HashMap<String,Vec<String>>{
@@ -33,15 +33,33 @@ impl Screen {
   let picture=context.load_texture("film",image(&film),egui::TextureOptions::LINEAR);
   Some(Self{voice,film,shown:0,picture})
  }
- /// Shows the picture of the second `since` it began. A film that has run out keeps its last one.
- pub fn follow(&mut self,since:f64){
+ /// Shows the picture of the second `since` it began, and gives whether there was one. A film that has run out keeps its last.
+ pub fn follow(&mut self,since:f64)->bool{
   let due=(since*self.film.rate).max(0.0) as usize;
-  let mut new=false;
-  while self.shown<due&&self.film.next(){self.shown+=1;new=true;}
-  if new{self.picture.set(image(&self.film),egui::TextureOptions::LINEAR);}
+  let before=self.shown;
+  while self.shown<due&&self.film.next(){self.shown+=1;}
+  if self.shown>before{self.picture.set(image(&self.film),egui::TextureOptions::LINEAR);}
+  self.shown>=due
  }
  pub fn voice(&self)->&i64{&self.voice}
  pub fn picture(&self)->&egui::TextureHandle{&self.picture}
+}
+/// A film that has the window to itself, as before a mission. It runs by the clock of the player, as the game waits for it.
+pub struct Theatre {screen:Screen,_sound:Option<rodio::Player>,began:Instant}
+impl Theatre {
+ pub fn open(path:&Path,context:&egui::Context,mixer:Option<&rodio::mixer::Mixer>,volume:f32)->Option<Self>{
+  let screen=Screen::open(0,path,context)?;
+  let sound=mixer.zip(film(path)).map(|(mixer,sound)|{
+   let player=rodio::Player::connect_new(mixer);
+   player.set_volume(volume);
+   player.append(sound);
+   player
+  });
+  Some(Self{screen,_sound:sound,began:Instant::now()})
+ }
+ /// Goes on with it, and gives whether it still runs.
+ pub fn follow(&mut self)->bool{self.screen.follow(self.began.elapsed().as_secs_f64())}
+ pub fn picture(&self)->&egui::TextureHandle{self.screen.picture()}
 }
 fn image(film:&mpv::Film)->egui::ColorImage{egui::ColorImage::from_rgba_unmultiplied([film.width,film.height],&film.rgba())}
 /// The folder a person has its voice in, by the `Gender` and the `Voice` of its prototype. Animals have none, and neither have some persons.

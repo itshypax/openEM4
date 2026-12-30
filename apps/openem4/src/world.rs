@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},voices::Screen,weather::Weather};
+use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},voices::{Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -1968,6 +1968,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // The player reads what the mission is about before it begins.
  let mut fresh=!options.background&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
  let (mut paused,mut noted,mut awards)=(fresh,false,Vec::new());
+ // The film that has the window to itself. The one of the mission comes before its briefing.
+ let mut theatre:Option<Theatre>=None;
+ if fresh{if let Some(scripts)=&mut scripts{scripts.stage().cinema.extend(assets::mission(&loader.root,&name).and_then(|mission|mission.video));}}
  let mut settings=options.settings;
  if !fresh&&!taken_up{if let Some(scripts)=&mut scripts{scripts.stage().hush();}}
  let map_path=map_path.to_path_buf();
@@ -1980,6 +1983,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
     WindowEvent::CloseRequested=>target.exit(),
     WindowEvent::Resized(size)=>renderer.resize(size.width,size.height),
     WindowEvent::KeyboardInput{event,is_synthetic,..}=>if let PhysicalKey::Code(code)=event.physical_key {
+     if theatre.is_some() {
+      if event.state==ElementState::Pressed&&!is_synthetic&&[KeyCode::Escape,KeyCode::Space,KeyCode::Enter].contains(&code){theatre=None;}
+      return;
+     }
      // Keys already down when the window gains focus belong to another program.
      if event.state==ElementState::Pressed{if !is_synthetic&&!used{held.insert(code);}}else{held.remove(&code);}
      let pressed=event.state==ElementState::Pressed&&!is_synthetic&&!used;
@@ -2132,8 +2139,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let x=(camera.target[0]+(forward[0]*ahead+right[0]*side)*speed).clamp(-half[0],half[0]);
      let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(-half[1],half[1]);
      camera.target=sight(&map,&grid,[x,y]);
+     if theatre.as_mut().is_some_and(|theatre|!theatre.follow()){theatre=None;}
+     while let Some(file)=scripts.as_mut().filter(|_|theatre.is_none()).and_then(|scripts|scripts.stage().cinema.pop_front()) {
+      theatre=assets::resolve_game_ref(&loader.root,&file).and_then(|path|Theatre::open(&path,&overlay.context,speaker.as_ref().map(|speaker|speaker.device.mixer()),settings.volume));
+     }
      // Slow motion is for the world and not for the player: the missions reckon their timers in it.
-     let dt=if paused{0.0}else{scripts.as_mut().map_or(dt,|scripts|dt*scripts.stage().film.pace() as f32)};
+     let dt=if paused||theatre.is_some(){0.0}else{scripts.as_mut().map_or(dt,|scripts|dt*scripts.stage().film.pace() as f32)};
      if let Some(scripts)=&mut scripts {
       for v in &mut vehicles {
        let Some(id)=v.thing else{continue};
@@ -2173,9 +2184,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       marked=scripts.stage().selected.clone();
       if let Some(speaker)=&mut speaker{
        // The briefing is spoken before the game begins.
-       speaker.follow(scripts.stage(),camera.eye(),[camera.target[0],camera.target[1]],paused&&!fresh);
+       speaker.follow(scripts.stage(),camera.eye(),[camera.target[0],camera.target[1]],theatre.is_some()||paused&&!fresh);
        let stage=scripts.stage();
-       speaker.jukebox.follow(&mut stage.music,stage.root.as_deref(),speaker.device.mixer(),speaker.volume*speaker.music,dt);
+       speaker.jukebox.follow(&mut stage.music,stage.root.as_deref(),speaker.device.mixer(),if theatre.is_some(){0.0}else{speaker.volume*speaker.music},dt);
       }
       offer_age+=dt;
       if chosen!=offered{armed=None;scripts.stage().desk.gear=false;}
@@ -2494,6 +2505,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       countdown:mission.and_then(|stage|stage.countdown()),outcome:outcome.as_ref(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       faces:offers.iter().map(|(name,_)|faces.get(name).map_or((name.as_str(),None),|(title,picture)|(title.as_str(),picture.as_ref().map(|picture|picture.id())))).collect(),desk:mission.map(|stage|&stage.desk),
+      cinema:theatre.as_ref().map(|theatre|(theatre.picture().id(),theatre.picture().aspect_ratio())),
       speaker:screen.as_ref().and_then(|screen|screen.as_ref().ok()).map(|screen|(screen.picture().id(),screen.picture().aspect_ratio())),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).chain(mission.and_then(|stage|stage.instruction.as_deref()).filter(|shown|messages[first..].iter().all(|(text,_)|text!=shown))).collect(),
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,own:v.own,
@@ -2514,6 +2526,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for action in actions {
       match action {
        hud::Action::Answer(yes)=>if let Some(scripts)=&mut scripts{scripts.stage().desk.answer(yes);},
+       hud::Action::Skip=>theatre=None,
        hud::Action::Pause=>resume(&mut paused,&mut fresh,&mut scripts),
        hud::Action::Set(new)=>{
         if let Some(speaker)=&mut speaker{(speaker.volume,speaker.music)=(new.volume,new.music);}

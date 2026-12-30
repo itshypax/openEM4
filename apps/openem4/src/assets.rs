@@ -34,6 +34,8 @@ pub fn lookup_in_root(root:&Path,relative:&str)->Option<PathBuf>{
  current.is_file().then_some(current)
 }
 pub fn resolve_game_ref(root:&Path,reference:&str)->Option<PathBuf>{
+ // `base:` is the original game, also for a mod that has a file of that name.
+ if let Some(reference)=reference.strip_prefix("base:"){return resolve_game_ref(&base_data(root)?,reference);}
  let reference=reference.strip_prefix("mod:").unwrap_or(reference).trim_start_matches('/');
  let relative=reference.replace('\\',"/");
  if relative.is_empty()||relative.contains(':'){return None;}
@@ -227,16 +229,16 @@ fn script_of<'a>(text:&'a str,map:&str)->Option<&'a str>{
  attribute(text,at,"mission","script")
 }
 /// A mission of `Specs/campaign.xml`: the key of its title, the number its briefing goes by, its map as the file names it,
-/// and the money for the vehicles, 0 if it does not matter.
+/// the money for the vehicles, 0 if it does not matter, and the film that comes before it.
 #[derive(Clone,Debug,PartialEq)]
-pub struct Mission{pub name:String,pub index:u32,pub map:String,pub tutorial:bool,pub budget:u32}
+pub struct Mission{pub name:String,pub index:u32,pub map:String,pub tutorial:bool,pub budget:u32,pub video:Option<String>}
 /// The missions of the game or a mod in the order they are played.
 pub fn campaign(root:&Path)->Vec<Mission>{
  let text=resolve_game_ref(root,"Specs/campaign.xml").and_then(|file|read_text(&file).ok()).unwrap_or_default();
  let mut found:Vec<(u32,Mission)>=text.match_indices("<mission ").filter_map(|(at,_)|{
   let field=|name|attribute(&text,at,"mission",name);
   let number=|name|field(name).and_then(|value|value.parse().ok()).unwrap_or(0);
-  Some((number("order"),Mission{name:field("name")?.into(),index:number("index"),map:field("map")?.into(),tutorial:field("tutorial")==Some("1"),budget:number("budget")}))
+  Some((number("order"),Mission{name:field("name")?.into(),index:number("index"),map:field("map")?.into(),tutorial:field("tutorial")==Some("1"),budget:number("budget"),video:field("video").map(str::to_owned)}))
  }).collect();
  found.sort_by_key(|(order,_)|*order);
  found.into_iter().map(|(_,mission)|mission).collect()
@@ -483,6 +485,7 @@ mod tests {
   let (data,modded)=(base.join("Data"),base.join("Mods/Test"));
   assert_eq!(data_root(&modded.join("Maps/freeplay.e4m")).unwrap(),modded);
   assert_eq!(fs::read(resolve_game_ref(&modded,"mod:Models/Cars/car.dds").unwrap()).unwrap(),b"mod");
+  for root in [&modded,&data]{assert_eq!(fs::read(resolve_game_ref(root,"base:Models/Cars/car.dds").unwrap()).unwrap(),b"base");}
   fs::remove_file(modded.join("Models/Cars/Car.DDS")).unwrap();
   assert_eq!(fs::read(resolve_game_ref(&modded,"mod:Models/Cars/car.dds").unwrap()).unwrap(),b"base");
   assert!(resolve_game_ref(&data,"mod:../secret").is_none());

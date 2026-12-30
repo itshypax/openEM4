@@ -29,6 +29,8 @@ pub struct View<'a> {
  pub armed:Option<&'a str>,
  /// What scripts tell the player, the newest last.
  pub messages:Vec<&'a str>,
+ /// The picture of a film that has the window to itself, and how wide it is for its height.
+ pub cinema:Option<(egui::TextureId,f32)>,
  /// The picture of who says it, and how wide it is for its height.
  pub speaker:Option<(egui::TextureId,f32)>,
  /// What the mission wants done, each with whether it is, the seconds left of its countdown, and how it ended.
@@ -64,7 +66,7 @@ fn glow(painter:&egui::Painter,on:bool,place:egui::Rect){
 }
 
 /// What the player asked for; the numbers index the lists of the `View`.
-pub enum Action {Pause,Menu,Save,Load,Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Command(usize),
+pub enum Action {Skip,Pause,Menu,Save,Load,Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Alarm(usize),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
  /// The answer to the question of the mission.
@@ -182,6 +184,20 @@ fn status_look(status:u8)->(Color32,&'static str){
 
 impl Hud {
  pub fn draw(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
+  if let Some((picture,shape))=view.cinema {
+   return egui::Area::new(egui::Id::new("cinema")).order(egui::Order::Foreground).fixed_pos(egui::Pos2::ZERO).show(ctx,|ui|{
+    let whole=ctx.screen_rect();
+    let clicked=ui.allocate_rect(whole,egui::Sense::click()).clicked();
+    ui.painter().rect_filled(whole,0.0,Color32::BLACK);
+    let size=egui::vec2(whole.width().min(whole.height()*shape),whole.height().min(whole.width()/shape));
+    ui.painter().image(picture,egui::Rect::from_center_size(whole.center(),size),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),Color32::WHITE);
+    // Black behind white, to be read on dark and on bright pictures.
+    for (off,colour) in [(1.0,Color32::BLACK),(0.0,Color32::WHITE)] {
+     ui.painter().text(whole.right_bottom()-egui::vec2(16.0-off,12.0-off),Align2::RIGHT_BOTTOM,"Esc überspringt",egui::FontId::proportional(14.0),colour);
+    }
+    if clicked{vec![Action::Skip]}else{Vec::new()}
+   }).inner;
+  }
   // A scene has the picture to itself, but for what is said in it.
   let mut actions=if view.outcome.is_some()||view.bars<=0.0&&!view.shut("windows"){self.windows(ctx,view)}else{
    let screen=ctx.screen_rect();
@@ -358,7 +374,7 @@ mod tests {
   let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let outcome=Outcome{won:false,reason:"Zu viele Opfer!".into(),score:None};
-  let view=View{paused:false,fresh:false,saved:false,settings:Settings::default(),briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some(&outcome),awards:&[],speaker:None,messages:vec!["Status 3"]};
+  let view=View{paused:false,fresh:false,saved:false,settings:Settings::default(),briefing:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,problem:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some(75.0),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"]};
   let mut hud=Hud::new(true);
   let ctx=egui::Context::default();
   let mut frame=|events:Vec<egui::Event>|{
