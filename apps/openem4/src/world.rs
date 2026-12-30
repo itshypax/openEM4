@@ -29,8 +29,8 @@ pub struct Options {
  /// Runs the scripts of the game and of the mod on the map.
  pub scripts:bool,
  pub settings:Settings,
- /// Takes up the saved game of the map.
- pub load:bool,
+ /// The saved game of the map to take up.
+ pub load:Option<PathBuf>,
  /// Opens the window without taking the keyboard from the window in use, for tests that run beside other work.
  pub background:bool,
 }
@@ -1946,13 +1946,13 @@ fn resume(paused:&mut bool,fresh:&mut bool,scripts:&mut Option<Scripts>){
  if std::mem::take(fresh){if let Some(scripts)=scripts{scripts.stage().hush();}}
 }
 /// Saves the game and gives what the player is told about it.
-fn keep(map:&Path,scripts:&Option<Scripts>,vehicles:&[Vehicle],saved:&mut bool)->String{
+fn keep(map:&Path,scripts:&Option<Scripts>,vehicles:&[Vehicle],saved:&mut Vec<menu::Kept>)->String{
  let Some(scripts)=scripts else{return "Ohne Skripte gibt es nichts zu speichern.".into()};
  if scripts.outcome.is_some(){return "Der Einsatz ist vorbei und lässt sich nicht mehr speichern.".into();}
  // Those that drive for an action of theirs have their goal with it.
  let driving=vehicles.iter().filter(|v|!v.sent).filter_map(|v|{let to=v.unit.destination()?;Some((v.thing?,[to[0],to[1],v.unit.position[2]].map(f64::from)))}).collect();
  match scripts.save(driving).and_then(|game|menu::keep_game(map,&game).map_err(|error|error.to_string())) {
-  Ok(())=>{*saved=true;"Spielstand gespeichert.".into()},
+  Ok(())=>{*saved=menu::games(map);"Spielstand gespeichert.".into()},
   Err(error)=>format!("Der Spielstand lässt sich nicht speichern ({error})."),
  }
 }
@@ -1975,8 +1975,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // What the player is told once the window is there.
  let mut told=None;
  let mut taken_up=false;
- if let Some(playing)=scripts.as_mut().filter(|_|options.load) {
-  match menu::read_game(map_path).map_err(|error|error.to_string()).and_then(|game|playing.restore(&game)) {
+ if let Some((playing,game))=scripts.as_mut().zip(options.load.as_ref()) {
+  match fs::read(game).map_err(|error|error.to_string()).and_then(|game|playing.restore(&game)) {
    Ok(())=>taken_up=true,
    Err(error)=>{
     eprintln!("the saved game cannot be loaded: {error}");
@@ -2093,7 +2093,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut messages:Vec<(String,f32)>=told.into_iter().map(|text|(text,0.0)).collect();
  // The film of the one who speaks; nothing for one that cannot be read.
  let mut screen:Option<Result<Screen,i64>>=None;
- let mut saved=menu::has_game(map_path);
+ let mut saved=menu::games(map_path);
  // What scripts offer the selected vehicle, asked anew twice a second.
  let (mut offers,mut offered,mut offer_age)=(Vec::<(String,bool)>::new(),None::<u64>,0.0f32);
  // What the player reads of the commands seen so far, by the name of the command, and their pictures; `None` where there is no file to read.
@@ -2168,7 +2168,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if pressed&&code==KeyCode::Escape{resume(&mut paused,&mut fresh,&mut scripts);}
      // The keys the game has for it.
      if pressed&&code==KeyCode::F5{messages.push((keep(&map_path,&scripts,&vehicles,&mut saved),0.0));}
-     if pressed&&code==KeyCode::F9&&saved{match menu::open(Some(&map_path),true){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
+     if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9){match menu::open(Some(&map_path),Some(&last.file)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let grouped=DIGITS.iter().position(|&key|key==code).filter(|_|pressed).and_then(|key|scripts.as_mut()?.stage().group(key as i64));
      if pressed&&code==KeyCode::Home {
@@ -2690,7 +2690,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|thing.kind==scripts::PERSON).map(|walks|(scripts.as_mut().map_or(String::new(),|scripts|scripts.stage().title(id)),walks)));
      if let Some(scripts)=&mut scripts{if std::mem::take(&mut scripts.stage().desk.close){hud.close();}}
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
-     let view=hud::View{paused,fresh,saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+     let view=hud::View{paused,fresh,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|Some((stage.countdown()?,stage.alarm))),tally:mission.and_then(|stage|stage.tally()),outcome:outcome.as_ref(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),problem:problem.as_deref(),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       faces:offers.iter().map(|(name,_)|faces.get(name).map_or((name.as_str(),None),|(title,picture)|(title.as_str(),picture.as_ref().map(|picture|picture.id())))).collect(),desk:mission.map(|stage|&stage.desk),
@@ -2718,7 +2718,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      // The mission says which one follows, as the training does with the first.
      if let Some(next)=scripts.as_mut().and_then(|scripts|scripts.stage().desk.next.take()) {
       let map=assets::campaign(&loader.root).into_iter().find(|mission|!mission.tutorial&&i64::from(mission.index)==next).and_then(|mission|assets::resolve_game_ref(&loader.root,&mission.map));
-      match menu::open(map.as_deref(),false){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die nächste Mission lässt sich nicht öffnen ({error})."))}
+      match menu::open(map.as_deref(),None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die nächste Mission lässt sich nicht öffnen ({error})."))}
      }
      for action in actions {
       match action {
@@ -2731,9 +2731,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         settings=new;
         if let Err(error)=settings.save(){problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
        },
-       hud::Action::Menu=>match menu::open(None,false){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
+       hud::Action::Menu=>match menu::open(None,None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
        hud::Action::Save=>messages.push((keep(&map_path,&scripts,&vehicles,&mut saved),0.0)),
-       hud::Action::Load=>match menu::open(Some(&map_path),true){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
+       hud::Action::Load(game)=>match menu::open(Some(&map_path),Some(&game)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
        hud::Action::Select(i)=>if !shut(&mut scripts,"pick"){(selected,person)=(Some(i),None);also.clear();},
        hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some((command,direct)))=(&mut scripts,offered,offers.get(c)) {
         // A second click on a command that waits for its target takes it back.

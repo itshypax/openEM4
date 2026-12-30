@@ -1,5 +1,5 @@
 //! What starts without a map: the missions and maps of the game and its mods to choose from.
-use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,sync::Arc,time::{Duration,Instant}};
+use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,sync::Arc,time::{Duration,Instant,SystemTime}};
 use egui::{Color32,RichText};
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
 use crate::{assets,hud,music,overlay::Overlay,scripts,settings::Settings,voices::{Screen,Theatre}};
@@ -41,19 +41,52 @@ fn mark(map:&Path)->Option<String>{
  let root=assets::data_root(map).ok()?;
  Some(format!("{}/{}",root.file_name()?.to_string_lossy(),map.file_stem()?.to_string_lossy()).to_lowercase())
 }
-/// The file with the saved game of a map.
-// shortcut: one for each map, which the next one replaces; the game keeps as many as the player names, give them names once somebody misses that.
-fn game_file(map:&Path)->Option<PathBuf>{Some(state_dir()?.join("saves").join(mark(map)?+".save"))}
-/// Whether there is a saved game of a map.
-pub fn has_game(map:&Path)->bool{game_file(map).is_some_and(|file|file.is_file())}
-pub fn read_game(map:&Path)->std::io::Result<Vec<u8>>{fs::read(game_file(map).ok_or(std::io::ErrorKind::NotFound)?)}
-/// Keeps a saved game. The one before is there until this one is written whole.
-pub fn keep_game(map:&Path,game:&[u8])->std::io::Result<()>{
- let file=game_file(map).ok_or(std::io::ErrorKind::NotFound)?;
- if let Some(folder)=file.parent(){fs::create_dir_all(folder)?;}
- let new=file.with_extension("new");
+/// A saved game of a map and when it was saved.
+#[derive(Clone,Debug,PartialEq)]
+pub struct Kept{pub file:PathBuf,pub since:SystemTime}
+impl Kept {
+ /// How long ago that was, as the player reads it.
+ pub fn age(&self,now:SystemTime)->String{
+  let minutes=now.duration_since(self.since).unwrap_or_default().as_secs()/60;
+  let ago=|count:u64,one:&str,many:&str|format!("vor {count} {}",if count==1{one}else{many});
+  match minutes{0=>"gerade eben".into(),1..=59=>ago(minutes,"Minute","Minuten"),60..=1439=>ago(minutes/60,"Stunde","Stunden"),_=>ago(minutes/1440,"Tag","Tagen")}
+ }
+}
+/// How many saved games of a map are kept; the oldest goes for the next one.
+// shortcut: the game keeps as many as the player names, give them names once somebody misses that.
+const KEPT:usize=10;
+/// The saved games of a map in a folder, the last first. Their names are that of the map and the milliseconds since 1970.
+/// Without those it is one from when each map had only one.
+fn games_in(folder:&Path,map:&str)->Vec<Kept>{
+ let mut found:Vec<Kept>=fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|entry|{
+  let name=entry.file_name().to_string_lossy().to_lowercase();
+  let time=name.strip_prefix(map)?.strip_suffix(".save")?;
+  let since=if time.is_empty(){entry.metadata().ok()?.modified().ok()?}else{SystemTime::UNIX_EPOCH+Duration::from_millis(time.strip_prefix('.').filter(|time|time.len()==13)?.parse().ok()?)};
+  Some(Kept{file:entry.path(),since})
+ }).collect();
+ found.sort_by(|a,b|b.since.cmp(&a.since));
+ found
+}
+/// The folder with the saved games of a map, and what their names begin with.
+fn shelf(map:&Path)->Option<(PathBuf,String)>{
+ let mark=mark(map)?;
+ let (folder,name)=mark.rsplit_once('/')?;
+ Some((state_dir()?.join("saves").join(folder),name.to_string()))
+}
+pub fn games(map:&Path)->Vec<Kept>{shelf(map).map(|(folder,name)|games_in(&folder,&name)).unwrap_or_default()}
+/// Keeps a saved game beside those before. Nothing goes until this one is written whole.
+fn keep_in(folder:&Path,map:&str,game:&[u8],now:SystemTime)->std::io::Result<()>{
+ fs::create_dir_all(folder)?;
+ let time=now.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
+ let new=folder.join(format!("{map}.new"));
  fs::write(&new,game)?;
- fs::rename(new,file)
+ fs::rename(new,folder.join(format!("{map}.{time}.save")))?;
+ for old in games_in(folder,map).into_iter().skip(KEPT){fs::remove_file(old.file)?;}
+ Ok(())
+}
+pub fn keep_game(map:&Path,game:&[u8])->std::io::Result<()>{
+ let (folder,name)=shelf(map).ok_or(std::io::ErrorKind::NotFound)?;
+ keep_in(&folder,&name,game,SystemTime::now())
 }
 /// The missions that were won, each with how well in percent, 0 where nobody knows.
 type Won=HashMap<String,u32>;
@@ -125,21 +158,21 @@ fn sources(game:&Path)->Vec<Source>{
 }
 
 /// The arguments for a map or, without one, for the menu: those openEM4 was started with, less what belonged to the map before.
-fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,load:bool)->Vec<String>{
+fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:Option<&Path>)->Vec<String>{
  let mut out=Vec::new();
  let mut given=given;
  while let Some(argument)=given.next() {
-  if ["--map","--camera","--call","--nav-image"].contains(&argument.as_str()){given.next();}else if !["--load","--no-intro"].contains(&argument.as_str()){out.push(argument);}
+  if ["--map","--camera","--call","--nav-image","--load-file"].contains(&argument.as_str()){given.next();}else if !["--load","--no-intro"].contains(&argument.as_str()){out.push(argument);}
  }
  // Who comes back from a map has seen the intro.
  match map{Some(map)=>out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]),None=>out.push("--no-intro".into())}
- if load{out.push("--load".into());}
+ if let Some(game)=game{out.extend(["--load-file".to_string(),game.to_string_lossy().into_owned()]);}
  out
 }
-/// Starts openEM4 anew with a map, there with its saved game if `load` is set, or with the menu.
+/// Starts openEM4 anew with a map, there with a saved `game` of it if there is one, or with the menu.
 // shortcut: a program of its own for each map, because a map is loaded before the window opens; keep the window once it shows how far loading is.
-pub fn open(map:Option<&Path>,load:bool)->std::io::Result<()>{
- Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map,load)).spawn().map(|_|())
+pub fn open(map:Option<&Path>,game:Option<&Path>)->std::io::Result<()>{
+ Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map,game)).spawn().map(|_|())
 }
 
 /// The film behind the menu, which has no end, and how wide it is for its height.
@@ -157,13 +190,22 @@ impl Backdrop {
  }
 }
 
-struct Menu{game:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,settings:Settings,problem:Option<String>}
+/// Lists saved games and gives the file of the one the player clicked.
+pub fn choose(ui:&mut egui::Ui,kept:&[Kept])->Option<PathBuf>{
+ let mut file=None;
+ for one in kept{if ui.button(one.age(SystemTime::now())).clicked(){file=Some(one.file.clone());ui.close_menu();}}
+ file
+}
+
+struct Menu{game:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,settings:Settings,problem:Option<String>,
+ /// The saved games of each map that was listed.
+ kept:HashMap<PathBuf,Vec<Kept>>}
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
-  Menu{sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings,problem:None,game}
+  Menu{sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
- /// The map the player clicked, and whether to take up its saved game. What is behind the menu shows through it.
- fn draw(&mut self,ctx:&egui::Context,behind:Option<&egui::TextureHandle>)->Option<(PathBuf,bool)>{
+ /// The map the player clicked, and the saved game to take up. What is behind the menu shows through it.
+ fn draw(&mut self,ctx:&egui::Context,behind:Option<&egui::TextureHandle>)->Option<(PathBuf,Option<PathBuf>)>{
   let mut picked=None;
   if self.game.is_none() {
    egui::CentralPanel::default().show(ctx,|ui|{
@@ -224,8 +266,14 @@ impl Menu {
       let done=mark(&entry.map).filter(|_|mission).and_then(|mark|self.won.get(&mark));
       let label=if mission{format!("{}. {}",i+1,entry.label)}else{entry.label.clone()};
       ui.horizontal(|ui|{
-       if ui.allocate_ui_with_layout(egui::vec2(420.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|ui.button(label)).inner.clicked(){picked=Some((entry.map.clone(),false));}
-       if has_game(&entry.map)&&ui.button("Fortsetzen").on_hover_text("Spielstand laden").clicked(){picked=Some((entry.map.clone(),true));}
+       if ui.allocate_ui_with_layout(egui::vec2(420.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|ui.button(label)).inner.clicked(){picked=Some((entry.map.clone(),None));}
+       let kept=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map));
+       if let Some(last)=kept.first() {
+        if ui.button("Fortsetzen").on_hover_text(format!("Spielstand laden, {}",last.age(SystemTime::now()))).clicked(){picked=Some((entry.map.clone(),Some(last.file.clone())));}
+       }
+       if kept.len()>1 {
+        ui.menu_button("Ältere",|ui|if let Some(file)=choose(ui,&kept[1..]){picked=Some((entry.map.clone(),Some(file)));});
+       }
        if let Some(percent)=done{ui.colored_label(Color32::from_rgb(110,200,120),if *percent>0{format!("☑ Erfüllt, {percent} %")}else{"☑ Erfüllt".into()});}
       });
      }
@@ -275,8 +323,8 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool)->R
      None=>picked=menu.draw(ctx,backdrop.as_ref().map(|backdrop|backdrop.screen.picture())).or(picked.take()),
     });
     if skipped{theatre=None;}
-    if let Some((map,load))=picked {
-     match open(Some(&map),load){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
+    if let Some((map,game))=picked {
+     match open(Some(&map),game.as_deref()){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
     }
     let size=renderer.size();
     match renderer.render(|device,queue,encoder,frame|overlay.paint(&drawn,size,device,queue,encoder,frame)) {
@@ -296,6 +344,23 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool)->R
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn the_last_saved_games_of_a_map_are_kept(){
+  let folder=env::temp_dir().join(format!("openem4-saves-{}",std::process::id()));
+  let at=|minutes:u64|SystemTime::UNIX_EPOCH+Duration::from_secs(1_700_000_000+minutes*60);
+  fs::create_dir_all(&folder).unwrap();
+  // What another map saved, a file half written and one with a name of its own are none of them.
+  for name in ["m010.save","m01.new","m01.2.save"]{fs::write(folder.join(name),"").unwrap();}
+  for minutes in 0..12{keep_in(&folder,"m01",&[minutes as u8],at(minutes)).unwrap();}
+  let kept=games_in(&folder,"m01");
+  assert_eq!(kept.iter().map(|one|one.since).collect::<Vec<_>>(),(2..12).rev().map(at).collect::<Vec<_>>());
+  assert_eq!((fs::read(&kept[0].file).unwrap(),fs::read(&kept[9].file).unwrap()),(vec![11],vec![2]));
+  assert_eq!([11,12,30,71,131,1451,3000].map(|minutes|kept[0].age(at(minutes))),["gerade eben","vor 1 Minute","vor 19 Minuten","vor 1 Stunde","vor 2 Stunden","vor 1 Tag","vor 2 Tagen"]);
+  // The one from when there was one for each map counts too.
+  fs::write(folder.join("m01.save"),"").unwrap();
+  assert_eq!(games_in(&folder,"m01")[0].file,folder.join("m01.save"));
+  assert!(folder.join("m01.2.save").is_file()&&folder.join("m010.save").is_file());
+  fs::remove_dir_all(folder).unwrap();
+ }
  #[test] fn the_menu_lists_what_game_and_mods_bring(){
   let game=env::temp_dir().join(format!("openem4-menu-{}",std::process::id()));
   let campaign="<campaign>\n<mission name=\"MISSION01\" index=\"1\" order=\"1\" final=\"1\" map=\"mod:Maps/m01.e4m\"/>\n<mission name=\"MISSION02\" index=\"2\" order=\"0\" map=\"mod:Maps/m02.e4m\"/>\n<mission name=\"Tutorial\" index=\"21\" order=\"9\" tutorial=\"1\" map=\"mod:Maps/tutorial.e4m\"/>\n</campaign>";
@@ -330,10 +395,10 @@ mod tests {
  }
  #[test] fn the_arguments_of_the_map_before_are_left_out(){
   let given=||["--volume","0.5","--map","a.e4m","--call","rtw","--background"].into_iter().map(str::to_string);
-  assert_eq!(arguments(given(),None,false),["--volume","0.5","--background","--no-intro"]);
-  assert_eq!(arguments(["--no-intro".to_string()].into_iter(),Some(Path::new("b.e4m")),false),["--map","b.e4m"]);
-  assert_eq!(arguments(given(),Some(Path::new("b.e4m")),false),["--volume","0.5","--background","--map","b.e4m"]);
-  assert_eq!(arguments(given().chain(["--load".to_string()]),Some(Path::new("b.e4m")),true),["--volume","0.5","--background","--map","b.e4m","--load"]);
+  assert_eq!(arguments(given(),None,None),["--volume","0.5","--background","--no-intro"]);
+  assert_eq!(arguments(["--no-intro".to_string()].into_iter(),Some(Path::new("b.e4m")),None),["--map","b.e4m"]);
+  assert_eq!(arguments(given(),Some(Path::new("b.e4m")),None),["--volume","0.5","--background","--map","b.e4m"]);
+  assert_eq!(arguments(given().chain(["--load".to_string(),"--load-file".into(),"a.save".into()]),Some(Path::new("b.e4m")),Some(Path::new("b.save"))),["--volume","0.5","--background","--map","b.e4m","--load-file","b.save"]);
  }
  #[test] fn steam_tells_its_libraries(){
   assert_eq!(libraries("\"0\"\n{\n\t\"path\"\t\t\"G:\\\\SteamLibrary\"\n\t\"label\"\t\t\"\"\n}"),[PathBuf::from("G:\\SteamLibrary")]);
