@@ -23,23 +23,35 @@ pub fn film(path:&Path)->Option<rodio::buffer::SamplesBuffer>{
  let sound=rodio::Decoder::new(Cursor::new(mpg::track(&film,mpg::SOUND))).ok()?;
  Some(rodio::buffer::SamplesBuffer::new(sound.channels(),sound.sample_rate(),sound.collect::<Vec<_>>()))
 }
-/// The pictures of a film that runs, on a texture of the window.
-pub struct Screen {voice:i64,film:mpv::Film,shown:usize,picture:egui::TextureHandle}
+/// The pictures of a film that runs, and how many have been shown since the first.
+pub struct Reel {pub film:mpv::Film,shown:usize}
+impl Reel {
+ pub fn open(path:&Path)->Option<Self>{
+  let mut film=mpv::Film::new(mpg::track(&fs::read(path).ok()?,mpg::PICTURES))?;
+  film.next().then_some(Self{film,shown:0})
+ }
+ /// Goes to the picture of the second `since` it began. Gives whether that is a new one and whether the film still runs;
+ /// one that has run out keeps its last picture.
+ pub fn follow(&mut self,since:f64)->(bool,bool){
+  let (before,due)=(self.shown,(since*self.film.rate).max(0.0) as usize);
+  while self.shown<due&&self.film.next(){self.shown+=1;}
+  (self.shown>before,self.shown>=due)
+ }
+}
+/// A film on a texture of the window.
+pub struct Screen {voice:i64,reel:Reel,picture:egui::TextureHandle}
 impl Screen {
  /// The film `voice` stands for, from its beginning.
  pub fn open(voice:i64,path:&Path,context:&egui::Context)->Option<Self>{
-  let mut film=mpv::Film::new(mpg::track(&fs::read(path).ok()?,mpg::PICTURES))?;
-  if !film.next(){return None;}
-  let picture=context.load_texture("film",image(&film),egui::TextureOptions::LINEAR);
-  Some(Self{voice,film,shown:0,picture})
+  let reel=Reel::open(path)?;
+  let picture=context.load_texture("film",image(&reel.film),egui::TextureOptions::LINEAR);
+  Some(Self{voice,reel,picture})
  }
- /// Shows the picture of the second `since` it began, and gives whether there was one. A film that has run out keeps its last.
+ /// Shows the picture of the second `since` it began, and gives whether the film still runs.
  pub fn follow(&mut self,since:f64)->bool{
-  let due=(since*self.film.rate).max(0.0) as usize;
-  let before=self.shown;
-  while self.shown<due&&self.film.next(){self.shown+=1;}
-  if self.shown>before{self.picture.set(image(&self.film),egui::TextureOptions::LINEAR);}
-  self.shown>=due
+  let (new,runs)=self.reel.follow(since);
+  if new{self.picture.set(image(&self.reel.film),egui::TextureOptions::LINEAR);}
+  runs
  }
  pub fn voice(&self)->&i64{&self.voice}
  pub fn picture(&self)->&egui::TextureHandle{&self.picture}

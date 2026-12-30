@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},voices::{Screen,Theatre},weather::Weather};
+use crate::{assets,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -1968,6 +1968,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // The player reads what the mission is about before it begins.
  let mut fresh=!options.background&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
  let (mut paused,mut noted,mut awards)=(fresh,false,Vec::new());
+ // The films on textures of the map, each with its name and the second of the game this round of it began at.
+ let mut reels:HashMap<String,(String,f64,f64,Option<Reel>)>=HashMap::new();
  // The film that has the window to itself. The one of the mission comes before its briefing.
  let mut theatre:Option<Theatre>=None;
  if fresh{if let Some(scripts)=&mut scripts{scripts.stage().cinema.extend(assets::mission(&loader.root,&name).and_then(|mission|mission.video));}}
@@ -2493,6 +2495,24 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if let Ok(screen)=&mut screen{screen.follow(since);}
        screen
       });
+     }
+     if let Some(scripts)=&mut scripts {
+      let stage=&*scripts.stage();
+      let open=|film:&str|assets::resolve_game_ref(&loader.root,film).and_then(|path|Reel::open(&path));
+      for (texture,(film,again,since)) in &stage.screens {
+       let reel=reels.entry(texture.clone()).or_insert_with(||(String::new(),0.0,0.0,None));
+       if (reel.0.as_str(),reel.1)!=(film.as_str(),*since){*reel=(film.clone(),*since,*since,open(film));}
+       let (_,_,round,Some(playing))=reel else{continue};
+       let (new,runs)=playing.follow(stage.seconds()-*round);
+       if new {
+        let worn=|key:&str|key.replace('\\',"/").to_lowercase();
+        let file=assets::resolve_game_ref(&loader.root,texture).map(|path|worn(&path.to_string_lossy()));
+        if let Some((_,&id))=loader.textures.iter().find(|(key,_)|Some(worn(key))==file) {
+         if let Err(error)=renderer.replace_texture(id,playing.film.width as u32,playing.film.height as u32,&playing.film.rgba()){reported.insert(error);}
+        }
+       }
+       if !runs&&*again{(reel.2,reel.3)=(stage.seconds(),open(film));}
+      }
      }
      // What is said stays to be read until it is over.
      if screen.is_none(){for (_,age) in &mut messages{*age+=dt;}}

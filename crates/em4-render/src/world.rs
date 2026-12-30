@@ -289,6 +289,12 @@ impl WorldRenderer {
   self.textures.push(Texture{view,bind,surface:if blended{Surface::Blended}else{Surface::Solid}});
   Ok(TextureId(self.textures.len()-1))
  }
+ /// Puts another picture in place of a texture that does not shine, on everything that wears it.
+ pub fn replace_texture(&mut self,id:TextureId,width:u32,height:u32,pixels:&[u8])->Result<(),String>{
+  self.add_texture(width,height,pixels)?;
+  self.textures.swap_remove(id.0);
+  Ok(())
+ }
  /// Uploads a texture whose alpha says how much of `sky`, the picture of a mirror ball, shows on its surfaces.
  /// With `glass` the sky shows everywhere and the alpha says how much one sees of the surface.
  pub fn add_shiny_texture(&mut self,width:u32,height:u32,pixels:&[u8],sky:TextureId,glass:bool)->Result<TextureId,String>{

@@ -1012,6 +1012,9 @@ pub struct Stage {
  /// The films that are to run in the whole window before the game goes on.
  #[serde(skip)]
  pub cinema:VecDeque<String>,
+ /// The films that run on textures of the map: the film, whether it starts over, and the second of the game it began at.
+ #[serde(default)]
+ pub screens:BTreeMap<String,(String,bool,f64)>,
  /// Title and text of what the mission is about.
  pub briefing:Option<(String,String)>,
  /// The sample of whoever speaks to the player now, and those that wait for their turn.
@@ -3168,6 +3171,12 @@ impl Stage {
    "Audio::PlaySample"=>Value::Int(self.play(text(0),None,false)),
    "Audio::PlaySample3D"=>Value::Int(self.play(text(0),args.get(1).and_then(Value::as_vector),args.get(2).is_some_and(Value::truth))),
    "Audio::PlayVideo"=>{self.cinema.push_back(text(0));Value::Void},
+   "Audio::PlayTextureVideo"=>{
+    // shortcut: without its sound, as those of the game are silent; play it once a mod has one that is not.
+    self.screens.insert(text(0),(text(1),args.get(2).is_some_and(Value::truth),self.seconds));
+    Value::Void
+   },
+   "Audio::StopTextureVideo"=>{self.screens.remove(&text(0));Value::Void},
    "Audio::PlaySoundtrack"=>{self.music=self.root.as_ref().and_then(|root|Music::load(root,&text(0),args.get(1).map_or(0.0,Value::float)));Value::Void},
    "Audio::SetMusicLevel"=>{if let Some(music)=&mut self.music{music.set_level(args.first().map_or(0.0,Value::float));}Value::Void},
    "Audio::StopSample"=>{self.sounds.remove(&args.first().map_or(0,Value::int));Value::Void},
@@ -7999,6 +8008,14 @@ mod tests {
   // One that has no film takes the time to read it.
   assert_eq!((now(&["OBJ_C"],1.9).1,now(&[],0.2).1),(true,false));
   fs::remove_dir_all(&root).unwrap();
+ }
+ #[test] fn a_film_runs_on_a_texture_until_it_is_stopped(){
+  let mut stage=stage();
+  let screen=Value::text("mod:screen.dds");
+  stage.global("Audio::PlayTextureVideo",&[screen.clone(),Value::text("base:clip.mpg"),Value::Int(1)]);
+  assert_eq!(stage.screens["mod:screen.dds"],("base:clip.mpg".into(),true,0.0));
+  stage.global("Audio::StopTextureVideo",&[screen]);
+  assert!(stage.screens.is_empty());
  }
  #[test] fn sirens_wail_on_the_way_and_who_falls_cries(){
   let root=std::env::temp_dir().join(format!("openem4-cry-{}",std::process::id()));
