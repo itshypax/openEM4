@@ -9,6 +9,7 @@ impl Overlay {
   let context=egui::Context::default();
   // The default text is small next to a whole city; the system's display scaling still applies on top.
   context.set_zoom_factor(1.2);
+  crate::skin::dress(&context);
   let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),None);
   Overlay{context,input,painter:egui_wgpu::Renderer::new(device,format,None,1)}
  }

@@ -300,7 +300,7 @@ impl Menu {
    ui.add_space(16.0);
    ui.heading("openEM4");
    ui.add_space(8.0);
-   egui::TopBottomPanel::bottom("settings").show_separator_line(false).show_inside(ui,|ui|{
+   egui::TopBottomPanel::bottom("settings").frame(egui::Frame::none()).show_separator_line(false).show_inside(ui,|ui|{
     ui.add_space(8.0);
     ui.weak("Bei jemandem mitspielen");
     ui.add(egui::TextEdit::singleline(&mut self.together.address).hint_text("Adresse des Gastgebers").char_limit(100)).on_hover_text("Der Gastgeber öffnet sein Spiel im Pausenfenster und liest dort die Adresse ab.");

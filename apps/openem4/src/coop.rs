@@ -7,7 +7,7 @@ use crate::scripts::{shared::{Mirror,News,Shown},Change,Outcome,Scripts,Stage};
 /// Where a game is found if nobody says otherwise.
 pub const PORT:u16=24004;
 /// Both have to speak the same: it goes up whenever the messages or what is saved of a game change.
-const VERSION:u32=1;
+const VERSION:u32=2;
 /// Most who play along, and how long the names of these and all they ask for may be, in bytes.
 const GUESTS:usize=7;
 const NAME:usize=24;
@@ -57,6 +57,8 @@ pub enum Wish {
  /// A vehicle of the catalog by its name and prototype, with its crew, near a place and on to another.
  Call{name:String,prototype:String,crew:Vec<String>,near:[f32;2],to:Option<[f32;2]>},
  Drive{who:u64,to:[f32;2]},
+ /// Somebody is to get out of the vehicle he sits in.
+ Out(u64),
 }
 /// What the host says.
 #[derive(Clone,Debug,Serialize,Deserialize)]

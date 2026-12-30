@@ -8,7 +8,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**76 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**77 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/75.svg" width="640" alt="">
 
@@ -19,7 +19,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **83 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/80.svg" width="300" alt=""> | **82 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/90.svg" width="300" alt=""> | **88 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/60.svg" width="300" alt=""> | **58 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
@@ -90,7 +90,8 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Menu with campaign, maps, mods and training | |
-| Overview map with the services, the hurt and the landing stages | |
+| Windows of the game, drawn from its own files or those of the mod: commands, crew, vehicle lists, overview map | The windows for the incidents, the pause and the result are openEM4's own |
+| Game speed up to three times, and six groups of units | |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
 | Saved games with a name, and the last ten without one; the menu deletes them | |
 | Music, voices, sirens, films and the sounds of a place, from the side they come from | |
@@ -137,7 +138,8 @@ Files of the game and of mods are only read. Won missions, settings, saved games
 | Q, E, or drag with the right or middle button | Turn the camera |
 | Left click | Select a vehicle or a person; with Ctrl add it to the selection |
 | Right click | Drive or walk there, or do what fits the target |
-| 1 to 3 | Send the selected vehicle to the incident of that number |
+| Ctrl and a number | Put what is selected in the group of that number |
+| Number | Select that group; without one, 1 to 3 send the selected vehicle to the incident of that number |
 | H | Send the selected vehicle home |
 | Space | Show the selected vehicle |
 | Home | Show where the last called vehicle appeared |

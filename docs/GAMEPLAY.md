@@ -10,9 +10,9 @@ A map opens at the start view its author gave it; `--camera` sets another one as
 
 ## Calling vehicles
 
-On the map runs a small freeplay loop. The window "Fahrzeug rufen" lists the vehicles under `Units/Vehicles`, the mod's own if it has any, otherwise those of the base game, with a tab for each service; a click puts one in the middle of the view with somebody on every seat, and that spot is its station.
+On the map runs a small freeplay loop. The four buttons at the bottom left list the vehicles of each service under `Units/Vehicles`, the mod's own if it has any, otherwise those of the base game. A right click on one puts it in the middle of the view with its usual crew, and that spot is its station.
 
-"Auswählen" beside a vehicle shows its crew first, and "Gezielt rufen" there sends it to the place of your next right click. `--call rtw,nef` starts with vehicles already in service. A left click or the list on the right selects one of your vehicles (a green ring marks it), a right click sends it to that spot. With Ctrl held a click adds more to the selection, and all of them get the order.
+A left click opens the page about it. There you choose who comes along and how many of the vehicle, and send them to the middle of the view or, with the button beside that, to the place of your next right click. `--call rtw,nef` starts with vehicles already in service. A left click or the list on the right selects one of your vehicles (a green ring marks it), a right click sends it to that spot. With Ctrl held a click adds more to the selection, and all of them get the order.
 
 A click on the wall of a closed house means the house. Home moves the view to where the last vehicle you called appeared.
 

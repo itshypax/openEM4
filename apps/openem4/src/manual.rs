@@ -58,11 +58,9 @@ impl Manual {
   let kind=name.split_once(" (").map_or(name.as_str(),|(kind,_)|kind);
   self.pages.iter().position(|page|page.title.to_lowercase()==name||page.id==kind)
  }
- /// The button that opens the page about something, if there is one.
- pub fn button(&mut self,ui:&mut egui::Ui,name:&str){
-  let Some(page)=self.find(name) else{return};
-  if ui.small_button("?").on_hover_text("Im Handbuch nachlesen").clicked(){(self.page,self.open,self.hint)=(page,true,None);}
- }
+ /// Whether there is a page about something, and opens it.
+ pub fn knows(&self,name:&str)->bool{self.find(name).is_some()}
+ pub fn show(&mut self,name:&str){if let Some(page)=self.find(name){(self.page,self.open,self.hint)=(page,true,None);}}
  pub fn draw(&mut self,ctx:&egui::Context){
   if self.pages.is_empty(){return;}
   if ctx.input(|input|input.key_pressed(egui::Key::F1)){self.open=!self.open;}

@@ -46,10 +46,12 @@ impl Funds {
  pub fn spent(&self)->i64{self.most-self.budget}
  pub fn trades(&self)->bool{self.owned.is_some()}
  fn count(&self,prototype:&str)->usize{self.owned.as_ref().map_or(usize::MAX,|owned|owned.get(prototype).copied().unwrap_or(0))}
+ /// How many of a vehicle are on the map, and how many more vehicles of any kind there is room for.
+ pub fn active(&self,unit:&UnitSpec)->usize{let prototype=unit.prototype.to_lowercase();self.out.values().filter(|out|**out==prototype).count()}
+ pub fn space(&self)->usize{self.room.saturating_sub(self.owned.iter().flat_map(HashMap::values).sum())}
  pub fn offer(&self,unit:&UnitSpec)->Offer{
-  let prototype=unit.prototype.to_lowercase();
   let price=(unit.price as f64*self.buying) as i64;
-  Offer{ready:self.count(&prototype).saturating_sub(self.out.values().filter(|out|**out==prototype).count()),sending:unit.sending(&unit.crew),price,value:(price as f64*self.selling) as i64}
+  Offer{ready:self.count(&unit.prototype.to_lowercase()).saturating_sub(self.active(unit)),sending:unit.sending(&unit.crew),price,value:(price as f64*self.selling) as i64}
  }
  /// Whether a vehicle can go out with this crew, or why not.
  pub fn sends(&self,unit:&UnitSpec,crew:&[String])->Result<(),String>{

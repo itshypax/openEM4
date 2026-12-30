@@ -2,17 +2,22 @@
 use std::{fs,io};
 use crate::menu::state_dir;
 
-/// `volume` is for all sounds, `music` for the music beside them, both from 0 to 1.
+/// `volume` is for all sounds, `music` for the music beside them, both from 0 to 1. `size` is that of the windows over
+/// the map, where 1 fills a screen of 4:3 as the game does.
 #[derive(Clone,Copy,Debug,PartialEq)]
-pub struct Settings {pub volume:f32,pub music:f32,pub fullscreen:bool}
-impl Default for Settings {fn default()->Self{Settings{volume:1.0,music:0.5,fullscreen:false}}}
+pub struct Settings {pub volume:f32,pub music:f32,pub size:f32,pub fullscreen:bool}
+impl Default for Settings {fn default()->Self{Settings{volume:1.0,music:0.5,size:0.9,fullscreen:false}}}
+/// How small and how large the player can have the windows, in percent.
+const SIZES:std::ops::RangeInclusive<u32>=50..=110;
 impl Settings {
  /// What was kept. A line nobody understands leaves the usual value.
  fn read(text:&str)->Self{
   let mut kept=Settings::default();
   for (name,value) in text.lines().filter_map(|line|line.split_once('=')) {
-   let share=value.trim().parse::<f32>().ok().filter(|share|(0.0..=1.0).contains(share));
+   let value=value.trim().parse::<f32>().ok();
+   let share=value.filter(|share|(0.0..=1.0).contains(share));
    match (name.trim(),share) {
+    ("size",_)=>kept.size=value.filter(|size|SIZES.contains(&((size*100.0).round() as u32))).unwrap_or(kept.size),
     ("volume",Some(share))=>kept.volume=share,
     ("music",Some(share))=>kept.music=share,
     ("fullscreen",Some(on))=>kept.fullscreen=on>0.0,
@@ -21,7 +26,7 @@ impl Settings {
   }
   kept
  }
- fn text(&self)->String{format!("volume={}\nmusic={}\nfullscreen={}\n",self.volume,self.music,u8::from(self.fullscreen))}
+ fn text(&self)->String{format!("volume={}\nmusic={}\nsize={}\nfullscreen={}\n",self.volume,self.music,self.size,u8::from(self.fullscreen))}
  pub fn load()->Self{state_dir().and_then(|dir|fs::read_to_string(dir.join("settings.txt")).ok()).map(|text|Settings::read(&text)).unwrap_or_default()}
  pub fn save(&self)->io::Result<()>{
   let Some(dir)=state_dir() else{return Ok(())};
@@ -35,6 +40,8 @@ impl Settings {
    let mut percent=(*share*100.0).round() as u32;
    if ui.add(egui::Slider::new(&mut percent,0..=100).suffix(" %").text(name)).changed(){*share=percent as f32/100.0;}
   }
+  let mut percent=(self.size*100.0).round() as u32;
+  if ui.add(egui::Slider::new(&mut percent,SIZES).suffix(" %").text("Größe der Fenster")).changed(){self.size=percent as f32/100.0;}
   ui.checkbox(&mut self.fullscreen,"Karten im Vollbild");
   *self!=before
  }
@@ -44,8 +51,8 @@ impl Settings {
 mod tests {
  use super::*;
  #[test] fn settings_come_back_as_they_were_kept(){
-  let set=Settings{volume:0.35,music:0.0,fullscreen:true};
+  let set=Settings{volume:0.35,music:0.0,size:1.1,fullscreen:true};
   assert_eq!(Settings::read(&set.text()),set);
-  assert_eq!(Settings::read("volume=7\nmusic=loud\r\nfullscreen=1\nold=0.5"),Settings{fullscreen:true,..Settings::default()});
+  assert_eq!(Settings::read("volume=7\nsize=9\nmusic=loud\r\nfullscreen=1\nold=0.5"),Settings{fullscreen:true,..Settings::default()});
  }
 }

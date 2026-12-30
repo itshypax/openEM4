@@ -5,7 +5,7 @@ use serde::{Deserialize,Serialize};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
 use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Halt,Landing,Liquid,Map,Scoring,Stop,Talk,Trigger,View,Waits},e4p_assembly::{self,FireChild},emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
-use crate::{funds::Funds,game::{word,Word}};
+use crate::{funds::Funds,game::{word,Word},hud};
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
 mod crowd;
 mod desk;
@@ -3231,8 +3231,26 @@ impl Stage {
   if length>0.0{self.sounds.insert(self.last_sound,Sound{file,at,looped,volume:1.0,follows:None,since:self.seconds,ends:self.seconds+length});}
   self.last_sound
  }
- /// The thing scripts put on a number key for the player to select with it.
- pub fn group(&self,key:i64)->Option<u64>{self.groups.get(&key)?.iter().copied().find(|&id|self.thing(id).is_some())}
+ /// The things scripts or the player put on a number key to select them with it.
+ pub fn group(&self,key:i64)->Vec<u64>{self.groups.get(&key).into_iter().flatten().copied().filter(|&id|self.thing(id).is_some()).collect()}
+ pub fn gather(&mut self,key:i64,who:Vec<u64>){self.groups.insert(key,who);}
+ /// How many hurt people there are to take care of.
+ pub fn casualties(&self)->i64{self.count("injured persons")}
+ /// What the player is shown of one that is selected.
+ pub fn chosen(&mut self,id:u64)->Option<hud::Chosen>{
+  let life=|thing:&Thing|if thing.dead||thing.burnt==BURNT{0.0}else if thing.hurt.is_some(){(thing.life/WHOLE) as f32}else if thing.burnt==HALF_BURNT{0.5}else{1.0};
+  let (prototype,left)=self.thing(id).map(|thing|(thing.prototype.clone(),life(thing)))?;
+  let (riders,patients)=(self.riders(id),self.patients(id));
+  let mut list=|who:Vec<u64>|who.into_iter().filter_map(|id|{
+   let (prototype,left)=self.thing(id).map(|thing|(thing.prototype.clone(),life(thing)))?;
+   Some(hud::Rider{id,name:self.title(id),prototype,life:left})
+  }).collect::<Vec<_>>();
+  let (riders,patients)=(list(riders),list(patients));
+  Some(hud::Chosen{prototype,life:left,riders,patients})
+ }
+ /// The vehicle somebody sits in, and the order to get out of it.
+ pub fn seat(&self,person:u64)->Option<u64>{self.thing(person)?.inside.filter(|&vehicle|self.goal(vehicle).is_none())}
+ pub fn get_out(&mut self,person:u64,vehicle:u64){self.push(person,NEW_LIST,Action::Board(vehicle,false));}
  /// The samples that sound now: the number of each, the sample, and where it is heard.
  pub fn sounds(&self)->impl Iterator<Item=(i64,&Sound,Option<[f64;3]>)>{
   self.sounds.iter().map(|(&id,sound)|(id,sound,sound.follows.and_then(|thing|self.thing(thing)).map(|thing|thing.position).or(sound.at)))
@@ -7837,7 +7855,10 @@ mod tests {
   assert_eq!(scripts.stage().method(id,"GetFreeTransports",&[]).unwrap().int(),1);
   assert_eq!(scripts.stage().log.last().unwrap(),"RTW brings 2");
   let crew=scripts.stage().riders(id);
-  scripts.stage().method(crew[1],"PushActionLeaveCar",&[Value::Int(NEW_LIST),handle(id)]);
+  // The player clicks on whom he wants out, in the window that shows the seats.
+  assert_eq!(scripts.stage().chosen(id).unwrap().riders.iter().map(|rider|(rider.id,rider.life)).collect::<Vec<_>>(),[(crew[0],1.0),(crew[1],1.0)]);
+  assert_eq!(scripts.stage().seat(crew[1]),Some(id));
+  scripts.stage().get_out(crew[1],id);
   for _ in 0..4{scripts.step(1.0);}
   let stage=scripts.stage();
   assert_eq!((stage.riders(id),stage.thing(id).unwrap().rotation),(vec![crew[0]],turn));
@@ -8595,8 +8616,8 @@ mod tests {
   let mut order=|child|{scripts.stage().push(8,INSERT,Action::Execute{command:"Shift".into(),target:0,child});scripts.step(0.1);
    let stage=scripts.stage();(stage.thing(8).unwrap().data,stage.selected.clone(),stage.group(5),stage.messages.clone(),scripts.problems.len())};
   // The ambulance and the walker are within reach, the crew is not; the walker is the one civilian.
-  assert_eq!(order(0),(110112,vec![8],Some(8),vec!["Notruf".to_string()],0));
-  assert_eq!(order(1),(110112,vec![],None,vec!["Notruf".to_string()],0));
+  assert_eq!(order(0),(110112,vec![8],vec![8],vec!["Notruf".to_string()],0));
+  assert_eq!(order(1),(110112,vec![],vec![],vec!["Notruf".to_string()],0));
  }
  #[test] fn a_mission_is_briefed_from_the_texts(){
   let mut stage=stage();

@@ -418,13 +418,13 @@ First among the maps is "Training", the tutorial of the game: it says at the bot
 
 ### Overview map
 
-At the bottom left lies the map of the game, with the picture that comes with each map. It shows your vehicles and persons in the colours of their service, the hurt, gangsters on the run, open incidents, landing stages and places for bridges, all with the signs of the game or of the mod. A click or a drag on it moves the camera there. The three eyes keep a view each: a left click keeps the present one or goes back to it, a right click forgets it. The other three buttons hide vehicles, persons or the hurt. Mission 20 changes the picture when the wave has come.
+At the top right lies the map of the game, with the picture that comes with each map. It shows your vehicles and persons in the colours of their service, the hurt, gangsters on the run, open incidents, landing stages and places for bridges, all with the signs of the game or of the mod. A click or a drag on it moves the camera there. The three eyes keep a view each: a left click keeps the present one or goes back to it, a right click forgets it. The other three buttons hide vehicles, persons or the hurt. Mission 20 changes the picture when the wave has come.
 
 The picture covers the outline that stands at the beginning of the map file; laid over the pictures of six maps, the paths run along the streets. The camera stops at that outline too, which is a guess. The game has signs for fires as well, but gives them no size, so they are left out here. That open incidents get the orange sign is a guess.
 
 ### Handbook
 
-F1 opens a page for each vehicle, person and tool, 51 in all, with the texts the game brings for them. Coloured words lead to a hint on how to do that. The question marks beside a vehicle in the lists, beside who is selected and beside each kind of crew open the page about them. Vehicles that a mod names differently have no question mark, and the pages stay those of the base game.
+F1 opens a page for each vehicle, person and tool, 51 in all, with the texts the game brings for them. Coloured words lead to a hint on how to do that. The tab at the side of the page about a vehicle and the question mark beside who is selected open the page about them. Vehicles that a mod names differently have no question mark, and the pages stay those of the base game.
 
 ### Saving
 
@@ -434,11 +434,19 @@ An openEM4 that keeps other things than the one that saved turns the file away a
 
 ### Briefing and settings
 
-A mission begins with its briefing, written and spoken; Esc has the game and its sounds wait, but for the music, and shows the text again. How loud it is, how loud the music is and whether maps fill the screen is set in the menu or while the game waits, and kept in `settings.txt` beside the won missions.
+A mission begins with its briefing, written and spoken; Esc has the game and its sounds wait, but for the music, and shows the text again. How loud it is, how loud the music is, how large the windows are and whether maps fill the screen is set in the menu or while the game waits, and kept in `settings.txt` beside the won missions.
 
-### Lists in the window
+### Windows over the map
 
-One list shows the incidents or, in a mission, what is to be done, with its countdown, in red where the mission wants that, and the count it watches. Another shows the vehicles, each under the name its prototype has. Persons and vehicles of the original game go by the German names the game has for them.
+The windows come from the dialog files of the game under `UI/Game`: where each button, picture and text goes, and what it looks like idle, under the pointer, pressed and switched off. A mod that replaces such a file or a picture has its own window, as AUBPlus has with clear frames and its own names for the groups. Of the dialogs these are read: the bar at the bottom left, the window about what is selected at the bottom right, the list of vehicles, the page about one, and the overview map. The game was not watched for how it uses them; that follows from the names in the files and the hints on the buttons.
+
+The bar has the four services, six groups, the speed of the game, the budget, the time of day, the number of hurt people, the countdown and the commands of what is selected. When there are more than 20 commands the last button turns the page. The speed goes up to three times the usual one and is left to nobody while others play along.
+
+The window about what is selected shows its picture, how it is and who sits or lies in it. A click on somebody on a seat has them get out once the vehicle stands.
+
+A service opens the list of its vehicles with what one costs to send and how many wait at the station. A left click opens the page about one, with its seats, its tools and who can come along; a right click sends it right away with the usual crew. Where a mod has no picture for the list, the large one stands in with the name below it. A list of more than nine can be searched.
+
+What the game shows in the window at the top, openEM4 shows in one of its own, in the frame of the game: the incidents or what a mission wants done, the count it watches, and in the end the rating. The vehicles in service are listed below the map, each under the name its prototype has and with its status.
 
 ### Sound
 
@@ -476,7 +484,7 @@ A game is opened in the pause window or with `--host`. The window then shows the
 
 Everybody has a selection, a camera and command windows of his own. Orders go to the host, who checks them: the vehicle has to belong to the squad and has to offer that command at the moment. Vehicles are called to the place one is looking at, for the money everybody shares. Messages of the scripts and what a called vehicle cannot do reach everybody.
 
-A pause of the host stops the game for all, one of somebody else only opens his window. Saving, loading, buying and selling vehicles are left to the host. When the connection breaks, the picture stands still and the vehicle window says why.
+A pause of the host stops the game for all, one of somebody else only opens his window. Saving, loading, buying and selling vehicles are left to the host. When the connection breaks, the picture stands still and a line at the bottom says why.
 
 `--serve` runs a game without showing or playing anything on that computer. It stands still while nobody has joined. A window is still made, though it is hidden, and the models are still loaded into the graphics card.
 
