@@ -335,6 +335,8 @@ const SPOUT:(f64,f64,f64,f64)=(350.0,400.0,1000.0,0.5);
 /// height and turns, each in a second, and the seconds somebody is on its rope.
 // shortcut: guesses, and it goes straight through what is higher than it flies; measure them in the game.
 const FLIGHT:(f64,f64,f64,f64,f64,f32)=(500.0,600.0,200.0,150.0,1.2,8.0);
+/// How high above the feet of a person the rope holds.
+const HARNESS:f64=50.0;
 /// How many seconds the vehicle for it takes to decontaminate whom it takes in at a time.
 // shortcut: a guess, and nothing shows the time that is left; measure it in the game.
 const WASHING:f32=10.0;
@@ -541,7 +543,7 @@ pub enum Action {
  /// Pulls this person up on the rope of a helicopter, the hurt on a stretcher.
  Winch{person:u64,stretcher:bool,left:f32},
  /// Lets its engineer down on the rope.
- LetDown(f32),
+ LetDown{engineer:Option<u64>,left:f32},
  /// Takes whom it has on its stretcher off that.
  Unfasten,
  Delete,
@@ -1510,7 +1512,7 @@ impl Stage {
     Some(Action::Bridge(_))=>"Vehicles/Thwbridge01",
     Some(Action::Hoist(_)|Action::Lower(_)|Action::Deinstall) if thing.boom.is_some()=>"Vehicles/crane01",
     Some(Action::Install(_)|Action::Basket(_)|Action::Swing(_)|Action::Deinstall)=>"Vehicles/Basket01",
-    Some(Action::Winch{..}|Action::LetDown(_))=>"Vehicles/Winch01",
+    Some(Action::Winch{..}|Action::LetDown{..})=>"Vehicles/Winch01",
     Some(Action::Heal{..}) if thing.animation==TREATING=>"misc/reanimation01",
     Some(Action::Arrest{fight:true,left,..}) if *left<ARREST.1=>"misc/fistfight01",
     _ if !thing.washing.is_empty()=>"Vehicles/decontaminate",
@@ -2539,7 +2541,7 @@ impl Stage {
  // shortcut: a crane and a bridge layer put them out while they already work; have them wait once that is seen in the game.
  pub fn braced(&self,id:u64)->f32{
   let Some(thing)=self.thing(id) else{return 0.0};
-  match thing.ladder{Some(stand)=>stand.out,None=>f32::from(u8::from(thing.boom.is_some()||matches!(thing.actions.front(),Some(Action::Bridge(_)))))}
+  match thing.ladder{Some(stand)=>stand.out,None=>f32::from(u8::from(thing.boom.is_some()||matches!(thing.actions.front(),Some(Action::Bridge(_)|Action::Winch{..}|Action::LetDown{..}))))}
  }
  /// Who stands in the basket of a ladder.
  fn in_basket(&self,ladder:u64)->Option<u64>{self.things().find(|thing|thing.basket&&thing.inside==Some(ladder)).map(|thing|thing.id)}
@@ -2766,6 +2768,22 @@ impl Stage {
   let Some(purpose)=[DAT_SPECIAL,DAT_PERSON].into_iter().skip(usize::from(!carrying)).find(|&purpose|hinged.iter().any(|door|door.purpose==purpose)) else{return false};
   self.hold_open(vehicle,purpose)
  }
+ /// Holds the special door of a vehicle open if it has one, and says whether that is still on its way open.
+ fn open_side(&mut self,vehicle:u64)->bool{
+  let prototype=self.thing(vehicle).map(|vehicle|vehicle.prototype.clone()).unwrap_or_default();
+  self.prototype(&prototype).hinged.iter().any(|door|door.purpose==DAT_SPECIAL)&&self.hold_open(vehicle,DAT_SPECIAL)
+ }
+ /// Where the rope of a helicopter ends that somebody is on or that comes for them.
+ pub fn hook_end(&self,heli:u64)->Option<[f64;3]>{
+  let thing=self.thing(heli)?;
+  let (person,left,down)=match *thing.actions.front()?{Action::Winch{person,left,..}=>(person,left,false),Action::LetDown{engineer:Some(person),left}=>(person,left,true),_=>return None};
+  let mut end=self.thing(person)?.position;
+  end[2]+=HARNESS;
+  let half=FLIGHT.5/2.0;
+  // The way with nobody on it: down to the hurt, or up from the engineer.
+  let empty=f64::from(if down{(half-left)/half}else{(left-half)/half}).max(0.0);
+  Some(std::array::from_fn(|i|end[i]+(thing.position[i]-end[i])*empty))
+ }
  /// Opens the doors of a kind for a moment longer, and says whether they are still on their way open.
  fn hold_open(&mut self,vehicle:u64,purpose:i64)->bool{
   let now=self.seconds;
@@ -2937,8 +2955,7 @@ impl Stage {
  fn slide(&mut self,truck:u64,seconds:f32,off:bool)->bool{
   if self.cargo(truck).is_none()||!RIDES.iter().any(|ride|ride.1==self.vehicle_type(truck)){return true;}
   // The ramp is a door as well.
-  let prototype=self.thing(truck).map(|truck|truck.prototype.clone()).unwrap_or_default();
-  if self.prototype(&prototype).hinged.iter().any(|door|door.purpose==DAT_SPECIAL)&&self.hold_open(truck,DAT_SPECIAL){return false;}
+  if self.open_side(truck){return false;}
   let Some(truck)=self.thing_mut(truck) else{return true};
   let step=f64::from(seconds)/SLIDE;
   truck.slid=(truck.slid+if off{step}else{-step}).clamp(0.0,1.0);
@@ -3208,7 +3225,7 @@ impl Stage {
   // A move the world is carrying out ends with the list it stood in, and what is put before one has it begin anew after that.
   let held=match thing.actions.front_mut(){Some(Action::Move{going,..}) if order==INSERT=>std::mem::take(going),_=>false};
   let dropped=held||order==NEW_LIST&&thing.actions.iter().any(|action|matches!(action,Action::Move{going:true,..}));
-  let roped=match thing.actions.front(){Some(&Action::Winch{person,..}) if order==NEW_LIST=>Some(person),_=>None};
+  let roped=match thing.actions.front(){Some(&(Action::Winch{person,..}|Action::LetDown{engineer:Some(person),..})) if order==NEW_LIST=>Some(person),_=>None};
   // What was on its way off or on lies on the bed again.
   if order==NEW_LIST{thing.actions.clear();thing.slid=0.0;}
   if order==INSERT{thing.actions.push_front(action);}else{thing.actions.push_back(action);}
@@ -3886,7 +3903,7 @@ impl Stage {
     }
     return Some(Value::Void);
    },
-   "PushActionLetDownEngineer"=>{self.push(id,args.first()?.int(),Action::LetDown(FLIGHT.5));return Some(Value::Void);},
+   "PushActionLetDownEngineer"=>{self.push(id,args.first()?.int(),Action::LetDown{engineer:None,left:FLIGHT.5});return Some(Value::Void);},
    "PushActionUnfastenPerson"=>{self.push(id,args.first()?.int(),Action::Unfasten);return Some(Value::Void);},
    _=>{},
   }
@@ -5151,6 +5168,7 @@ impl Scripts {
         for i in 0..3{lifted.position[i]+=(place[i]-lifted.position[i])*f64::from(passed/before);}
         stage.changes.push(Change::Moved(person));
        }
+       stage.open_side(id);
        break;
       }
       (lifted.free,lifted.house)=(false,None);
@@ -5159,15 +5177,27 @@ impl Scripts {
       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();if stretcher{thing.stretcher=Some(person);}}
       self.tell_done(id,person,if stretcher{"EActionLiftWithRope"}else{"EActionEvacuatePerson"});
      },
-     Some(Action::LetDown(left))=>{
-      *left-=passed;
-      if *left>0.0{break;}
-      thing.actions.pop_front();
+     Some(&mut Action::LetDown{engineer,left})=>{
       let place=thing.position;
-      let Some(engineer)=stage.engineer(id) else{continue};
-      stage.board(engineer,id,false);
-      let floor=stage.floor_height(place[0],place[1]).unwrap_or(0.0);
-      if let Some(engineer)=stage.thing_mut(engineer){engineer.position=[place[0],place[1],floor.max(place[2]-FLIGHT.0)];}
+      let engineer=match engineer {
+       Some(engineer)=>Some(engineer),
+       None=>stage.engineer(id).inspect(|&engineer|stage.board(engineer,id,false)),
+      };
+      let floor=stage.floor_height(place[0],place[1]).unwrap_or(0.0).max(place[2]-FLIGHT.0);
+      let left=left-passed;
+      let Some(down)=engineer.and_then(|engineer|stage.thing_mut(engineer)).filter(|engineer|engineer.inside.is_none()) else{
+       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
+       continue;
+      };
+      // He is down after half the time, then the rope comes up again.
+      let way=f64::from(((FLIGHT.5-left)/(FLIGHT.5/2.0)).min(1.0));
+      if way<1.0||down.free{(down.position,down.free)=([place[0],place[1],place[2]+(floor-place[2])*way],way<1.0);}
+      let engineer=down.id;
+      stage.changes.push(Change::Moved(engineer));
+      stage.open_side(id);
+      let Some(thing)=stage.thing_mut(id) else{continue};
+      if left>0.0{thing.actions[0]=Action::LetDown{engineer:Some(engineer),left};break;}
+      thing.actions.pop_front();
       self.tell_done(id,engineer,"EActionLetDownEngineer");
      },
      Some(Action::Unfasten)=>{
@@ -7431,6 +7461,7 @@ mod tests {
   ask(&mut scripts,"PushActionEvacuatePerson",&[new.clone(),handle(82)]);
   pass(&mut scripts,FLIGHT.5-1.0);
   assert!(scripts.stage().thing(82).unwrap().position[2]>400.0);
+  assert_eq!(scripts.stage().hook_end(60).unwrap()[2],scripts.stage().thing(82).unwrap().position[2]+HARNESS);
   ask(&mut scripts,"PushActionEvacuatePerson",&[new.clone(),handle(82)]);
   assert!(!scripts.stage().thing(82).unwrap().free);
   pass(&mut scripts,FLIGHT.5+0.5);
@@ -7451,6 +7482,16 @@ mod tests {
   // Sent like any vehicle it flies, and the engineer goes down where it hovers.
   scripts.stage().send(60,[500.0,400.0,0.0]);
   ask(&mut scripts,"PushActionLetDownEngineer",&[Value::Int(APPEND)]);
+  assert!(scripts.stage().hook_end(60).is_none());
+  while !matches!(scripts.stage().thing(60).unwrap().actions.front(),Some(Action::LetDown{..})){pass(&mut scripts,0.1);}
+  // He is seen on his way down, and the rope is back up before the helicopter is done.
+  let height=|scripts:&mut Scripts|(scripts.stage().thing(80).unwrap().position[2],scripts.stage().hook_end(60).unwrap()[2]);
+  pass(&mut scripts,2.0);
+  let on=height(&mut scripts);
+  assert!(!scripts.stage().thing(80).unwrap().seated()&&on.0>150.0&&on.0<350.0&&on.1==on.0+HARNESS,"{on:?}");
+  pass(&mut scripts,4.0);
+  let off=height(&mut scripts);
+  assert!(off.0==0.0&&off.1>150.0&&off.1<350.0,"{off:?}");
   pass(&mut scripts,30.0);
   let man=scripts.stage().thing(80).unwrap();
   assert_eq!((man.position,man.seated()),([500.0,400.0,0.0],false));

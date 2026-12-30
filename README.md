@@ -50,7 +50,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Cars, buses, ships, trams and trains follow the map | Buses and trams do not stop at their stops |
 | Traffic lights, level crossings, making way for blue lights | Pedestrians do not wait at red |
 | Turntable ladder, crane, bridge layer and bulldozer | A laid bridge cannot be taken in again |
-| Tow trucks, helicopters and boats | The rope of the helicopter and the stretcher on it are not drawn |
+| Tow trucks, helicopters and boats | The stretcher on the rope of a helicopter is not drawn |
 | Doors, headlights, brake lights, indicators and light mast | Landing stages are not marked |
 
 ### Persons

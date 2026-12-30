@@ -591,6 +591,16 @@ impl Vehicle {
   self.show(renderer);
   Some([from[0],from[1],from[2]])
  }
+ /// Where the rope of a helicopter leaves it: at the end of its arm, or in the middle where it has none.
+ fn reel(&self)->[f32;3]{
+  let arm=self.parts.iter().find(|part|part.name.eq_ignore_ascii_case("liftarm")).and_then(|part|{
+   let arm=self.supports.iter().find(|arm|arm.model==part.model)?;
+   let end=v3o_mesh::pose(&arm.still,&arm.frames,arm.at).iter().map(|v|v.position).max_by(|a,b|a[1].abs().total_cmp(&b[1].abs()))?;
+   Some(std::array::from_fn(|i|part.position[i]+end[i]))
+  });
+  let at=transform_point(model_matrix(self.unit.position,&self.unit.rotation()),arm.unwrap_or([0.0;3]));
+  [at[0],at[1],at[2]]
+ }
  /// From where to where the rope of a crane hangs.
  fn rope(&self)->Option<([f32;3],[f32;3])>{
   let (ladder,pose)=self.ladder.as_ref().filter(|(ladder,_)|ladder.is_crane())?;
@@ -1321,7 +1331,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
    let model=renderer.add_model(&vertices,&indices,batches,&[transform]);
    loader.sways.extend(Sway::of(mesh).map(|sway|Swaying::new(model,sway)));
    if place.prototype.to_lowercase().contains("rotor"){rotors.extend(Rotor::of(loader,&place.prototype,model,vertices.len()));}
-   if place.name.to_lowercase().starts_with("support"){supports.extend(Supports::of(loader,&place.prototype,&SUPPORTS,model,vertices.len()));}
+   if ["support","liftarm"].iter().any(|name|place.name.to_lowercase().starts_with(name)){supports.extend(Supports::of(loader,&place.prototype,&SUPPORTS,model,vertices.len()));}
    // A shut door is part of the body; other parts can be switched off and do not count.
    if place.name.is_empty(){for v in &vertices{let at=transform_point(transform,v.pos);for i in 0..3{bounds.0[i]=bounds.0[i].min(at[i]);bounds.1[i]=bounds.1[i].max(at[i]);}}}
    // A mast moves as a door does that plays an animation.
@@ -2725,7 +2735,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
 
      if let Some(scripts)=&mut scripts {
       let (right,_)=camera.screen_axes();
-      let mut hanging=vehicles.iter().filter(|vehicle|vehicle.thing.is_some_and(|id|scripts.stage().stands(id))).filter_map(Vehicle::rope);
+      let stage=scripts.stage();
+      let mut hanging:Vec<_>=vehicles.iter().filter(|vehicle|vehicle.thing.is_some_and(|id|stage.stands(id))).filter_map(Vehicle::rope).collect();
+      hanging.extend(vehicles.iter().filter_map(|vehicle|Some((vehicle.reel(),stage.hook_end(vehicle.thing?)?.map(|v|v as f32)))));
+      let mut hanging=hanging.into_iter();
       for i in 0..ROPES{renderer.set_instance(ropes,i as u32,hanging.next().map_or(NOWHERE,|(a,b)|strip(a,b,right.map(|v|v*ROPE))));}
       let bands=[scripts.stage().hoses()];
       if wet||bands.iter().any(|bands|!bands.is_empty()) {

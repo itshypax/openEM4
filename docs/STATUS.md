@@ -103,7 +103,7 @@ The second each pontoon takes and where the vehicle stands meanwhile are guesses
 
 ### Helicopters
 
-Helicopters fly straight to where a right click sends them, land there or hover. The rotor runs up for three seconds before one leaves the ground, with its sound growing louder, and after the landing it runs down and is heard to stop, in the animations of the model. Two helicopters of AUBPlus have the rotor in the model of the body, it turns as well. A run-up that takes longer in a mod is played faster, so that it is over in those three seconds; that is a guess. Height, speed and the time on the rope are guesses, they fly through whatever is higher, and neither the rope nor the stretcher is drawn.
+Helicopters fly straight to where a right click sends them, land there or hover. The rotor runs up for three seconds before one leaves the ground, with its sound growing louder, and after the landing it runs down and is heard to stop, in the animations of the model. Two helicopters of AUBPlus have the rotor in the model of the body, it turns as well. A run-up that takes longer in a mod is played faster, so that it is over in those three seconds; that is a guess. The rope hangs from the arm the engineers' helicopter slides out through its side door, and from the middle of the others. It goes down empty and comes up with whom it fetches; the engineer goes down on it and it comes up empty. Height, speed and the time on the rope are guesses, they fly through whatever is higher, and the stretcher on the rope is not drawn.
 
 ### Trams and trains
 
