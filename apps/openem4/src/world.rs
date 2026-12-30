@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,chart::{self,Chart},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
+use crate::{assets,chart::{self,Chart},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Reel,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -238,20 +238,29 @@ fn soaked(grid:&Grid,map:&Map)->Vec<[f32;2]>{
  grid.centres().filter(|&p|wet(grid,map,p)).collect()
 }
 /// The cells vehicles cross a laid bridge on, with the banks on both sides, which are steep.
-fn crossing(place:&BridgePoint)->Vec<[f32;2]>{
+fn crossing(place:&BridgePoint)->Vec<[f32;2]>{along(place,nav::CELL)}
+/// The cells along a bridge for so far on both sides of its middle.
+fn along(place:&BridgePoint,aside:f32)->Vec<[f32;2]>{
  let (half,turn)=(place.half[0]+RAMP,&place.rotation);
  let steps=(half/nav::CELL*2.0).ceil() as i32;
- (-steps..=steps).flat_map(|i|(-2..=2).map(move |j|[i as f32/steps as f32*half,j as f32*nav::CELL/2.0]))
+ let wide=(aside/nav::CELL*2.0) as i32;
+ (-steps..=steps).flat_map(|i|(-wide..=wide).map(move |j|[i as f32/steps as f32*half,j as f32*nav::CELL/2.0]))
   .map(|[x,y]|[place.position[0]+turn[0]*x+turn[1]*y,place.position[1]+turn[3]*x+turn[4]*y]).collect()
+}
+/// The ground a bridge covers.
+fn deck(place:&BridgePoint)->Quad{
+ let (half,turn)=(place.half,&place.rotation);
+ [[-1.0,-1.0],[1.0,-1.0],[1.0,1.0],[-1.0,1.0]].map(|[x,y]:[f32;2]|[place.position[0]+turn[0]*x*half[0]+turn[1]*y*half[1],place.position[1]+turn[3]*x*half[0]+turn[4]*y*half[1]])
 }
 /// Opens the way over a bridge that is laid, and closes it to boats.
 fn open_bridge(grid:&mut Grid,map:&Map,place:&BridgePoint){
  let level=map.liquids.iter().filter(|liquid|liquid.covers([place.position[0],place.position[1]])).filter_map(|liquid|liquid.points.first()).map(|p|p[2]).fold(f32::MIN,f32::max);
  for p in crossing(place) {
   grid.open(p);
-  if map.ground_z(p[0],p[1])<level+PONTOON_TOP{grid.raise(p,level+PONTOON_TOP);}
   if let Some(water)=&mut grid.water{Arc::make_mut(water).block(p);}
  }
+ // As wide as it is, or whoever walks along its edge sinks to the bed where the way touches a cell beside it.
+ for p in along(place,place.half[1]){if map.ground_z(p[0],p[1])<level+PONTOON_TOP{grid.raise(p,level+PONTOON_TOP);}}
 }
 /// Where boats go: on the water, clear of the things that stand in it. Its surface is what they float on.
 fn waterways(map:&Map,things:&Grid)->Grid{
@@ -1872,7 +1881,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    let laden=burdened.or_else(||stage.thing(f.thing).and_then(Thing::stance).map(|(_,walk)|animation(renderer,loader,look,walk)));
    let gait=laden.and_then(|at|look.moves[at].1.as_ref()).or(look.gait.as_ref());
    // The legs go as far as the person has come, so they slow down with it in a turn.
-   let pose=gait.filter(|_|walking).map(|gait|pose(gait,f.unit.rolled/f.unit.top_speed));
+   let pose=gait.filter(|_|walking&&!(f.unit.hold&&f.unit.speed<1.0)).map(|gait|pose(gait,f.unit.rolled/f.unit.top_speed));
    f.show(renderer,pose.or(look.still),place(f));
    f.playing=None;
    let corner=stage.thing(f.thing).is_some_and(Thing::passes).then(||stage.goal(f.thing)).flatten();
@@ -2219,6 +2228,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut gathers:Option<[f32;2]>=None;
 
  let mut bridges:Vec<u32>=Vec::new();
+ let (mut decks,mut turns):(Vec<(Quad,f32)>,Vec<usize>)=Default::default();
  let kept_view=scripts.as_mut().filter(|_|taken_up).map(|scripts|scripts.stage().film.view);
  let mut camera=match (options.camera,&kept_view.or(map.view)) {
   (None,Some(view))=>orbit(&map,&grid,view),
@@ -2431,7 +2441,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let stage=scripts.stage();
       if stage.film.steers(){camera=orbit(&map,&grid,&stage.film.seen(stage.seconds()));}
       for span in scripts.stage().spans.iter().filter(|span|span.done()) {
-       if !bridges.contains(&span.place.id){bridges.push(span.place.id);for grid in [&mut grid,&mut covers.bare]{open_bridge(grid,&map,&span.place);}for p in crossing(&span.place){feet.set(p,false);}feet.join();}
+       if !bridges.contains(&span.place.id){bridges.push(span.place.id);for grid in [&mut grid,&mut covers.bare]{open_bridge(grid,&map,&span.place);}decks.push((deck(&span.place),surface_z(&map,&grid,span.place.position[0],span.place.position[1])));for p in crossing(&span.place){feet.set(p,false);}feet.join();}
       }
       // Scripts select and deselect too: AUBPlus selects the object that starts the shift.
       if scripts.stage().selected!=all {
@@ -2643,6 +2653,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if !stage.stands(id){vehicle.ladder=None;}
        }
       }
+      if !decks.is_empty() {
+       let stage=scripts.stage();
+       // Who swims passes below it.
+       let (afoot,driving)=((0..figures.len()).filter(|&i|figures[i].sent&&stage.swims(figures[i].thing).is_none()).collect::<Vec<_>>(),(0..vehicles.len()).filter(|&i|!vehicles[i].aloft&&!vehicles[i].boat).collect::<Vec<_>>());
+       let waits=queue(&decks,&afoot.iter().map(|&i|&figures[i].unit).chain(driving.iter().map(|&i|&vehicles[i].unit)).collect::<Vec<_>>());
+       for (&i,&wait) in afoot.iter().zip(&waits){figures[i].unit.hold=wait;}
+       turns=driving.into_iter().zip(waits.into_iter().skip(afoot.len())).filter(|turn|turn.1).map(|turn|turn.0).collect();
+      }
       walk_figures(&mut renderer,&mut loader,&mut looks,&mut figures,scripts.stage(),|x,y,z|footing(&map,&grid,x,y,z),|x,y|surface_z(&map,grid.under(true),x,y),dt);
       for door in &mut house_doors {
        let stage=scripts.stage();
@@ -2667,6 +2685,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      // Only those who walk, as they are out of the way soon: who stands or lies there is often whom it was sent to.
      let walkers:Vec<[f32;3]>=figures.iter().filter(|f|f.unit.moving()).map(|f|f.unit.position).collect();
      give_way(&grid,&mut vehicles,&on_road,&walkers,&rails,dt);
+     for &i in &turns{vehicles[i].unit.hold=true;}
      for v in vehicles.iter_mut() {
       let ground=grid.under(v.boat);
       if v.unit.step(dt,|x,y|surface_z(&map,ground,x,y)){v.show(&mut renderer);}
@@ -3056,6 +3075,15 @@ mod tests {
   open_bridge(&mut grid,&map,&map.bridge_points[0]);
   assert_eq!(crosses(&grid),(true,false));
   assert_eq!(surface_z(&map,&grid,0.0,0.0),PONTOON_TOP-60.0);
+  // One that lies askew carries whoever keeps to the way over it, too.
+  let (s,c)=31.0f32.to_radians().sin_cos();
+  let askew=BridgePoint{rotation:[c,-s,0.0,s,c,0.0,0.0,0.0,1.0],..map.bridge_points[0].clone()};
+  let mut grid=Grid::new(map.half_extent());
+  open_bridge(&mut grid,&map,&askew);
+  for along in -150..=150{for aside in -32..=32{
+   let (x,y)=(along as f32*2.0,aside as f32);
+   assert_eq!(surface_z(&map,&grid,c*x-s*y,s*x+c*y),PONTOON_TOP-60.0,"{x} {y}");
+  }}
  }
  #[test] fn a_flooded_area_is_for_boats_alone(){
   let mut grid=Grid::new([1000.0,1000.0]);
@@ -3148,6 +3176,27 @@ mod tests {
   assert!(!backs(&grid,vec![truck([0.0,0.0])],&[[-180.0,20.0,0.0]]));
   for y in -10..=10{grid.block([-200.0,y as f32*nav::CELL]);}
   assert!(!backs(&grid,vec![truck([0.0,0.0])],&[]));
+ }
+ #[test] fn only_one_at_a_time_is_on_a_laid_bridge(){
+  let mut grid=Grid::new([4000.0,4000.0]);
+  // Water from one edge of the map to the other, with a bridge as wide as those of the game over it.
+  for p in grid.centres().filter(|p|p[0].abs()<340.0&&p[1].abs()>100.0).collect::<Vec<_>>(){grid.block(p);}
+  let place=BridgePoint{id:9,half:[340.0,82.0,100.0],position:[0.0;3],rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]};
+  let bridge=deck(&place);
+  let mut vehicles=vec![truck([-1500.0,0.0]),truck([1400.0,0.0]),truck([-2200.0,0.0])];
+  // On a bridge far above this one somebody drives to and fro.
+  let mut above=truck([-300.0,0.0]).unit;
+  above.position[2]=1300.0;
+  above.send(vec![[300.0,0.0]]);
+  for (vehicle,to) in vehicles.iter_mut().zip([[1800.0,300.0],[-1800.0,-300.0],[1800.0,-300.0]]){vehicle.unit.send(grid.path(vehicle.unit.place(),to).unwrap());}
+  let mut most=0;
+  for _ in 0..90*60 {
+   let waits=queue(&[(bridge,0.0)],&vehicles.iter().map(|v|&v.unit).chain([&above]).collect::<Vec<_>>());
+   give_way(&grid,&mut vehicles,&[],&[],&[],1.0/60.0);
+   for (v,wait) in vehicles.iter_mut().zip(waits){v.unit.hold|=wait;v.unit.step(1.0/60.0,|_,_|0.0);}
+   most=most.max(vehicles.iter().filter(|v|overlap(&v.body(),&bridge)).count());
+  }
+  assert_eq!((most,vehicles.iter().map(|v|v.unit.moving()).collect::<Vec<_>>()),(1,vec![false;3]));
  }
  /// Lets two vehicles drive for some seconds and tells whether they ever touched.
  fn drive(grid:&Grid,vehicles:&mut [Vehicle],seconds:f32)->bool{

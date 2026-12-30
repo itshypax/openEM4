@@ -99,7 +99,7 @@ The supports of the ladder, the crane and the bridge layer slide out in the anim
 
 The mobile bridge vehicle lays a pontoon bridge where the map has a place for one, which is in the missions 8, 13 and 14. The overview map marks these places, and two rings show the banks while the vehicle is selected. A right click between them sends it to the nearer one, and there it puts one pontoon after another on the water. Once the last lies there, vehicles cross on it and boats no longer pass.
 
-The second each pontoon takes and where the vehicle stands meanwhile are guesses, and the bridge cannot be taken in again.
+The second each pontoon takes and where the vehicle stands meanwhile are guesses. As in the original, a laid bridge stays, and each vehicle lays only one. Only one vehicle or person at a time crosses it; the others wait on the bank, and the nearest goes next. Whoever stands still on the bridge does not hold the others up, which is a guess.
 
 ### Helicopters
 

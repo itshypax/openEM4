@@ -19,12 +19,29 @@ const SHOULDERS:f32=8.0;
 const HEADROOM:f32=80.0;
 /// How far before the ground of a level crossing its gates stand at most, with some room.
 const GATE:f32=300.0;
+/// How far above or below a laid bridge its banks may be.
+const BANK:f32=200.0;
 /// How fast a vehicle moves over: this much of its speed, and at least so many units a second.
 const SIDEWAYS:(f32,f32)=(0.3,30.0);
 
 /// The corners of a rectangle on the ground, in order round it.
 pub type Quad=[[f32;2];4];
 
+/// Which of these have to wait at a laid bridge, as only one at a time may be on it. The nearest goes next. Each bridge comes
+/// with its height: a motorway may lead over it.
+// shortcut: whoever stands still on the bridge is not waited for, so that nobody parked there shuts it; watch the game for what it does.
+pub fn queue(bridges:&[(Quad,f32)],units:&[&Unit])->Vec<bool>{
+ let mut waits=vec![false;units.len()];
+ for (bridge,level) in bridges {
+  let level=|unit:&Unit|(unit.position[2]-level).abs()<BANK;
+  let far=|unit:&Unit|(unit.position[0]-(bridge[0][0]+bridge[2][0])/2.0).hypot(unit.position[1]-(bridge[0][1]+bridge[2][1])/2.0);
+  let coming:Vec<usize>=(0..units.len()).filter(|&i|level(units[i])&&units[i].at_gate(std::slice::from_ref(bridge))).collect();
+  let taken=units.iter().any(|unit|unit.moving()&&level(unit)&&overlap(&unit.body(0.0),bridge));
+  let next=coming.iter().copied().min_by(|&a,&b|far(units[a]).total_cmp(&far(units[b]))).filter(|_|!taken);
+  for i in coming{waits[i]|=Some(i)!=next;}
+ }
+ waits
+}
 /// Whether two rectangles overlap: they do unless one lies wholly beyond an edge of the other. Touching is not overlapping.
 pub fn overlap(a:&Quad,b:&Quad)->bool{
  [a,b].iter().all(|quad|(0..4).all(|i|{

@@ -49,7 +49,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Vehicles find their way, back up to turn round, give way to each other and park | Cars of the traffic never go backwards |
 | Cars, buses, ships, trams and trains follow the map | Buses and trams do not stop at their stops |
 | Traffic lights, level crossings, making way for blue lights | A train does no harm to whom it hits |
-| Turntable ladder, crane, bridge layer and bulldozer | A laid bridge cannot be taken in again |
+| Turntable ladder, crane, bridge layer and bulldozer | |
 | Tow trucks, helicopters and boats | Helicopters fly through whatever is higher |
 | Doors, headlights, brake lights, indicators and light mast | |
 
