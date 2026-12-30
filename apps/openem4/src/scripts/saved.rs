@@ -3,6 +3,9 @@
 use super::*;
 use em4_script::interp::Saved;
 
+/// A car of the traffic: the number of its lane, its prototype, where it is and where it heads.
+pub type OnRoad=(usize,String,[f32;3],f32);
+
 #[derive(Serialize,Deserialize)]
 struct Kept {
  scripts:Saved,
@@ -11,6 +14,9 @@ struct Kept {
  next:(f64,f64),
  /// The vehicles the window drives without an action of theirs, and where to.
  driving:Vec<(u64,[f64;3])>,
+ /// The traffic, which games saved before this was known do not have.
+ #[serde(default)]
+ cars:Option<Vec<OnRoad>>,
 }
 
 impl Stage {
@@ -21,12 +27,12 @@ impl Stage {
  }
 }
 impl Scripts {
- /// The game as it stands, for `restore`.
- pub fn save(&self,driving:Vec<(u64,[f64;3])>)->Result<Vec<u8>,String>{
+ /// The game as it stands, for `restore`. Without `cars` the traffic starts anew.
+ pub fn save(&self,driving:Vec<(u64,[f64;3])>,cars:Option<Vec<OnRoad>>)->Result<Vec<u8>,String>{
   // Borrowed, unlike `Kept`, but with the same names.
   #[derive(Serialize)]
-  struct Keeps<'a> {scripts:Saved,stage:&'a Stage,outcome:&'a Option<Outcome>,next:(f64,f64),driving:Vec<(u64,[f64;3])>}
-  let keeps=Keeps{scripts:self.interp.save()?,stage:&self.interp.host,outcome:&self.outcome,next:self.next,driving};
+  struct Keeps<'a> {scripts:Saved,stage:&'a Stage,outcome:&'a Option<Outcome>,next:(f64,f64),driving:Vec<(u64,[f64;3])>,cars:Option<Vec<OnRoad>>}
+  let keeps=Keeps{scripts:self.interp.save()?,stage:&self.interp.host,outcome:&self.outcome,next:self.next,driving,cars};
   rmp_serde::to_vec_named(&keeps).map_err(|error|error.to_string())
  }
  /// Takes a saved game up again on its map, in place of `start`. After an error the map has to be loaded anew.
@@ -37,11 +43,12 @@ impl Scripts {
   let mut fresh=std::mem::replace(&mut self.interp.host,kept.stage);
   let stage=&mut self.interp.host;
   stage.keep_read(&mut fresh);
-  // The traffic is the window's own, which lets new cars come. Those the map began with set off from their places again.
+  // The traffic is the window's own, which puts the cars back where they were. If nothing is known of them, those the map
+  // began with set off from their places again.
   let mut anew=BTreeSet::new();
   for car in std::mem::take(&mut stage.traffic) {
    stage.drive_out(car);
-   if let Some(thing)=fresh.drive_out(car){stage.by_id.insert(car,stage.things.len());stage.things.push(thing);anew.insert(car);}
+   if let Some(thing)=kept.cars.is_none().then(||fresh.drive_out(car)).flatten(){stage.by_id.insert(car,stage.things.len());stage.things.push(thing);anew.insert(car);}
   }
   for thing in &mut stage.things {
    for action in &mut thing.actions{if let Action::Move{going,..}=action{*going=false;}}
@@ -57,7 +64,7 @@ impl Scripts {
   changes.extend(fresh.things.iter().filter(|thing|stage.thing(thing.id).is_none()).map(|thing|Change::Deleted(thing.id)));
   changes.extend(stage.areas.iter().zip(&fresh.areas).filter(|(now,before)|now!=before&&(bars(before)||bars(now)||floods(now))).map(|(area,_)|Change::Ground(area.id.into())));
   stage.changes=changes;
-  (self.outcome,self.next)=(kept.outcome,kept.next);
+  (self.outcome,self.next,self.on_road)=(kept.outcome,kept.next,kept.cars.unwrap_or_default());
   Ok(())
  }
 }
@@ -97,7 +104,13 @@ mod tests {
   stage.areas[0].terrain="Barricade".into();
   // A loop has no end, which not every format can say.
   stage.play("mod:a.wav".into(),None,true);
-  let saved=played.save(vec![(id,[300.0,0.0,0.0])]).unwrap();
+  let saved=played.save(vec![(id,[300.0,0.0,0.0])],None).unwrap();
+  // With the traffic in it, no car of the map comes back but by the window.
+  let mut other=game();
+  let cars=vec![(0,"car".to_string(),[800.0,0.0,0.0],0.5)];
+  other.restore(&played.save(Vec::new(),Some(cars.clone())).unwrap()).unwrap();
+  assert_eq!(other.on_road,cars);
+  assert!([4,5].iter().all(|car|other.stage().thing(*car).is_none()&&other.stage().changes.contains(&Change::Deleted(*car))));
   let mut again=game();
   again.stage().changes.clear();
   again.restore(&saved).unwrap();

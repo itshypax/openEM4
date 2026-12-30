@@ -482,7 +482,7 @@ impl WorldRenderer {
      }
     }
    }
-   // shortcut: particles are drawn in the order they come, so smoke behind smoke can cover it; sort them by distance once that shows.
+   // shortcut: the clouds are drawn one after the other, so smoke of one kind covers that of another; sort them together once that shows.
    for (pipeline,additive) in [(&self.smoke,false),(&self.fire,true)] {
     pass.set_pipeline(pipeline);
     for c in self.clouds.iter().filter(|c|c.additive==additive&&c.count>0) {

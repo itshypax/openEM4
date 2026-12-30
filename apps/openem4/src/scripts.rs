@@ -11,7 +11,7 @@ mod crowd;
 mod desk;
 mod exists;
 mod freeplay;
-mod saved;
+pub mod saved;
 pub mod shared;
 mod signs;
 pub use crowd::{lane_of,Direct};
@@ -348,8 +348,11 @@ pub const BRACING:f32=LADDER.3;
 const SPOUT:(f64,f64,f64,f64)=(350.0,400.0,1000.0,0.5);
 /// How a helicopter flies: how high above the ground and what it hovers over, how fast it goes at most, gains speed, gains
 /// height and turns, each in a second, and the seconds somebody is on its rope.
-// shortcut: guesses, and it goes straight through what is higher than it flies; measure them in the game.
+// shortcut: guesses; measure them in the game.
 const FLIGHT:(f64,f64,f64,f64,f64,f32)=(500.0,600.0,200.0,150.0,1.2,8.0);
+/// How far ahead a helicopter looks out for what is in its way, the room its rotor needs to each side of it and how far
+/// above it flies. Guesses too.
+const CLEARANCE:(f64,f64,f64)=(1500.0,150.0,150.0);
 /// How high above the feet of a person the rope holds: at the hip, which is the origin of the two animations for that.
 pub const HARNESS:f64=54.0;
 /// How far below its end the middle of the stretcher hangs.
@@ -976,6 +979,8 @@ impl Thing {
  /// Whether it stands on the map by itself and has a look, so that it can be placed.
  pub fn placeable(&self)->bool{self.part.is_none()&&!self.prototype.is_empty()}
  pub fn visible(&self)->bool{!self.hidden&&!self.carried()}
+ /// Whether it stands there on its own feet and goes where it wants.
+ pub fn upright(&self)->bool{self.visible()&&!self.seated()&&self.guard.is_none()&&self.hurt.is_none()}
  /// The house that can be entered in which it stands.
  pub fn house(&self)->Option<u64>{self.house}
  /// Who carries it over the shoulder: there the world draws it, while a stretcher team shows its patient itself.
@@ -2673,6 +2678,33 @@ impl Stage {
  }
  /// The time of day in seconds after midnight.
  pub fn hour(&self)->f64{self.clock.unwrap_or(daylight::NOON)}
+ /// How high the top of a prototype is above its origin.
+ fn top(&mut self,prototype:&str)->f64{
+  if let Some(&top)=self.tops.get(prototype){return top;}
+  let top=self.root.as_ref().and_then(|root|assets::heights(root,prototype)).map_or(0.0,|(_,top)|top);
+  self.tops.insert(prototype.to_string(),top);
+  top
+ }
+ /// The tops of what stands on the way of a helicopter, each with how far ahead it is.
+ fn in_flight(&mut self,from:[f64;3],to:[f64;3])->Vec<(f64,f64)>{
+  let (dx,dy)=(to[0]-from[0],to[1]-from[1]);
+  let far=dx.hypot(dy);
+  let reach=far.min(CLEARANCE.0);
+  // No house of the game is longer than what is added here.
+  let near:Vec<_>=self.things().filter(|thing|matches!(thing.kind,HOUSE|OPEN_HOUSE|OBJECT)&&!thing.hidden&&!thing.carried()&&thing.inside.is_none()&&distance(thing.position,from)<reach+3000.0)
+   .map(|thing|(thing.prototype.clone(),thing.position,thing.rotation)).collect();
+  near.into_iter().filter_map(|(prototype,at,turn)|{
+   let [back,right,front,left]=self.extent(&prototype)?;
+   let steps=(reach/100.0).ceil() as usize;
+   let hit=(0..=steps).map(|step|reach.min(step as f64*100.0)).find(|along|{
+    let share=if far>0.0{along/far}else{0.0};
+    let off=[from[0]+dx*share-at[0],from[1]+dy*share-at[1]];
+    let own=[turn[0]*off[0]+turn[3]*off[1],turn[1]*off[0]+turn[4]*off[1]];
+    (back-CLEARANCE.1..=front+CLEARANCE.1).contains(&own[0])&&(right-CLEARANCE.1..=left+CLEARANCE.1).contains(&own[1])
+   })?;
+   Some((hit,at[2]+self.top(&prototype)))
+  }).collect()
+ }
  /// Moves a helicopter on for so many seconds, and says whether it has done what it was to do.
  fn fly(&mut self,id:u64,seconds:f64)->bool{
   let Some(&Action::Fly{to,land,turn,pace,exact,after})=self.thing(id).and_then(|thing|thing.actions.front()) else{return true};
@@ -2689,6 +2721,7 @@ impl Stage {
    let spin=f64::from(u8::from(place[2]-floor>STEP));
    if let Some(thing)=self.thing_mut(id){(thing.aloft,thing.free,thing.hum,thing.spin)=(Some(rest),true,hum,spin);}
   }
+  let ahead=if exact{Vec::new()}else{self.in_flight(place,to)};
   let Some(thing)=self.thing_mut(id) else{return true};
   if thing.spin<1.0 {
    thing.spin=(thing.spin+seconds/RUN_UP).min(1.0);
@@ -2700,7 +2733,9 @@ impl Stage {
   let far=dx.hypot(dy);
   // It goes nowhere before it is off the ground, and slows down in time.
   let top=if exact||place[2]>=floor+FLIGHT.0/2.0{FLIGHT.1}else{0.0};
-  let pace=(pace+FLIGHT.2*seconds).min(top).min((FLIGHT.2*far).sqrt().max(20.0));
+  // It waits in front of what it is not above yet.
+  let open=ahead.iter().filter(|(_,top)|place[2]<top+CLEARANCE.2/2.0).map(|&(along,_)|along-100.0).fold(f64::INFINITY,f64::min);
+  let pace=(pace+FLIGHT.2*seconds).min(top).min((FLIGHT.2*far).sqrt().max(20.0)).min((FLIGHT.2*open.max(0.0)).sqrt());
   let way=(pace*seconds).min(far);
   if far>0.0{place[0]+=dx/far*way;place[1]+=dy/far*way;}
   let there=far-way<1.0;
@@ -2711,7 +2746,7 @@ impl Stage {
   let off=(wanted-now+PI).rem_euclid(2.0*PI)-PI;
   let turned=off.abs()<=FLIGHT.4*seconds;
   let (sin,cos)=if turned{wanted}else{now+off.signum()*FLIGHT.4*seconds}.sin_cos();
-  let height=if exact{to[2]}else if land&&there&&turned{to[2].max(floor)+rest}else{below+FLIGHT.0};
+  let height=if exact{to[2]}else if land&&there&&turned{to[2].max(floor)+rest}else{ahead.iter().map(|&(_,top)|top+CLEARANCE.2).fold(below+FLIGHT.0,f64::max)};
   let climb=height-place[2];
   let level=climb.abs()<=FLIGHT.3*seconds;
   place[2]=if level{height}else{place[2]+climb.signum()*FLIGHT.3*seconds};
@@ -3129,11 +3164,7 @@ impl Stage {
   let Some((mut over,prototype))=self.thing(load).map(|load|(load.position,load.prototype.clone())) else{return true};
   let Some((arm,holds))=self.thing(crane).map(|crane|(crane.prototype.clone(),crane.cargo==Some(load))) else{return true};
   if !self.prototype(&arm).ladder.as_ref().is_some_and(Ladder::is_crane){return true;}
-  let top=match self.tops.get(&prototype) {
-   Some(&top)=>top,
-   None=>{let top=self.root.as_ref().and_then(|root|assets::heights(root,&prototype)).map_or(0.0,|(_,top)|top);self.tops.insert(prototype,top);top},
-  };
-  over[2]+=top+ladder::HOOK;
+  over[2]+=self.top(&prototype)+ladder::HOOK;
   let Some(crane)=self.thing_mut(crane) else{return true};
   let (at,out)=crane.boom.get_or_insert((over,0.0));
   let far=(0..3).map(|i|(over[i]-at[i]).powi(2)).sum::<f64>().sqrt();
@@ -4755,13 +4786,15 @@ pub struct Scripts {
  /// Whether the map is one of a campaign, whose mission brings all that happens on it.
  pub campaign:bool,
  next:(f64,f64),
+ /// The traffic of the saved game that was taken up, for the window to bring back.
+ pub on_road:Vec<saved::OnRoad>,
  /// What failed while scripts ran, each kind once.
  pub problems:BTreeSet<String>,
 }
 
 impl Scripts {
  pub fn new(stage:Stage)->Scripts{
-  Scripts{interp:Interp::new(stage),commands:HashMap::new(),mission:None,mission_object:None,outcome:None,campaign:false,next:(0.0,0.0),problems:BTreeSet::new()}
+  Scripts{interp:Interp::new(stage),commands:HashMap::new(),mission:None,mission_object:None,outcome:None,campaign:false,next:(0.0,0.0),on_road:Vec::new(),problems:BTreeSet::new()}
  }
  /// Takes a script in and learns the commands it defines.
  pub fn add(&mut self,source:&str)->Result<Module,String>{
@@ -7568,6 +7601,29 @@ mod tests {
   scripts.stage().send(80,[600.0,0.0,0.0]);
   pass(&mut scripts,LADDER.4+1.0);
   assert!(!scripts.stage().thing(80).unwrap().basket);
+ }
+ #[test] fn a_helicopter_climbs_over_what_is_in_its_way(){
+  let mut stage=stage();
+  stage.ground=Some((65,65,vec![32512;65*65]));
+  stage.prototypes.insert("fgrt.e4p".into(),Prototype{kind:102,..Prototype::default()});
+  stage.add(Thing::new(60,"fgrt","fgrt.e4p",VEHICLE,[-1500.0,0.0,0.0]));
+  // A tower on the way, and one beside it.
+  stage.extents.insert("tower.e4p".into(),Some([-200.0,-100.0,200.0,100.0]));
+  stage.tops.insert("tower.e4p".into(),1200.0);
+  for (id,y) in [(70,0.0),(71,900.0)]{stage.add(Thing::new(id,"tower","tower.e4p",HOUSE,[0.0,y,0.0]));}
+  assert_eq!(stage.in_flight([-600.0,0.0,0.0],[2000.0,0.0,0.0]),[(300.0,1200.0)]);
+  let mut scripts=Scripts::new(stage);
+  scripts.stage().push(60,NEW_LIST,Stage::hover([1500.0,0.0,0.0]));
+  let mut over=f64::MAX;
+  for _ in 0..600 {
+   scripts.step(0.1);
+   let [x,_,z]=scripts.stage().thing(60).unwrap().position;
+   if x.abs()<=300.0{over=over.min(z);}
+  }
+  assert!((1275.0..1360.0).contains(&over),"{over}");
+  // Behind it, it comes down to its usual height again.
+  let [x,_,z]=scripts.stage().thing(60).unwrap().position;
+  assert_eq!([x,z],[1500.0,FLIGHT.0]);
  }
  #[test] fn a_helicopter_takes_people_off_a_roof_and_brings_them_down(){
   let mut stage=stage();

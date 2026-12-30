@@ -8,18 +8,18 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**75 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**76 %** of the way to 1.0, estimated by the work that is left, as of 30 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/75.svg" width="640" alt="">
 
 | Area | Progress | |
 |---|---|--:|
-| [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/85.svg" width="300" alt=""> | **88 %** |
-| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
-| [Persons](#persons) | <img src="docs/progress/80.svg" width="300" alt=""> | **81 %** |
+| [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/90.svg" width="300" alt=""> | **89 %** |
+| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
+| [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **83 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/75.svg" width="300" alt=""> | **77 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/80.svg" width="300" alt=""> | **80 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/80.svg" width="300" alt=""> | **82 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/60.svg" width="300" alt=""> | **58 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
@@ -37,10 +37,10 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Terrain, objects, bridges, lakes and rivers | Shadows and anti-aliasing |
-| Flames, smoke, explosions and water jets from the emitter files of the game | Heat haze, spinning particles, smoke sorted by distance |
+| Flames, smoke, explosions and water jets from the emitter files of the game | Heat haze, spinning particles |
 | Rain, snow, fog, storm and lightning | The sun does not move across the sky |
 | Light by the hour, street lamps, neon signs and lit windows at night | The hour a map was saved with is not read |
-| Animated trees, flags, billboards, doors and gates | Child parts of child parts |
+| Animated trees, flags, billboards, doors and gates | |
 | Shining paint and glass that mirrors the sky | How strong the original shines was not compared |
 | Houses that open when the squad goes in | |
 
@@ -52,14 +52,14 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Cars, ships, trams and trains follow the map, buses and taxis stop for those who wait | Trams do not stop at their stops |
 | Traffic lights, level crossings, making way for blue lights | A train does no harm to a vehicle on the rails |
 | Turntable ladder, crane, bridge layer and bulldozer | |
-| Tow trucks, helicopters and boats | Helicopters fly through whatever is higher |
+| Tow trucks, boats and helicopters, which climb over what is in their way | |
 | Doors, headlights, brake lights, indicators and light mast | |
 
 ### Persons
 
 | Works | Missing or open |
 |---|---|
-| Passers-by appear at spawn points, walk the paths of the map, stop at its waiting points, sit on benches and make way for each other | The squad walks through others |
+| Passers-by appear at spawn points, walk the paths of the map, stop at its waiting points, sit on benches and make way for each other | Nobody walks round a parked vehicle that stands on his path |
 | Ways round walls and through doors, also inside houses | Locked doors between rooms do not count |
 | Work with the tool in hand, in the animations of the game | How tools lie in the hand was not compared |
 | Carrying the hurt on a stretcher, over the shoulder or by the hand | The stretcher is not seen going into the ambulance |
@@ -92,7 +92,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Menu with campaign, maps, mods and training | |
 | Overview map with the services, the hurt and the landing stages | |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
-| Saved games with a name, and the last ten without one; the menu deletes them | Traffic starts anew after loading |
+| Saved games with a name, and the last ten without one; the menu deletes them | |
 | Music, voices, sirens, films and the sounds of a place, from the side they come from | |
 | Sounds of fire, tools and buttons | Which sample belongs to what is told by its name |
 

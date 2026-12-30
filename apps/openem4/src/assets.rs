@@ -373,6 +373,22 @@ fn crew(text:&str)->(Vec<&str>,Vec<&str>){
  (usual.iter().copied().cycle().take(if usual.is_empty(){0}else{count(text,"space") as usize}).collect(),all)
 }
 fn count(text:&str,tag:&str)->i64{attribute(text,0,tag,"value").and_then(|count|count.parse().ok()).unwrap_or(0).max(0)}
+/// A child of a prototype that shines so, with the children it has itself in their resting pose. `above` are those it is a
+/// part of: a tractor of the game names itself among its children.
+fn load_child(root:&Path,child:&Attachment,shines:Shine,above:&[String])->Option<Mesh>{
+ let bytes=fs::read(resolve_game_ref(root,&child.prototype)?).ok()?;
+ let d=e4p_assembly::parse(&bytes).ok()?;
+ // The doors of nearly every car that shines say they do not, and nobody would have built cars with dull doors.
+ let shine=if child.category=="door"&&d.shine==Shine::None&&shines==Shine::Full{Shine::Full}else{d.shine};
+ let mut part=load_part(root,&d.body_model?,e4p_assembly::default_animation(&bytes).as_deref(),shine).ok()?;
+ let own=child.prototype.to_lowercase();
+ if above.contains(&own){return Some(part);}
+ let above=[above,&[own]].concat();
+ for inner in d.attachments.iter().filter(|inner|!above.contains(&inner.prototype.to_lowercase())) {
+  if let Some(mesh)=load_child(root,inner,d.shine,&above){append_model(&mut part,mesh,Some(inner),false);}
+ }
+ Some(part)
+}
 /// A prototype's body with its directly attached children in their closed, resting pose. Its wheels, its doors,
 /// the children that have a name and what covers a house that can be entered come apart, each with where
 /// it sits: wheels turn, doors open, scripts switch named children on and off, and the cover comes off.
@@ -384,14 +400,7 @@ pub fn load_parts(root:&Path,prototype:&str)->Result<(Mesh,Vec<(Attachment,Mesh)
  let mut wheels=Vec::new();
  for child in assembly.attachments {
   // A missing or unreadable child must not cost the whole object.
-  let part=resolve_game_ref(root,&child.prototype).and_then(|p|fs::read(p).ok())
-   .and_then(|bytes|{
-    let d=e4p_assembly::parse(&bytes).ok()?;
-    // The doors of nearly every car that shines say they do not, and nobody would have built cars with dull doors.
-    let shine=if child.category=="door"&&d.shine==Shine::None&&assembly.shine==Shine::Full{Shine::Full}else{d.shine};
-    load_part(root,&d.body_model?,e4p_assembly::default_animation(&bytes).as_deref(),shine).ok()
-   });
-  let Some(mut part)=part else{continue};
+  let Some(mut part)=load_child(root,&child,assembly.shine,&[prototype.to_lowercase()]) else{continue};
   mesh.warnings.append(&mut part.warnings);
   if child.category=="wheel"||child.category=="ceiling"||child.door_axis.is_some()||!child.name.is_empty(){wheels.push((child,part));}else{append_model(&mut mesh,part,Some(&child),false);}
  }
@@ -647,6 +656,21 @@ mod tests {
   assert!(resolve_texture(&model,"../../../../secret.png").is_none());
   assert!(resolve_texture(&model,"missing.dds").is_none());
   assert!(resolve_texture(&model,"").is_none());
+  fs::remove_dir_all(base).unwrap();
+ }
+ #[test] fn a_child_brings_its_own_children(){
+  let base=tree("nested");
+  fs::create_dir_all(base.join("Data/Prototypes")).unwrap();
+  fs::write(base.join("Data/Models/part.v3o"),b"[VNUM=1.43]\nSRF, body, 0,0,0,body.dds\nD,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,1024,0\nD,0,100,0,0,256,0,0,1024\nP,3,1,2,3,0,0,0,0,1\n").unwrap();
+  let wide=|text:&str|[(text.len() as u32).to_le_bytes().to_vec(),text.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat();
+  // A house with a post, that with a lamp, and the lamp names the house again.
+  for (name,child,x) in [("house","post",10.0f32),("post","lamp",5.0),("lamp","house",1.0)] {
+   let mut bytes=[wide("ModelName"),4u32.to_le_bytes().to_vec(),wide("mod:Models/part.v3o"),wide("Filename"),4u32.to_le_bytes().to_vec(),wide(&format!("mod:Prototypes/{child}.e4p"))].concat();
+   for (field,value) in [("PosX",x),("PosY",0.0),("PosZ",0.0)]{bytes.extend([wide(field),2u32.to_le_bytes().to_vec(),value.to_le_bytes().to_vec()].concat());}
+   fs::write(base.join(format!("Data/Prototypes/{name}.e4p")),bytes).unwrap();
+  }
+  let mesh=load_static(&base.join("Data"),"mod:Prototypes/house.e4p").unwrap();
+  assert_eq!(mesh.vertices.iter().step_by(3).map(|vertex|vertex.position[0]).collect::<Vec<_>>(),[0.0,10.0,15.0]);
   fs::remove_dir_all(base).unwrap();
  }
 }

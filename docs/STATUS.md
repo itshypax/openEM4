@@ -58,7 +58,7 @@ Fog takes on the colour the map gives it and grows with the distance. Rain and s
 
 The light follows the hour: every map names a picture with the colours of its day, so a morning is blue, an evening red and a night dark enough for blue lights to stand out. Missions start at the hour the campaign gives them, the dawn of mission 6 breaks within three minutes and the free play begins at the hour of its settings.
 
-The hour a map itself was saved with is not read yet, and the sun does not move across the sky. Nested child parts, shadows and anti-aliasing are missing. From 20 to 6 o'clock the lamps are on: they light the street, the cars and the people below them, neon signs shine on the wall behind them, and about half of the windows are lit.
+The hour a map itself was saved with is not read yet, and the sun does not move across the sky. Shadows and anti-aliasing are missing. Parts bring parts of their own, such as the signals for pedestrians on a post. From 20 to 6 o'clock the lamps are on: they light the street, the cars and the people below them, neon signs shine on the wall behind them, and about half of the windows are lit.
 
 The lamps on road blocks, cranes, aircraft and landing pads glow or flash, some by day too, and a switch a mission wants used flashes red until somebody has. Cars the map has standing about stay dark.
 
@@ -104,7 +104,7 @@ The second each pontoon takes and where the vehicle stands meanwhile are guesses
 
 ### Helicopters
 
-Helicopters fly straight to where a right click sends them, land there or hover. The rotor runs up for three seconds before one leaves the ground, with its sound growing louder, and after the landing it runs down and is heard to stop, in the animations of the model. Two helicopters of AUBPlus have the rotor in the model of the body, it turns as well. A run-up that takes longer in a mod is played faster, so that it is over in those three seconds; that is a guess. The rope hangs from the arm the engineers' helicopter slides out through its side door, and from the middle of the others. It goes down empty and comes up with whom it fetches; the engineer goes down on it and it comes up empty. Height, speed and the time on the rope are guesses, and they fly through whatever is higher. Who is on the rope hangs in the animation for it, `engineer_roping` or `victim_roping`. For the hurt the empty stretcher goes down and comes up with somebody on it; no prototype names the two models, they are taken by their names, and the engineer stays aboard meanwhile.
+Helicopters fly straight to where a right click sends them, land there or hover. The rotor runs up for three seconds before one leaves the ground, with its sound growing louder, and after the landing it runs down and is heard to stop, in the animations of the model. Two helicopters of AUBPlus have the rotor in the model of the body, it turns as well. A run-up that takes longer in a mod is played faster, so that it is over in those three seconds; that is a guess. The rope hangs from the arm the engineers' helicopter slides out through its side door, and from the middle of the others. It goes down empty and comes up with whom it fetches; the engineer goes down on it and it comes up empty. Height, speed and the time on the rope are guesses. Where a house, a mast or a tree is higher than they fly, they climb over it, and wait in front of it until they are high enough. Who is on the rope hangs in the animation for it, `engineer_roping` or `victim_roping`. For the hurt the empty stretcher goes down and comes up with somebody on it; no prototype names the two models, they are taken by their names, and the engineer stays aboard meanwhile.
 
 ### Trams and trains
 
@@ -142,7 +142,7 @@ A crew that scripts put into a vehicle gets out at its doors. A click selects on
 
 ### Ways on foot
 
-Persons walk through each other and into vehicles that stand. They go round walls, fences and furniture and through doors and gates, also inside the houses that can be entered. Out of a place that is closed all round, or into one, they go straight through the wall, because the maps put people there. Which house a person is in follows from the floor it stands on. Whoever the map puts on a roof, a stair or an oil rig stands up there, swimmers stay at the surface and gulls fly. Up there a person walks straight to where it is sent, over the edge too, and then stands on the ground below.
+Persons walk into vehicles that stand, but round each other: your people make way for whoever stands or walks in front of them, except inside houses and on the last five metres to where they are sent. They go round walls, fences and furniture and through doors and gates, also inside the houses that can be entered. Out of a place that is closed all round, or into one, they go straight through the wall, because the maps put people there. Which house a person is in follows from the floor it stands on. Whoever the map puts on a roof, a stair or an oil rig stands up there, swimmers stay at the surface and gulls fly. Up there a person walks straight to where it is sent, over the edge too, and then stands on the ground below.
 
 ### At work
 
@@ -428,7 +428,7 @@ F1 opens a page for each vehicle, person and tool, 51 in all, with the texts the
 
 ### Saving
 
-F5 saves the game at any point and F9 goes back to the last one, as in the original; the pause window has buttons for both, and the menu offers "Fortsetzen" beside a map with a saved game. A name for the next saved game goes into the field in the pause window; those with a name all stay, and saving under the same name again replaces the old one. Of those without a name the last ten of each map are kept, and both windows list the older ones by how long ago they were saved. A saved game is deleted in either window, after a second click. Everything comes back but the traffic, which starts anew.
+F5 saves the game at any point and F9 goes back to the last one, as in the original; the pause window has buttons for both, and the menu offers "Fortsetzen" beside a map with a saved game. A name for the next saved game goes into the field in the pause window; those with a name all stay, and saving under the same name again replaces the old one. Of those without a name the last ten of each map are kept, and both windows list the older ones by how long ago they were saved. A saved game is deleted in either window, after a second click. Everything comes back, the traffic where it was; only games saved by an older openEM4 begin with empty streets.
 
 An openEM4 that keeps other things than the one that saved turns the file away and begins the map from the start.
 

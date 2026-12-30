@@ -1552,6 +1552,8 @@ fn nearest(line:&[[f32;2]],p:[f32;2])->Option<([f32;2],[f32;2])>{
   ([leg[0][0]+way[0]*part,leg[0][1]+way[1]*part],[way[0]/long,way[1]/long])
  }).min_by(|a,b|gap(a.0).total_cmp(&gap(b.0)))
 }
+/// How near its goal somebody of the squad no longer makes way for others.
+const KEEPS_ON:f32=200.0;
 /// How far a car can move over to the right where it is, or to the left below 0, when it wants to go so far.
 fn room(grid:&Grid,unit:&Unit,wanted:f32)->f32{
  let ([x,y],(s,c))=(unit.place(),unit.heading.sin_cos());
@@ -2212,12 +2214,13 @@ fn resume(paused:&mut bool,fresh:&mut bool,scripts:&mut Option<Scripts>){
  if std::mem::take(fresh){if let Some(scripts)=scripts{scripts.stage().hush();}}
 }
 /// Saves the game and gives what the player is told about it.
-fn keep(map:&Path,name:&str,scripts:&Option<Scripts>,vehicles:&[Vehicle],saved:&mut Vec<menu::Kept>)->String{
+fn keep(map:&Path,name:&str,scripts:&Option<Scripts>,vehicles:&[Vehicle],cars:&[Car],saved:&mut Vec<menu::Kept>)->String{
  let Some(scripts)=scripts else{return "Ohne Skripte gibt es nichts zu speichern.".into()};
  if scripts.outcome.is_some(){return "Der Einsatz ist vorbei und lässt sich nicht mehr speichern.".into();}
  // Those that drive for an action of theirs have their goal with it.
  let driving=vehicles.iter().filter(|v|!v.sent).filter_map(|v|{let to=v.unit.destination()?;Some((v.thing?,[to[0],to[1],v.unit.position[2]].map(f64::from)))}).collect();
- match scripts.save(driving).and_then(|game|menu::keep_game(map,name,&game).map_err(|error|error.to_string())) {
+ let on_road=cars.iter().filter(|car|car.vehicle.unit.moving()).map(|car|(car.lane,car.prototype.clone(),car.vehicle.unit.position,car.vehicle.unit.heading)).collect();
+ match scripts.save(driving,Some(on_road)).and_then(|game|menu::keep_game(map,name,&game).map_err(|error|error.to_string())) {
   Ok(())=>{*saved=menu::games(map);"Spielstand gespeichert.".into()},
   Err(error)=>format!("Der Spielstand lässt sich nicht speichern ({error})."),
  }
@@ -2366,7 +2369,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   let lane=map.paths.iter().find(|known|known.name.eq_ignore_ascii_case(path))?.id;
   Some((object.id.into(),object.prototype.clone(),lanes.iter().position(|known|known.path==lane)?))
  }).collect();
- println!("{} lanes of traffic, {} cars on them",lanes.len(),rolling.len());
+ // Those of a saved game are put back where they were. Another version of the map may have fewer lanes.
+ let mut returning=scripts.as_mut().map(|scripts|std::mem::take(&mut scripts.on_road)).unwrap_or_default();
+ returning.retain(|car|car.0<lanes.len());
+ println!("{} lanes of traffic, {} cars on them",lanes.len(),rolling.len()+returning.len());
  let mut problem:Option<String>=None;
  // What scripts told the player, each with its age in seconds.
  let mut messages:Vec<(String,f32)>=told.into_iter().map(|text|(text,0.0)).collect();
@@ -2464,7 +2470,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      if pressed&&code==KeyCode::Escape{resume(&mut paused,&mut fresh,&mut scripts);}
      // The keys the game has for it.
-     if pressed&&code==KeyCode::F5&&joined.is_none(){messages.push((keep(&map_path,"",&scripts,&vehicles,&mut saved),0.0));}
+     if pressed&&code==KeyCode::F5&&joined.is_none(){messages.push((keep(&map_path,"",&scripts,&vehicles,&cars,&mut saved),0.0));}
      if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9&&joined.is_none()){match menu::open(Some(&map_path),Some(&last.file)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let grouped=DIGITS.iter().position(|&key|key==code).filter(|_|pressed).and_then(|key|scripts.as_mut()?.stage().group(key as i64));
@@ -2845,8 +2851,18 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       }
       let stage=scripts.stage();
       let strolls:Vec<usize>=(0..figures.len()).filter(|&i|stage.thing(figures[i].thing).is_some_and(|thing|thing.line().is_some()&&thing.visible()&&!thing.flees())).collect();
-      let asides:Vec<f32>=strolls.iter().map(|&i|dodge(&figures[i].unit,strolls.iter().filter(|&&j|j!=i).map(|&j|&figures[j].unit))).collect();
-      for (&i,aside) in strolls.iter().zip(asides).filter(|_|joined.is_none()){figures[i].unit.aside=aside;}
+      // Whoever stands about is walked round too, but nobody makes way for those who lie there.
+      let upright:Vec<usize>=(0..figures.len()).filter(|&i|stage.thing(figures[i].thing).is_some_and(Thing::upright)).collect();
+      // The squad goes straight where it has work to do, and inside, where a wall may be next to it.
+      let squad=upright.iter().copied().filter(|&i|figures[i].sent&&!strolls.contains(&i)&&stage.thing(figures[i].thing).is_some_and(|thing|thing.house().is_none()&&!thing.flees()));
+      let asides:Vec<(usize,f32)>=strolls.iter().map(|&i|(i,true)).chain(squad.map(|i|(i,false))).map(|(i,strolls)|{
+       let unit=&figures[i].unit;
+       let ([x,y],to)=(unit.place(),unit.destination());
+       if !strolls&&to.is_none_or(|to|(to[0]-x).hypot(to[1]-y)<KEEPS_ON){return (i,0.0);}
+       let aside=dodge(unit,upright.iter().filter(|&&j|j!=i).map(|&j|&figures[j].unit));
+       (i,if strolls||aside==0.0{aside}else{room(&feet.ground,unit,aside)})
+      }).collect();
+      for (i,aside) in asides.into_iter().filter(|_|joined.is_none()){figures[i].unit.aside=aside;}
       if !decks.is_empty()&&joined.is_none() {
        // Who swims passes below it.
        let (afoot,driving)=((0..figures.len()).filter(|&i|figures[i].sent&&stage.swims(figures[i].thing).is_none()).collect::<Vec<_>>(),(0..vehicles.len()).filter(|&i|!vehicles[i].aloft&&!vehicles[i].boat).collect::<Vec<_>>());
@@ -2890,6 +2906,22 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let told:Vec<_>=scripts.as_mut().map(|scripts|{let stage=scripts.stage();cars.iter().map(|car|car.thing.and_then(|id|stage.directed(id))).collect()}).unwrap_or_default();
      // The cars the map begins with set off as soon as their files are read.
      let since=Instant::now();
+     returning.retain(|(lane,prototype,at,heading)|{
+      if reported.contains(prototype){return false;}
+      if since.elapsed()>BUILD_TIME||!loader.prepared(prototype){return true;}
+      let spec=assets::UnitSpec{name:String::new(),group:String::new(),prototype:prototype.clone(),..Default::default()};
+      let place=[at[0],at[1]];
+      match spawn(&mut renderer,&mut loader,&map,&grid,&[],&spec,place,true) {
+       Ok(mut vehicle)=>{
+        let unit=&mut vehicle.unit;
+        (unit.position,unit.heading,unit.top_speed)=(*at,*heading,lanes[*lane].speed);
+        unit.send(rest_of(&lanes[*lane].line,place).map(|(route,_)|route.to_vec()).unwrap_or_default());
+        cars.push(Car{vehicle,lane:*lane,prototype:prototype.clone(),rounds:Rounds::of(&loader.root,prototype),thing:None});
+       },
+       Err(error)=>{eprintln!("traffic {prototype}: {error}");reported.insert(prototype.clone());},
+      }
+      false
+     });
      rolling.retain(|(id,prototype,lane)|{
       if reported.contains(prototype){return false;}
       if since.elapsed()>BUILD_TIME||!loader.prepared(prototype){return true;}
@@ -2971,6 +3003,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
       }
       for (_,cloud,particles) in loader.emitters.values_mut().flatten() {
+       // What is behind comes first, so that smoke in front covers it.
+       let away=|particle:&Particle|{let [x,y,z,_]=particle.transform[3];(x-eye[0]).powi(2)+(y-eye[1]).powi(2)+(z-eye[2]).powi(2)};
+       particles.sort_by(|a,b|away(b).total_cmp(&away(a)));
        renderer.set_cloud(*cloud,particles);
        particles.clear();
       }
@@ -3096,7 +3131,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        },
        hud::Action::Menu=>match menu::open(None,None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
        hud::Action::Host=>match Host::open(&map_path,coop::PORT){Ok(open)=>host=Some(open),Err(error)=>problem=Some(format!("Das Spiel lässt sich nicht öffnen ({error})."))},
-       hud::Action::Save(name)=>messages.push((keep(&map_path,&name,&scripts,&vehicles,&mut saved),0.0)),
+       hud::Action::Save(name)=>messages.push((keep(&map_path,&name,&scripts,&vehicles,&cars,&mut saved),0.0)),
        hud::Action::Load(game)=>match menu::open(Some(&map_path),Some(&game)){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
        hud::Action::Forget(game)=>{
         if let Err(error)=fs::remove_file(&game){problem=Some(format!("Der Spielstand lässt sich nicht löschen ({error})."));}

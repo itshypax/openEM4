@@ -94,7 +94,7 @@ At most 16 cars of one spawn point are on the road.
 
 ## Passers-by
 
-Persons have spawn points too. One of the prototypes appears there every interval and walks the path to its end, its legs moving as far as it has come. Persons walk through each other and do not look before they cross. A car stops for whoever is in its lane, your vehicles for those who walk there, and after four seconds they drive on, so that nothing is stuck for good; how long the cars of the original wait was not seen.
+Persons have spawn points too. One of the prototypes appears there every interval and walks the path to its end, its legs moving as far as it has come. Persons walk round each other and do not look before they cross. A car stops for whoever is in its lane, your vehicles for those who walk there, and after four seconds they drive on, so that nothing is stuck for good; how long the cars of the original wait was not seen.
 
 At most 6 persons of one prototype walk at a time. A spawn point that names no path is not used.
 

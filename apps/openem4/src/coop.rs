@@ -180,7 +180,7 @@ impl Host {
      // Nobody took note of what changed while there was no guest.
      if self.guests.is_empty(){self.shown=Shown::default();}
      self.guests.push(Guest{number,name:name.clone(),out,stream,chosen:Vec::new(),offered:None});
-     match scripts.save(Vec::new()) {
+     match scripts.save(Vec::new(),None) {
       Ok(game)=>{
        self.tell(Some(number),&Word::Game(game));
        self.fresh.insert(number);
