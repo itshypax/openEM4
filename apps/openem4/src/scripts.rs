@@ -995,6 +995,9 @@ pub struct Stage {
  /// Commands whose constructor set an icon, those it made run at once, and the priorities it gave.
  #[serde(skip)]
  icons:Vec<(Value,String)>,
+ /// The same for the pointer that `SetCursor` gives them.
+ #[serde(skip)]
+ pointers:Vec<(Value,String)>,
  #[serde(skip)]
  rules:Vec<(Value,Rules)>,
  #[serde(skip)]
@@ -1048,6 +1051,7 @@ pub struct Stage {
  #[serde(skip)]
  lows:HashMap<String,f64>,
  /// How high above its origin the model of each prototype ends that hung on a crane.
+ #[serde(skip)]
  tops:HashMap<String,f64>,
  /// The houses that can be entered with the floor of each, once somebody was looked for in them.
  #[serde(skip)]
@@ -4373,6 +4377,7 @@ impl Host for Stage {
     self.named.push((object.clone(),args.get(1).map(Value::to_text).unwrap_or_default()));
     Some(Value::Void)
    },
+   Some(object @ Value::Object(_)) if name=="SetCursor"=>{self.pointers.push((object.clone(),args.first().map(Value::to_text).unwrap_or_default()));Some(Value::Void)},
    Some(object @ Value::Object(_)) if name=="SetIcon"=>{self.icons.push((object.clone(),args.first().map(Value::to_text).unwrap_or_default()));Some(Value::Void)},
    Some(object @ Value::Object(_)) if name=="SetValidTargets"=>{self.targets.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
    Some(object @ Value::Object(_)) if name=="SetPriority"=>{
@@ -4480,6 +4485,7 @@ struct Command {
  shown:bool,
  /// The file of its picture, where there is one.
  picture:Option<PathBuf>,
+ pointer:String,
  /// Whether a click runs it at once; the others ask for a target first.
  direct:bool,
  rules:Rules,
@@ -4520,10 +4526,12 @@ impl Scripts {
    let given=self.interp.host.named.iter().find(|(named,_)|matches!(named,Value::Object(n) if Rc::ptr_eq(n,instance))).map(|(_,name)|name.clone());
    let rules=self.interp.host.rules.iter().find(|(set,_)|same(set,object)).map(|(_,rules)|rules.clone()).unwrap_or_default();
    let name=given.unwrap_or_else(||instance.borrow().class.name.clone());
-   let icon=self.interp.host.icons.iter().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|(_,icon)|icon.clone());
+   let said=|list:&[(Value,String)]|list.iter().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|(_,name)|name.clone());
+   let icon=said(&self.interp.host.icons);
+   let pointer=said(&self.interp.host.pointers).or_else(||icon.clone()).unwrap_or_else(||name.clone());
    // The game's own commands set no icon: theirs is the picture that is named like the command.
    let picture=self.interp.host.root.as_deref().and_then(|root|icon_file(root,icon.as_deref().unwrap_or(&name)));
-   let command=Command{object:object.clone(),shown:picture.is_some()||icon.is_some(),picture,direct:rules.restrictions&SELF_EXECUTE!=0,rules,
+   let command=Command{object:object.clone(),shown:picture.is_some()||icon.is_some(),picture,pointer,direct:rules.restrictions&SELF_EXECUTE!=0,rules,
     targets:self.interp.host.targets.iter().rev().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|&(_,kinds)|kinds)};
    self.commands.insert(name.to_lowercase(),command);
   }
@@ -4731,16 +4739,20 @@ impl Scripts {
  /// Gives a thing a command that asks for a target: another thing, or the ground at `at`.
  /// `false` if the script of the command does not take that target.
  pub fn aim(&mut self,id:u64,command:&str,target:Option<u64>,at:[f64;3])->bool{
-  if !self.interp.host.obeys(id){return false;}
+  let Some(target)=self.fits(id,command,target,at) else{return false};
+  self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target,child:0});
+  self.interp.host.answer(id,command);
+  true
+ }
+ /// What a command would be carried out on if it were aimed there, `None` if its script does not take that.
+ pub fn fits(&mut self,id:u64,command:&str,target:Option<u64>,at:[f64;3])->Option<u64>{
+  if !self.interp.host.obeys(id){return None;}
   let ground=self.interp.host.ground(at);
   let target=target.unwrap_or(ground);
-  let takes=self.takes(id,command,target)&&!self.refuses("OnCheckCommand",command,id,target);
-  if takes {
-   self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target,child:0});
-   self.interp.host.answer(id,command);
-  }
-  takes
+  (self.takes(id,command,target)&&!self.refuses("OnCheckCommand",command,id,target)).then_some(target)
  }
+ /// The name of the pointer of a command: what its script says, else that of its picture, else its own.
+ pub fn pointer(&self,command:&str)->String{self.commands.get(&command.to_lowercase()).map_or(String::new(),|command|command.pointer.clone())}
  /// Whether the mission has a say in a command and says no.
  fn refuses(&mut self,event:&str,command:&str,id:u64,target:u64)->bool{
   let target=if target==0{Value::Void}else{handle(target)};
@@ -4795,8 +4807,16 @@ impl Scripts {
  // shortcut: what the game does with equal priorities is not known. A firefighter of AUBPlus with a tool in his hand has
  // the command to use it from a script, and would only look at the wreck again if his own commands came first.
  pub fn default_command(&mut self,id:u64,target:Option<u64>,at:[f64;3])->Option<String>{
+  self.willing(id,target,at).into_iter().find(|name|self.aim(id,name,target,at))
+ }
+ /// The command `default_command` would give, without giving it.
+ pub fn meant(&mut self,id:u64,target:Option<u64>,at:[f64;3])->Option<String>{
+  self.willing(id,target,at).into_iter().find(|name|self.fits(id,name,target,at).is_some())
+ }
+ /// The commands of a thing that take a target, the first choice first.
+ fn willing(&mut self,id:u64,target:Option<u64>,at:[f64;3])->Vec<String>{
   let ground=self.interp.host.ground(at);
-  let thing=self.interp.host.thing(id)?;
+  let Some(thing)=self.interp.host.thing(id) else{return Vec::new()};
   let given=thing.given.clone();
   let candidates:Vec<(Value,String)>=thing.commands.iter().filter(|name|!thing.disabled.contains(&name.to_lowercase())).filter_map(|name|{
    let command=self.commands.get(&name.to_lowercase()).filter(|command|!command.direct||target==Some(id))?;
@@ -4810,7 +4830,7 @@ impl Scripts {
    willing.push((std::cmp::Reverse(priority),std::cmp::Reverse(given.iter().position(|command|command.eq_ignore_ascii_case(&name))),name));
   }
   willing.sort();
-  willing.into_iter().map(|(_,_,name)|name).find(|name|self.aim(id,name,target,at))
+  willing.into_iter().map(|(_,_,name)|name).collect()
  }
  /// Whether the script of a command holds it possible for a thing now.
  fn possible(&mut self,id:u64,command:&str)->bool{
@@ -5876,6 +5896,10 @@ mod tests {
     void PushActions(GameObject *Caller, Actor *Target, int childID) {{}} }};")).unwrap();
   // The ground is no target of the two higher ones.
   assert_eq!(scripts.default_command(9,None,[10.0,0.0,0.0]).as_deref(),Some("Walk"));
+  // Asking what a click would do does not do it.
+  let todo=scripts.stage().thing(9).unwrap().actions.len();
+  assert_eq!((scripts.meant(9,None,[10.0,0.0,0.0]).as_deref(),scripts.stage().thing(9).unwrap().actions.len()),(Some("Walk"),todo));
+  assert_eq!((scripts.fits(9,"Walk",Some(5),[0.0;3]).is_some(),scripts.pointer("walk")),(false,"Walk".to_string()));
   // A vehicle is, but the part the highest one asks for is switched off until a script shows it.
   assert_eq!(scripts.default_command(9,Some(5),[0.0;3]).as_deref(),Some("Enter"));
   scripts.stage().thing_mut(5).unwrap().children.insert("retp".into(),true);
@@ -5884,8 +5908,9 @@ mod tests {
   scripts.stage().thing_mut(9).unwrap().disabled.extend(["fetch","enter"].map(String::from));
   assert_eq!((scripts.default_command(9,Some(5),[0.0;3]),scripts.problems.len()),(None,0));
   // Of equal ones the last a script gave comes first.
-  scripts.add("object Look : CommandScript { bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { return true; } };
+  scripts.add("object Look : CommandScript { Look() { SetIcon(\"eye\"); SetCursor(\"glass\"); } bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { return true; } };
    object Cut : CommandScript { bool CheckTarget(GameObject *Caller, Actor *Target, int childID) { return true; } };").unwrap();
+  assert_eq!(scripts.pointer("look"),"glass");
   for command in ["Look","Cut"]{scripts.stage().method(9,"AssignCommand",&[Value::text(command)]);}
   assert_eq!(scripts.default_command(9,Some(5),[0.0;3]).as_deref(),Some("Cut"));
   scripts.stage().method(9,"RemoveCommand",&[Value::text("Look")]);

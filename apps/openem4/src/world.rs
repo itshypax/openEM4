@@ -615,6 +615,8 @@ fn on_foot(mut way:Vec<[f32;2]>,from:[f32;2],to:[f32;2])->Vec<[f32;2]>{
 }
 /// How many fires can show the same effect at once before particles are left out.
 const FIRES:u32=16;
+/// How often the pointer asks what an order would do, in seconds.
+const POINTING:f32=0.1;
 /// How many hoses are drawn at once.
 const BANDS:usize=32;
 /// The same for ropes, and how thick one is to each side.
@@ -1800,13 +1802,77 @@ const CHOSEN:usize=24;
 /// Whether the mission has taken this from the player: a movement of the camera, or `pick` for choosing somebody.
 fn shut(scripts:&mut Option<Scripts>,what:&str)->bool{scripts.as_mut().is_some_and(|scripts|scripts.stage().desk.shut(what))}
 /// The persons of the map a ray hits, with how far off. They have no figure until they do something.
-fn bystanders(scripts:&mut Option<Scripts>,placed:&HashMap<u64,(ModelId,u32,Mat4)>,origin:[f32;3],direction:[f32;3])->Vec<(f32,u64)>{
+fn bystanders(scripts:Option<&mut Scripts>,placed:&HashMap<u64,(ModelId,u32,Mat4)>,origin:[f32;3],direction:[f32;3])->Vec<(f32,u64)>{
  let Some(scripts)=scripts else{return Vec::new()};
  let hits:Vec<(f32,u64)>=scripts.stage().things().filter(|thing|thing.kind==scripts::PERSON&&thing.visible()).filter_map(|thing|{
   let at=placed.get(&thing.id)?.2[3];
   Some((Unit::new([at[0],at[1],at[2]],thing.rotation.map(|v|v as f32),at[2],PERSON_BOUNDS).hit(origin,direction)?,thing.id))
  }).collect();
  hits.into_iter().filter(|hit|!scripts.stage().roofed(hit.1)).collect()
+}
+/// What is in the picture, as far as a click can be about it, and who is selected.
+struct Sight<'a>{map:&'a Map,grid:&'a Grid,vehicles:&'a [Vehicle],figures:&'a [Figure],placed:&'a HashMap<u64,(ModelId,u32,Mat4)>,props:&'a [Prop],selected:Option<usize>,person:Option<u64>}
+/// What an order by a click is aimed at: the place on the ground, the vehicles there, the nearest first and each with its
+/// number among all, and what else a command may take.
+struct Goal{at:[f32;3],vehicles:Vec<(usize,u64)>,other:Option<u64>}
+impl Goal {
+ /// The vehicle under the click, other than the one that is ordered about.
+ fn vehicle(&self,but:Option<usize>)->Option<u64>{self.vehicles.iter().find(|(number,_)|Some(*number)!=but).map(|&(_,thing)|thing)}
+}
+impl Sight<'_> {
+ /// Who gets the order, with its number among the vehicles if it is one.
+ fn ordered(&self)->Option<(u64,Option<usize>)>{self.person.map(|id|(id,None)).or_else(||self.selected.and_then(|i|self.vehicles[i].thing.map(|id|(id,Some(i)))))}
+ /// What a click along a ray means to who is selected, or to the command that waits for its target.
+ fn goal(&self,mut scripts:Option<&mut Scripts>,command:Option<&str>,origin:[f32;3],direction:[f32;3])->Option<Goal>{
+  let (map,grid,half,ordered)=(self.map,self.grid,self.map.half_extent(),self.ordered());
+  // What is seen of a river is its surface, not the bed. A boat passes under bridges, so for it only a quay hides the water.
+  let water=|x:f32,y:f32|surface_z(map,grid.under(true),x,y);
+  let shown=ground_hit(half,|x,y|surface_z(map,grid,x,y).max(water(x,y)),origin,direction);
+  let afloat=self.person.is_none()&&self.selected.is_some_and(|i|self.vehicles[i].boat);
+  let p=match shown {
+   Some(p) if afloat&&!scripts.as_mut().is_some_and(|scripts|scripts.stage().quay(p.map(f64::from)))=>ground_hit(half,water,origin,direction),
+   // Who swims finds the surface by itself, from the bed up.
+   Some([x,y,_]) if self.person.is_some()=>Some([x,y,surface_z(map,grid,x,y)]),
+   shown=>shown,
+  }?;
+  // The ground hides what is below it: AUBPlus keeps a marker vehicle under each thing that is to be worked on.
+  let reach=(0..3).map(|i|(p[i]-origin[i])*direction[i]).sum::<f32>()/direction.iter().map(|d|d*d).sum::<f32>();
+  let mut vehicles:Vec<_>=self.vehicles.iter().enumerate().filter_map(|(i,v)|Some((v.unit.hit(origin,direction)?,i,v.thing?))).filter(|hit|hit.0<=reach).collect();
+  vehicles.sort_by(|a,b|a.0.total_cmp(&b.0));
+  // Commands of scripts also take a person under the click, or an object of scripts lying where it meets the ground,
+  // or one the map came with. The nearest that a command of the one ordered about asks for goes first, then the
+  // nearest of scripts, a hydrant or whatever burns.
+  let bystanders=bystanders(scripts.as_deref_mut(),self.placed,origin,direction);
+  // What stands behind the wall of a house on the ground is out of sight, and so is what lies in it.
+  let wall=scripts.as_mut().and_then(|scripts|scripts.stage().house_under(origin.map(f64::from),direction.map(f64::from),true)
+   .filter(|&(far,house)|far<=reach.into()&&ordered.is_some_and(|(who,_)|scripts.wants(who,command,house))));
+  let other=self.figures.iter().filter(|f|Some(f.thing)!=self.person).filter_map(|f|Some((f.unit.hit(origin,direction)?,f.thing))).filter(|hit|scripts.as_mut().is_none_or(|scripts|!scripts.stage().roofed(hit.1))).chain(bystanders.into_iter().filter(|near|Some(near.1)!=self.person)).filter(|hit|wall.is_none_or(|wall|f64::from(hit.0)<wall.0)).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,id)|id)
+   .or(wall.map(|wall|wall.1)).or_else(||scripts.as_mut().and_then(|scripts|{
+    let stage=scripts.stage();
+    let near:Vec<(u64,[f64;3],bool)>=self.placed.keys().map(|&id|(id,false)).chain(self.props.iter().map(|prop|(prop.thing,true))).filter_map(|(id,theirs)|{
+     let thing=stage.thing(id).filter(|thing|theirs||thing.visible())?;
+     Some((id,stage.grip(thing,p.map(f64::from)),theirs||thing.hydrant()||thing.burning()))
+    }).collect();
+    object_at(near.into_iter(),p.map(f64::from),|id|ordered.is_some_and(|(who,_)|scripts.wants(who,command,id)))
+     // A house that takes a ladder to get into is under the click where its wall is.
+     .or_else(||scripts.stage().house_under(origin.map(f64::from),direction.map(f64::from),false).filter(|(far,_)|*far<=reach.into()).map(|(_,house)|house))
+   }));
+  Some(Goal{at:p,vehicles:vehicles.into_iter().map(|(_,i,thing)|(i,thing)).collect(),other})
+ }
+}
+/// The name of the pointer that says what an order here would do, where it would do something.
+fn pointer(scripts:&mut Scripts,sight:&Sight,goal:&Goal,command:Option<&str>)->Option<String>{
+ let (id,but)=sight.ordered()?;
+ let at=goal.at.map(f64::from);
+ if let Some(command)=command {
+  return Some(if scripts.fits(id,command,goal.vehicle(but).or(goal.other),at).is_some(){scripts.pointer(command)}else{"missing".into()});
+ }
+ let meant=scripts.meant(id,goal.vehicle(None).or(goal.other),at).or_else(||(goal.other.is_some()&&goal.vehicle(None).is_none()).then(||scripts.meant(id,None,at))?);
+ match meant {
+  Some(command)=>Some(scripts.pointer(&command)),
+  None if scripts.stage().desk.teaches=>None,
+  None=>Some(if but.is_none()&&goal.vehicle(None).is_some(){"entercar"}else{"moveto"}.into()),
+ }
 }
 /// Has the game wait or go on. The voice of the briefing falls silent once the player begins.
 fn resume(paused:&mut bool,fresh:&mut bool,scripts:&mut Option<Scripts>){
@@ -1968,6 +2034,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut faces:HashMap<String,(String,Option<egui::TextureHandle>)>=HashMap::new();
  // The command the player clicked that waits for a target on the map.
  let mut armed:Option<String>=None;
+ // What the pointer shows an order would do, how long ago that was found out, and the pictures of the game for it.
+ let (mut pointing,mut pointed):(Option<String>,f32)=(None,0.0);
+ let mut pointers:HashMap<String,Option<egui::TextureHandle>>=HashMap::new();
  let mut right_press:Option<(f64,f64)>=None;
  // A vehicle called to a place on the map, and where the last one that was called came to stand.
  let mut called:Option<(usize,Vec<String>,[f32;2])>=None;
@@ -2068,7 +2137,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let mut free=|id:u64|scripts.as_mut().is_none_or(|scripts|scripts.stage().thing(id).is_none_or(|thing|thing.selectable)&&!scripts.stage().roofed(id));
        let vehicle=vehicles.iter().enumerate().filter(|(_,v)|v.own&&v.thing.is_none_or(&mut free)).filter_map(|(i,v)|v.unit.hit(origin,direction).map(|t|(t,i))).min_by(|a,b|a.0.total_cmp(&b.0));
        let figure=figures.iter().filter(|f|free(f.thing)).filter_map(|f|f.unit.hit(origin,direction).map(|t|(t,f.thing))).collect::<Vec<_>>().into_iter()
-        .chain(bystanders(&mut scripts,&placed,origin,direction).into_iter().filter(|hit|scripts.as_mut().is_some_and(|scripts|scripts.stage().unit(hit.1)))).min_by(|a,b|a.0.total_cmp(&b.0));
+        .chain(bystanders(scripts.as_mut(),&placed,origin,direction).into_iter().filter(|hit|scripts.as_mut().is_some_and(|scripts|scripts.stage().unit(hit.1)))).min_by(|a,b|a.0.total_cmp(&b.0));
        // A person goes before a vehicle, which leaves plenty of itself to click on: of who gets out on the far side only the head shows.
        let new=figure.map_or((vehicle.map(|(_,i)|i),None),|(_,id)|(None,Some(id)));
        let id_of=|(selected,person):(Option<usize>,Option<u64>)|person.or_else(||vehicles[selected?].thing);
@@ -2086,57 +2155,26 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        // A right click is an order to the selected vehicle or person; dragging with the button held turns the camera.
        if pressed{right_press=Some(cursor);}
        else if let Some(start)=right_press.take() {
-        let ordered=person.map(|id|(id,None)).or_else(||selected.and_then(|i|vehicles[i].thing.map(|id|(id,Some(i)))));
-        // What is seen of a river is its surface, not the bed. A boat passes under bridges, so for it only a quay hides the water.
-        let water=|x:f32,y:f32|surface_z(&map,grid.under(true),x,y);
-        let shown=ground_hit(half,|x,y|surface_z(&map,&grid,x,y).max(water(x,y)),origin,direction);
-        let afloat=person.is_none()&&selected.is_some_and(|i|vehicles[i].boat);
-        let ground=match shown {
-         Some(p) if afloat&&!scripts.as_mut().is_some_and(|scripts|scripts.stage().quay(p.map(f64::from)))=>ground_hit(half,water,origin,direction),
-         // Who swims finds the surface by itself, from the bed up.
-         Some([x,y,_]) if person.is_some()=>Some([x,y,surface_z(&map,&grid,x,y)]),
-         shown=>shown,
-        }.filter(|_|(cursor.0-start.0).hypot(cursor.1-start.1)<5.0);
-        if let Some(p)=ground.filter(|p|hud.aimed(&catalog).is_none_or(|(i,crew)|{
+        let sight=Sight{map:&map,grid:&grid,vehicles:&vehicles,figures:&figures,placed:&placed,props:&props,selected,person};
+        let goal=sight.goal(scripts.as_mut(),armed.as_deref(),origin,direction).filter(|_|(cursor.0-start.0).hypot(cursor.1-start.1)<5.0);
+        if let Some(goal)=goal.filter(|goal|hud.aimed(&catalog).is_none_or(|(i,crew)|{
          // The click is for the vehicle that waits for its goal.
+         let p=goal.at;
          if scripts.as_mut().is_none_or(|scripts|scripts.lets_send(p.map(f64::from))){hud.sent();called=Some((i,crew,[p[0],p[1]]));}
          false
         })) {
-         // The vehicle under the click, other than the one that is ordered about. The ground hides what is below it:
-         // AUBPlus keeps a marker vehicle under each thing that is to be worked on.
-         let reach=(0..3).map(|i|(p[i]-origin[i])*direction[i]).sum::<f32>()/direction.iter().map(|d|d*d).sum::<f32>();
-         let hit=|vehicles:&[Vehicle],but:Option<usize>|vehicles.iter().enumerate().filter(|&(j,_)|Some(j)!=but).filter_map(|(_,v)|Some((v.unit.hit(origin,direction)?,v.thing?)))
-          .filter(|(far,_)|*far<=reach).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,thing)|thing);
-         // Commands of scripts also take a person under the click, or an object of scripts lying where it meets the ground,
-         // or one the map came with. The nearest that a command of the one ordered about asks for goes first, then the
-         // nearest of scripts, a hydrant or whatever burns.
-         let bystanders=bystanders(&mut scripts,&placed,origin,direction);
-         let command=armed.take();
-         // What stands behind the wall of a house on the ground is out of sight, and so is what lies in it.
-         let wall=scripts.as_mut().and_then(|scripts|scripts.stage().house_under(origin.map(f64::from),direction.map(f64::from),true)
-          .filter(|&(far,house)|far<=reach.into()&&ordered.is_some_and(|(who,_)|scripts.wants(who,command.as_deref(),house))));
-         let other=figures.iter().filter(|f|Some(f.thing)!=person).filter_map(|f|Some((f.unit.hit(origin,direction)?,f.thing))).filter(|hit|scripts.as_mut().is_none_or(|scripts|!scripts.stage().roofed(hit.1))).chain(bystanders.into_iter().filter(|near|Some(near.1)!=person)).filter(|hit|wall.is_none_or(|wall|f64::from(hit.0)<wall.0)).min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,id)|id)
-          .or(wall.map(|wall|wall.1)).or_else(||scripts.as_mut().and_then(|scripts|{
-           let stage=scripts.stage();
-           let near:Vec<(u64,[f64;3],bool)>=placed.keys().map(|&id|(id,false)).chain(props.iter().map(|prop|(prop.thing,true))).filter_map(|(id,theirs)|{
-            let thing=stage.thing(id).filter(|thing|theirs||thing.visible())?;
-            Some((id,stage.grip(thing,p.map(f64::from)),theirs||thing.hydrant()||thing.burning()))
-           }).collect();
-           object_at(near.into_iter(),p.map(f64::from),|id|ordered.is_some_and(|(who,_)|scripts.wants(who,command.as_deref(),id)))
-            // A house that takes a ladder to get into is under the click where its wall is.
-            .or_else(||scripts.stage().house_under(origin.map(f64::from),direction.map(f64::from),false).filter(|(far,_)|*far<=reach.into()).map(|(_,house)|house))
-          }));
+         let (p,other,ordered,command)=(goal.at,goal.other,sight.ordered(),armed.take());
          // The others that are selected get the same order.
          let everyone:Vec<_>=also.iter().map(|&id|(id,vehicles.iter().position(|v|v.thing==Some(id)))).chain(ordered).map(Some).collect();
          for who in if everyone.is_empty(){vec![None]}else{everyone}{match (&command,&mut scripts,who) {
-          (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,command,hit(&vehicles,but).or(other),p.map(f64::from))).then(||format!("{} nimmt dieses Ziel nicht.",scripts.title(command))),
+          (Some(command),Some(scripts),Some((id,but)))=>problem=(!scripts.aim(id,command,goal.vehicle(but).or(other),p.map(f64::from))).then(||format!("{} nimmt dieses Ziel nicht.",scripts.title(command))),
           // Without a command the scripts of the thing say what the click means, which may be on the thing itself. Where none
           // of them takes it, it means the ground below, and where that is nothing to them either, a person walks there or gets
           // into the vehicle it hit, and a vehicle drives there. The training wants none of that last: it refuses on purpose
           // what is not in the lesson.
-          (None,Some(scripts),Some((id,but)))=>if scripts.default_command(id,hit(&vehicles,None).or(other),p.map(f64::from))
-           .or_else(||(other.is_some()&&hit(&vehicles,None).is_none()).then(||scripts.default_command(id,None,p.map(f64::from)))?).is_none()&&!scripts.stage().desk.teaches {
-           match (but,hit(&vehicles,None)) {
+          (None,Some(scripts),Some((id,but)))=>if scripts.default_command(id,goal.vehicle(None).or(other),p.map(f64::from))
+           .or_else(||(other.is_some()&&goal.vehicle(None).is_none()).then(||scripts.default_command(id,None,p.map(f64::from)))?).is_none()&&!scripts.stage().desk.teaches {
+           match (but,goal.vehicle(None)) {
             // A ladder is taken in before it drives, which the script side sees to.
             (Some(_),_) if scripts.stage().stands(id)||scripts.stage().flies(id).is_some()=>scripts.stage().send(id,p.map(f64::from)),
             (Some(i),_)=>order(&grid,&incidents,&mut vehicles,i,[p[0],p[1]]),
@@ -2227,6 +2265,23 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        speaker.follow(scripts.stage(),camera.eye(),[camera.target[0],camera.target[1]],theatre.is_some()||paused&&!fresh);
        let stage=scripts.stage();
        speaker.jukebox.follow(&mut stage.music,stage.root.as_deref(),speaker.device.mixer(),if theatre.is_some(){0.0}else{speaker.volume*speaker.music},dt);
+      }
+      pointed+=dt;
+      if pointed>POINTING {
+       pointed=0.0;
+       pointing=if !within||rotating||paused||theatre.is_some(){None}else if hud.aimed(&catalog).is_some(){Some("send".into())}else{
+        let (w,h)=renderer.size();
+        let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
+        let sight=Sight{map:&map,grid:&grid,vehicles:&vehicles,figures:&figures,placed:&placed,props:&props,selected,person};
+        sight.ordered().and_then(|_|sight.goal(Some(&mut *scripts),armed.as_deref(),origin,direction)).and_then(|goal|pointer(scripts,&sight,&goal,armed.as_deref()))
+       };
+       if let Some(name)=&pointing {
+        if !pointers.contains_key(name) {
+         let picture=assets::resolve_game_ref(&loader.root,&format!("UI/Game/Icons/Cursor/{name}.dds")).and_then(|path|assets::decode_image(&path).ok())
+          .map(|(width,height,pixels)|overlay.context.load_texture(name.as_str(),egui::ColorImage::from_rgba_unmultiplied([width as usize,height as usize],&pixels),egui::TextureOptions::LINEAR));
+         pointers.insert(name.clone(),picture);
+        }
+       }
       }
       offer_age+=dt;
       if chosen!=offered{armed=None;scripts.stage().desk.gear=false;}
@@ -2581,7 +2636,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,own:v.own,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&incidents)}).collect()};
      let mut actions=Vec::new();
-     let drawn=overlay.lay_out(&window,|ctx|actions=hud.draw(ctx,&view));
+     let picture=pointing.as_ref().and_then(|name|pointers.get(name)?.as_ref());
+     let drawn=overlay.lay_out(&window,|ctx|{
+      actions=hud.draw(ctx,&view);
+      // The game's own pointer takes the place of the system's, with its tip where that has it.
+      let Some((picture,at))=picture.zip(ctx.pointer_latest_pos().filter(|_|!ctx.is_pointer_over_area())) else{return};
+      ctx.set_cursor_icon(egui::CursorIcon::None);
+      ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip,egui::Id::new("pointer"))).image(picture.id(),egui::Rect::from_min_size(at,picture.size_vec2()),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),egui::Color32::WHITE);
+     });
      if let Some(scripts)=&mut scripts{hud.report(&mut scripts.stage().desk,&catalog);}
      actions.extend(called.take().map(|(i,crew,to)|hud::Action::Spawn(i,crew,Some(to))));
      if let Some(won)=outcome.as_ref().filter(|outcome|!noted&&outcome.won) {
