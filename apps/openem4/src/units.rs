@@ -14,6 +14,9 @@ const MAX_STEER:f32=0.6;
 const STEER_RATE:f32=2.0;
 /// Room a vehicle keeps to whatever stands ahead of it.
 const LANE_GAP:f32=40.0;
+/// Half the width of a person, and how far above or below a vehicle somebody is no longer in its way.
+const SHOULDERS:f32=8.0;
+const HEADROOM:f32=80.0;
 /// How far before the ground of a level crossing its gates stand at most, with some room.
 const GATE:f32=300.0;
 /// How fast a vehicle moves over: this much of its speed, and at least so many units a second.
@@ -116,6 +119,13 @@ impl Unit {
  pub fn lane(&self)->Quad{
   let nose=self.bounds.1[0];
   self.quad(nose,nose+LANE_GAP+self.speed*self.speed/BRAKING,self.side())
+ }
+ /// Whether somebody stands or walks on that ground, which is not the case on a bridge above it or in a tunnel below.
+ pub fn meets(&self,person:[f32;3])->bool{
+  let (dx,dy)=(person[0]-self.position[0],person[1]-self.position[1]);
+  let (s,c)=self.heading.sin_cos();
+  let (ahead,aside)=(c*dx+s*dy-self.bounds.1[0],c*dy-s*dx);
+  (0.0..=LANE_GAP+self.speed*self.speed/BRAKING).contains(&ahead)&&aside.abs()<self.side()+SHOULDERS&&(person[2]-self.position[2]).abs()<HEADROOM
  }
  /// Whether its way leads over a closed level crossing it is not on yet, near enough that it has to stop.
  pub fn at_gate(&self,rails:&[Quad])->bool{
