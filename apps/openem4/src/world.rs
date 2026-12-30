@@ -2,7 +2,7 @@
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
 use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
 use em4_formats::{e4m::{self,Area,BridgePoint,Halt,Liquid,Map,View},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
-use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,Spot,TerrainVertex,TextureId,WorldRenderer}};
+use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Air,Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,Spot,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
  event::{ElementState,Event,MouseButton,MouseScrollDelta,WindowEvent},
  event_loop::{ControlFlow,EventLoop},
@@ -390,13 +390,20 @@ fn billboard(at:[f32;3],eye:[f32;3],right:[f32;3],up:[f32;3],half:f32)->Mat4{
 }
 
 /// A particle on its way: where it started, where it heads for, and how many seconds ago it was sent out.
-struct Flight<'a> {layer:&'a Layer,start:[f32;3],heading:[f32;3],age:f32}
+struct Flight<'a> {layer:&'a Layer,start:[f32;3],heading:[f32;3],age:f32,/** How far it is turned in the picture. */roll:f32}
 impl Flight<'_> {
  /// Where it is at an age.
  fn at(&self,age:f32)->[f32;3]{
   let (layer,age)=(self.layer,age.max(0.0));
   let way=layer.lifetime*emitter::gained(&layer.speed,age/layer.lifetime);
   std::array::from_fn(|k|self.start[k]+self.heading[k]*way+layer.gravity[k]*age*age/2.0)
+ }
+ /// As the camera sees it.
+ fn drawn(&self,eye:[f32;3],right:[f32;3],up:[f32;3])->Particle{
+  let (at,half,tint)=self.shown();
+  let (sin,cos)=self.roll.sin_cos();
+  let across=|a:f32,b:f32|->[f32;3]{std::array::from_fn(|k|right[k]*a+up[k]*b)};
+  Particle{transform:billboard(at,eye,across(cos,sin),across(-sin,cos),half),tint}
  }
  /// Where it is, half its width and its colour.
  fn shown(&self)->([f32;3],f32,[f32;4]){
@@ -412,7 +419,8 @@ impl Flight<'_> {
 /// number and the number of its life says where it starts and which way it strays.
 /// A layer that ends sends each particle out once, one after the other from its delay after the start of the effect on,
 /// which is when `seconds` began.
-// shortcut: every life is equally long and no particle spins; give them the variation the files name once it is missed.
+// shortcut: every life is equally long; give them the variation the files name once it is missed.
+// shortcut: the speed they turn at is taken as radians a second, which the files do not say; compare with the smoke of the game.
 // shortcut: a layer that goes on is in full swing from the start, whatever its delay says; fill it up over time once that is missed.
 fn spray<'a>(layer:&'a Layer,seconds:f32,seed:u64,from:impl Fn(f32)->[f32;3]+'a,turn:&'a [f32;9])->impl Iterator<Item=Flight<'a>>+'a{
  (0..layer.count).filter_map(move |i|{
@@ -429,7 +437,10 @@ fn spray<'a>(layer:&'a Layer,seconds:f32,seed:u64,from:impl Fn(f32)->[f32;3]+'a,
   let heading=heading.map(|v|v/long);
   let turned=|v:[f32;3]|->[f32;3]{std::array::from_fn(|k|turn[3*k]*v[0]+turn[3*k+1]*v[1]+turn[3*k+2]*v[2])};
   let (at,start)=(from(age),turned(start));
-  Some(Flight{layer,start:std::array::from_fn(|k|at[k]+start[k]),heading:if layer.world{heading}else{turned(heading)},age})
+  let first=if layer.turned{draw()*std::f32::consts::PI}else{0.0};
+  let [begin,end]=layer.spin.map(|[speed,stray]|speed+stray*draw());
+  let roll=first+age*(begin+(end-begin)*age/layer.lifetime/2.0);
+  Some(Flight{layer,start:std::array::from_fn(|k|at[k]+start[k]),heading:if layer.world{heading}else{turned(heading)},age,roll})
  })
 }
 
@@ -910,7 +921,7 @@ impl Loader {
    // A cloud draws its picture its own way, whatever the texture is uploaded as.
    let layers=emitter::layers(&text).into_iter().filter_map(|layer|{
     let texture=self.glow(renderer,&layer.texture)?;
-    let cloud=renderer.add_cloud(texture,layer.additive,layer.count as u32*FIRES);
+    let cloud=renderer.add_cloud(texture,if layer.haze{Air::Bends}else if layer.additive{Air::Adds}else{Air::Covers},layer.count as u32*FIRES);
     Some((layer,cloud,Vec::new()))
    }).collect();
    self.emitters.insert(name.to_string(),layers);
@@ -3038,7 +3049,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let (at,turn)=(at.map(|v|v as f32),turn.map(|v|v as f32));
        // The number of an effect begins with that of its thing.
        let faded=stage.thing(seed>>16).map_or(0.0,|thing|thing.faded) as f32;
-       let drawn=|flight:Flight|{let (at,half,mut tint)=flight.shown();tint[3]*=1.0-faded;Particle{transform:billboard(at,eye,right,up,half),tint}};
+       let drawn=|flight:Flight|{let mut particle=flight.drawn(eye,right,up);particle.tint[3]*=1.0-faded;particle};
        let trails:Vec<(Layer,String)>=loader.emitter(&mut renderer,effect).iter().filter_map(|(layer,..)|Some((layer.clone(),layer.trail.clone()?))).collect();
        for (layer,_,particles) in loader.emitter(&mut renderer,effect){particles.extend(spray(layer,since as f32,seed,|_|at,&turn).map(drawn));}
        // shortcut: what a trail leaves behind has no trail of its own; the game has none that would.
@@ -3053,7 +3064,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let from=vehicles.iter_mut().find(|v|v.thing==Some(who)).and_then(|v|v.aim(&mut renderer,to)).unwrap_or([from[0] as f32,from[1] as f32,from[2] as f32+NOZZLE[0]]);
        for (layer,_,particles) in loader.emitter(&mut renderer,JETS[usize::from(!hose)]) {
         let (layer,turn)=aimed(layer,from,to);
-        particles.extend(spray(&layer,seconds,seed as u64,|_|from,&turn).map(|flight|flight.shown()).map(|(at,half,tint)|Particle{transform:billboard(at,eye,right,up,half),tint}));
+        particles.extend(spray(&layer,seconds,seed as u64,|_|from,&turn).map(|flight|flight.drawn(eye,right,up)));
        }
       }
       for (_,cloud,particles) in loader.emitters.values_mut().flatten() {
@@ -3352,8 +3363,8 @@ mod tests {
   assert_eq!((stood,rounds.last,rounds.aside,over),((20..30).collect(),Some(1),0.0,150.0));
  }
  #[test] fn particles_fly_grow_and_fade_over_their_lives_and_turn_with_their_object(){
-  let mut layer=Layer{texture:String::new(),additive:true,count:2,lifetime:2.0,once:false,delay:0.0,rate:1.0,radius:[0.0;3],center:[0.0,0.0,1.0],direction:[1.0,0.0,0.0],spread:[0.0;3],
-   gravity:[0.0,0.0,4.0],world:false,speed:vec![10.0,30.0],size:vec![100.0,200.0],colour:[vec![1.0],vec![1.0],vec![0.0],vec![0.0,1.0,0.0]],trail:None};
+  let mut layer=Layer{texture:String::new(),additive:true,haze:false,count:2,lifetime:2.0,once:false,delay:0.0,rate:1.0,radius:[0.0;3],center:[0.0,0.0,1.0],direction:[1.0,0.0,0.0],spread:[0.0;3],
+   gravity:[0.0,0.0,4.0],world:false,speed:vec![10.0,30.0],size:vec![100.0,200.0],colour:[vec![1.0],vec![1.0],vec![0.0],vec![0.0,1.0,0.0]],spin:[[0.0;2];2],turned:false,trail:None};
   let quarter=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
   // After a second one is half through its life and the other is just born again.
   assert_eq!(spray(&layer,1.0,7,|_|[100.0,200.0,0.0],&quarter).map(|flight|flight.shown()).collect::<Vec<_>>(),vec![
@@ -3366,6 +3377,12 @@ mod tests {
   assert!(places.iter().all(|place|place[1].abs()<=50.0));
   assert!(places.iter().map(|place|place[1].round() as i32).collect::<HashSet<_>>().len()>40);
   assert_ne!(places[..64],places[64..]);
+  // One that turns slower and slower until it stands has turned three quarters as far half through its life.
+  let turning=Layer{spin:[[2.0,0.0],[0.0,0.0]],spread:[0.0;3],count:1,..layer.clone()};
+  let rolls=[0.5,1.0].map(|seconds|spray(&turning,seconds,7,|_|[0.0;3],&quarter).next().unwrap().roll);
+  assert!((rolls[0]-0.875).abs()<1e-4&&(rolls[1]-1.5).abs()<1e-4,"{rolls:?}");
+  let random=Layer{turned:true,count:64,..turning};
+  assert!(spray(&random,1.0,7,|_|[0.0;3],&quarter).map(|flight|(flight.roll*10.0) as i32).collect::<HashSet<_>>().len()>20);
   // A layer that ends sends its two out a second apart from its delay on, and none of them a second time.
   (layer.once,layer.delay,layer.count)=(true,0.5,2);
   // What another particle leaves behind starts where that was, and stays there while it flies on.
@@ -3376,8 +3393,8 @@ mod tests {
   assert_eq!([0.4,1.0,2.0,2.6,3.4,3.6].map(shown),[0,1,2,1,1,0]);
  }
  #[test] fn a_jet_of_water_rises_on_its_way_and_comes_down_where_it_is_aimed(){
-  let layer=Layer{texture:String::new(),additive:false,count:1,lifetime:2.0,once:false,delay:0.0,rate:1.0,radius:[0.0,2.0,2.0],center:[0.0;3],direction:[1.0,0.0,0.0],spread:[0.0;3],
-   gravity:[0.0,0.0,-100.0],world:false,speed:vec![150.0,150.0],size:vec![10.0],colour:[vec![1.0],vec![1.0],vec![1.0],vec![1.0]],trail:None};
+  let layer=Layer{texture:String::new(),additive:false,haze:false,count:1,lifetime:2.0,once:false,delay:0.0,rate:1.0,radius:[0.0,2.0,2.0],center:[0.0;3],direction:[1.0,0.0,0.0],spread:[0.0;3],
+   gravity:[0.0,0.0,-100.0],world:false,speed:vec![150.0,150.0],size:vec![10.0],colour:[vec![1.0],vec![1.0],vec![1.0],vec![1.0]],spin:[[0.0;2];2],turned:false,trail:None};
   let (from,to)=([0.0,0.0,50.0],[0.0,300.0,10.0]);
   let (jet,turn)=aimed(&layer,from,to);
   let at=|seconds:f32|spray(&jet,seconds,7,|_|from,&turn).next().unwrap().shown().0;

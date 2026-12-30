@@ -87,7 +87,10 @@ struct Texture {view:wgpu::TextureView,bind:wgpu::BindGroup,surface:Surface}
 struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,instances:wgpu::Buffer,
  /// Where each instance stands, and 0 for one that is not drawn.
  places:Vec<[f32;4]>}
-struct Cloud {texture:TextureId,additive:bool,particles:wgpu::Buffer,room:u32,count:u32}
+/// What a particle does to what is behind it.
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum Air {Covers,Adds,Bends}
+struct Cloud {texture:TextureId,air:Air,particles:wgpu::Buffer,room:u32,count:u32}
 struct Terrain {vertices:wgpu::Buffer,indices:wgpu::Buffer,index_count:u32,bind:wgpu::BindGroup}
 
 const DEPTH:wgpu::TextureFormat=wgpu::TextureFormat::Depth32Float;
@@ -107,10 +110,12 @@ impl Uploads {
 
 pub struct WorldRenderer {
  gpu:crate::Gpu,depth:wgpu::TextureView,
+ /// A copy of the picture for what bends it, if the window can be copied from.
+ behind:Option<wgpu::Texture>,
  camera_buffer:wgpu::Buffer,camera_layout:wgpu::BindGroupLayout,camera_bind:wgpu::BindGroup,lamps:wgpu::TextureView,beam:wgpu::TextureView,terrain_params:[f32;4],
  texture_layout:wgpu::BindGroupLayout,shiny_layout:wgpu::BindGroupLayout,floor_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,
  solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,water:wgpu::RenderPipeline,glass:[wgpu::RenderPipeline;2],blended:[wgpu::RenderPipeline;2],pane:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain_pipeline:wgpu::RenderPipeline,
- smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,fall:wgpu::RenderPipeline,
+ smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,haze:wgpu::RenderPipeline,fall:wgpu::RenderPipeline,
  pub weather:Weather,
  /// The colours of the light, from a side that is turned away from the sun to one that faces it.
  pub light:[[f32;4];STEPS],
@@ -141,6 +146,12 @@ fn depth_view(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration)->wgpu::Te
   size:wgpu::Extent3d{width:config.width,height:config.height,depth_or_array_layers:1},
   mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:DEPTH,
   usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]}).create_view(&Default::default())
+}
+fn behind(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration)->Option<wgpu::Texture>{
+ config.usage.contains(wgpu::TextureUsages::COPY_SRC).then(||device.create_texture(&wgpu::TextureDescriptor{label:Some("behind"),
+  size:wgpu::Extent3d{width:config.width,height:config.height,depth_or_array_layers:1},
+  mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:config.format,
+  usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}))
 }
 fn texture_entry(binding:u32,dimension:wgpu::TextureViewDimension)->wgpu::BindGroupLayoutEntry{
  wgpu::BindGroupLayoutEntry{binding,visibility:wgpu::ShaderStages::FRAGMENT,count:None,
@@ -232,10 +243,11 @@ impl WorldRenderer {
   let terrain_pipeline=pipeline("terrain",&floor_layout,"vs_terrain","fs_terrain",&terrain_buffers,wgpu::BlendState::REPLACE,true);
   let smoke=pipeline("covering particles",&texture_layout,"vs_particle","fs_particle",&particle_buffers,wgpu::BlendState::ALPHA_BLENDING,false);
   let fire=pipeline("glowing particles",&texture_layout,"vs_particle","fs_flame",&particle_buffers,light(true),false);
+  let haze=pipeline("hot air",&shiny_layout,"vs_particle","fs_haze",&particle_buffers,wgpu::BlendState{alpha:keep,..wgpu::BlendState::ALPHA_BLENDING},false);
   let fall=pipeline("rain and snow",&texture_layout,"vs_fall","fs_fall",&[],wgpu::BlendState::ALPHA_BLENDING,false);
-  let depth=depth_view(device,&gpu.config);
-  Ok(Self{gpu,depth,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   solid,shiny,water,glass,blended,pane,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),terrain_pipeline,smoke,fire,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None,uploads:Uploads::default()})
+  let (depth,behind)=(depth_view(device,&gpu.config),behind(device,&gpu.config));
+  Ok(Self{gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
+   solid,shiny,water,glass,blended,pane,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),terrain_pipeline,smoke,fire,haze,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None,uploads:Uploads::default()})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -243,6 +255,7 @@ impl WorldRenderer {
   if width==0||height==0{return;}
   self.gpu.resize(width,height);
   self.depth=depth_view(&self.gpu.device,&self.gpu.config);
+  self.behind=behind(&self.gpu.device,&self.gpu.config);
  }
 
  /// `half_extent` is the distance from the map centre to its edge along x and y.
@@ -393,11 +406,11 @@ impl WorldRenderer {
   self.models[model.0].places.iter().any(|&[x,y,z,drawn]|drawn!=0.0&&in_view(view_proj,[x,y,z],reach))
  }
 
- /// Room for particles that share one picture. They add their light to what is behind them, or cover it.
- pub fn add_cloud(&mut self,texture:TextureId,additive:bool,room:u32)->CloudId{
+ /// Room for particles that share one picture.
+ pub fn add_cloud(&mut self,texture:TextureId,air:Air,room:u32)->CloudId{
   let particles=self.gpu.device.create_buffer(&wgpu::BufferDescriptor{label:Some("particles"),size:u64::from(room.max(1))*std::mem::size_of::<Particle>() as u64,
    usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-  self.clouds.push(Cloud{texture,additive,particles,room,count:0});
+  self.clouds.push(Cloud{texture,air,particles,room,count:0});
   CloudId(self.clouds.len()-1)
  }
  /// The particles a cloud shows from now on; those it has no room for are left out.
@@ -487,9 +500,9 @@ impl WorldRenderer {
     }
    }
    // shortcut: the clouds are drawn one after the other, so smoke of one kind covers that of another; sort them together once that shows.
-   for (pipeline,additive) in [(&self.smoke,false),(&self.fire,true)] {
+   for (pipeline,air) in [(&self.smoke,Air::Covers),(&self.fire,Air::Adds)] {
     pass.set_pipeline(pipeline);
-    for c in self.clouds.iter().filter(|c|c.additive==additive&&c.count>0) {
+    for c in self.clouds.iter().filter(|c|c.air==air&&c.count>0) {
      pass.set_bind_group(1,&self.textures[c.texture.0].bind,&[]);
      pass.set_vertex_buffer(0,c.particles.slice(..));
      pass.draw(0..6,0..c.count);
@@ -499,6 +512,27 @@ impl WorldRenderer {
     pass.set_pipeline(&self.fall);
     pass.set_bind_group(1,&texture.bind,&[]);
     pass.draw(0..6,0..drops+flakes);
+   }
+  }
+  let hot:Vec<&Cloud>=self.clouds.iter().filter(|c|c.air==Air::Bends&&c.count>0).collect();
+  if let Some(behind)=self.behind.as_ref().filter(|_|!hot.is_empty()) {
+   encoder.copy_texture_to_texture(frame.texture.as_image_copy(),behind.as_image_copy(),behind.size());
+   let picture=behind.create_view(&Default::default());
+   let binds:Vec<_>=hot.iter().map(|c|self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("hot air"),layout:&self.shiny_layout,entries:&[
+    wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&self.textures[c.texture.0].view)},
+    wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&self.sampler)},
+    wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&picture)}]})).collect();
+   let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("hot air pass"),
+    color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],
+    depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,
+     depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}),stencil_ops:None}),
+    timestamp_writes:None,occlusion_query_set:None});
+   pass.set_pipeline(&self.haze);
+   pass.set_bind_group(0,&self.camera_bind,&[]);
+   for (c,bind) in hot.iter().zip(&binds) {
+    pass.set_bind_group(1,bind,&[]);
+    pass.set_vertex_buffer(0,c.particles.slice(..));
+    pass.draw(0..6,0..c.count);
    }
   }
   overlay(&self.gpu.device,&self.gpu.queue,&mut encoder,&view);

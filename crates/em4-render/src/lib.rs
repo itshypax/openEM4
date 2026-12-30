@@ -26,7 +26,9 @@ impl Gpu {
         log::info!("GPU: {}", adapter.get_info().name);
         let caps = surface.get_capabilities(&adapter);
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
-        let config = wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        // Hot air bends a copy of the picture, which not every window lets one take.
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | caps.usages & wgpu::TextureUsages::COPY_SRC;
+        let config = wgpu::SurfaceConfiguration { usage,
             format, width: size.width.max(1), height: size.height.max(1),
             present_mode: wgpu::PresentMode::Fifo, alpha_mode: caps.alpha_modes[0],
             view_formats: vec![], desired_maximum_frame_latency: 2 };

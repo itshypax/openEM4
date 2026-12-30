@@ -7,6 +7,8 @@ pub struct Layer {
  pub texture:String,
  /// Whether a particle adds its light to what is behind it; otherwise it covers it.
  pub additive:bool,
+ /// Whether it bends what is behind it, as hot air does, in place of showing its picture.
+ pub haze:bool,
  /// How many particles are in the air at once, and how many seconds each lives.
  pub count:usize,
  pub lifetime:f32,
@@ -28,6 +30,10 @@ pub struct Layer {
  pub speed:Vec<f32>,
  pub size:Vec<f32>,
  pub colour:[Vec<f32>;4],
+ /// How fast a particle turns at the start and at the end of its life and how far each strays from that, and whether
+ /// it starts turned at random.
+ pub spin:[[f32;2];2],
+ pub turned:bool,
  /// The emitter whose effect each particle leaves behind on its way.
  pub trail:Option<String>,
 }
@@ -46,9 +52,9 @@ fn curve(layer:&str,tag:&str,unit:f32,ends:[f32;2])->Vec<f32>{
  if values.is_empty(){ends.to_vec()}else{values}
 }
 
-/// The layers of an effect that show. Heat haze bends what is behind it and is left out.
+/// The layers of an effect that are switched on.
 pub fn layers(xml:&str)->Vec<Layer>{
- xml.split("<layer>").skip(1).filter(|layer|number(layer,"Enabled","Enabled")!=0.0&&number(layer,"haze","enabled")==0.0).map(|layer|{
+ xml.split("<layer>").skip(1).filter(|layer|number(layer,"Enabled","Enabled")!=0.0).map(|layer|{
   let lifetime=number(layer,"lifetime","time").max(0.01);
   // The files do not say what `Type` means. Every explosion, splash and firework has 0 and every fire, smoke and fountain 1.
   let once=attribute(layer,"Type","Type").is_some_and(|kind|kind.trim()=="0");
@@ -56,6 +62,7 @@ pub fn layers(xml:&str)->Vec<Layer>{
   Layer{
    texture:attribute(layer,"TexName","TexName").unwrap_or_default().to_string(),
    additive:number(layer,"blending","mode")==0.0,
+   haze:number(layer,"haze","enabled")!=0.0,
    count:if once{most}else{((rate*lifetime).ceil() as usize).clamp(1,most)},
    lifetime,once,delay:number(layer,"delay","time"),rate,
    radius:triple(layer,"radius",["x","y","z"]),center:triple(layer,"center",["x","y","z"]),
@@ -65,6 +72,8 @@ pub fn layers(xml:&str)->Vec<Layer>{
    size:curve(layer,"newsize",1.0,[number(layer,"size","start"),number(layer,"size","end")]),
    colour:[("colorRed","r"),("colorGreen","g"),("colorBlue","b"),("colorAlpha","a")].map(|(tag,name)|
     curve(layer,tag,255.0,[number(layer,"startcolor",name)/255.0,number(layer,"endcolor",name)/255.0])),
+   spin:[["startspeed","startvar"],["endspeed","endvar"]].map(|names|names.map(|name|number(layer,"rotation",name))),
+   turned:number(layer,"rotation","randomStart")!=0.0,
    trail:attribute(layer,"emitter","name").filter(|name|!name.is_empty()).map(str::to_string),
   }
  }).collect()
@@ -106,16 +115,17 @@ mod tests {
    <colorRed numValues="2" scale="255.000000" v0="1.000000" v1="0.500000" /><colorGreen numValues="2" scale="255.000000" v0="1.000000" v1="1.000000" />
    <colorBlue numValues="2" scale="255.000000" v0="0.000000" v1="1.000000" /><colorAlpha numValues="3" scale="255.000000" v0="0.000000" v1="0.400000" v2="0.000000" />
    <newsize numValues="2" scale="180.000000" v0="1.000000" v1="0.500000" /><newspeed numValues="2" scale="50.000000" v0="0.800000" v1="1.000000" />
+   <rotation startspeed="0.500000" startvar="0.250000" endspeed="-0.500000" endvar="0.000000" randomStart="1" />
    <haze enabled="0" /></layer>
    <layer><birthrate value="2.000000" /><speed start="50.000000" end="40.000000" variation="5.000000" /><direction worldspace="1" x="0.000000" y="0.000000" z="1.000000" vx="0.220000" vy="0.220640" vz="0.075940" />
    <size start="300.000000" startvariation="100.000000" end="600.000000" endvariation="100.000000" /><lifetime time="10.400000" variation="2.506200" />
    <startcolor r="51" g="51" b="51" a="255" /><endcolor r="255" g="255" b="255" a="0" /><maxparticles count="18" /><blending mode="1" />
    <TexName TexName="mod:Emitters/raucheffekt.dds" /><Enabled Enabled="1" /></layer>
    <layer><Enabled Enabled="0" /></layer><layer><Enabled Enabled="1" /><haze enabled="1" /></layer></effect>"#);
-  assert_eq!(found.len(),2);
-  assert_eq!(found[0],Layer{texture:"mod:Emitters/flame_003.dds".into(),additive:true,count:15,lifetime:1.2,once:false,delay:0.0,rate:12.0,radius:[100.0,30.0,0.0],center:[0.0,0.0,-20.0],
+  assert_eq!(found.iter().map(|layer|layer.haze).collect::<Vec<_>>(),[false,false,true]);
+  assert_eq!(found[0],Layer{texture:"mod:Emitters/flame_003.dds".into(),additive:true,haze:false,count:15,lifetime:1.2,once:false,delay:0.0,rate:12.0,radius:[100.0,30.0,0.0],center:[0.0,0.0,-20.0],
    direction:[0.0,0.0,1.0],spread:[0.1,0.15,0.14],gravity:[0.0,0.0,100.0],world:false,speed:vec![40.0,50.0],size:vec![180.0,90.0],
-   colour:[vec![1.0,0.5],vec![1.0,1.0],vec![0.0,1.0],vec![0.0,0.4,0.0]],trail:None});
+   colour:[vec![1.0,0.5],vec![1.0,1.0],vec![0.0,1.0],vec![0.0,0.4,0.0]],spin:[[0.5,0.25],[-0.5,0.0]],turned:true,trail:None});
   let smoke=&found[1];
   assert_eq!(layers("<layer><Enabled Enabled=\"1\" /><emitter name=\"tail\" /></layer>")[0].trail.as_deref(),Some("tail"));
   assert_eq!((smoke.additive,smoke.world,smoke.count,&smoke.speed,&smoke.size,&smoke.colour[0],&smoke.colour[3]),(false,true,18,&vec![50.0,40.0],&vec![300.0,600.0],&vec![0.2,1.0],&vec![1.0,0.0]));

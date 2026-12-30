@@ -148,6 +148,8 @@ fn glowing(v: ModelOut) -> vec4<f32> {
 // Windows and signs that are lit at night only.
 @fragment fn fs_lamp(v: ModelOut) -> @location(0) vec4<f32> { return glowing(v) * camera.rain.w; }
 
+// How far hot air shifts what is behind it, in widths of a particle. The files give no number for it, so it is a guess.
+const BEND: f32 = 0.025;
 struct ParticleIn {
  @builtin(vertex_index) corner: u32,
  @location(0) m0: vec4<f32>, @location(1) m1: vec4<f32>, @location(2) m2: vec4<f32>, @location(3) m3: vec4<f32>, @location(4) tint: vec4<f32>,
@@ -169,6 +171,20 @@ struct ParticleOut { @builtin(position) position: vec4<f32>, @location(0) uv: ve
 }
 @fragment fn fs_flame(v: ParticleOut) -> @location(0) vec4<f32> {
  return textureSample(color_texture, color_sampler, v.uv) * v.tint * left(v.position);
+}
+
+// Hot air. Its picture has no colour, only an alpha that says how dense the air is, and light is bent where that changes.
+@group(1) @binding(4) var behind_texture: texture_2d<f32>;
+@fragment fn fs_haze(v: ParticleOut) -> @location(0) vec4<f32> {
+ let dense = textureSampleLevel(color_texture, color_sampler, v.uv, 1.0).a;
+ let step = 0.04;
+ let slope = vec2<f32>(textureSampleLevel(color_texture, color_sampler, v.uv + vec2<f32>(step, 0.0), 2.0).a - textureSampleLevel(color_texture, color_sampler, v.uv - vec2<f32>(step, 0.0), 2.0).a,
+  textureSampleLevel(color_texture, color_sampler, v.uv + vec2<f32>(0.0, step), 2.0).a - textureSampleLevel(color_texture, color_sampler, v.uv - vec2<f32>(0.0, step), 2.0).a);
+ // How many pixels wide the particle is, so that it bends the same from near and far.
+ let wide = 1.0 / max(length(dpdx(v.uv)), 0.0001);
+ let size = vec2<f32>(textureDimensions(behind_texture));
+ let place = clamp(v.position.xy + slope * v.tint.a * wide * BEND, vec2<f32>(0.5), size - 0.5) / size;
+ return vec4<f32>(textureSampleLevel(behind_texture, lamp_sampler, place, 0.0).rgb, min(dense * v.tint.a * 4.0, 1.0));
 }
 
 struct FallOut { @builtin(position) position: vec4<f32>, @location(0) across: vec2<f32>, @location(1) @interpolate(flat) flake: f32, @location(2) @interpolate(flat) seen: f32 };
