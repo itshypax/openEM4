@@ -2,7 +2,7 @@
 use em4_formats::e4p_lights::Light;
 pub use em4_formats::e4p_lights::BEACON;
 use crate::signals::{GREEN,YELLOW};
-use em4_render::{camera::{transform_point,Mat4},world::{Spot,LOWEST}};
+use em4_render::{camera::{transform_point,Mat4},world::{Source,Spot,LOWEST}};
 
 /// What a light is for. The colours and places of the lights of 1400 vehicles tell; 5 to 7 are the colours of a traffic light.
 pub const PLAIN:u32=0;
@@ -47,7 +47,43 @@ pub fn spot(light:&Light,place:Mat4)->Option<Spot>{
  let quad=<[[f32;3];4]>::try_from(light.points.as_slice()).ok().filter(|_|light.radiates)?.map(|p|{let [x,y,z,_]=transform_point(place,p);[x,y,z]});
  let [right,origin,below,_]=quad;
  Some(Spot{origin,along:[right[0]-origin[0],right[1]-origin[1]],across:[below[0]-origin[0],below[1]-origin[1]],
-  colour:std::array::from_fn(|i|((light.color>>(16-8*i)&255) as f32/255.0).powf(2.2)),beam:light.lightmap.eq_ignore_ascii_case(BEAM)})
+  colour:std::array::from_fn(|i|((light.color>>(16-8*i)&255) as f32/255.0).powf(2.2)),beam:light.lightmap.eq_ignore_ascii_case(BEAM),
+  lamp:light.corona.then(||{let [x,y,z,_]=transform_point(place,light.position);[x,y,z]})})
+}
+/// Up to which half width a circle only brightens the lamp it belongs to.
+const HEAD:f32=130.0;
+/// The lamps themselves for the newer look, from the circles they throw. A street lamp has a small one right at its head,
+/// which says where that is, and a large one halfway down for what is around it. Where there is none at a head the lamp
+/// hangs at least a third as high over what it stands on as it shines wide, as many circles lie on the ground.
+pub fn sources<'a>(lights:impl Iterator<Item=&'a Light>,place:Mat4)->Vec<Source>{
+ let (heads,mut large):(Vec<Source>,Vec<Source>)=lights.filter(|light|light.radiates&&light.light_type==PLAIN).filter_map(|light|{
+  let quad=<[[f32;3];4]>::try_from(light.points.as_slice()).ok()?.map(|p|{let [x,y,z,_]=transform_point(place,p);[x,y,z]});
+  let long=|a:[f32;3],b:[f32;3]|(a[0]-b[0]).hypot(a[1]-b[1]);
+  let wide=long(quad[0],quad[1]).max(long(quad[1],quad[2]))/2.0;
+  let middle=|i:usize|quad.iter().map(|p|p[i]).sum::<f32>()/4.0;
+  (wide>1.0).then(||Source{hangs:true,at:[0,1,2].map(middle),reach:wide,colour:std::array::from_fn(|i|((light.color>>(16-8*i)&255) as f32/255.0).powf(2.2)),spare:80.0})
+ }).partition(|source|source.reach<=HEAD);
+ if large.is_empty(){large=heads;}
+ else if !heads.is_empty(){for lamp in &mut large{lamp.at=std::array::from_fn(|i|heads.iter().map(|head|head.at[i]).sum::<f32>()/heads.len() as f32);}}
+ for lamp in &mut large {
+  lamp.at[2]=lamp.at[2].max(place[3][2]+(lamp.reach*0.35).clamp(30.0,220.0));
+  lamp.reach=lamp.reach.hypot(lamp.at[2]-place[3][2])*1.15;
+ }
+ large
+}
+/// How far apart flames are that each light what is around them, and how many do.
+const FLAMES:(f64,usize)=(150.0,24);
+/// What the fire throws on what is around it: of flames beside each other one does it for all, those nearest to `middle` first.
+pub fn fires(mut flames:Vec<[f64;3]>,middle:[f32;3],seconds:f32)->Vec<Source>{
+ let off=|a:&[f64;3],b:[f64;3]|(a[0]-b[0]).hypot(a[1]-b[1]);
+ flames.sort_by(|a,b|off(a,middle.map(f64::from)).total_cmp(&off(b,middle.map(f64::from))));
+ let mut chosen:Vec<[f64;3]>=Vec::new();
+ for flame in flames{if chosen.len()<FLAMES.1&&chosen.iter().all(|other|off(other,flame)>FLAMES.0){chosen.push(flame);}}
+ chosen.into_iter().map(|[x,y,z]|{
+  let own=(x*0.37+y*0.71) as f32;
+  let flicker=1.0+0.12*(seconds*11.0+own).sin()+0.08*(seconds*17.3+own*2.0).sin();
+  Source{hangs:false,at:[x as f32,y as f32,z as f32+70.0],reach:560.0*flicker.sqrt(),colour:[1.0,0.36,0.09].map(|part:f32|part*flicker),spare:80.0}
+ }).collect()
 }
 /// The picture of a pair of headlights.
 pub const BEAM:&str="headlight.tga";
@@ -132,6 +168,22 @@ mod tests {
   assert!((200.0..=217.0).contains(&height),"{height}");
   // Where the two halves of the outline meet it is no brighter.
   assert!(lamps.pixels.chunks_exact(4).all(|p|p[0]==0||p[0]==128));
+ }
+ #[test]
+ fn a_lamp_hangs_over_its_circle_and_flames_side_by_side_are_one(){
+  let place=[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[512.0,256.0,10.0,1.0]];
+  let lamp=sources([light(1)].iter(),place)[0];
+  assert_eq!((lamp.at,lamp.colour[2]),([512.0,256.0,210.0],0.0));
+  let mut flat=light(1);
+  for p in &mut flat.points{p[2]=0.0;}
+  assert_eq!(sources([flat].iter(),place)[0].at[2],45.0);
+  // The small circle at the head says where the lamp is that throws the large one.
+  let mut large=light(1);
+  for p in &mut large.points{*p=[p[0]*4.0+300.0,p[1]*4.0,100.0];}
+  let lamps=sources([large,light(1)].iter(),place);
+  assert_eq!((lamps.len(),lamps[0].at),(1,[512.0,256.0,210.0]));
+  let fires=fires(vec![[900.0,0.0,0.0],[0.0,0.0,0.0],[50.0,0.0,0.0]],[0.0;3],0.0);
+  assert_eq!(fires.iter().map(|fire|fire.at[0]).collect::<Vec<_>>(),[0.0,900.0]);
  }
  #[test]
  fn a_beam_starts_at_the_car(){

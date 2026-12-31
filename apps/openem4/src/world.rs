@@ -1206,6 +1206,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
  // Decks go first: what stands under a bridge must not block the road on top of it.
  order.sort_by_key(|key|!is_deck(key));
  // shortcut: what a lamp throws is there for the whole game, so it stays when the lamp is gone; draw it anew once many burn down.
+ renderer.sources.clear();
  let mut lamps=Lamps::new(map.half_extent());
  let mut pictures:HashMap<String,Option<(u32,u32,Vec<u8>)>>=HashMap::new();
  let (mut walls,mut entries,mut covering)=(Vec::new(),Vec::new(),HashMap::<u64,[Vec<usize>;2]>::new());
@@ -1219,7 +1220,10 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
   };
   let drawn:Vec<Mat4>=placed.iter().zip(&transforms).map(|(i,&transform)|if seen(i){transform}else{NOWHERE}).collect();
+  let lights=assets::resolve_game_ref(&loader.root,prototype).filter(|_|!key.contains("/persons/")&&!key.contains("/vehicles/")).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_lights::parse(&bytes)).unwrap_or_default();
+  renderer.airy=key.contains("/trees/")||key.contains("/lanterns/");
   let slots=add_objects(renderer,&mut loader.sways,&buffers,sway,&drawn);
+  renderer.airy=false;
   report.placed.extend(placed.iter().zip(&transforms).zip(slots).map(|((&i,&transform),(model,slot))|(map.objects[i].id as u64,(model,slot,transform))));
   if let Some((buffers,sway))=cover {
    let slots=add_objects(renderer,&mut loader.sways,&buffers,sway,&drawn);
@@ -1233,7 +1237,6 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
   }
   // shortcut: a car the map has standing about is dark; give it lights once one is seen to have them on in the game.
   if !key.contains("/persons/")&&!key.contains("/vehicles/") {
-   let lights=assets::resolve_game_ref(&loader.root,prototype).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_lights::parse(&bytes)).unwrap_or_default();
    let out=|i:usize,light:&e4p_lights::Light|map.objects[i].condition.dark.contains(&light.id);
    let mut alike:BTreeMap<(usize,&[u32]),Vec<usize>>=BTreeMap::new();
    for (n,&i) in placed.iter().enumerate(){alike.entry((n%STEPS,&map.objects[i].condition.dark)).or_default().push(n);}
@@ -1264,6 +1267,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
     report.blinkers.extend(placed.iter().enumerate().filter(|(_,&i)|!out(i,light)).map(|(slot,&i)|Blinker{thing:map.objects[i].id as u64,kind:light.light_type,by_day:light.visibility==lamps::ALWAYS,model,slot:slot as u32,
      glow:Some((light.position,light.corona_size/2.0)),flash:[light.flash_frequency,light.flash_offset]}));
    }
+   renderer.sources.extend(placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).flat_map(|(&i,&transform)|lamps::sources(lights.iter().filter(|light|!out(i,light)),transform)));
    for light in lights.iter().filter(|light|light.radiates) {
     let picture=pictures.entry(light.lightmap.to_lowercase()).or_insert_with_key(|name|assets::resolve_game_ref(&loader.root,&format!("Textures/Lightmaps/{name}")).and_then(|file|assets::decode_image(&file).ok()));
     let Some((width,height,pixels))=picture else{continue};
@@ -3576,6 +3580,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if let Some(daylight)=&daylight{renderer.light=daylight.at(hour);}
      renderer.night=lamps::night(hour);
      renderer.flow+=dt;
+     renderer.flames=scripts.as_mut().filter(|_|settings.modern).map_or_else(Vec::new,|scripts|lamps::fires(scripts.stage().flames(),camera.target,renderer.flow));
      renderer.set_modern(settings.modern);
      let (sun,hard)=daylight::sun(hour);
      // Clouds, which the picture does not show, take most of the shadows.

@@ -3,7 +3,7 @@
 use std::{ops::Range,sync::Arc};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
-use crate::camera::{in_view,sunlight,Mat4,SHADOWS};
+use crate::camera::{in_view,sunlight,transform_point,Mat4,SHADOWS};
 
 /// Where the sun stands in the look of the game, whatever the hour.
 pub const SUN:[f32;3]=[0.35,-0.45,0.82];
@@ -47,7 +47,9 @@ const CLEARANCE:f32=40.0;
 #[derive(Clone,Copy)]
 pub struct Spot {pub origin:[f32;3],pub along:[f32;2],pub across:[f32;2],pub colour:[f32;3],
  /// Whether it is the beam of headlights; else it is a circle.
- pub beam:bool}
+ pub beam:bool,
+ /// Where the lamp itself sits, if that is known.
+ pub lamp:Option<[f32;3]>}
 impl Spot {
  /// The numbers that turn a place into one on the picture, 0 to 1 along and across, then its height and kind.
  fn numbers(&self)->Option<[[f32;4];3]>{
@@ -55,6 +57,56 @@ impl Spot {
   let area=a*d-b*c;
   let ([r,g,blue],kind)=(self.colour,if self.beam{2.0}else{1.0});
   area.is_normal().then(||[[d/area,-c/area,(c*y-d*x)/area,z+CLEARANCE],[-b/area,a/area,(b*x-a*y)/area,0.0],[r,g,blue,kind]])
+ }
+ /// The lamp that throws this light. A circle hangs over its middle, a beam starts at the edge where its picture ends.
+ fn lamp(&self,night:f32)->Option<[[f32;4];4]>{
+  let [along,across,colour]=self.numbers()?;
+  let ([x,y,z],[a,b],[c,d])=(self.origin,self.along,self.across);
+  // A beacon on a roof is seen all around, much farther than its circle on the ground.
+  let night=if self.beam{night}else{night*1.6};
+  let colour=[colour[0]*night,colour[1]*night,colour[2]*night,colour[3]];
+  let reach=a.hypot(b).max(c.hypot(d));
+  let row=|row:[f32;4],spare:f32|[row[0],row[1],row[2],spare];
+  Some(if self.beam{[[x+a+c/2.0,y+b+d/2.0,z,reach*1.1],colour,row(along,110.0),across]}
+  else{
+   let [x,y,z]=self.lamp.unwrap_or([x+(a+c)/2.0,y+(b+d)/2.0,z+(reach*0.25).clamp(HANGS.0,HANGS.1)]);
+   [[x,y,z+10.0,reach*SLANT],colour,row(along,150.0),across]})
+ }
+}
+/// A lamp for the newer look: where it hangs, how far it shines, its colour, and how near to it nothing stands in its light but what holds it.
+/// One that `hangs` shines down more than to its sides.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct Source {pub hangs:bool,pub at:[f32;3],pub reach:f32,pub colour:[f32;3],pub spare:f32}
+/// How many lamps the newer look shows at a time, into how many squares a side it sorts them, and how many of them light one.
+const LAMPS:usize=128;
+const CELLS:usize=32;
+const CELL_LAMPS:usize=8;
+/// By how much a lamp that hangs reaches farther than the circle it throws on the ground, and how high one is at least that lies on its circle.
+const SLANT:f32=1.35;
+const HANGS:(f32,f32)=(20.0,90.0);
+/// Everything the newer look knows of its lamps: the view from above, how many lamps there are, how wet it is and whether
+/// that look is on, then for each square the numbers of its lamps, a byte each, and the lamps.
+#[repr(C)]
+#[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
+struct Night {above:Mat4,count:[f32;4],cells:[[u8;CELL_LAMPS];CELLS*CELLS],lamps:[[[f32;4];4];LAMPS]}
+impl Night {
+ /// The first of the lamps go before the others where there is no room for all.
+ fn new(above:Mat4,wet:f32,lamps:impl Iterator<Item=[[f32;4];4]>)->Self{
+  let mut night=Night{above,count:[0.0,wet,1.0,0.0],cells:[[255;CELL_LAMPS];CELLS*CELLS],lamps:[[[0.0;4];4];LAMPS]};
+  let mut count=0;
+  for lamp in lamps {
+   let [x,y,z,reach]=lamp[0];
+   let [px,py,..]=transform_point(above,[x,y,z]);
+   let far=reach*above[0][0].abs().max(above[1][1].abs());
+   let range=|p:f32|{let at=|v:f32|((v*0.5+0.5)*CELLS as f32).floor();(at(p-far).max(0.0) as usize)..((at(p+far)+1.0).clamp(0.0,CELLS as f32) as usize)};
+   if range(px).is_empty()||range(py).is_empty(){continue;}
+   if count==LAMPS{break;}
+   for row in range(py){for column in range(px){if let Some(room)=night.cells[row*CELLS+column].iter_mut().find(|room|**room==255){*room=count as u8;}}}
+   night.lamps[count]=lamp;
+   count+=1;
+  }
+  night.count[0]=count as f32;
+  night
  }
 }
 /// Rain and snow fill a cube with this side in front of the camera, and repeat beyond it.
@@ -94,10 +146,18 @@ struct CameraUniform {view_proj:Mat4,terrain:[f32;4],
 /// How a texture's surfaces are drawn: opaque, opaque with the sky on them, as water, blended with the sky on them, blended over what is behind them, brightening that by its own colour, or added to it as light, always or at night.
 #[derive(Clone,Copy,PartialEq)]
 enum Surface {Solid,Shiny,Water,Glass,Blended,Pane,Glow,Lamp}
+impl Source {
+ fn lamp(&self,night:f32)->[[f32;4];4]{
+  let ([x,y,z],[r,g,b])=(self.at,self.colour.map(|part|part*night));
+  [[x,y,z,self.reach],[r,g,b,1.0],[0.0,0.0,0.0,self.spare],[0.0,0.0,0.0,if self.hangs{1.0}else{0.0}]]
+ }
+}
 struct Texture {view:wgpu::TextureView,bind:wgpu::BindGroup,surface:Surface}
 struct Model {
  /// How far its vertices are from its place at most.
  reach:f32,
+ /// Whether lamps shine through it, see `WorldRenderer::airy`.
+ airy:bool,
  vertices:Span,indices:Span,batches:Vec<Batch>,instances:Span,
  /// Where each instance stands, and 0 for one that is not drawn.
  places:Vec<[f32;4]>}
@@ -124,9 +184,14 @@ fn sorted(clouds:&[Cloud],eye:[f32;3],ahead:[f32;3])->(Vec<Particle>,Vec<(usize,
 struct Pipelines {solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,water:wgpu::RenderPipeline,glass:[wgpu::RenderPipeline;2],blended:[wgpu::RenderPipeline;2],pane:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain:wgpu::RenderPipeline,
  smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,haze:wgpu::RenderPipeline,fall:wgpu::RenderPipeline}
 /// The picture with more than one sample a pixel, and what draws the shadows: of whole surfaces, of those with holes, plain and shiny, and of the ground.
-struct Modern {picture:wgpu::TextureView,shade:Shade,shaders:[wgpu::RenderPipeline;2],bind:wgpu::BindGroup,whole:wgpu::RenderPipeline,cut:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,ground:wgpu::RenderPipeline}
+struct Modern {picture:wgpu::TextureView,shade:Shade,shaders:[wgpu::RenderPipeline;2],halo:[wgpu::RenderPipeline;4],bind:wgpu::BindGroup,above:wgpu::BindGroup,above_buffer:wgpu::Buffer,whole:wgpu::RenderPipeline,cut:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,ground:wgpu::RenderPipeline}
 /// How open to the sky each place in the picture is, and the picture without its water, which mirrors it.
-struct Shade {open:wgpu::TextureView,picture:wgpu::TextureView,depth:wgpu::BindGroup,both:wgpu::BindGroup,scene:wgpu::BindGroup}
+/// `halo` is the picture and then its bright parts, each half as large as the one before.
+struct Shade {halo:Vec<(wgpu::TextureView,wgpu::BindGroup)>,open:wgpu::TextureView,picture:wgpu::TextureView,depth:wgpu::BindGroup,both:wgpu::BindGroup,scene:wgpu::BindGroup}
+/// How many times the bright parts of the picture are halved for their glow.
+const HALOS:u32=5;
+const HALO:wgpu::TextureFormat=wgpu::TextureFormat::Rgba16Float;
+const PLAIN:wgpu::BindGroupLayoutDescriptor<'static>=wgpu::BindGroupLayoutDescriptor{label:Some("model texture"),entries:&[texture_entry(0,wgpu::TextureViewDimension::D2),sampler_entry(1)]};
 const OPEN:wgpu::TextureFormat=wgpu::TextureFormat::Rg16Float;
 /// How many samples a pixel has in the newer look. Every card can do four.
 const SAMPLES:u32=4;
@@ -139,6 +204,8 @@ impl Span {fn slice(&self)->wgpu::BufferSlice<'_>{self.buffer.slice(self.range.c
 const SHARED:u64=33<<20;
 
 const DEPTH:wgpu::TextureFormat=wgpu::TextureFormat::Depth32Float;
+/// How many pixels a side the picture has that tells how high everything is.
+const ABOVE:u32=1024;
 const SHADOW:wgpu::TextureFormat=wgpu::TextureFormat::Depth16Unorm;
 
 /// What moved since the last picture, sent to the graphics card in one piece: each `Queue::write_buffer` makes a buffer of
@@ -167,6 +234,13 @@ pub struct WorldRenderer {
  pipes:Pipelines,
  /// What the newer look needs, or nothing while the picture is that of the game.
  modern:Option<Modern>,shadow:wgpu::TextureView,
+ /// How high everything is that lamps can stand behind, and what the shader knows of the lamps.
+ above:wgpu::TextureView,night_buffer:wgpu::Buffer,
+ /// The lamps of the map and the flames, for the newer look.
+ pub sources:Vec<Source>,pub flames:Vec<Source>,
+ /// Whether the models that are added now let the light of lamps through: what holds a lamp and the crowns of trees, which
+ /// seen from above would be as solid as a house.
+ pub airy:bool,
  /// Where the sun stands, as a direction towards it, and how hard its shadows are, from 0 to 1. Only the newer look asks.
  pub sun:([f32;3],f32),
  /// How high the ground is where the camera looks.
@@ -196,7 +270,7 @@ fn light_view(gpu:&crate::Gpu,width:u32,height:u32,pixels:&[u8])->wgpu::TextureV
   mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]},
   wgpu::util::TextureDataOrder::LayerMajor,pixels).create_view(&Default::default())
 }
-fn camera_group(gpu:&crate::Gpu,layout:&wgpu::BindGroupLayout,camera:&wgpu::Buffer,lamps:&wgpu::TextureView,beam:&wgpu::TextureView,shadow:&wgpu::TextureView)->wgpu::BindGroup{
+fn camera_group(gpu:&crate::Gpu,layout:&wgpu::BindGroupLayout,[camera,night]:[&wgpu::Buffer;2],lamps:&wgpu::TextureView,beam:&wgpu::TextureView,[shadow,above]:[&wgpu::TextureView;2])->wgpu::BindGroup{
  let compare=gpu.device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,compare:Some(wgpu::CompareFunction::LessEqual),..Default::default()});
  let sampler=gpu.device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
  gpu.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("camera"),layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()},
@@ -204,7 +278,9 @@ fn camera_group(gpu:&crate::Gpu,layout:&wgpu::BindGroupLayout,camera:&wgpu::Buff
   wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&sampler)},
   wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(beam)},
   wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(shadow)},
-  wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::Sampler(&compare)}]})
+  wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::Sampler(&compare)},
+  wgpu::BindGroupEntry{binding:6,resource:night.as_entire_binding()},
+  wgpu::BindGroupEntry{binding:7,resource:wgpu::BindingResource::TextureView(above)}]})
 }
 fn shadow_view(device:&wgpu::Device,side:u32)->wgpu::TextureView{
  device.create_texture(&wgpu::TextureDescriptor{label:Some("shadows"),size:wgpu::Extent3d{width:side,height:side,depth_or_array_layers:1},mip_level_count:1,sample_count:1,
@@ -222,11 +298,11 @@ fn behind(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration,modern:bool)->
   mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:config.format,
   usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST|if modern{wgpu::TextureUsages::RENDER_ATTACHMENT}else{wgpu::TextureUsages::empty()},view_formats:&[]}))
 }
-fn texture_entry(binding:u32,dimension:wgpu::TextureViewDimension)->wgpu::BindGroupLayoutEntry{
+const fn texture_entry(binding:u32,dimension:wgpu::TextureViewDimension)->wgpu::BindGroupLayoutEntry{
  wgpu::BindGroupLayoutEntry{binding,visibility:wgpu::ShaderStages::FRAGMENT,count:None,
   ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:dimension,multisampled:false}}
 }
-fn sampler_entry(binding:u32)->wgpu::BindGroupLayoutEntry{
+const fn sampler_entry(binding:u32)->wgpu::BindGroupLayoutEntry{
  wgpu::BindGroupLayoutEntry{binding,visibility:wgpu::ShaderStages::FRAGMENT,count:None,
   ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)}
 }
@@ -287,12 +363,32 @@ impl Shade {
   let sampler=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
   let [deep,both,water]=shade_layouts(device);
   let bind=|layout:&wgpu::BindGroupLayout,entries:&[wgpu::BindGroupEntry]|device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shade"),layout,entries});
-  let picture=scene.create_view(&Default::default());
+  let (picture,scene_view)=(scene.create_view(&Default::default()),scene.create_view(&Default::default()));
   let (depth,open_entry)=(wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::TextureView(depth)},|binding|wgpu::BindGroupEntry{binding,resource:wgpu::BindingResource::TextureView(&open)});
   let (depth,both,scene)=(bind(&deep,&[depth.clone()]),bind(&both,&[depth,open_entry(7)]),bind(&water,&[wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&picture)},open_entry(1),
    wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&sampler)}]));
-  Self{depth,both,scene,open,picture}
+  let plain=device.create_bind_group_layout(&PLAIN);
+  let view=|n:u32|device.create_texture(&wgpu::TextureDescriptor{label:Some("halo"),size:wgpu::Extent3d{width:(config.width>>n).max(1),height:(config.height>>n).max(1),depth_or_array_layers:1},
+   mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:HALO,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]}).create_view(&Default::default());
+  let halo=std::iter::once(scene_view).chain((1..=HALOS).map(view)).map(|view|{
+   let bind=bind(&plain,&[wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&sampler)}]);
+   (view,bind)
+  }).collect();
+  Self{halo,depth,both,scene,open,picture}
  }
+}
+/// What makes the glow: the bright parts of the picture, those half as large, those of twice the size on top, and all of it over the picture.
+fn halo(device:&wgpu::Device,format:wgpu::TextureFormat,camera:&wgpu::BindGroupLayout)->[wgpu::RenderPipeline;4]{
+ let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("halo shader"),source:wgpu::ShaderSource::Wgsl(include_str!("world.wgsl").into())});
+ let plain=device.create_bind_group_layout(&PLAIN);
+ let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("halo"),bind_group_layouts:&[camera,&plain],push_constant_ranges:&[]});
+ let one=wgpu::BlendComponent{src_factor:wgpu::BlendFactor::One,dst_factor:wgpu::BlendFactor::One,operation:wgpu::BlendOperation::Add};
+ [("fs_bright",HALO,false),("fs_down",HALO,false),("fs_up",HALO,true),("fs_halo",format,true)].map(|(fs,format,adds)|
+  device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some(fs),layout:Some(&layout),
+   vertex:wgpu::VertexState{module:&shader,entry_point:"vs_screen",buffers:&[],compilation_options:Default::default()},
+   fragment:Some(wgpu::FragmentState{module:&shader,entry_point:fs,compilation_options:Default::default(),
+    targets:&[Some(wgpu::ColorTargetState{format,blend:adds.then_some(wgpu::BlendState{color:one,alpha:one}),write_mask:wgpu::ColorWrites::COLOR})]}),
+   primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None}))
 }
 /// What measures how open each place is, and what darkens the picture by it.
 fn shaders(device:&wgpu::Device,format:wgpu::TextureFormat,camera:&wgpu::BindGroupLayout)->[wgpu::RenderPipeline;2]{
@@ -384,7 +480,9 @@ impl WorldRenderer {
    entries:&[wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,count:None,
     ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None}},texture_entry(1,wgpu::TextureViewDimension::D2),sampler_entry(2),texture_entry(3,wgpu::TextureViewDimension::D2),
     wgpu::BindGroupLayoutEntry{binding:4,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false}},
-    wgpu::BindGroupLayoutEntry{binding:5,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)}]});
+    wgpu::BindGroupLayoutEntry{binding:5,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)},
+    wgpu::BindGroupLayoutEntry{binding:6,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None}},
+    wgpu::BindGroupLayoutEntry{binding:7,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false}}]});
   let texture_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("model texture"),
    entries:&[texture_entry(0,wgpu::TextureViewDimension::D2),sampler_entry(1)]});
   let shiny_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shiny texture"),
@@ -393,15 +491,17 @@ impl WorldRenderer {
    entries:&[texture_entry(2,wgpu::TextureViewDimension::D2Array),sampler_entry(3),wgpu::BindGroupLayoutEntry{binding:5,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
   let camera_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:std::mem::size_of::<CameraUniform>() as u64,
    usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+  let night_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("lamps"),size:std::mem::size_of::<Night>() as u64,
+   usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
   let (lamps,beam)=(light_view(&gpu,1,1,&[0;4]),light_view(&gpu,1,1,&[0;4]));
-  let shadow=shadow_view(device,1);
-  let camera_bind=camera_group(&gpu,&camera_layout,&camera_buffer,&lamps,&beam,&shadow);
+  let (shadow,above)=(shadow_view(device,1),shadow_view(device,1));
+  let camera_bind=camera_group(&gpu,&camera_layout,[&camera_buffer,&night_buffer],&lamps,&beam,[&shadow,&above]);
   let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,
    mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,
    anisotropy_clamp:8,..Default::default()});
   let (depth,behind)=(screen_view(device,&gpu.config,DEPTH,1),behind(device,&gpu.config,false));
   let pipes=pipelines(device,gpu.config.format,[&camera_layout,&texture_layout,&shiny_layout,&floor_layout],1).0;
-  Ok(Self{pipes,modern:None,shadow,sun:(SUN,0.0),ground:0.0,gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
+  Ok(Self{pipes,modern:None,shadow,above,night_buffer,sources:Vec::new(),flames:Vec::new(),airy:false,sun:(SUN,0.0),ground:0.0,gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
    night:0.0,flow:0.0,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),air:None,runs:Vec::new(),terrain:None,uploads:Uploads::default()})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
@@ -427,12 +527,15 @@ impl WorldRenderer {
   let (pipes,shadows)=pipelines(device,config.format,[&self.camera_layout,&self.texture_layout,&self.shiny_layout,&self.floor_layout],if on{SAMPLES}else{1});
   self.pipes=pipes;
   self.shadow=shadow_view(device,if on{SHADOWS}else{1});
+  self.above=shadow_view(device,if on{ABOVE}else{1});
   self.depth=screen_view(device,config,DEPTH,if on{SAMPLES}else{1});
   self.behind=behind(device,config,on);
+  let above_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("above"),size:self.camera_buffer.size(),usage:self.camera_buffer.usage(),mapped_at_creation:false});
+  let view=|buffer:&wgpu::Buffer|device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("sun"),layout:&sun_layout(device),entries:&[wgpu::BindGroupEntry{binding:0,resource:buffer.as_entire_binding()}]});
   self.modern=shadows.zip(self.behind.as_ref()).map(|([whole,cut,shiny,ground],scene)|Modern{picture:screen_view(device,config,config.format,SAMPLES),whole,cut,shiny,ground,
-   shade:Shade::new(device,config,&self.depth,scene),shaders:shaders(device,config.format,&self.camera_layout),
-   bind:device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("sun"),layout:&sun_layout(device),entries:&[wgpu::BindGroupEntry{binding:0,resource:self.camera_buffer.as_entire_binding()}]})});
-  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,&self.camera_buffer,&self.lamps,&self.beam,&self.shadow);
+   shade:Shade::new(device,config,&self.depth,scene),shaders:shaders(device,config.format,&self.camera_layout),halo:halo(device,config.format,&self.camera_layout),
+   bind:view(&self.camera_buffer),above:view(&above_buffer),above_buffer});
+  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,[&self.camera_buffer,&self.night_buffer],&self.lamps,&self.beam,[&self.shadow,&self.above]);
  }
 
  /// `half_extent` is the distance from the map centre to its edge along x and y.
@@ -570,19 +673,19 @@ impl WorldRenderer {
  /// What the lamps light, seen from above with north at the top: the colour, and as the alpha how high the lamp hangs, from -`LOWEST` to `LOWEST`.
  pub fn set_lamps(&mut self,side:u32,pixels:&[u8]){
   self.lamps=light_view(&self.gpu,side,side,pixels);
-  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,&self.camera_buffer,&self.lamps,&self.beam,&self.shadow);
+  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,[&self.camera_buffer,&self.night_buffer],&self.lamps,&self.beam,[&self.shadow,&self.above]);
  }
  /// The picture of the beam of headlights, RGBA.
  pub fn set_beam(&mut self,width:u32,height:u32,pixels:&[u8]){
   self.beam=light_view(&self.gpu,width,height,pixels);
-  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,&self.camera_buffer,&self.lamps,&self.beam,&self.shadow);
+  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,[&self.camera_buffer,&self.night_buffer],&self.lamps,&self.beam,[&self.shadow,&self.above]);
  }
 
  /// One mesh drawn once per instance transform.
  pub fn add_model(&mut self,vertices:&[ModelVertex],indices:&[u32],batches:Vec<Batch>,instances:&[Mat4])->ModelId{
   let reach=vertices.iter().map(|v|v.pos.iter().map(|p|p*p).sum::<f32>()).fold(0.0,f32::max).sqrt();
   let [vertices,indices,placed]=self.share([bytemuck::cast_slice(vertices),bytemuck::cast_slice(indices),bytemuck::cast_slice(instances)]);
-  self.models.push(Model{reach,vertices,indices,batches,instances:placed,
+  self.models.push(Model{reach,airy:self.airy,vertices,indices,batches,instances:placed,
    places:instances.iter().map(|place|place[3]).collect()});
   ModelId(self.models.len()-1)
  }
@@ -678,20 +781,20 @@ impl WorldRenderer {
  pub fn device(&self)->&wgpu::Device{&self.gpu.device}
  pub fn format(&self)->wgpu::TextureFormat{self.gpu.config.format}
 
- /// Draws what stands between the sun and the ground the camera sees, as far as it is from the sun.
- fn cast(&self,encoder:&mut wgpu::CommandEncoder,modern:&Modern,shadow:Mat4){
+ /// Draws what stands between the sun and the ground the camera sees, as far as it is from the sun, or the same from right above for the lamps.
+ fn cast(&self,encoder:&mut wgpu::CommandEncoder,modern:&Modern,shadow:Mat4,above:bool){
   let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("shadow pass"),color_attachments:&[],
-   depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.shadow,
+   depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:if above{&self.above}else{&self.shadow},
     depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None}),
    timestamp_writes:None,occlusion_query_set:None});
-  pass.set_bind_group(0,&modern.bind,&[]);
+  pass.set_bind_group(0,if above{&modern.above}else{&modern.bind},&[]);
   if let Some(t)=&self.terrain {
    pass.set_pipeline(&modern.ground);
    pass.set_vertex_buffer(0,t.vertices.slice(..));
    pass.set_index_buffer(t.indices.slice(..),wgpu::IndexFormat::Uint32);
    pass.draw_indexed(0..t.index_count,0,0..1);
   }
-  let near:Vec<&Model>=self.models.iter().filter(|m|m.places.iter().any(|&[x,y,z,drawn]|drawn!=0.0&&in_view(shadow,[x,y,z],m.reach))).collect();
+  let near:Vec<&Model>=self.models.iter().filter(|m|!(above&&m.airy)&&m.places.iter().any(|&[x,y,z,drawn]|drawn!=0.0&&in_view(shadow,[x,y,z],m.reach))).collect();
   for (pipeline,kinds) in [(&modern.whole,&[Surface::Shiny][..]),(&modern.cut,&[Surface::Solid,Surface::Blended]),(&modern.shiny,&[Surface::Glass])] {
    pass.set_pipeline(pipeline);
    for m in &near {
@@ -706,6 +809,23 @@ impl WorldRenderer {
     }
    }
   }
+ }
+ /// Tells the shader of the lamps around what the camera looks at, and gives the view from above in which they are, if there are any.
+ fn shine(&self,view_proj:Mat4,eye:[f32;3],camera:&CameraUniform)->Option<Mat4>{
+  let modern=self.modern.as_ref();
+  let above=sunlight(view_proj,eye,self.ground,[0.0,0.0,1.0]).0;
+  let night=self.night;
+  let mut fixed:Vec<&Source>=if modern.is_some()&&night>0.0{self.sources.iter().collect()}else{Vec::new()};
+  let off=|source:&Source|{let [x,y,..]=transform_point(above,source.at);x*x+y*y};
+  fixed.sort_by(|a,b|off(a).total_cmp(&off(b)));
+  // By day a fire hardly shows on what is around it.
+  let moving=self.spots.iter().filter(|_|night>0.0).filter_map(|spot|spot.lamp(night));
+  let mut lamps=Night::new(above,self.weather.rain,moving.chain(self.flames.iter().map(|flame|flame.lamp(0.25+0.75*night))).chain(fixed.into_iter().map(|source|source.lamp(night))).filter(|_|modern.is_some()));
+  lamps.count[2]=if modern.is_some(){1.0}else{0.0};
+  self.gpu.queue.write_buffer(&self.night_buffer,0,bytemuck::bytes_of(&lamps));
+  let modern=modern.filter(|_|lamps.count[0]>0.0)?;
+  self.gpu.queue.write_buffer(&modern.above_buffer,0,bytemuck::bytes_of(&CameraUniform{shadow:above,..*camera}));
+  Some(above)
  }
  /// Draws all surfaces of these kinds, one kind after the other.
  fn surfaces<'a>(&'a self,pass:&mut wgpu::RenderPass<'a>,kinds:&[(&'a wgpu::RenderPipeline,Surface)]){
@@ -745,15 +865,18 @@ impl WorldRenderer {
   for (room,spot) in spots.iter_mut().zip(self.spots.iter().filter_map(Spot::numbers)){*room=spot;}
   let (sun,hard)=if self.modern.is_some(){self.sun}else{(SUN,0.0)};
   let (shadow,texel)=sunlight(view_proj,eye,self.ground,sun);
-  self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&CameraUniform{shadow,sun:with(sun,hard),texel:[texel;4],view_proj,terrain:self.terrain_params,
+  let camera=CameraUniform{shadow,sun:with(sun,hard),texel:[texel;4],view_proj,terrain:self.terrain_params,
    fog:with(color,w.fog/SIGHT),eye:with(eye,FALL),middle:with(std::array::from_fn(|i|eye[i]+ahead[i]*FALL*0.5),drops as f32),
-   rain:with(w.rain_at,self.night),snow:with(w.snow_at,LOWEST),lean:with(w.lean,w.flash),water:[self.flow,0.0,0.0,0.0],light:self.light,spots,lens:lens(view_proj)}));
+   rain:with(w.rain_at,self.night),snow:with(w.snow_at,LOWEST),lean:with(w.lean,w.flash),water:[self.flow,0.0,0.0,0.0],light:self.light,spots,lens:lens(view_proj)};
+  self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&camera));
+  let shone=self.shine(view_proj,eye,&camera);
   // Where nothing is, the fog is thick.
   let lit=self.light[STEPS-1];
   let sky=[0.32,0.45,0.62].iter().zip(lit).map(|(part,lit)|part*lit.min(1.0)*(1.0+w.flash)).collect::<Vec<f32>>();
   let clear:[f64;3]=std::array::from_fn(|i|f64::from(sky[i]+(color[i]-sky[i])*(1.0-(-w.fog*8.0).exp())));
   let mut encoder=self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("world frame")});
-  if let Some(modern)=self.modern.as_ref().filter(|_|hard>0.0){self.cast(&mut encoder,modern,shadow);}
+  if let Some(modern)=self.modern.as_ref().filter(|_|hard>0.0){self.cast(&mut encoder,modern,shadow,false);}
+  if let (Some(modern),Some(above))=(&self.modern,shone){self.cast(&mut encoder,modern,above,true);}
   let (hot,air):(Vec<_>,Vec<_>)=self.runs.iter().map(|(cloud,range)|(&self.clouds[*cloud],range.clone())).partition(|(cloud,_)|cloud.air==Air::Bends);
   // With more samples a pixel the picture is drawn elsewhere, and each pass ends with bringing it to the window.
   let (picture,window)=self.modern.as_ref().map_or((&view,None),|modern|(&modern.picture,Some(&view)));
@@ -827,6 +950,23 @@ impl WorldRenderer {
     pass.draw(0..6,range.clone());
    }
   }
+  // By day a white wall is as bright as a lamp and must not glow.
+  if let (Some(modern),Some(behind))=(self.modern.as_ref().filter(|_|self.night>0.0&&self.gpu.config.usage.contains(wgpu::TextureUsages::COPY_SRC)),&self.behind) {
+   encoder.copy_texture_to_texture(frame.texture.as_image_copy(),behind.as_image_copy(),behind.size());
+   let (halo,[bright,down,up,over])=(&modern.shade.halo,&modern.halo);
+   let last=halo.len()-1;
+   let shrinks=(1..=last).map(|n|(if n==1{bright}else{down},n-1,&halo[n].0,wgpu::LoadOp::Clear(wgpu::Color::BLACK)));
+   let grows=(1..=last).rev().map(|n|if n==1{(over,n,&view,wgpu::LoadOp::Load)}else{(up,n,&halo[n-1].0,wgpu::LoadOp::Load)});
+   for (pipeline,from,view,load) in shrinks.chain(grows) {
+    let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("halo pass"),
+     color_attachments:&[Some(wgpu::RenderPassColorAttachment{view,resolve_target:None,ops:wgpu::Operations{load,store:wgpu::StoreOp::Store}})],
+     depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0,&self.camera_bind,&[]);
+    pass.set_bind_group(1,&halo[from].1,&[]);
+    pass.draw(0..3,0..1);
+   }
+  }
   overlay(&self.gpu.device,&self.gpu.queue,&mut encoder,&view);
   self.gpu.queue.submit([copies,encoder.finish()]);
   frame.present();
@@ -847,8 +987,20 @@ mod tests {
   assert!((w/(p[2]/p[3]-z)-p[3]).abs()<p[3]*0.01);
   assert!((y-0.4f32.tan()).abs()<1e-3&&(x-1.6*0.4f32.tan()).abs()<1e-3);
  }
+ #[test] fn each_square_knows_the_lamps_that_reach_it(){
+  let above=[[0.001,0.0,0.0,0.0],[0.0,0.001,0.0,0.0],[0.0,0.0,-0.0001,0.0],[0.0,0.0,0.5,1.0]];
+  let source=|x:f32,reach:f32|Source{hangs:false,at:[x,0.0,100.0],reach,colour:[1.0;3],spare:0.0}.lamp(1.0);
+  let night=Night::new(above,0.0,[source(5000.0,300.0),source(-900.0,90.0),source(500.0,100.0)].into_iter());
+  assert_eq!(night.count[0],2.0);
+  let lamps=|x:f32|night.cells[CELLS/2*CELLS+((x*0.001*0.5+0.5)*CELLS as f32) as usize];
+  assert_eq!([lamps(-900.0)[0],lamps(0.0)[0],lamps(500.0)[0],lamps(500.0)[1]],[0,255,1,255]);
+  // The lamp of a beam is at the car, that of a circle over its middle.
+  let spot=Spot{origin:[880.0,-200.0,36.0],along:[-800.0,0.0],across:[0.0,400.0],colour:[1.0;3],beam:true,lamp:None};
+  assert_eq!(spot.lamp(1.0).unwrap()[0][..3],[80.0,0.0,36.0]);
+  assert_eq!(Spot{beam:false,..spot}.lamp(1.0).unwrap()[0][..3],[480.0,0.0,136.0]);
+ }
  #[test] fn a_spot_knows_where_on_its_picture_a_place_is(){
-  let spot=Spot{origin:[10.0,20.0,5.0],along:[-4.0,0.0],across:[1.0,2.0],colour:[1.0;3],beam:true};
+  let spot=Spot{origin:[10.0,20.0,5.0],along:[-4.0,0.0],across:[1.0,2.0],colour:[1.0;3],beam:true,lamp:None};
   let [u,v,colour]=spot.numbers().unwrap();
   let at=|x:f32,y:f32|[u,v].map(|row|row[0]*x+row[1]*y+row[2]);
   assert_eq!([at(10.0,20.0),at(6.0,20.0),at(11.0,22.0)],[[0.0,0.0],[1.0,0.0],[0.0,1.0]]);
