@@ -21,7 +21,8 @@ impl Gpu {
         };
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("openEM4 device"), required_features: adapter.features() & wanted,
-            required_limits: wgpu::Limits::default(),
+            // The floor of the largest maps has 1024 tiles, four times what every card has to take.
+            required_limits: wgpu::Limits { max_texture_array_layers: adapter.limits().max_texture_array_layers, ..Default::default() },
         }, None).await.map_err(|e| e.to_string())?;
         log::info!("GPU: {}", adapter.get_info().name);
         let caps = surface.get_capabilities(&adapter);

@@ -13,6 +13,7 @@ struct Camera {
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var floor_texture: texture_2d_array<f32>;
 @group(1) @binding(3) var floor_sampler: sampler;
+@group(1) @binding(5) var<uniform> floor_cells: array<vec4<u32>, 256>;
 @group(1) @binding(4) var sky_texture: texture_2d<f32>;
 
 // The colours of the light run from the side that is turned away from the sun to the one that faces it.
@@ -233,10 +234,11 @@ struct TerrainOut { @builtin(position) position: vec4<f32>, @location(0) normal:
  return out;
 }
 @fragment fn fs_terrain(v: TerrainOut) -> @location(0) vec4<f32> {
- // camera.terrain = half extent x, half extent y, tiles x, tiles y. Texture rows run towards -y.
+ // camera.terrain = half extent x, half extent y, cells x, cells y. Texture rows run towards -y.
  let uv = vec2<f32>(v.world.x + camera.terrain.x, camera.terrain.y - v.world.y) / (2.0 * camera.terrain.xy);
  let t = clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * camera.terrain.zw;
  let tile = floor(t);
- let texel = textureSample(floor_texture, floor_sampler, t - tile, i32(tile.y * camera.terrain.z + tile.x));
+ let cell = u32(tile.y * camera.terrain.z + tile.x);
+ let texel = textureSample(floor_texture, floor_sampler, t - tile, i32(floor_cells[cell / 4u][cell % 4u]));
  return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal) + lamps(v.world))), 1.0);
 }

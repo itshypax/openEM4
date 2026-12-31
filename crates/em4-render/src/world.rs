@@ -24,8 +24,10 @@ pub struct Particle {pub transform:Mat4,pub tint:[f32;4]}
 /// A run of indices drawn with one texture.
 #[derive(Clone)]
 pub struct Batch {pub indices:Range<u32>,pub texture:TextureId}
-/// Floor texture as the map stores it: `tiles_x * tiles_y` square BC1 tiles, row by row.
-pub struct FloorTiles<'a> {pub tiles_x:u32,pub tiles_y:u32,pub tile_size:u32,pub bc1:&'a [u8]}
+/// How many cells of floor the shader has room for. They come in fours.
+const FLOOR_CELLS:usize=1024;
+/// Floor texture as the map stores it: square BC1 tiles, and which of them lies on each cell of a grid over the map, `side` by `side`.
+pub struct FloorTiles<'a> {pub side:usize,pub cells:&'a [u32],pub tile_size:u32,pub bc1:&'a [u8]}
 
 /// How many colours of the light the shader blends between.
 pub const STEPS:usize=17;
@@ -209,7 +211,7 @@ impl WorldRenderer {
   let shiny_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shiny texture"),
    entries:&[texture_entry(0,wgpu::TextureViewDimension::D2),sampler_entry(1),texture_entry(4,wgpu::TextureViewDimension::D2)]});
   let floor_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("floor texture"),
-   entries:&[texture_entry(2,wgpu::TextureViewDimension::D2Array),sampler_entry(3)]});
+   entries:&[texture_entry(2,wgpu::TextureViewDimension::D2Array),sampler_entry(3),wgpu::BindGroupLayoutEntry{binding:5,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
   let camera_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:std::mem::size_of::<CameraUniform>() as u64,
    usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
   let (lamps,beam)=(light_view(&gpu,1,1,&[0;4]),light_view(&gpu,1,1,&[0;4]));
@@ -283,10 +285,11 @@ impl WorldRenderer {
  pub fn set_terrain(&mut self,vertices:&[TerrainVertex],indices:&[u32],half_extent:[f32;2],floor:FloorTiles)->Result<(),String>{
   let (device,queue)=(&self.gpu.device,&self.gpu.queue);
   if !device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC){return Err("GPU lacks BC texture compression, needed for the floor texture".into());}
-  let layers=floor.tiles_x*floor.tiles_y;
   let blocks=floor.tile_size/4;
   let tile_bytes=(blocks*blocks*8) as usize;
-  if layers==0||floor.tile_size%4!=0||floor.bc1.len()!=tile_bytes*layers as usize{return Err("floor texture size does not match its tile grid".into());}
+  let layers=(floor.bc1.len()/tile_bytes.max(1)) as u32;
+  if layers==0||floor.tile_size%4!=0||floor.bc1.len()!=tile_bytes*layers as usize||floor.side==0||floor.cells.len()!=floor.side*floor.side||floor.cells.len()>FLOOR_CELLS||floor.cells.iter().any(|&tile|tile>=layers){return Err("floor texture size does not match its tile grid".into());}
+  if layers>device.limits().max_texture_array_layers{return Err(format!("the floor texture has {layers} tiles, more than this graphics card takes"));}
   // shortcut: no mip chain, so the ground shimmers when zoomed far out. Build BC1 mips when that matters.
   let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("floor tiles"),
    size:wgpu::Extent3d{width:floor.tile_size,height:floor.tile_size,depth_or_array_layers:layers},
@@ -300,10 +303,14 @@ impl WorldRenderer {
   }
   let view=texture.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::D2Array),..Default::default()});
   let clamp=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
+  let mut room=[0u32;FLOOR_CELLS];
+  room[..floor.cells.len()].copy_from_slice(floor.cells);
+  let cells=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("floor cells"),contents:bytemuck::cast_slice(&room),usage:wgpu::BufferUsages::UNIFORM});
   let bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("floor"),layout:&self.floor_layout,entries:&[
    wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&view)},
-   wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::Sampler(&clamp)}]});
-  self.terrain_params=[half_extent[0],half_extent[1],floor.tiles_x as f32,floor.tiles_y as f32];
+   wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::Sampler(&clamp)},
+   wgpu::BindGroupEntry{binding:5,resource:cells.as_entire_binding()}]});
+  self.terrain_params=[half_extent[0],half_extent[1],floor.side as f32,floor.side as f32];
   self.terrain=Some(Terrain{
    vertices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("terrain vertices"),contents:bytemuck::cast_slice(vertices),usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST}),
    indices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("terrain indices"),contents:bytemuck::cast_slice(indices),usage:wgpu::BufferUsages::INDEX}),

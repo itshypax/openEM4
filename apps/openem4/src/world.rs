@@ -2462,7 +2462,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut daylight=Daylight::load(&root,&map.light);
  let (vertices,indices)=terrain_mesh(&map);
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
-  FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
+  FloorTiles{side:floor.side,cells:&floor.cells,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
  if let Some((width,height,pixels))=assets::resolve_game_ref(&root,&format!("Textures/Lightmaps/{}",lamps::BEAM)).and_then(|file|assets::decode_image(&file).ok()){renderer.set_beam(width,height,&pixels);}
  let catalog=scripts.as_ref().filter(|scripts|scripts.campaign).and_then(|_|assets::mission(&root,&assets::map_name(map_path))).map_or_else(||assets::units(&root),|mission|assets::mission_units(&root,mission.index));
  // shortcut: a hose is a straight grey band on the ground; lay it around corners once it matters where it lies.

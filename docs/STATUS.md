@@ -12,6 +12,8 @@ What openEM4 does today, area by area, with what is still missing and what is a 
 
 ## Maps, models, textures, water
 
+The floor of a map lies where its file puts it, repeated around the middle where it is smaller than the map, as in all missions. The two maps of twice the size, of BigMap AUB and BigMap T2, open too. They need a graphics card that takes 1024 layers in one texture.
+
 ### Fire, smoke and other effects
 
 A place that burns shows the flames and the smoke its prototype names for it, played from the emitter files of the game: each layer of an effect is a cloud of particles that are born, rise, grow and fade along the curves of the file.

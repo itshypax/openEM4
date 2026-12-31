@@ -144,8 +144,8 @@ MPEG-1 program streams. The pictures are track 0xE0, MPEG-1 video with I, P and 
 |---|---|---|
 | zero | u32 | 0 |
 | version | u32 | 0x101 |
-| tiles_x, tiles_y | u32, u32 | 16 x 16 on the freeplay maps, 1 x 1 in `default.eft` |
-| slot table | 256 * u32 | tile slot in the file for each grid cell, identity in every file seen |
+| tiles_x, tiles_y | u32, u32 | 16 x 16 on the freeplay maps, 10 x 8 in mission 7, 1 x 1 in `default.eft` |
+| cells | 256 * u32 | which tile lies on each of the 16 x 16 cells of the map, row by row from the +y edge |
 | tiles | 131072 bytes each | 512 x 512 pixels BC1 (DXT1), no mipmaps |
 
-The whole texture is stretched over the map once, with tile row 0 at the +y edge.
+A tile always covers 2048 units. A floor of fewer than 16 tiles lies in the middle of the map and is repeated around that: its first tile is on the cell (16 - tiles) / 2, rounded down. The outline of the map stays inside the middle one. In six files the cells around the middle hold negative numbers, and what the game shows there is not known. The two maps of 1025 x 1025 heights have 32 x 32 tiles, one for each of their cells in order, but a table of 256 numbers like all others.
