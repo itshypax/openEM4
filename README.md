@@ -8,7 +8,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**90 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 7 of these 10 are done.
+**90 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 8 of these 10 are done.
 
 <img src="docs/progress/90.svg" width="640" alt="">
 
@@ -37,7 +37,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Terrain, objects, bridges, lakes and rivers | |
-| A newer look with shadows, dark corners, water that mirrors its banks, smooth edges and a sun that moves with the hour. At night street lamps, headlights, blue lights and fires light what is around them and throw shadows. F8 switches it on and off | It takes 60 to 130 MB more of the graphics card at 1600 x 900, and up to 420 MB in 4K |
+| A newer look with shadows, dark corners, water that mirrors its banks, smooth edges and a sun that moves with the hour. At night street lamps, headlights, blue lights and fires light what is around them and throw soft shadows. F8 switches it on and off | It takes 60 to 130 MB more of the graphics card at 1600 x 900, and up to 420 MB in 4K |
 | Flames, smoke, explosions and water jets from the emitter files of the game, and air that shimmers over a fire | |
 | Rain, snow, fog, storm and lightning | |
 | Light by the hour, from the time of day each map begins at, with street lamps, neon signs and lit windows at night | |

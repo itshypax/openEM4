@@ -184,7 +184,7 @@ fn sorted(clouds:&[Cloud],eye:[f32;3],ahead:[f32;3])->(Vec<Particle>,Vec<(usize,
 struct Pipelines {solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,water:wgpu::RenderPipeline,glass:[wgpu::RenderPipeline;2],blended:[wgpu::RenderPipeline;2],pane:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain:wgpu::RenderPipeline,
  smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,haze:wgpu::RenderPipeline,fall:wgpu::RenderPipeline}
 /// The picture with more than one sample a pixel, and what draws the shadows: of whole surfaces, of those with holes, plain and shiny, and of the ground.
-struct Modern {picture:wgpu::TextureView,shade:Shade,shaders:[wgpu::RenderPipeline;2],halo:[wgpu::RenderPipeline;4],bind:wgpu::BindGroup,above:wgpu::BindGroup,above_buffer:wgpu::Buffer,whole:wgpu::RenderPipeline,cut:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,ground:wgpu::RenderPipeline}
+struct Modern {picture:wgpu::TextureView,shade:Shade,shaders:[wgpu::RenderPipeline;2],halo:[wgpu::RenderPipeline;4],bind:wgpu::BindGroup,above:wgpu::BindGroup,above_buffer:wgpu::Buffer,high:(wgpu::RenderPipeline,wgpu::BindGroup),whole:wgpu::RenderPipeline,cut:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,ground:wgpu::RenderPipeline}
 /// How open to the sky each place in the picture is, and the picture without its water, which mirrors it.
 /// `halo` is the picture and then its bright parts, each half as large as the one before.
 struct Shade {halo:Vec<(wgpu::TextureView,wgpu::BindGroup)>,open:wgpu::TextureView,picture:wgpu::TextureView,depth:wgpu::BindGroup,both:wgpu::BindGroup,scene:wgpu::BindGroup}
@@ -205,7 +205,10 @@ const SHARED:u64=33<<20;
 
 const DEPTH:wgpu::TextureFormat=wgpu::TextureFormat::Depth32Float;
 /// How many pixels a side the picture has that tells how high everything is.
-const ABOVE:u32=1024;
+const ABOVE:u32=2048;
+/// How many of these pixels a side make one of the picture that tells how high the highest there is. The shader has it as `SQUARE`.
+const SQUARE:u32=16;
+const HIGH:wgpu::TextureFormat=wgpu::TextureFormat::R32Float;
 const SHADOW:wgpu::TextureFormat=wgpu::TextureFormat::Depth16Unorm;
 
 /// What moved since the last picture, sent to the graphics card in one piece: each `Queue::write_buffer` makes a buffer of
@@ -235,7 +238,7 @@ pub struct WorldRenderer {
  /// What the newer look needs, or nothing while the picture is that of the game.
  modern:Option<Modern>,shadow:wgpu::TextureView,
  /// How high everything is that lamps can stand behind, and what the shader knows of the lamps.
- above:wgpu::TextureView,night_buffer:wgpu::Buffer,
+ above:wgpu::TextureView,high:wgpu::TextureView,night_buffer:wgpu::Buffer,
  /// The lamps of the map and the flames, for the newer look.
  pub sources:Vec<Source>,pub flames:Vec<Source>,
  /// Whether the models that are added now let the light of lamps through: what holds a lamp and the crowns of trees, which
@@ -270,7 +273,7 @@ fn light_view(gpu:&crate::Gpu,width:u32,height:u32,pixels:&[u8])->wgpu::TextureV
   mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]},
   wgpu::util::TextureDataOrder::LayerMajor,pixels).create_view(&Default::default())
 }
-fn camera_group(gpu:&crate::Gpu,layout:&wgpu::BindGroupLayout,[camera,night]:[&wgpu::Buffer;2],lamps:&wgpu::TextureView,beam:&wgpu::TextureView,[shadow,above]:[&wgpu::TextureView;2])->wgpu::BindGroup{
+fn camera_group(gpu:&crate::Gpu,layout:&wgpu::BindGroupLayout,[camera,night]:[&wgpu::Buffer;2],lamps:&wgpu::TextureView,beam:&wgpu::TextureView,[shadow,above,high]:[&wgpu::TextureView;3])->wgpu::BindGroup{
  let compare=gpu.device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,compare:Some(wgpu::CompareFunction::LessEqual),..Default::default()});
  let sampler=gpu.device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
  gpu.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("camera"),layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()},
@@ -280,11 +283,25 @@ fn camera_group(gpu:&crate::Gpu,layout:&wgpu::BindGroupLayout,[camera,night]:[&w
   wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(shadow)},
   wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::Sampler(&compare)},
   wgpu::BindGroupEntry{binding:6,resource:night.as_entire_binding()},
-  wgpu::BindGroupEntry{binding:7,resource:wgpu::BindingResource::TextureView(above)}]})
+  wgpu::BindGroupEntry{binding:7,resource:wgpu::BindingResource::TextureView(above)},
+  wgpu::BindGroupEntry{binding:8,resource:wgpu::BindingResource::TextureView(high)}]})
 }
-fn shadow_view(device:&wgpu::Device,side:u32)->wgpu::TextureView{
+/// What finds the highest in each square of the view from above.
+fn highest(device:&wgpu::Device,above:&wgpu::TextureView)->(wgpu::RenderPipeline,wgpu::BindGroup){
+ let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("high shader"),source:wgpu::ShaderSource::Wgsl(include_str!("world.wgsl").into())});
+ let group=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("high"),entries:&[wgpu::BindGroupLayoutEntry{binding:7,visibility:wgpu::ShaderStages::FRAGMENT,count:None,
+  ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false}}]});
+ let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("high"),bind_group_layouts:&[&group],push_constant_ranges:&[]});
+ let pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("high"),layout:Some(&layout),
+  vertex:wgpu::VertexState{module:&shader,entry_point:"vs_screen",buffers:&[],compilation_options:Default::default()},
+  fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_high",compilation_options:Default::default(),targets:&[Some(HIGH.into())]}),
+  primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None});
+ let bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("high"),layout:&group,entries:&[wgpu::BindGroupEntry{binding:7,resource:wgpu::BindingResource::TextureView(above)}]});
+ (pipeline,bind)
+}
+fn shadow_view(device:&wgpu::Device,side:u32,format:wgpu::TextureFormat)->wgpu::TextureView{
  device.create_texture(&wgpu::TextureDescriptor{label:Some("shadows"),size:wgpu::Extent3d{width:side,height:side,depth_or_array_layers:1},mip_level_count:1,sample_count:1,
-  dimension:wgpu::TextureDimension::D2,format:SHADOW,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]}).create_view(&Default::default())
+  dimension:wgpu::TextureDimension::D2,format,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]}).create_view(&Default::default())
 }
 fn screen_view(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration,format:wgpu::TextureFormat,samples:u32)->wgpu::TextureView{
  device.create_texture(&wgpu::TextureDescriptor{label:Some("screen"),
@@ -482,7 +499,8 @@ impl WorldRenderer {
     wgpu::BindGroupLayoutEntry{binding:4,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false}},
     wgpu::BindGroupLayoutEntry{binding:5,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)},
     wgpu::BindGroupLayoutEntry{binding:6,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None}},
-    wgpu::BindGroupLayoutEntry{binding:7,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false}}]});
+    wgpu::BindGroupLayoutEntry{binding:7,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false}},
+    wgpu::BindGroupLayoutEntry{binding:8,visibility:wgpu::ShaderStages::FRAGMENT,count:None,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:false},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false}}]});
   let texture_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("model texture"),
    entries:&[texture_entry(0,wgpu::TextureViewDimension::D2),sampler_entry(1)]});
   let shiny_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shiny texture"),
@@ -494,14 +512,14 @@ impl WorldRenderer {
   let night_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("lamps"),size:std::mem::size_of::<Night>() as u64,
    usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
   let (lamps,beam)=(light_view(&gpu,1,1,&[0;4]),light_view(&gpu,1,1,&[0;4]));
-  let (shadow,above)=(shadow_view(device,1),shadow_view(device,1));
-  let camera_bind=camera_group(&gpu,&camera_layout,[&camera_buffer,&night_buffer],&lamps,&beam,[&shadow,&above]);
+  let (shadow,above,high)=(shadow_view(device,1,SHADOW),shadow_view(device,1,SHADOW),shadow_view(device,1,HIGH));
+  let camera_bind=camera_group(&gpu,&camera_layout,[&camera_buffer,&night_buffer],&lamps,&beam,[&shadow,&above,&high]);
   let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,
    mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,
    anisotropy_clamp:8,..Default::default()});
   let (depth,behind)=(screen_view(device,&gpu.config,DEPTH,1),behind(device,&gpu.config,false));
   let pipes=pipelines(device,gpu.config.format,[&camera_layout,&texture_layout,&shiny_layout,&floor_layout],1).0;
-  Ok(Self{pipes,modern:None,shadow,above,night_buffer,sources:Vec::new(),flames:Vec::new(),airy:false,sun:(SUN,0.0),ground:0.0,gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
+  Ok(Self{pipes,modern:None,shadow,above,high,night_buffer,sources:Vec::new(),flames:Vec::new(),airy:false,sun:(SUN,0.0),ground:0.0,gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
    night:0.0,flow:0.0,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),air:None,runs:Vec::new(),terrain:None,uploads:Uploads::default()})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
@@ -526,16 +544,17 @@ impl WorldRenderer {
   let (device,config)=(&self.gpu.device,&self.gpu.config);
   let (pipes,shadows)=pipelines(device,config.format,[&self.camera_layout,&self.texture_layout,&self.shiny_layout,&self.floor_layout],if on{SAMPLES}else{1});
   self.pipes=pipes;
-  self.shadow=shadow_view(device,if on{SHADOWS}else{1});
-  self.above=shadow_view(device,if on{ABOVE}else{1});
+  self.shadow=shadow_view(device,if on{SHADOWS}else{1},SHADOW);
+  self.above=shadow_view(device,if on{ABOVE}else{1},SHADOW);
+  self.high=shadow_view(device,if on{ABOVE/SQUARE}else{1},HIGH);
   self.depth=screen_view(device,config,DEPTH,if on{SAMPLES}else{1});
   self.behind=behind(device,config,on);
   let above_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("above"),size:self.camera_buffer.size(),usage:self.camera_buffer.usage(),mapped_at_creation:false});
   let view=|buffer:&wgpu::Buffer|device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("sun"),layout:&sun_layout(device),entries:&[wgpu::BindGroupEntry{binding:0,resource:buffer.as_entire_binding()}]});
   self.modern=shadows.zip(self.behind.as_ref()).map(|([whole,cut,shiny,ground],scene)|Modern{picture:screen_view(device,config,config.format,SAMPLES),whole,cut,shiny,ground,
    shade:Shade::new(device,config,&self.depth,scene),shaders:shaders(device,config.format,&self.camera_layout),halo:halo(device,config.format,&self.camera_layout),
-   bind:view(&self.camera_buffer),above:view(&above_buffer),above_buffer});
-  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,[&self.camera_buffer,&self.night_buffer],&self.lamps,&self.beam,[&self.shadow,&self.above]);
+   bind:view(&self.camera_buffer),above:view(&above_buffer),above_buffer,high:highest(device,&self.above)});
+  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,[&self.camera_buffer,&self.night_buffer],&self.lamps,&self.beam,[&self.shadow,&self.above,&self.high]);
  }
 
  /// `half_extent` is the distance from the map centre to its edge along x and y.
@@ -673,12 +692,12 @@ impl WorldRenderer {
  /// What the lamps light, seen from above with north at the top: the colour, and as the alpha how high the lamp hangs, from -`LOWEST` to `LOWEST`.
  pub fn set_lamps(&mut self,side:u32,pixels:&[u8]){
   self.lamps=light_view(&self.gpu,side,side,pixels);
-  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,[&self.camera_buffer,&self.night_buffer],&self.lamps,&self.beam,[&self.shadow,&self.above]);
+  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,[&self.camera_buffer,&self.night_buffer],&self.lamps,&self.beam,[&self.shadow,&self.above,&self.high]);
  }
  /// The picture of the beam of headlights, RGBA.
  pub fn set_beam(&mut self,width:u32,height:u32,pixels:&[u8]){
   self.beam=light_view(&self.gpu,width,height,pixels);
-  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,[&self.camera_buffer,&self.night_buffer],&self.lamps,&self.beam,[&self.shadow,&self.above]);
+  self.camera_bind=camera_group(&self.gpu,&self.camera_layout,[&self.camera_buffer,&self.night_buffer],&self.lamps,&self.beam,[&self.shadow,&self.above,&self.high]);
  }
 
  /// One mesh drawn once per instance transform.
@@ -876,7 +895,14 @@ impl WorldRenderer {
   let clear:[f64;3]=std::array::from_fn(|i|f64::from(sky[i]+(color[i]-sky[i])*(1.0-(-w.fog*8.0).exp())));
   let mut encoder=self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("world frame")});
   if let Some(modern)=self.modern.as_ref().filter(|_|hard>0.0){self.cast(&mut encoder,modern,shadow,false);}
-  if let (Some(modern),Some(above))=(&self.modern,shone){self.cast(&mut encoder,modern,above,true);}
+  if let (Some(modern),Some(above))=(&self.modern,shone) {
+   self.cast(&mut encoder,modern,above,true);
+   let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("high pass"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&self.high,resolve_target:None,
+    ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::WHITE),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+   pass.set_pipeline(&modern.high.0);
+   pass.set_bind_group(0,&modern.high.1,&[]);
+   pass.draw(0..3,0..1);
+  }
   let (hot,air):(Vec<_>,Vec<_>)=self.runs.iter().map(|(cloud,range)|(&self.clouds[*cloud],range.clone())).partition(|(cloud,_)|cloud.air==Air::Bends);
   // With more samples a pixel the picture is drawn elsewhere, and each pass ends with bringing it to the window.
   let (picture,window)=self.modern.as_ref().map_or((&view,None),|modern|(&modern.picture,Some(&view)));

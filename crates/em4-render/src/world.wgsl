@@ -17,6 +17,7 @@ struct Lamp { at: vec4<f32>, color: vec4<f32>, along: vec4<f32>, across: vec4<f3
 struct Night { above: mat4x4<f32>, count: vec4<f32>, cells: array<vec4<u32>, 512>, lamps: array<Lamp, 128> };
 @group(0) @binding(6) var<uniform> night: Night;
 @group(0) @binding(7) var above_texture: texture_depth_2d;
+@group(0) @binding(8) var high_texture: texture_2d<f32>;
 @group(1) @binding(0) var color_texture: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var floor_texture: texture_2d_array<f32>;
@@ -30,6 +31,11 @@ struct Night { above: mat4x4<f32>, count: vec4<f32>, cells: array<vec4<u32>, 512
 @group(2) @binding(1) var scene_open: texture_2d<f32>;
 @group(2) @binding(2) var scene_sampler: sampler;
 
+// The places of so many samples, spread evenly over a circle.
+fn disc(i: i32, count: f32) -> vec2<f32> {
+ let turn = f32(i) * 2.39996;
+ return vec2<f32>(cos(turn), sin(turn)) * sqrt((f32(i) + 0.5) / count);
+}
 // How much of the sun gets here, from 0 to 1.
 fn sunny(world: vec3<f32>, n: vec3<f32>) -> f32 {
  // A step off the surface keeps it from throwing a shadow on itself.
@@ -37,12 +43,18 @@ fn sunny(world: vec3<f32>, n: vec3<f32>) -> f32 {
  let uv = vec2<f32>(at.x, -at.y) * 0.5 + 0.5;
  let rim = max(abs(at.x), abs(at.y));
  if (rim >= 1.0 || at.z >= 1.0) { return 1.0; }
- let step = 1.0 / vec2<f32>(textureDimensions(shadow_texture));
+ let size = vec2<f32>(textureDimensions(shadow_texture));
+ // How far off what throws the shadow is on average: the edge is sharp at the foot of a pole and soft at the end of its shadow.
+ var off = vec2<f32>(0.0, 0.0001);
+ for (var i = 0; i < 12; i++) {
+  let deep = textureLoad(shadow_texture, vec2<i32>(clamp(uv * size + disc(i, 12.0) * 7.0, vec2<f32>(0.0), size - 1.0)), 0);
+  if (deep < at.z) { off += vec2<f32>(at.z - deep, 1.0); }
+ }
+ let depth = length(vec3<f32>(camera.shadow[0].z, camera.shadow[1].z, camera.shadow[2].z));
+ let soft = clamp(off.x / off.y / depth * 0.022 / camera.texel.x, 1.4, 7.0) / size;
  var sum = 0.0;
- for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-  sum += textureSampleCompareLevel(shadow_texture, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * step * 1.3, at.z);
- } }
- return mix(sum / 9.0, 1.0, smoothstep(0.9, 1.0, rim));
+ for (var i = 0; i < 20; i++) { sum += textureSampleCompareLevel(shadow_texture, shadow_sampler, uv + disc(i, 20.0) * soft, at.z); }
+ return mix(sum / 20.0, 1.0, smoothstep(0.9, 1.0, rim));
 }
 // The colours of the light run from the side that is turned away from the sun to the one that faces it.
 fn shade(normal: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
@@ -82,27 +94,60 @@ fn lamps(world: vec3<f32>) -> vec3<f32> {
  }
  return light * camera.rain.w * 4.0;
 }
+// The highest of what stands in each square of the view from above and close around it. Where a ray passes over that, nothing can be in its way.
+const SQUARE: i32 = 16;
+@fragment fn fs_high(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+ let size = vec2<i32>(textureDimensions(above_texture));
+ let corner = vec2<i32>(position.xy) * SQUARE;
+ var least = 1.0;
+ for (var y = -14; y < SQUARE + 14; y += 1) { for (var x = -14; x < SQUARE + 14; x += 1) {
+  least = min(least, textureLoad(above_texture, clamp(corner + vec2<i32>(x, y), vec2<i32>(0), size - 1), 0));
+ } }
+ return vec4<f32>(least);
+}
+// Where on a lamp the rays end, across the way there and up, as parts of how large it is. What gets here of each makes the edge of a shadow
+// the softer the farther it is from what throws it.
+const ENDS: array<vec2<f32>, 4> = array<vec2<f32>, 4>(vec2<f32>(-0.75, 0.25), vec2<f32>(-0.25, -0.75), vec2<f32>(0.25, 0.75), vec2<f32>(0.75, -0.25));
+const BULB: f32 = 12.0;
 // How much of a lamp gets here past what stands between, from 0 to 1. The way there is held against how high everything is, seen from above.
 fn reaches(world: vec3<f32>, n: vec3<f32>, lamp: vec3<f32>, spare: f32) -> f32 {
+ let size = f32(textureDimensions(above_texture).x);
+ // How many units a pixel seen from above is wide.
+ let texel = 2.0 / (night.above[0].x * size);
  // A wall starts well in front of itself: seen from above it is as wide as a pixel, and its ledges are walls to what is under them.
- let start = world + n * mix(24.0 + 3.0 / (night.above[0].x * f32(textureDimensions(above_texture).x)), 5.0, abs(n.z)) + vec3<f32>(0.0, 0.0, 2.0);
+ let start = world + n * mix(24.0 + 1.5 * texel, 5.0, abs(n.z)) + vec3<f32>(0.0, 0.0, 2.0);
  let far = distance(start, lamp);
  // What holds the lamp stands in its own light.
  let most = 1.0 - spare / max(far, 1.0);
  if (most <= 0.0) { return 1.0; }
- let steps = clamp(far / 7.0, 6.0, 56.0);
- let size = vec2<f32>(textureDimensions(above_texture));
- let jitter = fract(sin(dot(world, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.547);
- var open = 1.0;
- for (var i = 0.0; i < steps; i += 1.0) {
-  let t = (i + jitter) / steps * most;
-  let at = night.above * vec4<f32>(mix(start, lamp, t), 1.0);
-  let deep = textureLoad(above_texture, vec2<i32>(clamp(vec2<f32>(at.x, -at.y) * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(0.9999)) * size), 0);
-  // The farther off what stands in the way is, the softer its edge.
-  open = min(open, 1.0 - (at.z - deep) / -night.above[2].z / (8.0 + 0.15 * t * far));
-  if (open <= 0.0) { return 0.0; }
+ let way = lamp - start;
+ let side = normalize(vec3<f32>(-way.y, way.x, 0.001));
+ // As parts of the view from above, with how deep it is. What is no more than four units higher than the ray does not count.
+ let begin = (night.above * vec4<f32>(start + vec3<f32>(0.0, 0.0, 4.0), 1.0)).xyz * vec3<f32>(0.5, -0.5, 1.0) + vec3<f32>(0.5, 0.5, 0.0);
+ let turn = mat3x3<f32>(night.above[0].xyz, night.above[1].xyz, night.above[2].xyz);
+ let to = turn * way * most * vec3<f32>(0.5, -0.5, 1.0);
+ let across = turn * side * BULB * most * vec3<f32>(0.5, -0.5, 1.0);
+ let up = turn * vec3<f32>(0.0, 0.0, BULB * most);
+ let squares = clamp(ceil(length(to.xy) * size / f32(SQUARE)), 1.0, 40.0);
+ let inside = clamp(ceil(length(to.xy) * size / squares), 2.0, 16.0);
+ let last = vec2<i32>(textureDimensions(high_texture)) - 1;
+ var ends = ENDS;
+ var open = vec4<f32>(1.0);
+ for (var s = 0.0; s < squares; s += 1.0) {
+  let middle = begin + to * (s + 0.5) / squares;
+  let highest = textureLoad(high_texture, clamp(vec2<i32>(middle.xy * size) / SQUARE, vec2<i32>(0), last), 0).r;
+  if (highest > middle.z + 0.5 * abs(to.z) / squares + abs(up.z)) { continue; }
+  for (var i = 0.0; i < inside; i += 1.0) {
+   for (var r = 0; r < 4; r++) {
+    if (open[r] <= 0.0) { continue; }
+    let t = (s + (i + 0.125 + 0.25 * f32(r)) / inside) / squares;
+    let at = begin + (to + across * ends[r].x + up * ends[r].y) * t;
+    open[r] = min(open[r], textureSampleCompareLevel(above_texture, shadow_sampler, at.xy, at.z));
+   }
+  }
+  if (all(open <= vec4<f32>(0.0))) { return 0.0; }
  }
- return open;
+ return dot(open, vec4<f32>(0.25));
 }
 // What the lamps near here give to a surface, and what of that it throws straight to the eye while it is wet.
 struct Glare { light: vec3<f32>, gleam: vec3<f32> };
@@ -154,7 +199,15 @@ fn near_lamps(normal: vec3<f32>, world: vec3<f32>) -> Glare {
 }
 fn lit(color: vec3<f32>, n: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
  let near = near_lamps(n, world);
- return color * (shade(n, world) + lamps(world) + near.light) + near.gleam * (0.3 + 3.0 * color);
+ let plain = color * (shade(n, world) + lamps(world));
+ let sum = plain + color * near.light + near.gleam * (0.3 + 3.0 * color);
+ // What a lamp makes brighter than the screen can show runs softly into its brightest and pales there. It would be a flat patch of one colour.
+ let most = max(sum.r, max(sum.g, sum.b));
+ let knee = max(0.5, max(plain.r, max(plain.g, plain.b)));
+ if (most <= knee || knee >= 1.0) { return sum; }
+ let room = 1.0 - knee;
+ let soft = 1.0 - room * exp((knee - most) / room);
+ return mix(sum * soft / most, vec3<f32>(soft), 0.35 * smoothstep(1.0, 4.0, most));
 }
 // How much of what is seen here the fog leaves. The fourth number of a position on the screen is one over its distance.
 fn left(position: vec4<f32>) -> f32 { return exp(-camera.fog.w / position.w); }
@@ -164,7 +217,8 @@ struct ModelIn {
  @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>,
  @location(3) m0: vec4<f32>, @location(4) m1: vec4<f32>, @location(5) m2: vec4<f32>, @location(6) m3: vec4<f32>,
 };
-struct ModelOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) uv: vec2<f32>, @location(4) world: vec3<f32> };
+// Where a triangle covers only a corner of a pixel, the middle of that lies beyond its rim: what the light needs is taken from inside.
+struct ModelOut { @builtin(position) position: vec4<f32>, @location(0) @interpolate(perspective, centroid) normal: vec3<f32>, @location(1) uv: vec2<f32>, @location(4) @interpolate(perspective, centroid) world: vec3<f32> };
 fn placed(v: ModelIn) -> ModelOut {
  let model = mat4x4<f32>(v.m0, v.m1, v.m2, v.m3);
  var out: ModelOut;
@@ -202,7 +256,7 @@ fn blended(v: ModelOut, least: f32, most: f32) -> vec4<f32> {
  if (texel.a < least || texel.a >= most) { discard; }
  return vec4<f32>(fogged(v.position, lit(texel.rgb, v.normal, v.world)), texel.a);
 }
-struct ShinyOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) seen: vec3<f32>, @location(3) facing: vec3<f32>, @location(4) world: vec3<f32> };
+struct ShinyOut { @builtin(position) position: vec4<f32>, @location(0) @interpolate(perspective, centroid) normal: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) seen: vec3<f32>, @location(3) facing: vec3<f32>, @location(4) @interpolate(perspective, centroid) world: vec3<f32> };
 @vertex fn vs_shiny(v: ModelIn) -> ShinyOut {
  let model = placed(v);
  // The first two rows of the camera matrix are the right and up of the screen, stretched by the lens; w is the depth.
@@ -345,12 +399,12 @@ fn swell(at: vec2<f32>) -> vec2<f32> {
  let both = a - b - c + d;
  return du * vec2<f32>(b - a + both * u.y, c - a + both * u.x);
 }
-fn waves(at: vec2<f32>, away: f32) -> vec3<f32> {
+fn waves(at: vec2<f32>, away: f32, sizes: i32) -> vec3<f32> {
  let t = camera.water.x;
  var slope = vec2<f32>(0.0);
  var place = at; var long = 150.0; var turn = mat2x2<f32>(1.0, 0.0, 0.0, 1.0);
  let turned = mat2x2<f32>(0.6, 0.8, -0.8, 0.6);
- for (var i = 0; i < 5; i++) {
+ for (var i = 0; i < sizes; i++) {
   // Waves smaller than a pixel would only flicker.
   slope += swell(place / long + vec2<f32>(0.35, 0.2) * t * (1.0 + f32(i) * 0.5)) * turn * clamp(long * 500.0 / away - 0.5, 0.0, 1.0);
   place = turned * place; turn = turned * turn; long *= 0.52;
@@ -361,7 +415,7 @@ fn waves(at: vec2<f32>, away: f32) -> vec3<f32> {
 fn mirrored_scene(place: vec3<f32>, way: vec3<f32>) -> vec4<f32> {
  let size = vec2<f32>(textureDimensions(scene_open));
  var before = 0.0; var t = 6.0;
- for (var i = 0; i < 56; i++) {
+ for (var i = 0; i < 44; i++) {
   let p = camera.view_proj * vec4<f32>(place + way * t, 1.0);
   let uv = vec2<f32>(p.x, -p.y) / p.w * 0.5 + 0.5;
   if (p.w <= 1.0 || any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { break; }
@@ -378,26 +432,34 @@ fn mirrored_scene(place: vec3<f32>, way: vec3<f32>) -> vec4<f32> {
    let rim = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
    return vec4<f32>(textureSampleLevel(scene_texture, scene_sampler, hit, 0.0).rgb, smoothstep(0.0, 0.08, rim));
   }
-  before = t; t = t * 1.08 + 6.0;
+  before = t; t = t * 1.11 + 6.0;
  }
  return vec4<f32>(0.0);
 }
 @fragment fn fs_river(v: ModelOut) -> @location(0) vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv - v.normal.xy * camera.water.x);
  let away = distance(camera.eye.xyz, v.world);
- let n = waves(v.world.xy, away);
+ let n = waves(v.world.xy, away, 5);
  let seen = (v.world - camera.eye.xyz) / away;
  var r = reflect(seen, n);
  r.z = abs(r.z) + 0.02; r = normalize(r);
+ // The small waves would have each pixel mirror another thing. Only the long ones bend what is mirrored, the others blur it, the more the farther it is from the water.
+ let calm = waves(v.world.xy, away, 2);
+ var found = vec4<f32>(0.0);
+ for (var i = 0; i < 4; i++) {
+  var one = reflect(seen, normalize(calm + vec3<f32>(disc(i, 4.0) * 0.012, 0.0)));
+  one.z = abs(one.z) + 0.02;
+  let part = mirrored_scene(v.world, normalize(one));
+  found += vec4<f32>(part.rgb * part.a, part.a) * 0.25;
+ }
  // The picture of the sky is made to be added to a colour, so it needs the blue behind it, and in fog the sky is as thick as what else is mirrored.
  let clouds = textureSampleLevel(sky_texture, color_sampler, r.xy / (2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0))) + 0.5, 2.0).rgb;
  let sky = mix(camera.fog.rgb, (clouds + vec3<f32>(0.2, 0.3, 0.42)) * day(), exp(-camera.fog.w * 8000.0));
- let found = mirrored_scene(v.world, r);
  // Real water would mirror less from so high above, but then little of it were left to see.
  let shine = 0.25 + 0.75 * pow(1.0 - clamp(-dot(seen, n), 0.0, 1.0), 3.0);
  let bed = lit(texel.rgb, n, v.world);
  let sun = camera.sun.w * sunny(v.world, vec3<f32>(0.0, 0.0, 1.0)) * pow(max(dot(r, normalize(camera.sun.xyz)), 0.0), 400.0) * 2.0;
- let water = mix(bed, mix(sky, found.rgb, found.a), shine) + camera.light[16].rgb * sun;
+ let water = mix(bed, sky * (1.0 - found.a) + found.rgb, shine) + camera.light[16].rgb * sun;
  // Where it gets shallow the ground shows through. What stands in front of it is no ground.
  let deep = textureLoad(scene_open, vec2<i32>(v.position.xy * 0.5), 0).g - 1.0 / v.position.w;
  return vec4<f32>(fogged(v.position, water), texel.a * select(1.0, clamp(deep / 25.0, 0.0, 1.0), deep > 0.0));
