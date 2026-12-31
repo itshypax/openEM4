@@ -558,6 +558,8 @@ Any floor of the game or the mod can be laid under the map, or a picture of your
 
 "Neue Karte" in the list of the maps of the game or of a mod begins with a flat, empty map that can use all that game or mod brings. Such a map has no script, so nothing happens on it by itself.
 
+The page of the map also gives it goals: all fires out, all victims taken away, all gangsters arrested, everybody decontaminated. It can be lost by dead civilians or after some minutes, and have a budget and a briefing. The editor writes this as a script of a mission next to the map, `<name>.script`, in the language of the game. Such a script takes the place of the one the game has for the map, with everything that happens in it, and no incidents come by themselves any more. Whoever wants more than the editor offers deletes the first line of the script and writes on; the editor then leaves it alone and copies it along when the map is saved under another name. A goal that is reached from the start counts at once.
+
 How a mission is scored is set on the page of the map: for each of the seven counts how much is still good, how much is bad and its share. The scoring is saved once the shares make 100.
 
 Places that can burn without belonging to an object are set with how far they reach, their material and what they show. They catch fire from what burns near them or from a script. An object is set on fire from the start in its own panel.
@@ -576,4 +578,4 @@ The weather at the start, the colour of the fog, the picture for the light throu
 
 All maps of the game and the installed mods were written again with every area, trigger, path, spawn point, waiting point, stop, gate, camera, liquid and fire rewritten, and came out as long as they had been. What differs are the last digits of some boxes, the boxes of areas without points and the number for the next new object. A stop, a lake and a fire were added to each of them and taken away again.
 
-The goals of a mission stay as they are, for its script sets them. On the three BigMap maps the place of the scoring was not found, and the page leaves it out there. The places are not shown where deliverers get out, a third kind of stop in 8 maps. 35 of the maps have no sounds of the surroundings, and in those no waiting points can be set. A person that is the very last record of a map cannot be removed, since where it ends is not known. Clicks and keys were called from a test, not made with a mouse.
+On the three BigMap maps the place of the scoring was not found, and the page leaves it out there. The places are not shown where deliverers get out, a third kind of stop in 8 maps. 35 of the maps have no sounds of the surroundings, and in those no waiting points can be set. A person that is the very last record of a map cannot be removed, since where it ends is not known. Clicks and keys were called from a test, not made with a mouse.

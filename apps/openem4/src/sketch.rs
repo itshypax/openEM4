@@ -3,7 +3,7 @@ use std::{fs,ops::Range,path::Path};
 use egui::{Color32,Pos2,Stroke};
 use em4_formats::{e4m::{ground_z,Course,Gate,Liquid,Map,Medium,Sky,View,Waits,CELL,EVERYONE},e4m_draw::{Drawing,Line,Shape},e4p_assembly::FireEffect};
 use em4_render::camera::{transform_point,Mat4};
-use crate::{assets,scripts::Stage,weather::Weather};
+use crate::{assets,goals::{self,Goals},scripts::Stage,weather::Weather};
 
 /// How near in points a click has to be to a point and to a line.
 const NEAR:[f32;2]=[9.0,7.0];
@@ -36,7 +36,7 @@ fn title(line:&Line)->String{
 
 /// What takes one change back.
 #[derive(Debug,PartialEq)]
-pub enum Undo {Line(usize,Line,bool),Ground(Vec<(usize,u16)>,Vec<(u64,[f64;3])>),Weather(Sky,String),View(Option<View>),Hour(Option<[u32;3]>),Scoring([[u32;3];7]),Cameras(Vec<(String,View)>)}
+pub enum Undo {Line(usize,Line,bool),Ground(Vec<(usize,u16)>,Vec<(u64,[f64;3])>),Weather(Sky,String),View(Option<View>),Hour(Option<[u32;3]>),Scoring([[u32;3];7]),Goals(Option<Goals>),Cameras(Vec<(String,View)>)}
 struct Drawn {line:Line,gone:bool,touched:bool}
 impl Drawn {
  fn whole(&self)->bool{self.line.points.len()>=self.line.least()}
@@ -106,6 +106,8 @@ pub struct Sketch {
  hour:Option<[u32;3]>,timed:bool,
  /// What the mission is scored by, all noughts for no scoring, or nothing where the map has no place for it.
  scoring:Option<[[u32;3];7]>,scored:bool,
+ /// What the map is won and lost by, whether that changed, and whether it has a script somebody wrote by hand instead.
+ pub goals:Option<Goals>,pub aimed:bool,pub scripted:bool,
  cameras:Vec<(String,View)>,filmed:bool,
  /// The water as the picture has it.
  wet:Vec<Liquid>,
@@ -149,7 +151,7 @@ impl Sketch {
  pub fn new(root:&Path,map:&Map)->Self{
   let lines=map.areas.iter().map(Line::from).chain(map.triggers.iter().map(Line::from)).chain(map.paths.iter().map(Line::from)).chain(map.spawn_points.iter().map(Line::from)).chain(map.stops.iter().map(Line::from)).chain(map.liquids.iter().map(Line::from)).chain(map.fires.iter().map(Line::from)).chain(map.halts.iter().map(Line::from)).chain(map.gates.iter().map(Line::from)).map(|line|Drawn{line,gone:false,touched:false}).collect();
   Self{lines,chosen:None,point:None,held:false,drawing:None,brush:Brush::Raise,radius:400.0,force:100.0,stroke:None,waiting:Vec::new(),shaped:false,sky:map.sky,light:map.light.clone(),weathered:false,relit:false,
-   view:map.view,viewed:false,hour:map.hour,timed:false,scoring:None,scored:false,cameras:map.cameras.clone(),filmed:false,wet:map.liquids.clone(),grounds:grounds(root),materials:materials(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
+   view:map.view,viewed:false,hour:map.hour,timed:false,scoring:None,scored:false,goals:None,aimed:false,scripted:false,cameras:map.cameras.clone(),filmed:false,wet:map.liquids.clone(),grounds:grounds(root),materials:materials(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
  }
  /// The places of what is drawn go to where the ground is: each point of a path, and an area as a whole to its lowest one.
  fn settle(line:&mut Line,height:&impl Fn(f32,f32)->f32){
@@ -292,6 +294,7 @@ impl Sketch {
    Undo::Cameras(cameras)=>self.cameras=cameras,
    Undo::Hour(hour)=>{self.hour=hour;self.dial(stage);}
    Undo::Scoring(rows)=>self.scoring=Some(rows),
+   Undo::Goals(goals)=>self.goals=goals,
   }
  }
  /// The button goes down to work the ground.
@@ -593,6 +596,16 @@ impl Sketch {
     self.dial(stage);
    }
   }
+  ui.add_space(6.0);
+  if self.scripted{ui.strong("Ziele");ui.label("Neben der Karte liegt ein selbst geschriebenes Skript. Es bleibt, wie es ist.");}
+  else{
+   let was=self.goals.clone();
+   goals::show(ui,&mut self.goals);
+   if self.goals!=was {
+    if self.goals.is_some()!=was.is_some()||!matches!(undo.last(),Some(Undo::Goals(_))){undo.push(Undo::Goals(was));}
+    (self.aimed,self.changed)=(true,true);
+   }
+  }
   self.score(ui,undo);
   ui.add_space(6.0);
   ui.strong("Startansicht");
@@ -608,7 +621,7 @@ impl Sketch {
    ui.horizontal(|ui|{
     // Scripts find it by its name, which has only letters the map can hold and at least one of them.
     let was=name.clone();
-    if ui.add(egui::TextEdit::singleline(name).char_limit(40).desired_width(110.0)).changed()&&(name.is_empty()||!name.bytes().all(|c|c.is_ascii_graphic())){*name=was;}
+    if ui.add(egui::TextEdit::singleline(name).char_limit(40).desired_width(80.0)).changed()&&(name.is_empty()||!name.bytes().all(|c|c.is_ascii_graphic())){*name=was;}
     if ui.small_button("Ansehen").clicked(){look=Some(*view);}
     if ui.small_button("So wie jetzt").clicked(){(*view,set)=(self.eye.look,true);}
     if ui.small_button("Entfernen").clicked(){(gone,set)=(Some(i),true);}

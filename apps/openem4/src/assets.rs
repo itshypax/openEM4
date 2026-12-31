@@ -29,6 +29,11 @@ pub fn own_floor(map:&Path,reference:&str)->Option<PathBuf>{
  let file=floor_beside(map);
  (origin(map).is_some()&&file.file_name()?.to_str()?==reference.rsplit(['/','\\']).next()?&&file.is_file()).then_some(file)
 }
+/// The script the player gave a map of his own.
+pub fn own_script(map:&Path)->Option<PathBuf>{
+ let file=map.with_extension("script");
+ (origin(map).is_some()&&file.is_file()).then_some(file)
+}
 /// The file with the floor of a map.
 pub fn floor(root:&Path,map:&Path,reference:&str)->Option<PathBuf>{
  own_floor(map,reference).or_else(||resolve_game_ref(root,reference)).or_else(||Some(home(map).with_extension("eft")).filter(|file|file.is_file()))

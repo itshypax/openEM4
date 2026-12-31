@@ -2422,7 +2422,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   Ok::<_,String>((renderer,loader,built))
  });
  // The mission sets the map up before anything is shown: what it hides is never drawn.
- let mut scripts=(options.scripts||options.join.is_some()||options.edit).then(||Scripts::load(&root,&map,&name));
+ let mut scripts=(options.scripts||options.join.is_some()||options.edit).then(||Scripts::load(&root,&map,map_path));
  // Without a sound device the game runs silent.
  let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().filter(|_|!options.serve&&!options.edit).map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.settings.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.settings.music}});
  let mut unseen=HashSet::new();
@@ -2435,7 +2435,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
    Err(error)=>{
     eprintln!("the saved game cannot be loaded: {error}");
     told=Some("Der Spielstand lässt sich nicht laden, die Karte beginnt von vorn.".to_string());
-    *playing=Scripts::load(&root,&map,&name);
+    *playing=Scripts::load(&root,&map,map_path);
    },
   }
  }

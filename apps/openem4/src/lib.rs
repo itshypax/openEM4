@@ -7,6 +7,7 @@ pub mod editor;
 pub mod film;
 pub mod funds;
 pub mod game;
+pub mod goals;
 pub mod hud;
 pub mod ladder;
 pub mod lamps;

@@ -6,7 +6,7 @@ use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,pat
 use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Gate,Halt,Landing,Liquid,Map,Medium,Scoring,Stop,Talk,Trigger,View,Waits,EVERYONE},e4p_assembly::{self,FireChild},emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{funds::Funds,game::{word,Word},hud};
-use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
+use crate::{assets,daylight,goals,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
 mod crowd;
 mod desk;
 mod exists;
@@ -1699,6 +1699,8 @@ impl Stage {
   let counted=match what.as_str() {
    "burning objects"=>self.things().filter(|thing|burns(thing)&&object(thing)).count(),
    "burning houses"=>self.things().filter(|thing|burns(thing)&&house(thing)).count(),
+   // Only the scripts of the editor ask for these: the fires a map has on its ground.
+   "burning places"=>self.things().filter(|thing|thing.kind==LOOSE_FIRE&&burns(thing)).count(),
    "burnt objects"=>self.things().filter(|thing|thing.burnt==BURNT&&object(thing)).count(),
    "burnt vehicles"=>self.things().filter(|thing|thing.burnt==BURNT&&thing.kind==VEHICLE).count(),
    "burnt houses"=>self.things().filter(|thing|thing.burnt==BURNT&&house(thing)).count(),
@@ -5019,7 +5021,8 @@ impl Scripts {
  }
  /// The scripts of a map: every command of the game and of the mod, the mod's first, and the
  /// script of the mission, with the things and places of the map.
- pub fn load(root:&Path,map:&Map,map_name:&str)->Scripts{
+ pub fn load(root:&Path,map:&Map,file:&Path)->Scripts{
+  let map_name=&*assets::map_name(file);
   let mut stage=Stage{root:Some(root.to_path_buf()),grounds:assets::Grounds::load(root),..Default::default()};
   let prototypes:Vec<&str>=map.objects.iter().map(|object|object.prototype.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
   stage.meet(&prototypes);
@@ -5082,8 +5085,13 @@ impl Scripts {
     commands.insert(file.file_name().map(|n|n.to_string_lossy().to_lowercase()).unwrap_or_default(),file);
    }
   }
-  let (mission,campaign)=script_of(root,map_name);
+  let own=assets::own_script(file);
+  let (mission,campaign)=own.clone().map_or_else(||script_of(root,map_name),|own|(Some(own),false));
   scripts.campaign=campaign;
+  if let Some(goals)=own.as_ref().and_then(|own|goals::Goals::read(&std::fs::read(own).ok()?)) {
+   if !goals.briefing.is_empty(){scripts.interp.host.briefing=Some((file.file_stem().unwrap_or_default().to_string_lossy().into_owned(),goals.briefing));}
+   if goals.budget>0{scripts.interp.host.freeplay.funds=Some(Funds::mission(goals.budget));}
+  }
   if scripts.campaign {
    if let Some(mission)=assets::mission(root,map_name) {
     scripts.interp.host.brief(&mission.name,&format!("ID_{:02}",mission.index));
@@ -5091,11 +5099,11 @@ impl Scripts {
     if mission.budget>0{scripts.interp.host.freeplay.funds=Some(Funds::mission(mission.budget));}
    }
   }
-  let (clock,pace)=daylight::start(root,map_name,scripts.campaign,map.hour);
+  let (clock,pace)=daylight::start(root,map_name,scripts.campaign||own.is_some(),map.hour);
   (scripts.interp.host.clock,scripts.interp.host.pace)=(Some(clock),pace);
   // No script of the free play puts music on, while the table has some under these two names.
   if !scripts.campaign{
-   scripts.interp.host.freeplay(map_name);
+   if own.is_none(){scripts.interp.host.freeplay(map_name);}
    let name=if map_name.eq_ignore_ascii_case("dfreeplay"){"freeplay_d"}else{"freeplay"};
    scripts.interp.host.music=Music::load(root,name,0.0);
   }
@@ -7298,6 +7306,30 @@ mod tests {
   // The hidden one is not counted, and the two from the water are not added on top of those added before.
   let log=&scripts.stage().log;
   assert!(log.len()>2&&log.iter().enumerate().all(|(at,line)|*line==format!("3 {}",at+1)),"{log:?}");
+ }
+ #[test] fn a_map_is_won_and_lost_by_the_goals_of_the_editor(){
+  let play=|words:&str,change:&dyn Fn(&mut Stage)|{
+   let mut stage=stage();
+   for (id,role) in [(80,GANGSTER),(81,CIVILIAN),(82,CIVILIAN)]{let mut one=Thing::new(id,"one","",PERSON,[0.0;3]);one.role=role;stage.add(one);}
+   stage.method(81,"Injure",&[]);
+   let script=goals::Goals::read(goals::Goals::default().script().replace("goals: fires injured deaths=4 minutes=0",&format!("goals: {words}")).as_bytes()).unwrap().script();
+   let mut scripts=Scripts::new(stage);
+   scripts.mission=Some(scripts.add(&script).unwrap());
+   scripts.start();
+   for _ in 0..8{scripts.step(0.5);}
+   let open=scripts.outcome.is_none();
+   change(scripts.stage());
+   for _ in 0..140{scripts.step(0.5);}
+   assert!(scripts.interp.unknown.is_empty(),"{:?}",scripts.interp.unknown);
+   (open,scripts.stage().objectives.len(),scripts.outcome.as_ref().map(|outcome|(outcome.won,outcome.reason.clone())))
+  };
+  let caught=|stage:&mut Stage|stage.thing_mut(80).unwrap().arrested=true;
+  assert_eq!(play("gangsters deaths=0 minutes=0",&caught),(true,1,Some((true,String::new()))));
+  assert_eq!(play("gangsters injured deaths=0 minutes=0",&caught),(true,2,None));
+  assert_eq!(play("injured deaths=0 minutes=1",&caught),(true,1,Some((false,"Die Zeit ist abgelaufen.".into()))));
+  assert_eq!(play("gangsters deaths=1 minutes=0",&|stage|{stage.method(82,"Kill",&[]);}).2,Some((false,"TOO_MANY_DIED".into())));
+  // What is reached from the start counts at once.
+  assert_eq!(play("fires contaminated deaths=0 minutes=0",&|_|{}),(false,2,Some((true,String::new()))));
  }
  #[test] fn a_mission_hears_what_a_diver_finds_and_what_others_do(){
   let mut stage=stage();

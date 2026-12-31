@@ -8,7 +8,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  let path=Path::new(&file);
  let map=em4_formats::e4m::parse(&fs::read(path)?)?;
  let started=Instant::now();
- let mut scripts=Scripts::load(&assets::data_root(path)?,&map,&assets::map_name(path));
+ let mut scripts=Scripts::load(&assets::data_root(path)?,&map,path);
  println!("{} commands and {} texts loaded in {:.1} s",scripts.commands(),scripts.stage().strings.len(),started.elapsed().as_secs_f32());
  scripts.start();
  for _ in 0..(seconds*10.0) as usize {

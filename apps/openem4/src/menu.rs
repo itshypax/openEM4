@@ -214,7 +214,6 @@ pub fn take_up(map:&Path,game:&Path,host:Option<&coop::Host>)->std::io::Result<(
  anew.spawn().map(|_|())
 }
 
-/// Starts openEM4 anew to change a map.
 /// Puts an empty map for the game or a mod to those of the player.
 fn begin(root:&Path,folder:&Path)->std::io::Result<PathBuf>{
  fs::create_dir_all(folder)?;
@@ -223,6 +222,7 @@ fn begin(root:&Path,folder:&Path)->std::io::Result<PathBuf>{
  fs::write(&map,em4_formats::e4m_write::blank())?;
  Ok(map)
 }
+/// Starts openEM4 anew to change a map.
 fn edit(map:&Path)->std::io::Result<()>{
  Command::new(env::current_exe()?).args(arguments(env::args().skip(1),Some(map),None)).arg("--edit").spawn().map(|_|())
 }
@@ -401,7 +401,7 @@ impl Menu {
   if let Some(map)=likely.filter(|_|picked.is_none()){self.prepare(&map,None);}
   if let Some(map)=dropped {
    match fs::remove_file(&map) {
-    Ok(())=>for beside in [map.with_extension("root"),assets::floor_beside(&map)]{let _=fs::remove_file(beside);},
+    Ok(())=>for beside in [map.with_extension("root"),map.with_extension("script"),assets::floor_beside(&map)]{let _=fs::remove_file(beside);},
     Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht löschen ({error}).")),
    }
    self.sources=self.game.as_deref().map(sources).unwrap_or_default();

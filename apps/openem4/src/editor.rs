@@ -2,7 +2,7 @@
 //! of openEM4 and says which game or mod it belongs to.
 use std::{collections::{BTreeSet,HashMap,HashSet},fs,path::{Path,PathBuf},sync::Arc};
 use em4_formats::{e4m::{Map,View},e4m_draw,e4m_write::{self,Added,Edit,Moved},e4p_assembly,eft::{self,FloorTexture}};
-use crate::{assets,menu,sketch::{Eye,Sketch,Undo},scripts::{Stage,Thing,HOUSE,OBJECT,OPEN_HOUSE,PERSON,VEHICLE}};
+use crate::{assets,goals::Goals,menu,sketch::{Eye,Sketch,Undo},scripts::{Stage,Thing,HOUSE,OBJECT,OPEN_HOUSE,PERSON,VEHICLE}};
 
 /// How far one press of a key or a button turns, and lifts.
 pub const TURN:f64=std::f64::consts::PI/12.0;
@@ -141,6 +141,7 @@ impl Editor {
   let wares=wares(root);
   let mut sketch=Sketch::new(root,map);
   sketch.count(map,&bytes);
+  if let Some(script)=assets::own_script(file).and_then(|file|fs::read(file).ok()){sketch.goals=Goals::read(&script);sketch.scripted=sketch.goals.is_none();}
   sketch.cast=[PERSON,VEHICLE].map(|kind|wares.iter().filter(|ware|SHELVES[ware.shelf].2==kind).map(|ware|(ware.label.clone(),ware.prototype.clone())).collect());
   let floor=Floor{name:map.floor_texture.clone(),own:assets::own_floor(file,&map.floor_texture).and_then(|file|fs::read(file).ok()).map(Arc::new)};
   Self{floor,floored:false,floors:floors(root),relaid:None,root:root.to_path_buf(),bytes,file:file.to_path_buf(),home:assets::home(file),chosen:None,tool:Tool::Objects,sketch,dragged:None,aim:None,placing:None,held:None,undo:Vec::new(),moved:BTreeSet::new(),added:BTreeSet::new(),gone:BTreeSet::new(),named:BTreeSet::new(),lit:BTreeSet::new(),
@@ -348,16 +349,23 @@ impl Editor {
   if self.floor.own.is_some(){self.floor.name=format!("mod:Maps/{}",beside.file_name().unwrap_or_default().to_string_lossy());}
   drawing.floor=(self.floored||self.floor.own.is_some()).then(||self.floor.name.clone());
   let (map,_)=e4m_draw::redraw(&self.bytes,&drawing).and_then(|bytes|e4m_write::rewrite(&bytes,&edit)).map_err(|error|format!("Die Karte lässt sich nicht schreiben ({error})."))?;
+  let new_file=folder.join("new.tmp");
+  let script=if self.sketch.aimed{self.sketch.goals.as_ref().map(|goals|goals.script().into_bytes())}else{assets::own_script(&self.file).and_then(|file|fs::read(file).ok())};
   let write=||{
    fs::create_dir_all(folder)?;
-   let new=folder.join("new.tmp");
-   if let Some(floor)=&self.floor.own{fs::write(&new,&**floor)?;fs::rename(&new,&beside)?;}
-   fs::write(&new,map)?;
+   let kept=file.with_extension("script");
+   match &script {
+    Some(script)=>{fs::write(&new_file,script)?;fs::rename(&new_file,kept)?;},
+    None if kept.exists()=>fs::remove_file(kept)?,
+    None=>{},
+   }
+   if let Some(floor)=&self.floor.own{fs::write(&new_file,&**floor)?;fs::rename(&new_file,&beside)?;}
+   fs::write(&new_file,map)?;
    fs::write(file.with_extension("root"),format!("{}\n{}\n",self.root.display(),self.home.display()))?;
-   fs::rename(&new,&file)
+   fs::rename(&new_file,&file)
   };
   write().map_err(|error|format!("Die Karte lässt sich nicht speichern ({error})."))?;
-  (self.file,self.saved,self.warned)=(file,true,None);
+  (self.file,self.saved,self.warned,self.sketch.aimed)=(file,true,None,false);
   Ok(())
  }
  fn keep(&mut self,stage:&mut Stage,map:&Map)->bool{
@@ -396,7 +404,7 @@ impl Editor {
     Tool::Objects=>{},
     Tool::Ground=>self.sketch.tools(ui),
     Tool::Lines=>if let Some(at)=self.sketch.list(ui,&mut drawn){act=Some(Act::Look(at));},
-    Tool::Setting=>if let Some(view)=self.sketch.setting(ui,stage,&mut drawn){act=Some(Act::See(view));},
+    Tool::Setting=>if let Some(view)=egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|self.sketch.setting(ui,stage,&mut drawn)).inner{act=Some(Act::See(view));},
    }
    self.undo.extend(drawn.into_iter().map(Step::Drawn));
    if std::mem::take(&mut self.sketch.changed){(self.saved,self.warned)=(false,None);self.said.clear();}
@@ -558,6 +566,21 @@ mod tests {
   let found:Vec<_>=kept.objects.iter().map(|object|(object.kind,object.position.map(|v|v.round()))).collect();
   assert_eq!(found,[(16,[-50.0,0.0,0.0]),(2,[110.0,20.0,3.0])]);
   assert_eq!(kept.objects[1].name,"la");
+  // Goals go along under every name, a script written by hand too, and without goals none is left.
+  let script=editor.file.with_extension("script");
+  assert!(!script.exists());
+  (editor.sketch.goals,editor.sketch.aimed)=(Some(Goals::default()),true);
+  assert_eq!(editor.save(&mut stage,&map,&folder),Ok(()));
+  assert_eq!(Goals::read(&fs::read(&script).unwrap()),Some(Goals::default()));
+  fs::write(&script,"// by hand").unwrap();
+  let mut again=Editor::new(&folder,&editor.file,&map,editor.bytes.clone());
+  assert!(again.sketch.scripted);
+  again.name="other".into();
+  assert_eq!(again.save(&mut stage,&map,&folder),Ok(()));
+  assert_eq!(fs::read_to_string(folder.join("other.script")).unwrap(),"// by hand");
+  (editor.sketch.goals,editor.sketch.aimed)=(None,true);
+  assert_eq!(editor.save(&mut stage,&map,&folder),Ok(()));
+  assert!(!script.exists());
   assert!((kept.objects[0].rotation[3]-1.0).abs()<1e-5&&kept.objects[1].bounds[0]==100.0);
   assert_eq!((assets::data_root(&editor.file),assets::map_name(&editor.file)),(Ok(folder.clone()),"test".into()));
   // Turned back, taken away again and brought back.
