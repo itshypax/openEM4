@@ -190,9 +190,11 @@ A firefighter of AUBPlus fetches binder and a broom from his vehicle and works o
 
 Kneeling down, sitting down or falling happens once and leaves him where it ends.
 
+Women and children have a walk, a run and a way of standing of their own; which one a person has follows from the `defanim` of the prototype. Who is hurt while on his feet goes down before he lies there. Who treats or examines somebody kneels down first and gets up afterwards, and so do a scout at work and a marksman who takes aim. Repairing, using a switch, negotiating, asking, diving and spraying each have their animation. Which one belongs to which work was told by the names, no file of the game says it. This changes only how it looks: the work takes as long as before.
+
 ### Carrying the hurt
 
-A stretcher team takes up a hurt person, is drawn with the patient on the stretcher and carries it into an ambulance. The team walks over the patient, sets the stretcher down and lifts it with him on it; putting down goes the other way. A firefighter has no stretcher: he goes to the feet of the hurt, takes a hurt person over his shoulder, walks, stands and puts it down in the animations for that, and the one he carries moves in its own. How the two fit together is read off their poses, not watched in the game. Put down, it lies in front of him. A stretcher slides into the ambulance unseen.
+A stretcher team takes up a hurt person, is drawn with the patient on the stretcher and carries it into an ambulance. The team walks over the patient, sets the stretcher down and lifts it with him on it; putting down goes the other way. A firefighter has no stretcher: he goes to the feet of the hurt, takes a hurt person over his shoulder, walks, stands and puts it down in the animations for that, and the one he carries moves in its own. How the two fit together is read off their poses, not watched in the game. Put down, it lies in front of him. At the door of the ambulance the team is gone, as the game has no animation for loading a stretcher.
 
 A person the map put there is scenery until scripts hurt it, move it or give it an animation; from then on it lies down, walks and is carried like any other. A witness or passer-by the mod sends home walks to the nearest path for persons and along it off the map.
 

@@ -274,21 +274,43 @@ const MOST_POSES:usize=60;
 pub fn load_tool(root:&Path,model_ref:&str)->Result<Mesh,String>{load_part(root,model_ref,None,Shine::None)}
 /// A person in one pose: its vertices and where its right hand is, a matrix by rows, if its skeleton has one.
 pub type Pose=(Vec<Vertex>,Option<[f32;16]>);
+/// What a woman and a child walk and stand in, told by what their prototype has them do when nothing is asked of them.
+fn own_way(usual:&str,animation:&str)->String{
+ match (usual.to_ascii_lowercase().as_str(),animation) {
+  ("idlefemale","walk"|"run"|"idle")=>format!("{animation}female"),
+  ("idle_i","walk"|"run"|"idle")=>format!("{animation}_i"),
+  _=>animation.to_string(),
+ }
+}
+/// The animation in which somebody goes down who is hurt. It ends before he lies, so his last pose goes over into this one.
+pub const FALLS:&str="becomeunconsc";
+pub const LIES:&str="layingwounded01";
+const SETTLES:usize=5;
 /// The body of a person's prototype, the poses of an animation, evenly spread over one cycle, and the seconds a cycle takes.
 pub fn load_poses(root:&Path,prototype:&str,animation:&str)->Result<(Mesh,Vec<Pose>,f32),String>{
- let (model_ref,shine)=resolve_game_ref(root,prototype).and_then(|path|e4p_assembly::parse_file(&path).ok()).and_then(|assembly|Some((assembly.body_model?,assembly.shine)))
+ let (model_ref,shine,usual)=resolve_game_ref(root,prototype).and_then(|path|fs::read(path).ok())
+  .and_then(|bytes|{let assembly=e4p_assembly::parse(&bytes).ok()?;Some((assembly.body_model?,assembly.shine,e4p_assembly::default_animation(&bytes).unwrap_or_default()))})
   .ok_or("prototype names no model")?;
  let (path,mut mesh,skeleton)=read_model(root,&model_ref)?;
  let skeleton=skeleton.ok_or("the model has no bones")?;
- let found=animation_for(root,&model_ref,&skeleton,&mesh,&[animation]).ok_or("no such animation for the bones of the model")?;
+ let found=animation_for(root,&model_ref,&skeleton,&mesh,&[&own_way(&usual,animation),animation]).ok_or("no such animation for the bones of the model")?;
  // A single pose lasts no time and is a cycle all the same, for those who divide by it.
- let cycle=(found.durations.iter().sum::<u32>() as f32/1000.0).max(0.001);
+ let mut cycle=(found.durations.iter().sum::<u32>() as f32/1000.0).max(0.001);
  let count=((cycle*POSES_A_SECOND).round() as usize).clamp(1,MOST_POSES);
  let hand=skeleton.bones.iter().position(|bone|bone.name.eq_ignore_ascii_case("hand_r"));
- let poses=(0..count).filter_map(|i|{
+ let mut poses:Vec<Pose>=(0..count).filter_map(|i|{
   let frame=found.frame_at(cycle*i as f32/count as f32);
   Some((found.pose(frame,&skeleton,&mesh.vertices)?,hand.and_then(|hand|found.places(frame,&skeleton)?.get(hand).copied())))
  }).collect();
+ let down=(animation==FALLS).then(||animation_for(root,&model_ref,&skeleton,&mesh,&[LIES])?.pose(0.0,&skeleton,&mesh.vertices)).flatten();
+ if let Some((last,down))=poses.last().map(|pose|pose.0.clone()).zip(down) {
+  for step in 1..=SETTLES {
+   let part=step as f32/SETTLES as f32;
+   let between=|a:[f32;3],b:[f32;3]|std::array::from_fn(|axis|a[axis]+(b[axis]-a[axis])*part);
+   poses.push((last.iter().zip(&down).map(|(from,to)|Vertex{position:between(from.position,to.position),normal:between(from.normal,to.normal),..*from}).collect(),None));
+  }
+  cycle*=poses.len() as f32/count as f32;
+ }
  find_textures(&path,&mut mesh,shine);
  Ok((mesh,poses,cycle))
 }
@@ -615,6 +637,12 @@ mod tests {
   fs::write(base.join("Data/basedata/wall.dds"),b"wall").unwrap();
   fs::write(base.join("Mods/Test/Models/Cars/Car.DDS"),b"mod").unwrap();
   base
+ }
+ #[test] fn women_and_children_walk_their_own_way(){
+  let ways=|usual|["walk","run","idle","walkequipped"].map(|animation|own_way(usual,animation));
+  assert_eq!(ways("idleFemale"),["walkfemale","runfemale","idlefemale","walkequipped"]);
+  assert_eq!(ways("idle_i"),["walk_i","run_i","idle_i","walkequipped"]);
+  assert_eq!(ways("idle"),["walk","run","idle","walkequipped"]);
  }
  #[test] fn animations_of_mode_0_are_played_once(){
   let text="<adultset>\r\n<animation name=\"SitDown\" mode=\"0\" speed=\"1.0\" />\r\n<animation name=\"walk\" mode=\"1\" speed=\"1.0\" /></adultset>";

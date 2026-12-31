@@ -8,7 +8,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**89 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**90 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/90.svg" width="640" alt="">
 
@@ -16,7 +16,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
-| [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
+| [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **95 %** |
@@ -65,8 +65,8 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 |---|---|
 | Passers-by appear at spawn points, walk the paths of the map, stop at its waiting points, sit on benches, make way for each other and walk round parked vehicles | Where vehicles stand close together somebody still walks through one |
 | Ways round walls and through doors, also inside houses | |
-| Work with the tool in hand, in the animations of the game | How tools lie in the hand was not compared |
-| Carrying the hurt on a stretcher, over the shoulder or by the hand | The stretcher is not seen going into the ambulance |
+| Work with the tool in hand, in the animations of the game; women and children walk their own way, who is hurt falls, who treats kneels down and gets up | How tools lie in the hand was not compared |
+| Carrying the hurt on a stretcher, over the shoulder or by the hand | The stretcher vanishes at the door of the ambulance, the game has no animation for loading it |
 | Arrests, questioning, stopping and sending off civilians | On a roof they walk straight and over the edge |
 
 ### Script API for mods

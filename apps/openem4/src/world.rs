@@ -1848,7 +1848,9 @@ impl Look {
 }
 /// A person scripts created: which look shows it, which instance of that, and where it is. `sent` while it walks.
 /// `drawn` is the model that shows it now and `place` where, `held` the model in its hand and which instance of that, `playing` the animation of its look it stands in and `since` the seconds it has.
-struct Figure {thing:u64,kind:usize,slot:u32,unit:Unit,sent:bool,drawn:Option<ModelId>,place:Mat4,held:Option<(ModelId,u32)>,playing:Option<usize>,since:f32}
+struct Figure {thing:u64,kind:usize,slot:u32,unit:Unit,sent:bool,drawn:Option<ModelId>,place:Mat4,held:Option<(ModelId,u32)>,playing:Option<usize>,since:f32,
+ /// What it plays before that, each once: getting up from the last and down to this. `up` is one who was on his feet a frame ago.
+ before:Vec<usize>,up:bool}
 impl Figure {
  /// Shows it as this model of its look, and takes it out of the one that showed it before.
  fn show(&mut self,renderer:&mut WorldRenderer,model:Option<ModelId>,place:Mat4){
@@ -1856,6 +1858,8 @@ impl Figure {
   if let Some(model)=model{renderer.set_instance(model,self.slot,place);}else{self.let_go(renderer);}
   (self.drawn,self.place)=(model,place);
  }
+ /// Stands in no animation of its own for now, on its feet if it is `up`.
+ fn rest(&mut self,up:bool){self.playing=None;self.up=up;self.before.clear();}
  fn let_go(&mut self,renderer:&mut WorldRenderer){if let Some((model,slot))=self.held.take(){renderer.set_instance(model,slot,NOWHERE);}}
 }
 /// Draws a person of scripts where it stands, or takes it away: `thing` is `None` for one that is gone, hidden or in a vehicle.
@@ -1892,7 +1896,7 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
   });
   looks[kind].still?;
   let slot=(0..FIGURES as u32).find(|slot|!figures.iter().any(|f|f.kind==kind&&f.slot==*slot))?;
-  figures.push(Figure{thing:id,kind,slot,unit:unit(),sent:false,drawn:None,place:NOWHERE,held:None,playing:None,since:0.0});
+  figures.push(Figure{thing:id,kind,slot,unit:unit(),sent:false,drawn:None,place:NOWHERE,held:None,playing:None,since:0.0,before:Vec::new(),up:false});
   Some(figures.len()-1)
  });
  let Some(f)=at.map(|at|&mut figures[at]) else{return false};
@@ -2020,6 +2024,17 @@ fn due(cycles:f32,count:usize,once:bool)->usize{
  let part=if once{cycles.min(1.0)}else{cycles.fract()};
  ((part*count as f32) as usize).min(count-1)
 }
+/// The animations that lead into some others and out of them again, which the poses at their ends show.
+const LEADS:[(&str,&str,&str);5]=[(scripts::TREATING,"kneeldown","standup"),("scout_work","scout_sitdown","scout_standup"),("targetrifle","kneelrifle","standrifle"),
+ ("shootrifle","kneelrifle","standrifle"),(scripts::DIVING_DOWN,"","diverup")];
+/// What somebody plays between two animations. One who was still on the way into the last has nothing to get up from.
+fn between(last:&str,next:&str,up:bool,settled:bool)->[Option<&'static str>;2]{
+ if next==scripts::LYING{return [up.then_some(assets::FALLS),None];}
+ let lead=|name:&str|LEADS.iter().find(|lead|lead.0.eq_ignore_ascii_case(name));
+ let (from,to)=(lead(last),lead(next));
+ if from.map(|lead|lead.2)==to.map(|lead|lead.2){return [None;2];}
+ [from.filter(|_|settled).map(|lead|lead.2),to.map(|lead|lead.1).filter(|name|!name.is_empty())]
+}
 /// The pair of animations in which this person takes somebody over the shoulder or down from there, if it does.
 fn heaves(stage:&Stage,id:u64)->Option<(&'static str,&'static str,f32)>{
  let animation=stage.thing(id)?.animation();
@@ -2051,7 +2066,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    let hangs=animation(renderer,loader,look,if walking{"walkinjured02"}else{rests});
    let model=look.moves[hangs].1.as_ref().map(|gait|pose(gait,seconds)).or(look.still);
    f.show(renderer,model,at);
-   f.playing=None;
+   f.rest(false);
    continue;
   }
   let guard=stage.thing(f.thing).and_then(|thing|thing.guard());
@@ -2065,7 +2080,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    if !walking{f.since+=dt;}
    let model=gait.map(|gait|pose(gait,if walking{seconds}else{f.since})).or(look.still);
    f.show(renderer,model,at);
-   f.playing=None;
+   f.rest(true);
    continue;
   }
   if let Some(&(_,hangs))=roped.iter().find(|roped|roped.0==f.thing) {
@@ -2074,7 +2089,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    f.since+=dt;
    let model=hangs.map(|hangs|animation(renderer,loader,look,hangs)).map(|at|look.moves[at].1.as_ref().map(|gait|pose(gait,f.since)).or(look.still));
    f.show(renderer,model.flatten(),at);
-   f.playing=None;
+   f.rest(false);
    continue;
   }
   let bears=bearers.iter().any(|bearer|bearer.0==f.thing);
@@ -2093,7 +2108,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    // The legs go as far as the person has come, so they slow down with it in a turn.
    let pose=gait.filter(|_|walking&&!(f.unit.hold&&f.unit.speed<1.0)).map(|gait|pose(gait,f.unit.rolled/f.unit.top_speed));
    f.show(renderer,pose.or(look.still),place(f));
-   f.playing=None;
+   f.rest(true);
    if led{continue;}
    let corner=stage.thing(f.thing).is_some_and(Thing::passes).then(||stage.goal(f.thing)).flatten();
    if !walking{f.sent=false;stage.arrived(f.thing);}
@@ -2103,9 +2118,22 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
   let name=stage.thing(f.thing).map_or("",|thing|match thing.animation(){"" =>thing.stance().map_or("",|(stand,_)|stand),name=>name});
   let name=match stage.swims(f.thing){Some((idle,_)) if name.is_empty()||bears=>idle,_ if bears=>heaves(stage,f.thing).map_or("idleinjured",|pair|pair.0),_=>name};
   let playing=(!name.is_empty()).then(||animation(renderer,loader,look,name));
-  if playing!=f.playing{f.playing=playing;f.since=0.0;}
+  if playing!=f.playing {
+   let last=f.playing.map_or("",|at|look.moves[at].0.as_str());
+   let between=if bears{[None;2]}else{between(last,name,f.up,f.before.is_empty())};
+   f.before=between.into_iter().flatten().map(|name|animation(renderer,loader,look,name)).collect();
+   (f.playing,f.since)=(playing,0.0);
+  }
+  f.up=name!=scripts::LYING;
   // The next shot is the same animation from its start.
-  if let Some(since)=stage.since_shot(f.thing){f.since=since as f32-dt;}
+  if let Some(since)=stage.since_shot(f.thing){f.since=since as f32-dt;f.before.clear();}
+  while let Some(&at)=f.before.first() {
+   f.since+=dt;
+   if let Some(gait)=look.moves[at].1.as_ref().filter(|gait|f.since<gait.cycle){let model=pose(gait,f.since);f.show(renderer,Some(model),place(f));break;}
+   f.before.remove(0);
+   f.since=0.0;
+  }
+  if !f.before.is_empty(){continue;}
   let model=match playing.and_then(|at|look.moves[at].1.as_ref()) {
    Some(gait)=>{
     f.since+=dt;
@@ -4190,6 +4218,16 @@ mod tests {
  #[test] fn an_animation_played_once_stays_at_its_end_and_others_go_round(){
   assert_eq!([0.0,0.5,0.99,1.0,2.6].map(|cycles|due(cycles,10,true)),[0,5,9,9,9]);
   assert_eq!([0.0,0.5,0.99,1.0,2.6].map(|cycles|due(cycles,10,false)),[0,5,9,0,5]);
+ }
+ #[test] fn one_who_treats_kneels_down_first_and_gets_up_again(){
+  let kneels=scripts::TREATING;
+  assert_eq!(between("",kneels,true,true),[None,Some("kneeldown")]);
+  assert_eq!(between(kneels,"",true,true),[Some("standup"),None]);
+  // One called off while he still goes down has nothing to get up from, and one who shoots kneels as he did to aim.
+  assert_eq!(between(kneels,"",true,false),[None,None]);
+  assert_eq!(between("targetrifle","shootrifle",true,true),[None,None]);
+  // Who was on his feet falls; who was carried there or lay there when the map began does not.
+  assert_eq!([true,false].map(|up|between("",scripts::LYING,up,true)),[[Some(assets::FALLS),None],[None,None]]);
  }
  #[test] fn a_case_hangs_from_a_lowered_hand_and_a_gun_points_along_it(){
   // An arm that hangs down has the fingers, the x of the hand, down and its z ahead.

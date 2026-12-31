@@ -128,8 +128,10 @@ pub const HEAVES:[(&str,&str,f32);2]=[("getinjuredup","getinjuredup02",2.134),("
 const STRETCHER:[(&str,f32);2]=[("paramedicget",1.168),("paramedicput",1.167)];
 /// The animations of a person that lies hurt and of one that treats it.
 // shortcut: one for every injury, pick it by the reason of the injury once it is known which the game takes.
-const LYING:&str="layingwounded01";
-const TREATING:&str="treatinjured1";
+pub const LYING:&str=crate::assets::LIES;
+pub const TREATING:&str="treatinjured1";
+/// The one of a diver who goes down.
+pub const DIVING_DOWN:&str="diverdown";
 /// What a fire loses of its temperature each second for each unit of energy it is fought with.
 // shortcut: a guess that has an extinguisher put out a burning bag in some ten seconds, measure it in the game.
 const QUENCHING:f64=2.0;
@@ -281,9 +283,10 @@ const DIVING:&str="Diver";
 const PACE:f64=16.0;
 /// The units of a map in a metre.
 const METRE:f64=40.0;
-/// Work one person does on something, as the action a script gives, the name missions hear it by and its seconds.
-const WORK:[(&str,&str,f64);6]=[("PushActionUse","EActionUse",3.0),("PushActionNegotiate","EActionNegotiate",5.0),("PushActionAskPerson","EActionAskPerson",3.0),
- ("PushActionScoutHouse","EActionScout",5.0),("PushActionCheckVictim","EActionCheckVictim",5.0),("PushActionRepair","EActionRepair",10.0)];
+/// Work one person does on something, as the action a script gives, the name missions hear it by, its seconds and how it looks.
+// shortcut: the animations go by their names, no file of the game says which work they are for; compare with the game.
+const WORK:[(&str,&str,f64,&str);6]=[("PushActionUse","EActionUse",3.0,"useobjmid"),("PushActionNegotiate","EActionNegotiate",5.0,"talkmegaphone"),("PushActionAskPerson","EActionAskPerson",3.0,"talkto"),
+ ("PushActionScoutHouse","EActionScout",5.0,"scout_work"),("PushActionCheckVictim","EActionCheckVictim",5.0,TREATING),("PushActionRepair","EActionRepair",10.0,"useobjmid")];
 const BLAST:i64=0;
 /// The dog of a dog team, the animations it searches and barks in, and how loud it does.
 const RESCUE_DOG:&str="mod:Prototypes/Persons/Ambulance/rescuedog.e4p";
@@ -377,10 +380,11 @@ const COUPLING:f32=35.0;
 /// A fire hose in a person's hands, one of `GEAR`.
 const HOSE:i64=0x10;
 const AXE:i64=0x100;
+const EXTINGUISHER:i64=0x80;
 /// Where the samples of tools lie.
 const TOOL_SOUNDS:&str="mod:Audio/FX/equipment/";
 /// What a command asks for that fights fires: a hose or an extinguisher.
-const QUENCHERS:i64=HOSE|0x80;
+const QUENCHERS:i64=HOSE|EXTINGUISHER;
 const ROADBLOCK:i64=0x400;
 /// Marks what a road block can be taken from.
 const HAS_ROADBLOCK:i64=0x200000;
@@ -953,6 +957,11 @@ impl Thing {
   (self.hurt,self.health,self.acting)=(Some(reason),0.0,false);
   // Every animal of the game has this one and none has that of people.
   self.animation=if self.role==ANIMAL{"dead"}else{LYING}.into();
+ }
+ /// Stands as one who holds the nozzle of a hose or an extinguisher.
+ fn spray(&mut self){
+  let looks=match self.equipment{_ if self.kind!=PERSON=>return,EXTINGUISHER=>"useextinguis",HOSE=>"usehose",_ if self.hose.is_some()=>"usehose",_=>return};
+  if self.animation!=looks{(self.animation,self.acting)=(looks.into(),true);}
  }
  /// Takes something else in its hands. Scripts may name the model for it before or after; with nothing left to hold it goes too.
  fn equip(&mut self,what:i64){
@@ -5812,7 +5821,10 @@ impl Scripts {
       *left-=passed;
       let (busy,at)=(*left>0.0,thing.position);
       if !busy{thing.actions.pop_front();}
-      else if name==crowd::ANSWERS&&thing.animation!="talkto"{(thing.animation,thing.acting)=("talkto".into(),true);}
+      else if thing.kind==PERSON {
+       let looks=match name{crowd::ANSWERS=>"talkto","EActionDive"=>DIVING_DOWN,_=>WORK.iter().find(|work|work.1==name).map_or("",|work|work.3)};
+       if !looks.is_empty()&&thing.animation!=looks{(thing.animation,thing.acting)=(looks.into(),true);}
+      }
       // He who looks into a house has its cover off while he still looks, which the tutorial waits for.
       if name=="EActionScout"{if let Some(house)=stage.thing_mut(target).filter(|house|house.kind==OPEN_HOUSE){house.bare=true;}}
       if busy{break;}
@@ -6141,6 +6153,7 @@ impl Scripts {
       self.tell_with(id,[to as f64,0.0,HOSE as f64,0.0],"EActionUseEquipment");
      },
      Some(&mut Action::Extinguish{target,energy})=>{
+      thing.spray();
       let out=stage.thing_mut(target).is_none_or(|target|{
        for fire in target.fires.iter_mut().filter(|fire|fire.0) {
         fire.1-=QUENCHING*energy*f64::from(passed);
@@ -6152,7 +6165,7 @@ impl Scripts {
       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
      },
      // Cooling has no end of its own; while it lasts its target takes up no heat.
-     Some(Action::Cool(_))=>break,
+     Some(Action::Cool(_))=>{thing.spray();break;},
      Some(&mut Action::Direct{how,..})=>{
       if thing.animation!=how.animation(){(thing.animation,thing.acting)=(how.animation().into(),true);}
       break;
