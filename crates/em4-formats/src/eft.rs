@@ -21,6 +21,50 @@ pub struct FloorTexture {
  /// BC1 blocks of every tile as the file has them.
  pub tiles:Vec<u8>,
 }
+impl FloorTexture {
+ /// The tiles at half their size, at a quarter and so on down to one block, for what is seen from far away. The files have none of these.
+ pub fn smaller(&self)->Vec<Vec<u8>>{
+  let mut out:Vec<Vec<u8>>=Vec::new();
+  let mut across=TILE_SIZE as usize/4;
+  while across>1 {
+   let next=halved(out.last().unwrap_or(&self.tiles),across);
+   out.push(next);
+   across/=2;
+  }
+  out
+ }
+}
+/// Tiles of so many blocks across, each at half its size.
+fn halved(tiles:&[u8],across:usize)->Vec<u8>{
+ let (whole,half)=(across*across*8,across/2);
+ let mut out=vec![0u8;tiles.len()/4];
+ let count=tiles.len()/whole;
+ let share=count.div_ceil(std::thread::available_parallelism().map_or(1,usize::from)).max(1);
+ std::thread::scope(|scope|for (from,to) in tiles.chunks(share*whole).zip(out.chunks_mut(share*whole/4)) {
+  scope.spawn(move||for (tile,small) in from.chunks_exact(whole).zip(to.chunks_exact_mut(whole/4)) {
+   for (at,block) in small.chunks_exact_mut(8).enumerate() {
+    let (x,y)=(at%half*2,at/half*2);
+    let quarters=[(x,y),(x+1,y),(x,y+1),(x+1,y+1)].map(|(x,y)|quarter(tile[(y*across+x)*8..][..8].try_into().unwrap()));
+    block.copy_from_slice(&squeezed(std::array::from_fn(|i|quarters[i/8*2+i%4/2][i/4%2*2+i%2])));
+   }
+  });
+ });
+ out
+}
+/// The colours of a block, four pixels made into one.
+fn quarter(block:[u8;8])->[[f32;3];4]{
+ let [a,b]=[0,2].map(|at|u16::from_le_bytes([block[at],block[at+1]]));
+ let [from,to]=[a,b].map(full);
+ let mix=|part:f32|std::array::from_fn(|c|from[c]+(to[c]-from[c])*part);
+ let colours:[[f32;3];4]=[from,to,mix(if a>b{1.0/3.0}else{0.5}),if a>b{mix(2.0/3.0)}else{[0.0;3]}];
+ let steps=u32::from_le_bytes([block[4],block[5],block[6],block[7]]);
+ std::array::from_fn(|n|{
+  let corner=n/2*8+n%2*2;
+  let four=[0,1,4,5].map(|by|colours[(steps>>((corner+by)*2)&3) as usize]);
+  std::array::from_fn(|c|four.iter().map(|colour|colour[c]).sum::<f32>()/4.0)
+ })
+}
+fn full(v:u16)->[f32;3]{[f32::from(v>>11)*255.0/31.0,f32::from(v>>5&63)*255.0/63.0,f32::from(v&31)*255.0/31.0]}
 pub fn parse(bytes:&[u8])->io::Result<FloorTexture>{
  if bytes.len()<HEADER{return Err(bad("truncated EFT header"));}
  let word=|i:usize|u32::from_le_bytes(bytes[i..i+4].try_into().unwrap());
@@ -91,7 +135,6 @@ fn squeezed(pixels:[[f32;3];16])->[u8;8]{
  out[..2].copy_from_slice(&first.to_le_bytes());
  out[2..4].copy_from_slice(&second.to_le_bytes());
  if first==second{return out;}
- let full=|v:u16|[f32::from(v>>11)*255.0/31.0,f32::from(v>>5&63)*255.0/63.0,f32::from(v&31)*255.0/31.0];
  let (from,to)=(full(first),full(second));
  let line:[f32;3]=std::array::from_fn(|c|to[c]-from[c]);
  let steps=pixels.iter().enumerate().fold(0u32,|steps,(i,p)|{
@@ -146,6 +189,17 @@ mod tests {
   assert!(worst<=8,"{worst}");
   assert!(from_picture(500,512,&[0;500*512*4]).is_err());
   assert!(from_picture(512,512,&[0;9]).is_err());
+ }
+ #[test] fn tiles_get_smaller_and_keep_their_colours(){
+  // The western half is dark and the eastern one light, with a chequered row between north and south.
+  let pixels:Vec<u8>=(0..512u32).flat_map(|y|(0..512u32).flat_map(move |x|if (254..258).contains(&y){[if (x+y)%2==0{0}else{200};4]}else{[if x<256{40}else{200};4]})).collect();
+  let floor=parse(&from_picture(512,512,&pixels).unwrap()).unwrap();
+  let levels=floor.smaller();
+  assert_eq!(levels.iter().map(Vec::len).collect::<Vec<_>>(),[TILE_BYTES/4,TILE_BYTES/16,TILE_BYTES/64,TILE_BYTES/256,TILE_BYTES/1024,TILE_BYTES/4096,8]);
+  let red=|level:usize,x:usize,y:usize|{let across=64>>level;quarter(levels[level][(y*across+x)*8..][..8].try_into().unwrap())[0][0]};
+  for level in 0..4{let last=(64>>level)-1;assert!((red(level,0,0)-40.0).abs()<8.0&&(red(level,last,0)-200.0).abs()<8.0&&(red(level,last,last)-200.0).abs()<8.0);}
+  // The chequers are one grey once they are smaller than a pixel, here with as much of the dark beside them.
+  assert!((quarter(levels[0][(31*64+10)*8..][..8].try_into().unwrap())[2][0]-70.0).abs()<12.0);
  }
  #[test] fn rejects_short_and_foreign_files(){
   let mut cut=sample(0,1);cut.truncate(HEADER+TILE_BYTES);

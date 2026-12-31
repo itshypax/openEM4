@@ -30,7 +30,9 @@ pub struct Batch {pub indices:Range<u32>,pub texture:TextureId}
 /// How many cells of floor the shader has room for. They come in fours.
 const FLOOR_CELLS:usize=1024;
 /// Floor texture as the map stores it: square BC1 tiles, and which of them lies on each cell of a grid over the map, `side` by `side`.
-pub struct FloorTiles<'a> {pub side:usize,pub cells:&'a [u32],pub tile_size:u32,pub bc1:&'a [u8]}
+pub struct FloorTiles<'a> {pub side:usize,pub cells:&'a [u32],pub tile_size:u32,pub bc1:&'a [u8],
+ /// The same tiles at half the size, a quarter and so on.
+ pub smaller:&'a [Vec<u8>]}
 
 /// How many colours of the light the shader blends between.
 pub const STEPS:usize=17;
@@ -363,19 +365,18 @@ impl WorldRenderer {
   let layers=(floor.bc1.len()/tile_bytes.max(1)) as u32;
   if layers==0||floor.tile_size%4!=0||floor.bc1.len()!=tile_bytes*layers as usize||floor.side==0||floor.cells.len()!=floor.side*floor.side||floor.cells.len()>FLOOR_CELLS||floor.cells.iter().any(|&tile|tile>=layers){return Err("floor texture size does not match its tile grid".into());}
   if layers>device.limits().max_texture_array_layers{return Err(format!("the floor texture has {layers} tiles, more than this graphics card takes"));}
-  // shortcut: no mip chain, so the ground shimmers when zoomed far out. Build BC1 mips when that matters.
   let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("floor tiles"),
    size:wgpu::Extent3d{width:floor.tile_size,height:floor.tile_size,depth_or_array_layers:layers},
-   mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+   mip_level_count:1+floor.smaller.len() as u32,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Bc1RgbaUnormSrgb,
    usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
-  for layer in 0..layers {
-   queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:0,origin:wgpu::Origin3d{x:0,y:0,z:layer},aspect:wgpu::TextureAspect::All},
-    &floor.bc1[layer as usize*tile_bytes..(layer as usize+1)*tile_bytes],
-    wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(blocks*8),rows_per_image:Some(blocks)},
-    wgpu::Extent3d{width:floor.tile_size,height:floor.tile_size,depth_or_array_layers:1});
+  for (level,tiles) in std::iter::once(floor.bc1).chain(floor.smaller.iter().map(Vec::as_slice)).enumerate() {
+   let (side,blocks)=(floor.tile_size>>level,blocks>>level);
+   if tiles.len()!=(blocks*blocks*8*layers) as usize||blocks==0{return Err("the smaller tiles of the floor do not match its grid".into());}
+   queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:level as u32,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},tiles,
+    wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(blocks*8),rows_per_image:Some(blocks)},wgpu::Extent3d{width:side,height:side,depth_or_array_layers:layers});
   }
   let view=texture.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::D2Array),..Default::default()});
-  let clamp=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
+  let clamp=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,anisotropy_clamp:8,..Default::default()});
   let mut room=[0u32;FLOOR_CELLS];
   room[..floor.cells.len()].copy_from_slice(floor.cells);
   let cells=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("floor cells"),contents:bytemuck::cast_slice(&room),usage:wgpu::BufferUsages::UNIFORM});

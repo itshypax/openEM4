@@ -272,6 +272,7 @@ struct TerrainOut { @builtin(position) position: vec4<f32>, @location(0) normal:
  let t = clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * camera.terrain.zw;
  let tile = floor(t);
  let cell = u32(tile.y * camera.terrain.z + tile.x);
- let texel = textureSample(floor_texture, floor_sampler, t - tile, i32(floor_cells[cell / 4u][cell % 4u]));
+ // The place on the tile jumps from one tile to the next; how fast it changes must not, or a seam would show.
+ let texel = textureSampleGrad(floor_texture, floor_sampler, t - tile, i32(floor_cells[cell / 4u][cell % 4u]), dpdx(t), dpdy(t));
  return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal, v.world) + lamps(v.world))), 1.0);
 }

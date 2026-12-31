@@ -2460,7 +2460,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut daylight=Daylight::load(&root,&map.light);
  let (vertices,indices)=terrain_mesh(&map);
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
-  FloorTiles{side:floor.side,cells:&floor.cells,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
+  FloorTiles{side:floor.side,cells:&floor.cells,tile_size:eft::TILE_SIZE,bc1:&floor.tiles,smaller:&floor.smaller()})?;
  if let Some((width,height,pixels))=assets::resolve_game_ref(&root,&format!("Textures/Lightmaps/{}",lamps::BEAM)).and_then(|file|assets::decode_image(&file).ok()){renderer.set_beam(width,height,&pixels);}
  let catalog=scripts.as_ref().filter(|scripts|scripts.campaign).and_then(|_|assets::mission(&root,&assets::map_name(map_path))).map_or_else(||assets::units(&root),|mission|assets::mission_units(&root,mission.index));
  // shortcut: a hose is a straight grey band on the ground; lay it around corners once it matters where it lies.
@@ -3354,7 +3354,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       }
       if let Some(floor)=editor.relaid.take() {
        let (vertices,indices)=terrain_mesh(&map);
-       if let Err(error)=renderer.set_terrain(&vertices,&indices,map.half_extent(),FloorTiles{side:floor.side,cells:&floor.cells,tile_size:eft::TILE_SIZE,bc1:&floor.tiles}){editor.say(error);}
+       if let Err(error)=renderer.set_terrain(&vertices,&indices,map.half_extent(),FloorTiles{side:floor.side,cells:&floor.cells,tile_size:eft::TILE_SIZE,bc1:&floor.tiles,smaller:&floor.smaller()}){editor.say(error);}
       }
       if let Some(waters)=editor.sketch.wet() {
        // shortcut: the models of the water before stay in the memory of the card until the map is left; take them back once somebody edits for hours.

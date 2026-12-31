@@ -36,7 +36,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Terrain, objects, bridges, lakes and rivers | The ground shimmers when seen from far away |
+| Terrain, objects, bridges, lakes and rivers | |
 | A newer look with shadows, smooth edges and a sun that moves with the hour, switched on and off with F8 | It takes 128 MB more of the graphics card at 1600 x 900 |
 | Flames, smoke, explosions and water jets from the emitter files of the game, and air that shimmers over a fire | Smoke is not sorted by distance |
 | Rain, snow, fog, storm and lightning | |
