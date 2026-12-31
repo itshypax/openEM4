@@ -572,8 +572,8 @@ impl Stage {
     for id in hit{self.strike(id,self.freeplay.bleeding);}
     if idle&&!flat {
      // He begins his round anew.
-     let path=self.paths.get(self.way_past("amokdrivepath",place)?.0)?.1.clone();
-     for to in path{self.push(car,APPEND,Action::Move{to,going:false});}
+     let path=self.way_past("amokdrivepath",place)?.0;
+     for (_,to) in self.right_side(path,true){self.push(car,APPEND,Action::Move{to,going:false});}
     }
    }
    if !flat{return Some(true);}

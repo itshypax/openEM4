@@ -22,7 +22,7 @@ const STEER_RATE:f32=2.0;
 const LANE_GAP:f32=40.0;
 /// Half the width of a person, and how far above or below a vehicle somebody is no longer in its way.
 const SHOULDERS:f32=8.0;
-const HEADROOM:f32=80.0;
+pub const HEADROOM:f32=80.0;
 /// From how far somebody on foot makes way for another, and how much room two need side by side.
 const DODGE:(f32,f32)=(160.0,26.0);
 /// How far before the ground of a level crossing its gates stand at most, with some room.
@@ -42,7 +42,7 @@ pub fn dodge<'a>(me:&Unit,others:impl IntoIterator<Item=&'a Unit>)->f32{
  // Where each would be without moving over, or two who made way would see no need for it any more.
  let line=|unit:&Unit|{let (s,c)=unit.heading.sin_cos();[unit.position[0]-s*unit.shifted,unit.position[1]+c*unit.shifted]};
  let ((s,c),from)=(me.heading.sin_cos(),line(me));
- others.into_iter().filter(|other|(other.position[2]-me.position[2]).abs()<HEADROOM).filter_map(|other|{
+ others.into_iter().filter(|other|(other.underside()-me.underside()).abs()<HEADROOM).filter_map(|other|{
   let at=line(other);
   let (dx,dy)=(at[0]-from[0],at[1]-from[1]);
   let (ahead,right)=(c*dx+s*dy,s*dx-c*dy);
@@ -204,6 +204,8 @@ impl Unit {
   [at(rear,-side),at(front,-side),at(front,side),at(rear,side)]
  }
  /// Half the width of the unit.
+ /// How high its underside is. A suspension railway has its origin on the road below it.
+ pub fn underside(&self)->f32{self.position[2]+self.bounds.0[2]}
  pub fn side(&self)->f32{self.bounds.0[1].abs().max(self.bounds.1[1].abs())}
  /// The ground the unit covers, grown by `margin` all round.
  pub fn body(&self,margin:f32)->Quad{self.quad(self.bounds.0[0]-margin,self.bounds.1[0]+margin,self.side()+margin)}
@@ -218,7 +220,7 @@ impl Unit {
   let (dx,dy)=(person[0]-self.position[0],person[1]-self.position[1]);
   let (s,c)=self.heading.sin_cos();
   let (ahead,aside)=(c*dx+s*dy-self.bounds.1[0],c*dy-s*dx);
-  (0.0..=LANE_GAP+self.speed*self.speed/BRAKING).contains(&ahead)&&aside.abs()<self.side()+SHOULDERS&&(person[2]-self.position[2]).abs()<HEADROOM
+  (0.0..=LANE_GAP+self.speed*self.speed/BRAKING).contains(&ahead)&&aside.abs()<self.side()+SHOULDERS&&(person[2]-self.underside()).abs()<HEADROOM
  }
  /// Whether its way leads over a closed level crossing it is not on yet, near enough that it has to stop.
  pub fn at_gate(&self,rails:&[Quad])->bool{
@@ -229,9 +231,9 @@ impl Unit {
   rails.iter().any(|crossing|!overlap(&body,crossing)&&strips.iter().any(|strip|overlap(strip,crossing)))
  }
  /// The rails a tram on its way is about to come over, which nobody drives onto before it.
- pub fn track(&self)->Vec<Quad>{
+ pub fn track(&self)->Vec<(Quad,f32)>{
   if !self.on_rails()||!self.moving()||self.speed<1.0{return Vec::new();}
-  strips(&self.ahead(self.bounds.1[0]+self.speed*COMES),self.side())
+  strips(&self.ahead(self.bounds.1[0]+self.speed*COMES),self.side()).into_iter().map(|strip|(strip,self.underside())).collect()
  }
  /// How far `p` is from the ground the unit covers once it has arrived, 0 inside that.
  pub fn clearance(&self,p:[f32;2])->f32{
@@ -335,7 +337,7 @@ impl Unit {
   let (from,length)=(self.place(),|way:&[[f32;2]]|way.windows(2).map(|leg|(leg[1][0]-leg[0][0]).hypot(leg[1][1]-leg[0][1])).sum::<f32>());
   let ahead=self.ahead(ROUND.0);
   if ahead.len()<2{return 0;}
-  for other in standing.into_iter().filter(|other|(other.position[2]-self.position[2]).abs()<HEADROOM) {
+  for other in standing.into_iter().filter(|other|(other.underside()-self.underside()).abs()<HEADROOM) {
    let near=other.body(ROUND.2);
    // What stands behind the next corner waits until he is there.
    if !crosses(&near,[ahead[0],ahead[1]]){continue;}
@@ -462,7 +464,7 @@ mod tests {
   let mut bend=0.0f32;
   for _ in 0..120 {tram.step(1.0/60.0,|_,_|0.0);}
   // Who comes to the rails before it waits, who is on them already or behind it drives on.
-  let crossing=|x:f32,y:f32|{let mut car=Unit::new([x,y,0.0],IDENTITY,0.0,BOX);car.heading=PI/2.0;car.send(vec![[x,3000.0]]);car.at_gate(&tram.track())};
+  let crossing=|x:f32,y:f32|{let mut car=Unit::new([x,y,0.0],IDENTITY,0.0,BOX);car.heading=PI/2.0;car.send(vec![[x,3000.0]]);car.at_gate(&tram.track().iter().map(|track|track.0).collect::<Vec<_>>())};
   let nose=tram.place()[0]+500.0;
   assert!(crossing(nose+300.0,-400.0)&&!crossing(nose+300.0,0.0)&&!crossing(nose-1200.0,-400.0)&&!crossing(nose+300.0,-1500.0));
   for _ in 0..120 {tram.step(1.0/60.0,|_,_|0.0);bend=bend.max(off(tram.place()));}

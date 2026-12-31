@@ -88,6 +88,8 @@ A right click on the bank there brings the boat in, and whoever it has fished ou
 
 Cars, buses and ships follow the map's paths, those that appear at a spawn point and those the map has standing on a road from the start (58 in the free play of the deluxe version). A police officer with the order for it stops all cars that come towards him, or turns them round into the nearest lane that leads the other way, until he gets another order; that he reaches 250 units is a guess.
 
+Everybody who follows a path keeps to its right, as far beside it as the map says for each stretch. So two directions can share one path, and persons pass each other on it. Driven for more than a minute, the free play of the game, AUBPlus and BFERF had no car inside another at any of 170 to 290 looks. Whoever goes the same way as somebody ahead waits behind him; where paths cross, a car that has waited too long drives on, or a crossing could lock up for good. Under a bridge traffic stays on the road below, and what passes above does not hold it up. The same goes for the suspension railway of BFERF, whose model hangs 300 units over the road it drives along.
+
 Scripts find each of them as a vehicle under the name of its spawn point, and one they delete or hide leaves the road.
 
 ### Towing and repair
@@ -280,6 +282,8 @@ The oil spill can be worked to its end: a firefighter spreads binder on each pat
 
 ### Hurt people
 
+Blood shows under whoever lies hurt, in one of the three pictures the game has for it. A script of the game switches it off for those the smoke of the tunnel has struck down, so everybody else is taken to have it, except those from the water and the contaminated. That exception and the size are guesses.
+
 A hurt person lies down and loses life until it is treated. A paramedic with the emergency case treats a lightly hurt person on the spot, and the mod reports that call as finished too. A badly hurt one he can only keep as it is; the emergency doctor brings it back to full life.
 
 For the way to hospital the doctor triages the patient, the second paramedic fetches the stretcher from the ambulance and comes back as a team of two, a right click on the patient has the team take it up, and one on the ambulance loads it. Once its crew is back on board, and the doctor too for a patient in a bad state, the ambulance drives to hospital and the doctor's car follows. There the mod takes the patient in, reports the call as finished and puts a rested crew into a fresh ambulance, which drives back to its station about a minute later.
@@ -462,7 +466,7 @@ An openEM4 that keeps other things than the one that saved turns the file away a
 
 ### Briefing and settings
 
-A mission begins with its briefing, written and spoken; Esc has the game and its sounds wait, but for the music, and shows the text again. How loud it is, how loud the music is, how large the windows are and whether maps fill the screen is set in the menu or while the game waits, and kept in `settings.txt` beside the won missions.
+A mission begins with its briefing, written and spoken; Esc has the game and its sounds wait, but for the music, and shows the text again. Mission 20 has a second briefing before the flood, which the player reads after the film. How loud it is, how loud the music is, how large the windows are and whether maps fill the screen is set in the menu or while the game waits, and kept in `settings.txt` beside the won missions.
 
 ### Windows over the map
 

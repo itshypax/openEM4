@@ -207,6 +207,8 @@ pub struct Path {
  pub id:u32,
  pub points:Vec<[f32;3]>,
  pub course:Course,
+ /// How far to the right of each stretch it is followed, in world units. A circle has one more, for the way back to its start.
+ pub beside:Vec<f32>,
  /// How fast what follows it moves: 6 on the roads of the game, 2 where persons walk.
  pub speed:f32,
 }
@@ -542,13 +544,51 @@ pub(crate) fn line_at(bytes:&[u8],at:usize)->Option<(Vec<[f32;3]>,usize)>{
  let point=|i:usize|Some([f32_at(bytes,at+8+i*12)?,f32_at(bytes,at+12+i*12)?,f32_at(bytes,at+16+i*12)?]);
  Some(((0..count).map(point).collect::<Option<Vec<_>>>()?,at+8+count*12+28))
 }
+/// The line that is followed, so far to the right of each stretch between these points, with a corner for each of them.
+/// A circle has one more stretch than points in between.
+pub fn right_of(points:&[[f64;3]],beside:&[f32])->Vec<[f64;3]>{
+ let count=points.len();
+ let circle=count>1&&beside.len()==count;
+ let stretch=|i:usize|{let (from,to)=(points[i],points[(i+1)%count]);[to[0]-from[0],to[1]-from[1]]};
+ // The way to the right of a stretch, and how far.
+ let right=|i:usize|{let [x,y]=stretch(i);let long=x.hypot(y);(long>0.0).then(||([y/long,-x/long],f64::from(beside.get(i).copied().unwrap_or(0.0))))};
+ let mut line:Vec<[f64;3]>=(0..count).map(|i|{
+  let before=if i>0{right(i-1)}else if circle{right(count-1)}else{None};
+  let after=if i+1<count||circle{right(i)}else{None};
+  let ([x,y],far)=match (before,after) {
+   (Some((a,near)),Some((b,far)))=>{
+    let sum=[a[0]+b[0],a[1]+b[1]];
+    let long=sum[0].hypot(sum[1]);
+    // Where it turns back there is no middle between the two. A sharp corner is cut, or it would lie far outside.
+    if long<0.2{(a,near)}else{let half=[sum[0]/long,sum[1]/long];(half,(near+far)/2.0/(half[0]*a[0]+half[1]*a[1]).max(0.6))}
+   },
+   (Some(only),None)|(None,Some(only))=>only,
+   (None,None)=>([0.0;2],0.0),
+  };
+  [points[i][0]+x*far,points[i][1]+y*far,points[i][2]]
+ }).collect();
+ // Inside a narrow bend a short stretch would be driven backwards: its ends meet halfway.
+ for i in 0..count.saturating_sub(1) {
+  let ([x,y],(a,b))=(stretch(i),(line[i],line[i+1]));
+  if (b[0]-a[0])*x+(b[1]-a[1])*y<0.0{for k in 0..2{let middle=(a[k]+b[k])/2.0;(line[i][k],line[i+1][k])=(middle,middle);}}
+ }
+ line
+}
+/// The numbers of the stretches in the order in which the line is followed from its last point to its first.
+pub fn turned(beside:&[f32],points:usize)->Vec<f32>{
+ let between=points.saturating_sub(1).min(beside.len());
+ beside[..between].iter().rev().chain(&beside[between..]).copied().collect()
+}
 fn scan_paths(bytes:&[u8])->Vec<Path>{
  records(bytes,PATH).into_iter().filter_map(|(name,id,_,body)|{
   let (points,rest)=line_at(bytes,body+4)?;
-  // The direction, a number for each stretch between two points, and the speed. A circle has a stretch back to its start.
+  // The direction, a number for each stretch between two points, and the speed. A circle has the stretch back to its start behind that.
   let course=match u32_at(bytes,rest)?{1=>Course::Backward,2=>Course::Circle,3=>Course::Returns,_=>Course::Forward};
-  let speed=f32_at(bytes,rest+points.len().checked_sub(usize::from(course!=Course::Circle))?*4+4)?;
-  Some(Path{name,id,points,course,speed})
+  let stretches=points.len().checked_sub(1)?;
+  let speed=f32_at(bytes,rest+stretches*4+4)?;
+  let last=(course==Course::Circle).then_some(stretches+1);
+  let beside=(0..stretches).chain(last).map(|i|f32_at(bytes,rest+4+i*4)).collect::<Option<_>>()?;
+  Some(Path{name,id,points,course,beside,speed})
  }).collect()
 }
 fn scan_spawn_points(bytes:&[u8])->Vec<SpawnPoint>{
@@ -913,6 +953,23 @@ mod tests {
   assert_eq!((liquids[0].name.as_str(),liquids[0].id,liquids[0].points.len(),liquids[0].half_width,liquids[0].material.as_str()),("Teich",3,3,None,"Liquid10"));
   assert_eq!((liquids[1].points[1],liquids[1].half_width,liquids[1].material.as_str()),([0.0,90.0,-9.0],Some(40.0),"River2"));
  }
+ #[test] fn a_path_is_followed_on_its_right(){
+  let flat=|line:Vec<[f64;3]>|line.iter().map(|p|[p[0].round() as i32,p[1].round() as i32]).collect::<Vec<_>>();
+  // East, then north: to the right lie the south and the east.
+  let corner=[[0.0,0.0,1.0],[1000.0,0.0,1.0],[1000.0,900.0,1.0]];
+  assert_eq!(flat(right_of(&corner,&[100.0,100.0])),[[0,-100],[1100,-100],[1100,900]]);
+  let mut back=corner;
+  back.reverse();
+  assert_eq!(turned(&[50.0,100.0],3),[100.0,50.0]);
+  assert_eq!(flat(right_of(&back,&[100.0,100.0])),[[900,900],[900,100],[0,100]]);
+  // A circle has a corner at its start as well, and turns the other way with the same way back.
+  assert_eq!(flat(right_of(&[[0.0,0.0,0.0],[1000.0,0.0,0.0],[1000.0,1000.0,0.0],[0.0,1000.0,0.0]],&[100.0;4])),[[-100,-100],[1100,-100],[1100,1100],[-100,1100]]);
+  assert_eq!(turned(&[1.0,2.0,3.0],3),[2.0,1.0,3.0]);
+  // The short stretch inside a bend is not driven backwards.
+  let tight=flat(right_of(&[[0.0,0.0,0.0],[1000.0,0.0,0.0],[1050.0,-50.0,0.0],[1050.0,-1000.0,0.0]],&[300.0;3]));
+  assert_eq!((tight[1],tight[0],tight[3]),(tight[2],[0,-300],[750,-1000]));
+  assert_eq!(flat(right_of(&corner,&[])),[[0,0],[1000,0],[1000,900]]);
+ }
  #[test] fn reads_paths_and_spawn_points(){
   let mut bytes=sample(0x123,&[]);
   for v in [RECORD,PATH,5]{bytes.extend_from_slice(&v.to_le_bytes());}
@@ -962,7 +1019,7 @@ mod tests {
   assert_eq!(map.landings,[Landing{name:"pier".into(),id:9,truck:true,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],radius:350.0}]);
   assert_eq!(map.stops,[Stop{name:"pier".into(),waits:Waits::Anybody,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],reach:308.0,chance:1.0,seconds:5.0,spread:3.0}]);
   assert_eq!(map.bridge_points,[BridgePoint{id:7,half:[300.0,82.0,100.0],position:[5.0,6.0,7.0],rotation:[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]}]);
-  assert_eq!(map.paths,[Path{name:"lane".into(),id:5,points:vec![[0.0,0.0,1.0],[50.0,0.0,1.0],[50.0,80.0,1.0]],course:Course::Backward,speed:6.0}]);
+  assert_eq!(map.paths,[Path{name:"lane".into(),id:5,points:vec![[0.0,0.0,1.0],[50.0,0.0,1.0],[50.0,80.0,1.0]],course:Course::Backward,beside:vec![140.0,140.0],speed:6.0}]);
   assert_eq!(map.spawn_points,[SpawnPoint{name:"cars".into(),id:6,vehicles:true,interval:14.0,path:"lane".into(),position:[48.0,90.0,1.0],
    prototypes:vec!["mod:a.e4p".into(),"mod:bus.e4p".into()],taxi:Some(false)}]);
  }

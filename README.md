@@ -15,7 +15,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | Area | Progress | |
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
-| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
+| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **89 %** |
 | [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
@@ -49,7 +49,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Vehicles find their way, back up to turn round, give way to each other and park | Cars of the traffic never go backwards |
-| Cars, ships, trams and trains follow the map, buses and taxis stop for those who wait, trams at their stops | Cars drive in the middle of the road, in the lane of those who come towards them |
+| Cars, ships, trams and trains follow the map, buses and taxis stop for those who wait, trams at their stops | How long a car waits at a blocked crossing before it drives on is a guess |
 | Traffic lights, level crossings, making way for blue lights | A train does no harm to a vehicle on the rails |
 | Turntable ladder, crane, bridge layer and bulldozer | |
 | Tow trucks, boats and helicopters, which climb over what is in their way | |

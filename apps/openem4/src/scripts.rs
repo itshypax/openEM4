@@ -729,6 +729,9 @@ pub struct Thing {
  /// How many times over scripts have said that nothing harms it.
  #[serde(default)]
  pub spared:u32,
+ /// Whether it lies there without the blood that others have under them.
+ #[serde(default)]
+ pub dry:bool,
  /// How much less than usual its effect shows, of 1.
  #[serde(default)]
  pub faded:f64,
@@ -917,7 +920,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,passable:false,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,passable:false,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -931,6 +934,11 @@ impl Thing {
  pub fn passes(&self)->bool{self.line().is_some()&&matches!(self.actions.get(1),Some(Action::Move{..}))}
  /// Whether the player commands it though the services did not send it.
  pub fn yours(&self)->bool{self.yours}
+ /// Whether blood shows under it. A script of the game switches it off for those the smoke has struck down, so it is there else.
+ // shortcut: that the water and what contaminates leave none is a guess; compare with the game.
+ pub fn bleeds(&self)->bool{
+  self.hurt.is_some_and(|reason|reason!=DROWNED&&CONTAMINATIONS.iter().all(|kind|kind.2!=reason))&&!self.dry&&self.role!=ANIMAL&&!self.hidden&&self.inside.is_none()&&self.carrier.is_none()
+ }
  fn halts(&self)->bool{self.dazed.is_some()||(self.paused||self.stopped)&&self.line().is_some()}
  fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
  fn begins(&self,prefix:&str)->bool{self.name.get(..prefix.len()).is_some_and(|start|start.eq_ignore_ascii_case(prefix))}
@@ -1095,6 +1103,8 @@ pub struct Stage {
  pub screens:BTreeMap<String,(String,bool,f64)>,
  /// Title and text of what the mission is about.
  pub briefing:Option<(String,String)>,
+ /// Whether a script wants the player to read it now.
+ pub recap:bool,
  /// The sample of whoever speaks to the player now, and those that wait for their turn.
  voice:i64,
  to_say:VecDeque<String>,
@@ -1141,6 +1151,8 @@ pub struct Stage {
  pub paths:Vec<(String,Vec<[f64;3]>)>,
  /// How each of them is followed and how fast, in metres a second.
  courses:Vec<(Course,f32)>,
+ /// How far to the right of each stretch of a path it is followed.
+ besides:Vec<Vec<f32>>,
  /// The things the player has selected; a script may select one too.
  pub selected:Vec<u64>,
  /// The things scripts put on a number key.
@@ -1447,23 +1459,33 @@ impl Stage {
   if let Some(thing)=self.thing_mut(id){thing.fires.resize(places.len(),(false,0.0));}
   places
  }
+ /// The corners of a path one way or the other, each with the place to the right of it where who follows the path passes.
+ fn right_side(&self,path:usize,forward:bool)->Vec<([f64;3],[f64;3])>{
+  let Some((_,points))=self.paths.get(path) else{return Vec::new()};
+  let (mut points,mut beside)=(points.clone(),self.besides.get(path).cloned().unwrap_or_default());
+  if !forward{beside=e4m::turned(&beside,points.len());points.reverse();}
+  let right=e4m::right_of(&points,&beside);
+  points.into_iter().zip(right).collect()
+ }
  /// Has a thing go along a line of the map from where it is to the line's end.
  fn follow(&mut self,id:u64,path:usize,forward:bool,order:i64)->Option<()>{
   let points=&self.paths.get(path)?.1;
   let (stretch,_)=nearest(points,self.thing(id).filter(|thing|!thing.flat)?.position)?;
-  let mut way=if forward{points[stretch+1..].to_vec()}else{points[..=stretch].iter().rev().copied().collect()};
+  // Each corner with the place to the right of it where it is passed.
+  let (there,back)=(self.right_side(path,true),self.right_side(path,false));
+  let mut way=if forward{there[stretch+1..].to_vec()}else{back[points.len()-1-stretch..].to_vec()};
   // One without an end comes back to where it began, from where it is followed anew.
   match self.course(path) {
-   Course::Circle=>way.extend(if forward{points.first()}else{points.last()}),
-   Course::Returns if forward=>way.extend(points.iter().rev().skip(1)),
-   Course::Returns=>way.extend(points.iter().skip(1)),
+   Course::Circle=>way.extend(if forward{there.first()}else{back.first()}),
+   Course::Returns if forward=>way.extend(back.iter().skip(1)),
+   Course::Returns=>way.extend(there.iter().skip(1)),
    Course::Forward|Course::Backward=>{},
   }
   let (mut stops,ride)=(self.stops_on(id,path),self.ride(id,path));
-  let mut way:Vec<Action>=way.into_iter().flat_map(|to|{
+  let mut way:Vec<Action>=way.into_iter().flat_map(|(corner,to)|{
    let mut there=vec![Action::Move{to,going:false}];
-   for (_,stop) in stops.iter_mut().filter(|stop|stop.0==to){there.extend(self.linger(stop));}
-   if let Some((_,halt))=ride.filter(|ride|ride.0==to){there.extend([Action::Move{to:self.halts[halt].kerb.map(f64::from),going:false},Action::Ride(halt,PATIENCE)]);}
+   for (_,stop) in stops.iter_mut().filter(|stop|stop.0==corner){there.extend(self.linger(stop));}
+   if let Some((_,halt))=ride.filter(|ride|ride.0==corner){there.extend([Action::Move{to:self.halts[halt].kerb.map(f64::from),going:false},Action::Ride(halt,PATIENCE)]);}
    there
   }).collect();
   // The trams of AUBPlus are set on their line and never taken off the map by a script: what reaches the end of its path is gone.
@@ -1489,9 +1511,8 @@ impl Stage {
   if key.is_empty(){return None;}
   VOICES.iter().map(|folder|format!("mod:{folder}/{key}.wav")).chain([format!("mod:Lang/de/Supervisor/{key}.mpg")]).find(|file|assets::resolve_game_ref(root,file).is_some())
  }
- /// Reads the player the briefing of mission `index`, as the game does while it loads.
- fn brief(&mut self,title:&str,index:u32){
-  let key=format!("ID_{index:02}");
+ /// Reads the player the briefing with this key, as the game does while a mission loads.
+ fn brief(&mut self,title:&str,key:&str){
   let Some(text)=self.strings.get(&key.to_lowercase()) else{return};
   let text=text.split("\\n").map(str::trim).collect::<Vec<_>>().join("\n").trim().to_string();
   self.briefing=Some((self.strings.get(&title.to_lowercase()).cloned().unwrap_or_default(),text));
@@ -2014,6 +2035,7 @@ impl Stage {
    "HasNamePrefix"=>truth(label.to_lowercase().starts_with(&args.first()?.to_text().to_lowercase())),
    "GetID"=>Value::Int(index as i64),
    "GetStartPosition"=>points.first().map_or(Value::Void,|&point|Value::vector(point)),
+   "GetPathSpeed"=>Value::Float(self.courses.get(index).map_or(0.0,|course|course.1.into())),
    "GetNumPoints"=>Value::Int(points.len() as i64),
    "GetPoint"=>usize::try_from(args.first()?.int()).ok().and_then(|i|points.get(i)).map_or(Value::Void,|&point|Value::vector(point)),
    "GetNearestPointIndex"=>{
@@ -3428,6 +3450,15 @@ impl Stage {
  fn global(&mut self,name:&str,args:&[Value])->Option<Value>{
   let text=|i:usize|args.get(i).map(Value::to_text).unwrap_or_default();
   Some(match name {
+   "System::GetTickCount"=>Value::Int((self.seconds*1000.0) as i64),
+   "ScriptInterface::SetMission"=>{
+    // The title stays that of the mission.
+    let title=self.briefing.as_ref().map(|old|old.0.clone());
+    self.brief("",&text(0));
+    if let (Some(new),Some(title))=(&mut self.briefing,title){new.0=title;}
+    Value::Void
+   },
+   "ScriptInterface::ShowBriefing"=>{self.recap=true;Value::Void},
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
    // Mods call it while the map loads and play on, so it ends nothing the player sees.
    "Process::Kill"=>Value::Void,
@@ -4191,8 +4222,8 @@ impl Stage {
   if name=="HasArrived" {
    let (at,wanted)=(self.thing(id)?.position,text(0));
    let near=args.get(1).map_or(ARRIVED,Value::float);
-   let end=self.paths.iter().find(|path|path.0.eq_ignore_ascii_case(&wanted)).and_then(|path|path.1.last());
-   return Some(truth(end.is_some_and(|end|(at[0]-end[0]).hypot(at[1]-end[1])<=near)));
+   let end=self.paths.iter().position(|path|path.0.eq_ignore_ascii_case(&wanted)).and_then(|path|self.right_side(path,true).pop());
+   return Some(truth(end.is_some_and(|(end,right)|[end,right].iter().any(|end|(at[0]-end[0]).hypot(at[1]-end[1])<=near))));
   }
   if name=="HasObjectPath" {
    // `NULL` asks for any path.
@@ -4363,6 +4394,7 @@ impl Stage {
    // shortcut: that this is whom water or heat drives off follows from what missions 9 and 20 do then; the word itself is unclear.
    "IsResorting"=>truth(!thing.steadfast&&thing.retreats.is_some_and(|until|until>now)),
    "ClearReceivedEnergies"=>{thing.retreats=None;Value::Void},
+   "SetBloodPuddle"=>{thing.dry=!args.first().is_some_and(Value::truth);Value::Void},
    "SetSelectable"=>{thing.selectable=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
    "GetUserData"=>Value::Int(thing.data),
    "SetUserData"=>{thing.data=args.first().map_or(0,Value::int);Value::Void},
@@ -4906,7 +4938,9 @@ pub struct Scripts {
 
 impl Scripts {
  pub fn new(stage:Stage)->Scripts{
-  Scripts{interp:Interp::new(stage),commands:HashMap::new(),mission:None,mission_object:None,outcome:None,campaign:false,next:(0.0,0.0),on_road:Vec::new(),problems:BTreeSet::new()}
+  // The mission is first asked how it stands once the world has run a while: before that nobody near a source is contaminated,
+  // and mission 17 would praise the player for it.
+  Scripts{interp:Interp::new(stage),commands:HashMap::new(),mission:None,mission_object:None,outcome:None,campaign:false,next:(0.0,LOOKS.1),on_road:Vec::new(),problems:BTreeSet::new()}
  }
  /// Takes a script in and learns the commands it defines.
  pub fn add(&mut self,source:&str)->Result<Module,String>{Ok(self.install(&em4_script::parse(source).map_err(|e|e.to_string())?))}
@@ -4954,6 +4988,7 @@ impl Scripts {
   }
   stage.ground=Some((map.width,map.height,map.heights.clone()));
   stage.courses=map.paths.iter().map(|path|(path.course,path.speed)).collect();
+  stage.besides=map.paths.iter().map(|path|path.beside.clone()).collect();
   (stage.sources,stage.talk)=(crowd::sources(map),map.talk.clone());
   stage.paths=map.paths.iter().map(|path|(path.name.clone(),path.points.iter().map(|point|point.map(f64::from)).collect())).collect();
   for object in map.objects.iter().filter(|object|object.condition.person.as_ref().is_none_or(|person|person.state==0)&&lane_of(map,object).is_none()) {
@@ -4995,7 +5030,7 @@ impl Scripts {
   scripts.campaign=campaign;
   if scripts.campaign {
    if let Some(mission)=assets::mission(root,map_name) {
-    scripts.interp.host.brief(&mission.name,mission.index);
+    scripts.interp.host.brief(&mission.name,&format!("ID_{:02}",mission.index));
     // shortcut: the missions with 0 place no vehicles, so 0 is taken as no limit; watch the game for it.
     if mission.budget>0{scripts.interp.host.freeplay.funds=Some(Funds::mission(mission.budget));}
    }
@@ -8793,10 +8828,15 @@ mod tests {
  #[test] fn a_mission_is_briefed_from_the_texts(){
   let mut stage=stage();
   stage.strings.extend([("mission01".into(),"Kirche".into()),("id_01".into(),"Einsturz!\\n \\nEin Kran. \\n".into())]);
-  stage.brief("MISSION02",2);
+  stage.brief("MISSION02","ID_02");
   assert_eq!(stage.briefing,None);
-  stage.brief("MISSION01",1);
+  stage.brief("MISSION01","ID_01");
   assert_eq!(stage.briefing,Some(("Kirche".into(),"Einsturz!\n\nEin Kran.".into())));
+  // The last mission has a second part with a text of its own, which the player is shown under the same title.
+  stage.strings.insert("id_01b".into(),"Flutwelle!".into());
+  stage.call(None,"ScriptInterface::ShowBriefing",&[]);
+  stage.call(None,"ScriptInterface::SetMission",&[Value::text("ID_01b")]);
+  assert_eq!((stage.recap,stage.briefing.clone()),(true,Some(("Kirche".into(),"Flutwelle!".into()))));
  }
  #[test] fn a_map_the_campaign_lists_is_a_mission_whatever_its_script_is_called(){
   let root=std::env::temp_dir().join(format!("openem4-listed-{}",std::process::id()));

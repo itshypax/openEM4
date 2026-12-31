@@ -89,13 +89,19 @@ impl Line {
     numbers(&[0x105],&mut out);
     line(*course==Course::Circle,160,at,&mut out);
     numbers(&[match course{Course::Forward=>0,Course::Backward=>1,Course::Circle=>2,Course::Returns=>3}],&mut out);
-    // How far beside each stretch one may keep; one that is new gets what the last one has.
-    let mut beside:Vec<u8>=rest(at).and_then(|rest|old?.get(rest+4..old?.len()-5)).unwrap_or_default().to_vec();
+    // How far to the right of each stretch it is followed; one that is new gets what the last one has.
+    let was=rest(at).and_then(|rest|Some((rest,line_at(old?,at?)?.0.len().checked_sub(1)?*4)));
+    let mut beside:Vec<u8>=was.and_then(|(rest,long)|old?.get(rest+4..rest+4+long)).unwrap_or_default().to_vec();
     let last:[u8;4]=beside.last_chunk().copied().unwrap_or_else(||if *speed>3.0{100.0f32}else{30.0}.to_le_bytes());
-    beside.truncate((self.points.len().saturating_sub(usize::from(*course!=Course::Circle)))*4);
-    while beside.len()<(self.points.len().saturating_sub(usize::from(*course!=Course::Circle)))*4{beside.extend(last);}
+    beside.resize(self.points.len().saturating_sub(1)*4,0);
+    for new in beside.chunks_exact_mut(4).skip(was.map_or(0,|was|was.1/4)){new.copy_from_slice(&last);}
     out.extend(beside);
     floats(&[*speed],&mut out);
+    // The stretch from the end of a circle to its start stands behind the speed.
+    if *course==Course::Circle {
+     let closing=was.filter(|&(rest,_)|u32_at(old.unwrap_or_default(),rest)==Some(2)).and_then(|(rest,long)|old?.get(rest+8+long..rest+12+long));
+     out.extend(closing.unwrap_or(&last));
+    }
     out.push(old.and_then(|old|old.last().copied()).unwrap_or(1));
    }
   }
@@ -206,6 +212,7 @@ mod tests {
   let changed=redraw(&full,&Drawing{heights:Some(vec![32512,32528,32512,32512]),lines:vec![path],erased:[map.areas[0].id].into(),weather:Some((sky,"Textures/longer.tga".into())),view:Some(view)}).unwrap();
   let map=e4m::parse(&changed).unwrap();
   assert_eq!((map.areas.iter().map(|area|area.name.as_str()).collect::<Vec<_>>(),map.paths[0].points.len(),map.paths[0].course,map.paths[0].speed,map.triggers.len()),(vec!["yard"],4,Course::Circle,2.0,1));
+  assert_eq!(map.paths[0].beside,[100.0;4]);
   assert_eq!((map.heights[1],map.sky,map.light.as_str(),map.view),(32528,sky,"Textures/longer.tga",Some(view)));
  }
 }

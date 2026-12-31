@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
+use crate::{assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit,HEADROOM},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -373,6 +373,9 @@ fn quad()->[ModelVertex;4]{
  [[-1.0,-1.0],[1.0,-1.0],[1.0,1.0],[-1.0,1.0]].map(|[x,y]:[f32;2]|ModelVertex{pos:[x,y,0.0],normal:[0.0,0.0,1.0],uv:[(x+1.0)/2.0,(y+1.0)/2.0]})
 }
 
+/// Most puddles of blood with one picture at a time, and how far one reaches to each side.
+// shortcut: the size is a guess; compare with the game.
+const POOLS:(usize,f32)=(48,32.0);
 /// Places a `quad` at `at` so that it faces the camera, `half` wide to each side. It stands `half` nearer
 /// to the camera than `at`, or the body the light sits on would cut it in two.
 fn billboard(at:[f32;3],eye:[f32;3],right:[f32;3],up:[f32;3],half:f32)->Mat4{
@@ -1515,6 +1518,9 @@ struct Lane {
  route:Vec<[f32;2]>,
  /// All points of the path in the direction it is driven.
  line:Vec<[f32;2]>,
+ /// How high each of those points lies, and whether ships go there.
+ heights:Vec<f32>,
+ afloat:bool,
  speed:f32,
  interval:f32,
  /// Seconds until the next car is due.
@@ -1563,8 +1569,10 @@ impl Rounds {
 fn spawn_lanes(map:&Map)->Vec<Lane>{
  map.spawn_points.iter().filter(|s|s.vehicles&&!s.path.is_empty()&&!s.prototypes.is_empty()&&s.interval>0.0).filter_map(|s|{
   let path=map.paths.iter().find(|p|p.name.eq_ignore_ascii_case(&s.path)&&p.speed>0.0)?;
-  let mut points:Vec<[f32;2]>=path.points.iter().map(|p|[p[0],p[1]]).collect();
-  if path.course==e4m::Course::Backward{points.reverse();}
+  let (mut points,mut beside):(Vec<[f64;3]>,_)=(path.points.iter().map(|p|p.map(f64::from)).collect(),path.beside.clone());
+  if path.course==e4m::Course::Backward{beside=e4m::turned(&beside,points.len());points.reverse();}
+  let heights=points.iter().map(|p|p[2] as f32).collect();
+  let mut points:Vec<[f32;2]>=e4m::right_of(&points,&beside).iter().map(|p|[p[0] as f32,p[1] as f32]).collect();
   let (line,start)=(points.clone(),[s.position[0],s.position[1]]);
   let off=|p:[f32;2]|(p[0]-start[0]).hypot(p[1]-start[1]);
   // A car joins the path at the point closest to where it appears, or at the one after it if that point lies behind it.
@@ -1572,7 +1580,7 @@ fn spawn_lanes(map:&Map)->Vec<Lane>{
   let behind=points.get(near+1).is_some_and(|next|(next[0]-points[near][0])*(start[0]-points[near][0])+(next[1]-points[near][1])*(start[1]-points[near][1])>0.0);
   let route=points.split_off(near+behind as usize);
   if route.is_empty(){return None;}
-  Some(Lane{name:s.name.clone(),path:path.id,start,route,line,speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),pick:s.id})
+  Some(Lane{name:s.name.clone(),path:path.id,start,route,line,heights,afloat:afloat(map,start),speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),pick:s.id})
  }).collect()
 }
 /// The points of a line that are still ahead of somebody who is on it at a place, and how far off it that is.
@@ -1580,7 +1588,7 @@ fn rest_of(line:&[[f32;2]],p:[f32;2])->Option<(&[[f32;2]],f32)>{
  line.windows(2).enumerate().filter_map(|(i,leg)|nearest(leg,p).map(|(at,_)|(&line[i+1..],(at[0]-p[0]).hypot(at[1]-p[1])))).min_by(|a,b|a.1.total_cmp(&b.1))
 }
 /// How far away a lane may run that a car changes to when the police turn it round.
-const ACROSS:f32=400.0;
+const ACROSS:f32=900.0;
 /// Turns a car round: into the nearest lane that leads the other way, or back the way it came.
 fn turn_round(lanes:&[Lane],car:&mut Car){
  let (p,(s,c))=(car.vehicle.unit.place(),car.vehicle.unit.heading.sin_cos());
@@ -1599,23 +1607,47 @@ fn turn_round(lanes:&[Lane],car:&mut Car){
  };
  if let Some(route)=route.filter(|route|!route.is_empty()){car.vehicle.unit.send(route);}
 }
+/// The water over a place, if there is some.
+fn water(map:&Map,at:[f32;2])->Option<f32>{map.liquids.iter().filter(|liquid|liquid.covers(at)).filter_map(|liquid|liquid.points.first()).map(|p|p[2]).reduce(f32::max)}
+fn afloat(map:&Map,at:[f32;2])->bool{water(map,at).is_some_and(|z|z>map.ground_z(at[0],at[1]))}
+impl Lane {
+ /// How high the path lies beside a place.
+ fn level(&self,p:[f32;2])->Option<f32>{
+  let gap=|at:[f32;2]|(at[0]-p[0]).hypot(at[1]-p[1]);
+  self.line.windows(2).zip(self.heights.windows(2)).filter_map(|(leg,high)|{
+   let (at,_)=nearest(leg,p)?;
+   let long=(leg[1][0]-leg[0][0]).hypot(leg[1][1]-leg[0][1]).max(1.0);
+   Some((gap(at),high[0]+(high[1]-high[0])*((at[0]-leg[0][0]).hypot(at[1]-leg[0][1])/long).min(1.0)))
+  }).min_by(|a,b|a.0.total_cmp(&b.0)).map(|near|near.1)
+ }
+ /// How high something of this lane drives that comes from the height `z`: on a bridge, or below it if its path leads there.
+ /// The points of a path lie on the ground even where a bridge leads over it, so both have to say so.
+ fn drives_at(&self,map:&Map,grid:&Grid,[x,y]:[f32;2],z:f32)->f32{
+  let high=float_z(map,grid,x,y);
+  let ground=map.ground_z(x,y);
+  let water=water(map,[x,y]).filter(|&water|water>ground);
+  let below=|deck:f32|deck>z+HEADROOM&&self.level([x,y]).is_some_and(|level|deck>level+HEADROOM)&&(self.afloat||water.is_none());
+  if grid.deck([x,y]).is_some_and(below){water.unwrap_or(ground)}else{high}
+ }
+}
 /// The height traffic moves at: the ground, or the water where it lies over the ground, for the ships.
 fn float_z(map:&Map,grid:&Grid,x:f32,y:f32)->f32{
  map.liquids.iter().filter(|liquid|liquid.covers([x,y])).filter_map(|liquid|liquid.points.first())
   .fold(surface_z(map,grid,x,y),|z,p|z.max(p[2]))
 }
-/// What holds each car up: something it queues behind (one of the player's vehicles, a car on its own path),
+/// What holds each car up: something it queues behind (one of the player's vehicles, a car on its own path or going the same way),
 /// and a car of another path that is in its way.
-fn held_up(cars:&[Car],lanes:&[Lane],units:&[Quad])->Vec<(bool,bool)>{
- let on_road:Vec<Option<(Quad,Quad)>>=cars.iter().map(|c|c.vehicle.unit.moving().then(||(c.vehicle.unit.lane(),c.vehicle.unit.body(0.0)))).collect();
+fn held_up(cars:&[Car],lanes:&[Lane],units:&[(Quad,f32)])->Vec<(bool,bool)>{
+ let on_road:Vec<Option<(Quad,Quad,f32)>>=cars.iter().map(|c|c.vehicle.unit.moving().then(||(c.vehicle.unit.lane(),c.vehicle.unit.body(0.0),c.vehicle.unit.underside()))).collect();
  on_road.iter().enumerate().map(|(i,car)|{
-  let Some((lane,body))=car else{return (false,false)};
-  let mut held=(units.iter().any(|unit|overlap(lane,unit)),false);
+  let Some((lane,body,z))=car else{return (false,false)};
+  let mut held=(units.iter().any(|(unit,high)|(high-z).abs()<HEADROOM&&overlap(lane,unit)),false);
   for (j,other) in on_road.iter().enumerate() {
-   let Some((other_lane,other_body))=other else{continue};
+   let Some((other_lane,other_body,high))=other else{continue};
    // Of two cars in each other's way the earlier one goes.
-   if j==i||!overlap(lane,other_body)||i<j&&overlap(other_lane,body){continue;}
-   if lanes[cars[i].lane].path==lanes[cars[j].lane].path{held.0=true;}else{held.1=true;}
+   if j==i||(high-z).abs()>=HEADROOM||!overlap(lane,other_body)||i<j&&overlap(other_lane,body){continue;}
+   let same_way=(cars[i].vehicle.unit.heading-cars[j].vehicle.unit.heading).cos()>0.7;
+   if same_way||lanes[cars[i].lane].path==lanes[cars[j].lane].path{held.0=true;}else{held.1=true;}
   }
   held
  }).collect()
@@ -1668,13 +1700,12 @@ fn make_way(grid:&Grid,unit:&Unit,way:&[[f32;2]],half:f32)->Option<f32>{
 /// Runs the traffic for a frame: sends cars down the lanes, stops those with something ahead and takes
 /// those that reached the end of their path off the road.
 #[allow(clippy::too_many_arguments)]
-fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],cars:&mut Vec<Car>,units:&[Quad],persons:&[[f32;3]],closed:&[Quad],tracks:&[Quad],calls:&[(Vec<[f32;2]>,f32)],told:&[Option<scripts::Direct>],failed:&mut HashSet<String>,dt:f32){
- let ground=|x:f32,y:f32|float_z(map,grid,x,y);
+fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],cars:&mut Vec<Car>,units:&[(Quad,f32)],persons:&[[f32;3]],closed:&[Quad],tracks:&[(Quad,f32)],calls:&[(Vec<[f32;2]>,f32)],told:&[Option<scripts::Direct>],failed:&mut HashSet<String>,dt:f32){
  for (index,lane) in lanes.iter_mut().enumerate() {
   lane.due-=dt;
   let close=|quad:&Quad|quad.iter().any(|c|(c[0]-lane.start[0]).hypot(c[1]-lane.start[1])<START_GAP);
   // A car that is due waits until the start is free.
-  if lane.due>0.0||units.iter().any(close)||cars.iter().any(|c|c.vehicle.unit.moving()&&close(&c.vehicle.unit.body(0.0))){continue;}
+  if lane.due>0.0||units.iter().any(|unit|close(&unit.0))||cars.iter().any(|c|c.vehicle.unit.moving()&&close(&c.vehicle.unit.body(0.0))){continue;}
   lane.due=lane.interval;
   let mut car=cars.iter().position(|c|c.lane==index&&!c.vehicle.unit.moving());
   if car.is_none()&&cars.iter().filter(|c|c.lane==index).count()<LANE_CARS {
@@ -1695,7 +1726,7 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   cars[car].rounds.last=None;
   let rails=scripts::runs_on_rails(&cars[car].prototype);
   let (unit,first)=(&mut cars[car].vehicle.unit,lane.route[0]);
-  unit.position=[lane.start[0],lane.start[1],ground(lane.start[0],lane.start[1])];
+  unit.position=[lane.start[0],lane.start[1],lane.drives_at(map,grid,lane.start,lane.heights[0])];
   unit.heading=(first[1]-lane.start[1]).atan2(first[0]-lane.start[0]);
   (unit.speed,unit.top_speed,unit.aside,unit.shifted)=(0.0,lane.speed,0.0,0.0);
   unit.set_off(lane.route.clone(),rails);
@@ -1710,13 +1741,17 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   let crossed=crossed||persons.iter().any(|&person|v.unit.meets(person));
   v.wait=if crossed{v.wait+dt}else{0.0};
   car.rounds.step(&v.unit,&map.halts,dt);
-  v.unit.hold=told==Some(scripts::Direct::StopCars)||car.rounds.at().is_some()||queued||crossed&&v.wait<PATIENCE||stopped(&v.unit,closed)||!v.unit.on_rails()&&v.unit.at_gate(tracks);
+  let z=v.unit.position[2];
+  let under=v.unit.underside();
+  let near:Vec<Quad>=tracks.iter().filter(|track|(track.1-under).abs()<HEADROOM).map(|track|track.0).collect();
+  v.unit.hold=told==Some(scripts::Direct::StopCars)||car.rounds.at().is_some()||queued||crossed&&v.wait<PATIENCE||stopped(&v.unit,closed)||!v.unit.on_rails()&&v.unit.at_gate(&near);
   let yielding=calls.iter().find_map(|(way,half)|make_way(grid,&v.unit,way,*half));
   v.unit.aside=yielding.unwrap_or(car.rounds.aside);
   v.unit.hold|=yielding.is_some()&&(v.unit.aside-v.unit.shifted).abs()<1.0;
   // shortcut: a car of the traffic never goes backwards, as nothing looks behind it; let it once cars turn round in narrow streets.
   v.unit.penned=true;
-  v.unit.step(dt,ground);
+  let lane=&lanes[car.lane];
+  v.unit.step(dt,|x,y|lane.drives_at(map,grid,[x,y],z));
   if v.unit.moving(){v.show(renderer);}else{v.remove(renderer);}
  }
 }
@@ -2402,6 +2437,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   water.push((renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&[NOWHERE;BANDS]),half,lift));
  }
  let mut wet=false;
+ // The blood under the hurt. The game has three pictures of it, and who lies there has always the same.
+ let mut pools=Vec::new();
+ for number in 1..=3 {
+  let Some((width,height,pixels))=assets::resolve_game_ref(&loader.root,&format!("Textures/bloodspot0{number}.tga")).and_then(|path|assets::decode_image(&path).ok()) else{continue};
+  let texture=renderer.add_texture(width,height,&pixels)?;
+  pools.push(renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&[NOWHERE;POOLS.0]));
+ }
  // The ropes of cranes, which have no end like the bands: they are seen from every side.
  let texture=renderer.add_texture(2,2,&[45,45,45,255].repeat(4))?;
  let ropes=renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&[NOWHERE;ROPES]);
@@ -2726,6 +2768,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(bounds[0][1],bounds[1][1]);
      camera.target=sight(&map,&grid,[x,y]);
      if theatre.as_mut().is_some_and(|theatre|!theatre.follow()){theatre=None;}
+     // What a script has the player read stops the game, after the film before it.
+     if !options.background&&!options.serve&&scripts.as_mut().is_some_and(|scripts|std::mem::take(&mut scripts.stage().recap)){(paused,fresh)=(true,true);}
      while let Some(file)=scripts.as_mut().filter(|_|theatre.is_none()).and_then(|scripts|scripts.stage().cinema.pop_front()) {
       theatre=assets::resolve_game_ref(&loader.root,&file).and_then(|path|Theatre::open(&path,&overlay.context,speaker.as_ref().map(|speaker|speaker.device.mixer()),settings.volume));
      }
@@ -3048,8 +3092,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       open=entered;
      }
      let on_road:Vec<&Unit>=cars.iter().filter(|c|c.vehicle.unit.moving()).map(|c|&c.vehicle.unit).collect();
-     let tracks:Vec<Quad>=vehicles.iter().map(|v|&v.unit).chain(on_road.iter().copied()).flat_map(Unit::track).collect();
-     let rails:Vec<Quad>=scripts.as_mut().map(|scripts|scripts.stage().shut_crossings()).unwrap_or_default().into_iter().chain(tracks.iter().copied()).collect();
+     let tracks:Vec<(Quad,f32)>=vehicles.iter().map(|v|&v.unit).chain(on_road.iter().copied()).flat_map(Unit::track).collect();
+     let rails:Vec<Quad>=scripts.as_mut().map(|scripts|scripts.stage().shut_crossings()).unwrap_or_default().into_iter().chain(tracks.iter().map(|track|track.0)).collect();
      // Only those who walk, as they are out of the way soon: who stands or lies there is often whom it was sent to.
      let walkers:Vec<[f32;3]>=figures.iter().filter(|f|f.unit.moving()).map(|f|f.unit.position).collect();
      if joined.is_none(){give_way(&grid,&mut vehicles,&on_road,&walkers,&rails,dt);}
@@ -3059,7 +3103,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let ground=grid.under(v.boat);
       if v.unit.step(dt,|x,y|surface_z(&map,ground,x,y)){v.show(&mut renderer);}
      }
-     let units:Vec<Quad>=vehicles.iter().map(Vehicle::body).collect();
+     let units:Vec<(Quad,f32)>=vehicles.iter().map(|v|(v.body(),v.unit.underside())).collect();
      let closed:Vec<Quad>=scripts.as_mut().map(|scripts|scripts.stage().areas.iter().filter_map(signals::closed).collect()).unwrap_or_default();
      let calls:Vec<(Vec<[f32;2]>,f32)>=vehicles.iter().filter(|v|v.unit.moving()&&!v.aloft&&!v.boat&&v.on(lamps::BEACON)).map(|v|(v.unit.ahead(ALARM.0),v.unit.side())).collect();
      let told:Vec<_>=scripts.as_mut().map(|scripts|{let stage=scripts.stage();cars.iter().map(|car|car.thing.and_then(|id|stage.directed(id))).collect()}).unwrap_or_default();
@@ -3091,7 +3135,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       match spawn(&mut renderer,&mut loader,&map,&grid,&[],&spec,at,true) {
        Ok(mut vehicle)=>{
         let unit=&mut vehicle.unit;
-        (unit.position,unit.heading,unit.top_speed)=([at[0],at[1],float_z(&map,&grid,at[0],at[1])],turn,lanes[*lane].speed);
+        (unit.position,unit.heading,unit.top_speed)=([at[0],at[1],lanes[*lane].drives_at(&map,&grid,at,transform[3][2])],turn,lanes[*lane].speed);
         unit.set_off(rest_of(&lanes[*lane].line,at).map(|(route,_)|route.to_vec()).unwrap_or_default(),scripts::runs_on_rails(prototype));
         lift(&mut covers,*id,&mut grid,&mut feet,&map);
         renderer.set_instance(model,instance,NOWHERE);
@@ -3186,6 +3230,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        if litters.is_empty()&&!loader.tools.contains_key(path){continue;}
        let Some(model)=loader.tool(&mut renderer,path) else{continue};
        for slot in PROPS-LITTERS.1..PROPS{renderer.set_instance(model,slot as u32,shown.next().unwrap_or(NOWHERE));}
+      }
+      for (number,&model) in pools.iter().enumerate() {
+       let mut lying=figures.iter().filter(|f|f.thing as usize%pools.len()==number&&stage.thing(f.thing).is_some_and(Thing::bleeds)).map(|f|{
+        let ([x,y,z],(s,c))=(f.unit.position,(f.thing as f32).sin_cos());
+        [[c*POOLS.1,s*POOLS.1,0.0,0.0],[-s*POOLS.1,c*POOLS.1,0.0,0.0],[0.0,0.0,1.0,0.0],[x,y,z+1.5,1.0]]
+       });
+       for slot in 0..POOLS.0{renderer.set_instance(model,slot as u32,lying.next().unwrap_or(NOWHERE));}
       }
       let mut hanging=hanging.into_iter();
       for i in 0..ROPES{renderer.set_instance(ropes,i as u32,hanging.next().map_or(NOWHERE,|(a,b)|strip(a,b,right.map(|v|v*ROPE))));}
@@ -3695,7 +3746,7 @@ mod tests {
   touched
  }
  #[test] fn a_lane_runs_from_its_spawn_point_down_the_path(){
-  let path=e4m::Path{name:"Lane".into(),id:7,points:vec![[0.0,0.0,0.0],[1000.0,0.0,0.0],[1000.0,900.0,0.0]],course:e4m::Course::Backward,speed:6.0};
+  let path=e4m::Path{name:"Lane".into(),id:7,points:vec![[0.0,0.0,0.0],[1000.0,0.0,0.0],[1000.0,900.0,0.0]],course:e4m::Course::Backward,beside:Vec::new(),speed:6.0};
   let spawn=|position:[f32;3],vehicles:bool|e4m::SpawnPoint{name:String::new(),id:1,vehicles,interval:14.0,path:"lane".into(),position,prototypes:vec!["a".into()],taxi:None};
   let mut map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),
    liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],bridge_points:Vec::new(),landings:Vec::new(),stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
@@ -3708,9 +3759,16 @@ mod tests {
   map.liquids=vec![Liquid{name:String::new(),id:0,points:[[-50.0,-50.0],[50.0,-50.0],[50.0,50.0],[-50.0,50.0]].map(|p|[p[0],p[1],30.0]).to_vec(),half_width:None,material:String::new()}];
   let grid=Grid::new(map.half_extent());
   assert_eq!((float_z(&map,&grid,0.0,0.0),float_z(&map,&grid,60.0,0.0)),(30.0,0.0));
+  // A bridge crosses the way at 200. Who comes from below goes on below, unless the path leads up there.
+  let mut grid=grid;
+  grid.raise([60.0,0.0],200.0);
+  let mut lane=spawn_lanes(&map).remove(1);
+  assert_eq!((lane.drives_at(&map,&grid,[60.0,0.0],0.0),lane.drives_at(&map,&grid,[60.0,0.0],190.0)),(0.0,200.0));
+  lane.heights=vec![200.0;3];
+  assert_eq!(lane.drives_at(&map,&grid,[60.0,0.0],0.0),200.0);
  }
  #[test] fn scripts_hear_of_a_car_while_it_drives_and_can_take_it_away(){
-  let lanes=[Lane{name:"CivilCar2".into(),path:1,start:[0.0;2],route:Vec::new(),line:Vec::new(),speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0}];
+  let lanes=[Lane{name:"CivilCar2".into(),path:1,start:[0.0;2],route:Vec::new(),line:Vec::new(),heights:Vec::new(),afloat:false,speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0}];
   let mut cars:Vec<Car>=[[0.0,0.0],[900.0,0.0]].into_iter().map(|at|{
    let mut vehicle=truck(at);
    vehicle.unit.send(vec![[at[0]+5000.0,at[1]]]);
@@ -3804,7 +3862,7 @@ mod tests {
   assert!(drive(&[line],0).0>3000.0);
  }
  #[test] fn cars_queue_and_give_way_where_paths_cross(){
-  let lane=|path:u32|Lane{name:String::new(),path,start:[0.0;2],route:Vec::new(),line:Vec::new(),speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0};
+  let lane=|path:u32|Lane{name:String::new(),path,start:[0.0;2],route:Vec::new(),line:Vec::new(),heights:Vec::new(),afloat:false,speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0};
   let lanes=[lane(1),lane(2)];
   let car=|at:[f32;2],heading:f32,lane:usize|{
    let mut vehicle=truck(at);
@@ -3817,10 +3875,16 @@ mod tests {
   cars[2].vehicle.unit.send(Vec::new());
   assert_eq!(held_up(&cars,&lanes,&[]),[(false,false),(true,false),(false,false)]);
   // One of the player's vehicles ahead of the first holds it too.
-  assert_eq!(held_up(&cars,&lanes,&[truck([730.0,0.0]).unit.body(0.0)])[0],(true,false));
+  assert_eq!(held_up(&cars,&lanes,&[(truck([730.0,0.0]).unit.body(0.0),0.0)])[0],(true,false));
   // Two on crossing paths, each with its nose before the other: the earlier one goes.
   let cars=[car([-170.0,0.0],0.0,0),car([0.0,-190.0],std::f32::consts::FRAC_PI_2,1)];
   assert_eq!(held_up(&cars,&lanes,&[]),[(false,false),(false,true)]);
+  // What hangs above the road holds nobody up.
+  let mut above=[car([-170.0,0.0],0.0,0),car([0.0,-190.0],std::f32::consts::FRAC_PI_2,1)];
+  above[0].vehicle.unit.bounds.0[2]+=250.0;
+  assert_eq!(held_up(&above,&lanes,&[]),[(false,false);2]);
+  // Who goes the same way on a path of its own is queued behind for as long as it stands.
+  assert_eq!(held_up(&[car([400.0,20.0],0.0,1),car([70.0,0.0],0.0,0)],&lanes,&[]),[(false,false),(true,false)]);
  }
  #[test] fn vehicles_go_round_each_other_and_park_apart(){
   let grid=Grid::new([2048.0,2048.0]);
