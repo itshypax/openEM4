@@ -36,7 +36,7 @@ fn title(line:&Line)->String{
 
 /// What takes one change back.
 #[derive(Debug,PartialEq)]
-pub enum Undo {Line(usize,Line,bool),Ground(Vec<(usize,u16)>,Vec<(u64,[f64;3])>),Weather(Sky,String),View(Option<View>),Hour(Option<[u32;3]>),Cameras(Vec<(String,View)>)}
+pub enum Undo {Line(usize,Line,bool),Ground(Vec<(usize,u16)>,Vec<(u64,[f64;3])>),Weather(Sky,String),View(Option<View>),Hour(Option<[u32;3]>),Scoring([[u32;3];7]),Cameras(Vec<(String,View)>)}
 struct Drawn {line:Line,gone:bool,touched:bool}
 impl Drawn {
  fn whole(&self)->bool{self.line.points.len()>=self.line.least()}
@@ -104,6 +104,8 @@ pub struct Sketch {
  relit:bool,
  view:Option<View>,viewed:bool,
  hour:Option<[u32;3]>,timed:bool,
+ /// What the mission is scored by, all noughts for no scoring, or nothing where the map has no place for it.
+ scoring:Option<[[u32;3];7]>,scored:bool,
  cameras:Vec<(String,View)>,filmed:bool,
  /// The water as the picture has it.
  wet:Vec<Liquid>,
@@ -129,6 +131,11 @@ fn lights(root:&Path)->Vec<String>{
  out.dedup_by_key(|name|name.to_lowercase());
  out
 }
+/// What a mission can be scored by, with what each is counted in.
+const COUNTS:[(&str,&str);7]=[("Verletzte",""),("Tote",""),("Abgebrannte Häuser",""),("Abgebrannte Fahrzeuge",""),("Abgebrannte Objekte",""),("Dauer"," min"),("Ausgaben"," €")];
+/// What a scoring begins with where there was none.
+const SCORING:[[u32;3];7]=[[0,10,25],[0,5,35],[0,1,5],[0,2,5],[0,10,5],[10,30,15],[10_000,20_000,10]];
+fn shares(rows:&[[u32;3];7])->u32{rows.iter().map(|row|row[2]).sum()}
 /// The names of the materials things can be of, as `Specs/materials.xml` has them.
 fn materials(root:&Path)->Vec<String>{
  let text=assets::resolve_game_ref(root,"Specs/materials.xml").and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
@@ -142,7 +149,7 @@ impl Sketch {
  pub fn new(root:&Path,map:&Map)->Self{
   let lines=map.areas.iter().map(Line::from).chain(map.triggers.iter().map(Line::from)).chain(map.paths.iter().map(Line::from)).chain(map.spawn_points.iter().map(Line::from)).chain(map.stops.iter().map(Line::from)).chain(map.liquids.iter().map(Line::from)).chain(map.fires.iter().map(Line::from)).chain(map.halts.iter().map(Line::from)).chain(map.gates.iter().map(Line::from)).map(|line|Drawn{line,gone:false,touched:false}).collect();
   Self{lines,chosen:None,point:None,held:false,drawing:None,brush:Brush::Raise,radius:400.0,force:100.0,stroke:None,waiting:Vec::new(),shaped:false,sky:map.sky,light:map.light.clone(),weathered:false,relit:false,
-   view:map.view,viewed:false,hour:map.hour,timed:false,cameras:map.cameras.clone(),filmed:false,wet:map.liquids.clone(),grounds:grounds(root),materials:materials(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
+   view:map.view,viewed:false,hour:map.hour,timed:false,scoring:None,scored:false,cameras:map.cameras.clone(),filmed:false,wet:map.liquids.clone(),grounds:grounds(root),materials:materials(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
  }
  /// The places of what is drawn go to where the ground is: each point of a path, and an area as a whole to its lowest one.
  fn settle(line:&mut Line,height:&impl Fn(f32,f32)->f32){
@@ -242,6 +249,37 @@ impl Sketch {
   if let Some(drawn)=self.chosen.map(|i|&mut self.lines[i]).filter(|drawn|!drawn.whole()){drawn.gone=true;self.chosen=None;}
   self.point=None;
  }
+ /// Reads what the mission is scored by from the file of the map.
+ pub fn count(&mut self,map:&Map,bytes:&[u8]){self.scoring=em4_formats::e4m::scoring_at(bytes).map(|_|map.scoring.map_or([[0;3];7],|scoring|scoring.rows));}
+ fn score(&mut self,ui:&mut egui::Ui,undo:&mut Vec<Undo>){
+  let Some(was)=self.scoring else{return};
+  let mut rows=was;
+  ui.add_space(6.0);
+  ui.strong("Wertung");
+  let mut wanted=was!=[[0;3];7];
+  if ui.checkbox(&mut wanted,"Der Einsatz wird bewertet").changed(){rows=if wanted{SCORING}else{[[0;3];7]};}
+  if wanted {
+   egui::Grid::new("scoring").num_columns(4).show(ui,|ui|{
+    for (label,why) in [("",""),("Gut bis","Bis hierhin gibt es alle Punkte."),("Schlecht ab","Ab hier gibt es keine mehr."),("Anteil","Alle Anteile zusammen sind 100 %.")]{ui.weak(label).on_hover_text(why);}
+    ui.end_row();
+    for ((label,unit),row) in COUNTS.iter().zip(&mut rows) {
+     let speed=if *unit==" €"{100.0}else{0.1};
+     let [best,worst,share]=row;
+     ui.label(*label);
+     ui.add(egui::DragValue::new(best).speed(speed).range(0..=1_000_000).suffix(*unit));
+     *worst=(*worst).max(*best);
+     ui.add(egui::DragValue::new(worst).speed(speed).range(*best..=1_000_000).suffix(*unit));
+     ui.add(egui::DragValue::new(share).speed(0.2).range(0..=100).suffix(" %"));
+     ui.end_row();
+    }
+   });
+   if shares(&rows)!=100{ui.colored_label(Color32::from_rgb(255,190,60),format!("Die Anteile ergeben {} %. Gespeichert wird die Wertung erst mit 100 %.",shares(&rows)));}
+  }
+  if rows!=was {
+   if wanted!=(was!=[[0;3];7])||!matches!(undo.last(),Some(Undo::Scoring(_))){undo.push(Undo::Scoring(was));}
+   (self.scoring,self.scored,self.changed)=(Some(rows),true,true);
+  }
+ }
  pub fn undo(&mut self,stage:&mut Stage,undo:Undo){
   match undo {
    Undo::Line(i,line,gone)=>{
@@ -253,6 +291,7 @@ impl Sketch {
    Undo::View(view)=>self.view=view,
    Undo::Cameras(cameras)=>self.cameras=cameras,
    Undo::Hour(hour)=>{self.hour=hour;self.dial(stage);}
+   Undo::Scoring(rows)=>self.scoring=Some(rows),
   }
  }
  /// The button goes down to work the ground.
@@ -317,6 +356,8 @@ impl Sketch {
  pub fn drawing(&self,map:&Map)->Drawing{
   let gates=|gone:bool|self.lines.iter().filter(move |drawn|gone||!drawn.gone).filter(|drawn|matches!(drawn.line.shape,Shape::Gate{..}));
   Drawing{floor:None,gates:gates(true).any(|drawn|drawn.touched).then(||gates(false).filter_map(|drawn|drawn.line.gate()).collect::<Vec<Gate>>()),hour:self.hour.filter(|_|self.timed),
+   // While the shares do not make 100 yet, the map keeps the scoring it has.
+   scoring:self.scoring.filter(|rows|self.scored&&[0,100].contains(&shares(rows))),
    heights:self.shaped.then(||map.heights.clone()),lines:self.lines.iter().filter(|drawn|drawn.touched&&!drawn.gone&&drawn.whole()&&!matches!(drawn.line.shape,Shape::Gate{..})).map(|drawn|drawn.line.clone()).collect(),
    erased:self.lines.iter().filter(|drawn|drawn.gone).filter_map(|drawn|drawn.line.id).collect(),weather:self.weathered.then(||(self.sky,self.light.clone())),view:self.view.filter(|_|self.viewed),cameras:self.filmed.then(||self.cameras.clone())}
  }
@@ -552,6 +593,7 @@ impl Sketch {
     self.dial(stage);
    }
   }
+  self.score(ui,undo);
   ui.add_space(6.0);
   ui.strong("Startansicht");
   if ui.button("So wie jetzt").on_hover_text("Die Karte beginnt mit dem Bild, das gerade zu sehen ist.").clicked() {
@@ -671,6 +713,15 @@ mod tests {
   sketch.press(between,Some([100.0,20.0,0.0]),&flat);
   sketch.release();
   assert_eq!(points(&sketch),[[50.0,20.0,0.0],[150.0,20.0,0.0]]);
+ }
+ #[test] fn a_scoring_is_written_once_its_shares_make_100(){
+  let mut sketch=Sketch::new(Path::new("nowhere"),&field());
+  sketch.count(&field(),&em4_formats::e4m_write::blank());
+  assert_eq!((sketch.scoring,sketch.drawing(&field()).scoring),(Some([[0;3];7]),None));
+  (sketch.scoring,sketch.scored)=(Some(SCORING),true);
+  assert_eq!(sketch.drawing(&field()).scoring,Some(SCORING));
+  sketch.scoring.as_mut().unwrap()[0][2]=30;
+  assert_eq!(sketch.drawing(&field()).scoring,None);
  }
  #[test] fn a_new_fire_goes_to_the_map_where_it_was_set(){
   let mut sketch=Sketch::new(Path::new("nowhere"),&field());

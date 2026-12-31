@@ -61,6 +61,45 @@ pub fn empty()->Vec<u8>{
  numbers(&[0,0],&mut out);
  out
 }
+/// A flat map of the usual size to begin a new one with. Its lists are empty, it is noon and the camera stands over the middle.
+pub fn blank()->Vec<u8>{
+ let mut out=b"EM3M".to_vec();
+ numbers(&[0x103,0x124],&mut out);
+ out.push(0);
+ numbers(&[1,513,513],&mut out);
+ out.extend(32512u16.to_le_bytes().repeat(513*513));
+ narrow("base:/maps/default/default.eft",&mut out);
+ for _ in 0..2 {
+  numbers(&[0x102,0],&mut out);
+  out.extend([1,255,255,255]);
+  floats(&[1e30,1e30,1e30,-1e30,-1e30,-1e30],&mut out);
+ }
+ // No objects and nothing in the lists behind them, then noon and no gates.
+ numbers(&[0;11],&mut out);
+ numbers(&[12,0,0,0],&mut out);
+ floats(&[0.0;5],&mut out);
+ out.extend([255;3]);
+ narrow("Textures/Timegradients/timegradient.tga",&mut out);
+ numbers(&[0;3],&mut out);
+ floats(&[-1500.0,0.0,1800.0,0.0,50.0,0.0],&mut out);
+ numbers(&[0,0],&mut out);
+ narrow("Default",&mut out);
+ // From here on much is not known by its meaning, and stands as in the maps nobody has touched.
+ numbers(&[0,0],&mut out);
+ floats(&[219.0,70.0],&mut out);
+ numbers(&[0,0,3,0,0,0,0,0],&mut out);
+ out.push(0);
+ // The table that scores, the award and what follows on it.
+ numbers(&[0;24],&mut out);
+ out.push(0);
+ floats(&[0.2,-0.15,2.6,0.6],&mut out);
+ numbers(&[1,256,256],&mut out);
+ out.extend([254u8;256*256]);
+ numbers(&[0],&mut out);
+ floats(&[1.0,0.0,0.0,1.0,1.0,0.0,0.0,0.0,1200.0],&mut out);
+ numbers(&[26,26,0,256,0,89,153],&mut out);
+ out
+}
 /// The offsets of the next free id, the number of objects and the table of prototypes, that table, and where the objects start.
 pub(crate) fn head(bytes:&[u8])->Option<([usize;3],Vec<String>,usize)>{
  let version=u32_at(bytes,8)?;
@@ -307,5 +346,12 @@ mod tests {
   assert_eq!([&read.objects[2].name,&read.objects[3].name,&read.objects[4].name],["a longer name","","new8192"]);
   assert_eq!((read.objects[2].position,read.objects[2].bounds,&changed[changed.len()-50..]),([101.0,2.0,3.0],[100.0,0.0,3.0,110.0,20.0,8.0],&[7;50][..]));
   assert!(rewrite(&full,&Edit{gone:[99].into(),..Edit::default()}).is_err());
+ }
+ #[test] fn a_new_map_is_empty_and_takes_objects(){
+  let map=e4m::parse(&blank()).unwrap();
+  assert_eq!((map.warnings.len(),map.width,map.height,map.objects.len(),map.hour,map.gates.len(),map.cameras.len(),map.scoring),(0,513,513,0,Some([12,0,0]),0,0,None));
+  assert_eq!((map.view.map(|view|(view.eye,view.pitch)),map.light.as_str(),map.talk.default.as_str()),(Some(([-1500.0,0.0,1800.0],50.0)),"Textures/Timegradients/timegradient.tga","Default"));
+  let (full,_)=rewrite(&blank(),&Edit{added:vec![new(2,0),new(4,0)],..Edit::default()}).unwrap();
+  assert_eq!(e4m::parse(&full).unwrap().objects.len(),2);
  }
 }

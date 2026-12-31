@@ -772,6 +772,17 @@ fn scan_sky(bytes:&[u8])->Option<(Sky,String)>{
 }
 /// The table stands near the end of the map, before a field of 256 x 256 bytes. How much is between them differs, but
 /// no other place in the maps of the game has seven shares that make 100.
+/// Where the table is that scores a mission, also on a map whose table is empty: it stands a fixed way before the grid of 256 x 256 bytes.
+pub fn scoring_at(bytes:&[u8])->Option<usize>{
+ let size=[0,1,0,0,0,1,0,0];
+ let last=bytes.len().checked_sub(8+256*256+8)?;
+ let grid=(last.saturating_sub(20_000)..=last).rev().find(|&at|bytes[at..at+8]==size)?;
+ let at=grid.checked_sub(117)?;
+ let mut rows=[[0;3];7];
+ for (i,value) in rows.iter_mut().flatten().enumerate(){*value=u32_at(bytes,at+i*4)?;}
+ let shares=rows.iter().fold(0u32,|sum,row|sum.saturating_add(row[2]));
+ ([0,100].contains(&shares)&&rows.iter().all(|row|row[0]<=row[1])).then_some(at)
+}
 fn scan_scoring(bytes:&[u8])->Option<Scoring>{
  (bytes.len().saturating_sub(80_000)..bytes.len().saturating_sub(91)).find_map(|at|{
   let mut rows=[[0;3];7];

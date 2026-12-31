@@ -61,6 +61,8 @@ pub struct Drawing {
  /// All gates of the map, in place of those it has.
  pub gates:Option<Vec<Gate>>,
  pub hour:Option<[u32;3]>,
+ /// What the result of the mission is reckoned by. A table of noughts takes the scoring away.
+ pub scoring:Option<[[u32;3];7]>,
  /// With the picture that says how light it is at each hour.
  pub weather:Option<(Sky,String)>,
  pub view:Option<View>,
@@ -385,6 +387,11 @@ pub fn redraw(bytes:&[u8],drawing:&Drawing)->io::Result<Vec<u8>>{
   }
   out.splice(list.count..list.end,count.to_le_bytes().into_iter().chain(new));
  }
+ if let Some(rows)=drawing.scoring {
+  if rows!=[[0;3];7]&&(rows.iter().map(|row|u64::from(row[2])).sum::<u64>()!=100||rows.iter().any(|row|row[0]>row[1])){return Err(bad_map("the shares of the scoring do not make 100"));}
+  let at=e4m::scoring_at(&out).ok_or_else(||bad_map("this map has no place for a scoring"))?;
+  out[at..at+84].copy_from_slice(&rows.iter().flatten().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>());
+ }
  if let Some(heights)=&drawing.heights {
   let there=next+12..next+12+heights.len()*2;
   if u32_at(bytes,next+4).zip(u32_at(bytes,next+8)).is_none_or(|(w,h)|w as usize*h as usize!=heights.len()){return Err(bad_map("the ground has another size"));}
@@ -488,6 +495,22 @@ mod tests {
   assert_eq!(redraw(&full,&Drawing{cameras:Some(cameras),..Drawing::default()}).unwrap(),full);
   assert!(e4m::parse(&redraw(&full,&Drawing{cameras:Some(Vec::new()),..Drawing::default()}).unwrap()).unwrap().cameras.is_empty());
   assert!(redraw(&full,&Drawing{cameras:Some(vec![(String::new(),eye(9.0))]),..Drawing::default()}).is_err());
+ }
+ #[test] fn a_new_map_takes_every_kind_of_line_and_a_scoring(){
+  use crate::e4m_write::blank;
+  let map=blank();
+  let lines=vec![
+   Line{id:None,name:"kaz1".into(),points:vec![[1.0,2.0,3.0]],shape:Shape::Fire{reach:[100.0,250.0],material:"kazonka".into(),effects:Vec::new()}},
+   Line{id:None,name:"stop".into(),points:vec![[1.0,2.0,3.0],[9.0,2.0,3.0]],shape:Shape::Halt{taxi:false}},
+  ];
+  let rows=[[0,10,25],[0,5,35],[0,1,5],[0,2,5],[0,10,5],[10,30,15],[10_000,20_000,10]];
+  let full=redraw(&map,&Drawing{lines,scoring:Some(rows),hour:Some([8,0,0]),cameras:Some(Vec::new()),..Drawing::default()}).unwrap();
+  let read=e4m::parse(&full).unwrap();
+  assert_eq!((read.warnings.len(),read.fires.len(),read.halts.len(),read.hour,read.scoring.map(|scoring|scoring.rows)),(0,1,1,Some([8,0,0]),Some(rows)));
+  let mut wrong=rows;
+  wrong[0][2]=26;
+  assert!(redraw(&full,&Drawing{scoring:Some(wrong),..Drawing::default()}).is_err());
+  assert_eq!(redraw(&redraw(&map,&Drawing{scoring:Some(rows),..Drawing::default()}).unwrap(),&Drawing{scoring:Some([[0;3];7]),..Drawing::default()}).unwrap(),map);
  }
  #[test] fn fires_are_set_changed_and_taken_away(){
   let flame=|large:bool,name:&str|FireEffect{large,name:name.into(),position:[1.0,2.0,3.0],turn:30.0};

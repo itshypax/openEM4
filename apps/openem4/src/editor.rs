@@ -140,6 +140,7 @@ impl Editor {
   let name=file.file_stem().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default();
   let wares=wares(root);
   let mut sketch=Sketch::new(root,map);
+  sketch.count(map,&bytes);
   sketch.cast=[PERSON,VEHICLE].map(|kind|wares.iter().filter(|ware|SHELVES[ware.shelf].2==kind).map(|ware|(ware.label.clone(),ware.prototype.clone())).collect());
   let floor=Floor{name:map.floor_texture.clone(),own:assets::own_floor(file,&map.floor_texture).and_then(|file|fs::read(file).ok()).map(Arc::new)};
   Self{floor,floored:false,floors:floors(root),relaid:None,root:root.to_path_buf(),bytes,file:file.to_path_buf(),home:assets::home(file),chosen:None,tool:Tool::Objects,sketch,dragged:None,aim:None,placing:None,held:None,undo:Vec::new(),moved:BTreeSet::new(),added:BTreeSet::new(),gone:BTreeSet::new(),named:BTreeSet::new(),lit:BTreeSet::new(),

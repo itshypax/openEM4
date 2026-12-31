@@ -9,6 +9,8 @@ use crate::{assets,coop,curtain::Behind,hud,music,overlay::Overlay,scripts,setti
 struct Entry{label:String,map:PathBuf}
 /// The game or a mod with its missions in the order of the campaign and its other maps.
 struct Source{name:String,
+ /// Its folder, which only the maps of the player do not have.
+ root:PathBuf,
  /// The picture a mod shows itself with.
  icon:PathBuf,
  awards:Vec<String>,missions:Vec<Entry>,maps:Vec<Entry>}
@@ -165,7 +167,7 @@ fn source(name:String,root:&Path)->Source{
  }).collect();
  // The training comes first, and the free play before maps that only have a file name.
  maps.sort_by_key(|entry|(entry.label!="Training",!entry.label.starts_with("Freies Spiel"),entry.label.to_lowercase()));
- Source{awards:awards(root,&won()),name,icon:root.join("e4mod.dds"),missions,maps}
+ Source{awards:awards(root,&won()),name,root:root.to_path_buf(),icon:root.join("e4mod.dds"),missions,maps}
 }
 /// The game first, then its mods by name, each if it has something to play.
 fn sources(game:&Path)->Vec<Source>{
@@ -175,7 +177,7 @@ fn sources(game:&Path)->Vec<Source>{
  let mut own:Vec<Entry>=own_maps().and_then(|folder|fs::read_dir(folder).ok()).into_iter().flatten().flatten().map(|entry|entry.path()).filter(|map|map.extension().is_some_and(|kind|kind=="e4m"))
   .filter_map(|map|Some(Entry{label:map.file_stem()?.to_string_lossy().into_owned(),map})).collect();
  own.sort_by_key(|entry|entry.label.to_lowercase());
- let own=Source{name:OWN.into(),icon:PathBuf::new(),awards:Vec::new(),missions:Vec::new(),maps:own};
+ let own=Source{name:OWN.into(),root:PathBuf::new(),icon:PathBuf::new(),awards:Vec::new(),missions:Vec::new(),maps:own};
  [source(GAME.into(),&game.join("Data")),own].into_iter().chain(mods).filter(|source|!source.missions.is_empty()||!source.maps.is_empty()).collect()
 }
 
@@ -213,6 +215,14 @@ pub fn take_up(map:&Path,game:&Path,host:Option<&coop::Host>)->std::io::Result<(
 }
 
 /// Starts openEM4 anew to change a map.
+/// Puts an empty map for the game or a mod to those of the player.
+fn begin(root:&Path,folder:&Path)->std::io::Result<PathBuf>{
+ fs::create_dir_all(folder)?;
+ let map=(1..).map(|n|folder.join(if n==1{"Neue Karte.e4m".to_string()}else{format!("Neue Karte {n}.e4m")})).find(|map|!map.exists()).unwrap_or_default();
+ fs::write(map.with_extension("root"),format!("{}\n{}\n",root.display(),map.display()))?;
+ fs::write(&map,em4_formats::e4m_write::blank())?;
+ Ok(map)
+}
 fn edit(map:&Path)->std::io::Result<()>{
  Command::new(env::current_exe()?).args(arguments(env::args().skip(1),Some(map),None)).arg("--edit").spawn().map(|_|())
 }
@@ -492,6 +502,12 @@ impl Menu {
   let Some(source)=self.sources.get(i) else{return};
   let entries=if missions{&source.missions}else{&source.maps};
   if missions{for award in &source.awards{ui.colored_label(Color32::from_rgb(235,200,90),award);}}
+  if !missions&&!source.root.as_os_str().is_empty()&&self.skin.push(ui,"Neue Karte").on_hover_text("Beginnt im Editor mit einer leeren Karte. Sie kann alles benutzen, was hier mitkommt.").clicked() {
+   match own_maps().ok_or_else(||std::io::ErrorKind::NotFound.into()).and_then(|folder|begin(&source.root,&folder)) {
+    Ok(map)=>self.edited=Some(map),
+    Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht anlegen ({error}).")),
+   }
+  }
   let wide=ui.spacing().interact_size.x*8.5;
   for (i,entry) in entries.iter().enumerate() {
    let done=mark(&entry.map).filter(|_|missions).and_then(|mark|self.won.get(&mark));
@@ -640,6 +656,14 @@ mod tests {
   assert!(folder.join("m01.2.save").is_file()&&folder.join("m010.save").is_file());
   fs::remove_dir_all(folder).unwrap();
  }
+ #[test] fn a_new_map_belongs_to_its_mod_and_never_takes_the_place_of_another(){
+  let folder=env::temp_dir().join(format!("openem4-begin-{}",std::process::id()));
+  let maps=[0,1].map(|_|begin(Path::new("C:/Game/Mods/A mod"),&folder).unwrap());
+  assert_eq!(maps,["Neue Karte.e4m","Neue Karte 2.e4m"].map(|name|folder.join(name)));
+  assert_eq!((assets::data_root(&maps[1]).unwrap(),assets::home(&maps[1])),(PathBuf::from("C:/Game/Mods/A mod"),maps[1].clone()));
+  assert!(em4_formats::e4m::parse(&fs::read(&maps[1]).unwrap()).unwrap().warnings.is_empty());
+  fs::remove_dir_all(folder).unwrap();
+ }
  #[test] fn the_menu_lists_what_game_and_mods_bring(){
   let game=env::temp_dir().join(format!("openem4-menu-{}",std::process::id()));
   let campaign="<campaign>\n<mission name=\"MISSION01\" index=\"1\" order=\"1\" final=\"1\" map=\"mod:Maps/m01.e4m\"/>\n<mission name=\"MISSION02\" index=\"2\" order=\"0\" map=\"mod:Maps/m02.e4m\"/>\n<mission name=\"Tutorial\" index=\"21\" order=\"9\" tutorial=\"1\" map=\"mod:Maps/tutorial.e4m\"/>\n</campaign>";
@@ -661,7 +685,7 @@ mod tests {
  }
  #[test] fn the_buttons_of_the_game_lead_through_the_menu(){
   let entry=|name:&str|Entry{label:name.into(),map:format!("Maps/{name}.e4m").into()};
-  let source=|name:&str,missions:Vec<Entry>|Source{name:name.into(),icon:PathBuf::new(),awards:Vec::new(),missions,maps:vec![entry("frei")]};
+  let source=|name:&str,missions:Vec<Entry>|Source{name:name.into(),root:PathBuf::new(),icon:PathBuf::new(),awards:Vec::new(),missions,maps:vec![entry("frei")]};
   let skin=Skin::of(&[
    ("mainmenu",r#"<dialog><button id="startgame" x="259" y="251" width="156" height="43"/><button id="mods" x="259" y="440" width="156" height="43"/><button id="quit" x="604" y="440" width="156" height="43"/></dialog>"#),
    ("page",r#"<dialog><button id="btnCancel" x="649" y="502" width="145" height="35"/><button id="btnOk" x="234" y="502" width="145" height="35"/></dialog>"#)]);
