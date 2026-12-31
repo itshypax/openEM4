@@ -1033,6 +1033,9 @@ impl Thing {
  /// Whether it stands on the map by itself and has a look, so that it can be placed.
  pub fn placeable(&self)->bool{self.part.is_none()&&!self.prototype.is_empty()}
  pub fn visible(&self)->bool{!self.hidden&&!self.carried()}
+ /// Whether the player can select it as one of his own, and whether it has nothing to do.
+ pub fn unit(&self)->bool{matches!(self.kind,PERSON|VEHICLE)&&self.commandable&&self.selectable&&self.visible()&&!self.seated()}
+ pub fn idle(&self)->bool{self.actions.is_empty()}
  /// Whether it stands there on its own feet and goes where it wants.
  pub fn upright(&self)->bool{self.visible()&&!self.seated()&&self.guard.is_none()&&self.hurt.is_none()}
  /// The house that can be entered in which it stands.
@@ -1121,8 +1124,11 @@ pub struct Stage {
  /// What scripts wrote with `System::Log`.
  #[serde(skip)]
  pub log:Vec<String>,
- /// What scripts told the player with `Game::ShowHelpTextWindow`.
+ /// What scripts told the player in passing.
  pub messages:Vec<String>,
+ /// What they show him with `Game::ShowHelpTextWindow`, and since which second of the game.
+ #[serde(skip)]
+ pub hint:Option<(String,f64)>,
  /// What scripts put up for the player with `ScriptInterface::ShowTutorialInstruction` and have not taken down.
  pub instruction:Option<String>,
  pub desk:desk::Desk,
@@ -3519,7 +3525,15 @@ impl Stage {
    // Mods call it while the map loads and play on, so it ends nothing the player sees.
    "Process::Kill"=>Value::Void,
    "Game::ShowHelpText"=>{self.tell(text(0));Value::Void},
-   "Game::ShowHelpTextWindow"|"Mission::PlayComment"|"Lang::PlayComment"=>{self.comment(&text(0));self.tell(text(0));Value::Void},
+   "Game::ShowHelpTextWindow"=>{
+    let key=text(0);
+    self.comment(&key);
+    let shown=self.strings.get(&key.to_lowercase()).cloned().unwrap_or(key).replace("\\n","\n");
+    self.hint=(!shown.trim().is_empty()).then_some((shown,self.seconds));
+    Value::Void
+   },
+   "Game::CloseHelpTextWindow"=>{self.hint=None;Value::Void},
+   "Mission::PlayComment"|"Lang::PlayComment"=>{self.comment(&text(0));self.tell(text(0));Value::Void},
    "Mission::PlayHint"|"Lang::PlayHint"=>{
     self.say(&text(0));
     self.tell(text(0));Value::Void
@@ -9430,7 +9444,7 @@ mod tests {
   scripts.update();
   scripts.update();
   let stage=scripts.stage();
-  assert_eq!((stage.messages.clone(),stage.thing(9).unwrap().blue,stage.changes.clone()),(vec!["Status 3".to_string()],true,vec![Change::Child(9)]));
+  assert_eq!((stage.hint.clone().map(|hint|hint.0),stage.thing(9).unwrap().blue,stage.changes.clone()),(Some("Status 3".to_string()),true,vec![Change::Child(9)]));
  }
  #[test] fn a_vehicle_is_of_the_type_its_prototype_names(){
   let root=std::env::temp_dir().join(format!("openem4-types-{}",std::process::id()));

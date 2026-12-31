@@ -8,7 +8,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**90 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 7 of these 10 are done.
+**90 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 7 of these 10 are done.
 
 <img src="docs/progress/90.svg" width="640" alt="">
 
@@ -22,7 +22,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **95 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
 
-- **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
+- **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through. The city between the missions, with its goals and what can be bought there, is still missing.
 - **Free play:** incidents happen by the lists of the game, on both maps.
 - **Multiplayer:** up to seven others join a running game over the network and command the same vehicles.
 - **Editor:** every map can be opened, changed and saved as a map of your own.
@@ -95,7 +95,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Main menu of the game with campaign, maps, mods and training; maps load behind it before the click | |
-| Windows of the game, drawn from its own files or those of the mod: commands, crew, vehicle lists, overview map, result of a mission. Pause and incidents, which openEM4 shows its own way, have the frame, the buttons and the lights of the game | |
+| Windows of the game, drawn from its own files or those of the mod: the control display with orders, tasks or incidents, the map of the region and tips, the line messages run through, commands, crew, vehicle lists, overview map and the main menu over a game that waits | The rating of a mission has a window of openEM4 in the frame of the game. Where the windows go on a wide screen is a guess |
 | Game speed up to three times, and six groups of units | |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
 | Saved games with a name, and the last ten without one; the menu deletes them | |
@@ -146,15 +146,20 @@ Files of the game and of mods are only read. Won missions, settings, saved games
 | Left click | Select a vehicle or a person; with Ctrl add it to the selection |
 | Right click | Drive or walk there, or do what fits the target |
 | Ctrl and a number | Put what is selected in the group of that number |
-| Number | Select that group; without one, 1 to 3 send the selected vehicle to the incident of that number |
-| H | Send the selected vehicle back to its base |
-| Space | Show the selected vehicle |
+| Number | Select that group |
+| F1, F2, F3, F4 | Open the list of fire engines, police cars, ambulances or technical vehicles |
+| Tab | Open and close the control display |
+| N | Go to the next vehicle or person of the squad |
+| Space, M | Go to the next one that has nothing to do |
+| H, 0 on the number pad | Send the selected vehicle back to its base |
+| P | Pause |
+| 1, 2, 3 on the number pad | Speed of the game |
 | Home | Show where the last called vehicle appeared |
-| F1 | Open and close the handbook |
+| F6 | Open and close the handbook, at the page about what is selected |
 | F5, F9 | Save, load the last saved game |
 | F8 | Switch between the look of the game and the newer one |
 | Click on the overview map | Show that place |
-| Esc | Pause; skip a film |
+| Esc | Open the main menu while the game waits; skip a film |
 
 In the editor:
 

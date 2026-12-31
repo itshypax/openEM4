@@ -394,6 +394,13 @@ pub fn campaign(root:&Path)->Vec<Mission>{
  found.sort_by_key(|(order,_)|*order);
  found.into_iter().map(|(_,mission)|mission).collect()
 }
+/// Where the mission of this number is on the map of the region in the control display.
+pub fn site(root:&Path,index:u32)->Option<[f32;2]>{
+ let text=read_text(&resolve_game_ref(root,"Specs/missioninfos.xml")?).ok()?;
+ let number=|at,name|attribute(&text,at,"mission",name).and_then(|value|value.parse::<f32>().ok());
+ let (at,_)=text.match_indices("<mission ").find(|&(at,_)|number(at,"index")==Some(index as f32))?;
+ Some([number(at,"pointx")?,number(at,"pointy")?])
+}
 /// The mission that is played on a map.
 pub fn mission(root:&Path,map:&str)->Option<Mission>{
  campaign(root).into_iter().find(|mission|!mission.tutorial&&Path::new(&mission.map).file_stem().is_some_and(|stem|stem.to_string_lossy().eq_ignore_ascii_case(map)))

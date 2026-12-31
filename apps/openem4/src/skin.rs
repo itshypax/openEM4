@@ -9,6 +9,8 @@ pub const HIGH:f32=768.0;
 const FOLDER:&str="mod:UI/Game/";
 /// The frame for windows the game has none for, and how much of it is its corners.
 const FRAME:(&str,f32)=("mod:UI/Game/Notice/background_nobtn.dds",26.0);
+/// The first page of the main menu and the one for what its buttons lead to.
+const DEVICE:[(&str,&str);2]=[("mainmenu","MainMenu/mainmenu.xml"),("page","MainMenu/Freeplay/freeplaymenu.xml")];
 /// The font for headings and buttons.
 pub fn bold(size:f32)->FontId{FontId::new(size,FontFamily::Name("bold".into()))}
 
@@ -33,6 +35,10 @@ impl Item {
    item.inside.iter().find_map(|inner|{let at=from+inner.at;if std::ptr::eq(inner,wanted){Some(Rect::from_min_size(at.to_pos2(),inner.size))}else{seek(inner,at,wanted)}})
   }
   seek(self,Vec2::ZERO,self.find(path)?)
+ }
+ /// The button of the dialog itself that is at this place.
+ pub fn button_at(&self,at:Pos2)->Option<&str>{
+  self.inside.iter().find(|item|item.kind.contains("button")&&Rect::from_min_size(item.at.to_pos2(),item.size).contains(at)).map(|item|item.id.as_str())
  }
 }
 
@@ -204,14 +210,14 @@ impl Skin {
  }
  /// The pages of the main menu.
  pub fn menu(root:&Path)->Skin{
-  let dialogs=Self::dialogs(root,&Self::texts(root),&[("mainmenu","MainMenu/mainmenu.xml"),("page","MainMenu/Freeplay/freeplaymenu.xml")]);
+  let dialogs=Self::dialogs(root,&Self::texts(root),&DEVICE);
   Skin{root:root.into(),dialogs,..Skin::default()}
  }
  pub fn load(root:&Path)->Skin{
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
   let texts=Self::texts(root);
   let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
-   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml")]);
+   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),DEVICE[0],DEVICE[1]]);
   // The game has the third camera button above the map and not beside the other two.
   if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {
    let row=buttons.inside.iter().find(|item|item.id=="radar_position1").map(|item|item.at.y);
@@ -235,8 +241,10 @@ impl Skin {
     }
    }
   }
-  Skin{root:root.into(),dialogs,faces,gear,..Skin::default()}
+  Skin{root:root.into(),dialogs,faces,gear,words:texts,..Skin::default()}
  }
+ /// A text of game or mod by its id in small letters, or another where there is none.
+ pub fn word<'a>(&'a self,id:&str,other:&'a str)->&'a str{self.words.get(id).map_or(other,String::as_str)}
  #[cfg(test)]
  pub fn of(dialogs:&[(&'static str,&str)])->Skin{Skin{dialogs:dialogs.iter().filter_map(|&(name,text)|Some((name,read(text,&|_|None,&HashMap::new())?))).collect(),..Skin::default()}}
  /// The picture of a vehicle or a person. `kind` is `big`, `icon` or `browser`, the last two in the states `on`, `ov`, `cl` and `dis`.
@@ -358,12 +366,14 @@ impl Skin {
     let font=if look.bold{bold(look.size*scale)}else{FontId::proportional(look.size*scale)};
     let (painter,colour)=(ui.painter().with_clip_rect(field.expand(2.0*scale)),wanted.tint.unwrap_or(look.colour));
     let mut inner=field.shrink2(vec2(2.0*scale,0.0));
-    if wanted.text.is_none(){let [left,top,right,bottom]=look.margin;
+    // What the game writes on the tabs of a window goes where their file has room for it.
+    let middle=look.align==Align2::CENTER_CENTER;
+    if wanted.text.is_none()||button&&!middle{let [left,top,right,bottom]=look.margin;
      // The letters of the game begin this much below the upper edge of their line, judged by where its buttons have room for them.
      let top=if look.margin==[0.0;4]{0.0}else{top+look.size*0.35};
      inner=Rect::from_min_max(inner.min+vec2(left,top)*scale,inner.max-vec2(right,bottom)*scale);
     }
-    if button&&wanted.text.is_some(){let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(Align2::CENTER_CENTER.anchor_size(inner.center(),words.size()).min,words,colour);}
+    if button&&middle&&wanted.text.is_some(){let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(Align2::CENTER_CENTER.anchor_size(inner.center(),words.size()).min,words,colour);}
     // What has room for several lines fills them.
     else if item.size.y>look.size*2.5{let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(look.align.align_size_within_rect(words.size(),inner).min,words,colour);}
     else{painter.text(look.align.pos_in_rect(&inner),look.align,text,font,colour);}
@@ -374,12 +384,7 @@ impl Skin {
  }
  /// A button of egui on the plate the buttons of the game have.
  pub fn plate(&self,ui:&mut egui::Ui,add:impl FnOnce(&mut egui::Ui)->egui::Response)->egui::Response{
-  self.plated(ui,"Notice/button",false,add)
- }
- /// The tab a window hangs from, which stays pressed while that is open.
- pub fn tab(&self,ui:&mut egui::Ui,open:bool,text:egui::RichText)->egui::Response{self.plated(ui,"BaseWindow/toggle",open,|ui|ui.add(egui::Button::new(text).min_size(vec2(100.0,24.0))))}
- fn plated(&self,ui:&mut egui::Ui,file:&str,held:bool,add:impl FnOnce(&mut egui::Ui)->egui::Response)->egui::Response{
-  let [on,over,down]=["on","ov","cl"].map(|state|self.picture(ui.ctx(),&format!("mod:UI/Game/{file}_{state}.dds")));
+  let [on,over,down]=["on","ov","cl"].map(|state|self.picture(ui.ctx(),&format!("mod:UI/Game/Notice/button_{state}.dds")));
   let (Some(on),Some(over),Some(down))=(on,over,down) else{return add(ui)};
   let behind=ui.painter().add(egui::Shape::Noop);
   let button=ui.scope(|ui|{
@@ -390,18 +395,16 @@ impl Skin {
    *padding=vec2(padding.x*2.5,padding.y*2.0);
    add(ui)
   }).inner;
-  let picture=if held||button.is_pointer_button_down_on(){down}else if button.hovered()||button.has_focus(){over}else{on};
+  let picture=if button.is_pointer_button_down_on(){down}else if button.hovered()||button.has_focus(){over}else{on};
   let edge=button.rect.height()*0.4;
   ui.painter().set(behind,stretched(&picture,[12.0,edge],button.rect,if button.enabled(){Color32::WHITE}else{Color32::from_gray(110)}));
   button
  }
  /// The light in front of what a mission wants done, red until it is.
- pub fn light(&self,ui:&mut egui::Ui,done:bool){
-  let size=ui.text_style_height(&egui::TextStyle::Body)*1.1;
-  let field=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::hover()).0;
-  match self.picture(ui.ctx(),&format!("mod:UI/Game/BaseWindow/e3gui_win_objective_button{}_nos3tc.tga",if done{"_pressed"}else{""})) {
-   Some(picture)=>picture.fill(ui.painter(),field,Color32::WHITE),
-   None=>{ui.painter().circle_filled(field.center(),size*0.3,if done{Color32::GREEN}else{Color32::RED});},
+ pub fn light(&self,painter:&egui::Painter,field:Rect,done:bool){
+  match self.picture(painter.ctx(),&format!("mod:UI/Game/BaseWindow/e3gui_win_objective_button{}_nos3tc.tga",if done{"_pressed"}else{""})) {
+   Some(picture)=>picture.fill(painter,field,Color32::WHITE),
+   None=>{painter.circle_filled(field.center(),field.height()*0.3,if done{Color32::GREEN}else{Color32::RED});},
   }
  }
  pub fn push(&self,ui:&mut egui::Ui,text:impl Into<egui::WidgetText>)->egui::Response{self.plate(ui,|ui|ui.button(text))}

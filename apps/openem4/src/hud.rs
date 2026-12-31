@@ -1,10 +1,10 @@
-//! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
+//! The windows drawn over the map: what is selected and its commands, the vehicles that can be called and the menu of a game that waits.
 use std::path::PathBuf;
-use egui::{pos2,vec2,Align2,Color32,Rect,RichText};
-use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},funds::Funds,game::{Incident,SERVICES},manual::Manual,menu::{self,choose,Choice,Kept},scripts::{Desk,Outcome,Score},settings::Settings,skin::{bold,glow,Click,Show,Skin,HIGH}};
+use egui::{pos2,vec2,Align2,Color32,Rect};
+use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},control::Control,funds::Funds,game::Incident,manual::Manual,menu::{self,choose,Choice,Device,Kept},scripts::{Desk,Outcome,Score},settings::Settings,skin::{bold,Click,Show,Skin,HIGH}};
 
-/// A vehicle of the world; `own` if it is one the player commands, the others are not listed.
-pub struct UnitRow<'a> {pub name:&'a str,pub status:u8,pub own:bool}
+/// A vehicle of the world.
+pub struct UnitRow<'a> {pub name:&'a str,pub status:u8}
 /// Somebody in the vehicle that is selected. `life` is what is left of it, from 0 to 1.
 pub struct Rider {pub id:u64,pub name:String,pub prototype:String,pub life:f32}
 /// What is selected, who sits in it and who lies in it.
@@ -21,7 +21,6 @@ const PAGE:(f32,egui::Vec2)=(160.0,vec2(318.0,475.0));
 /// The buttons for commands there is room for.
 const SLOTS:usize=20;
 const RED:Color32=Color32::from_rgb(235,120,100);
-const GREEN:Color32=Color32::from_rgb(110,200,120);
 
 /// What the windows show in one frame.
 #[derive(Default)]
@@ -33,8 +32,9 @@ pub struct View<'a> {
  pub funds:Option<&'a Funds>,
  /// What the selected thing looks like and who is in it.
  pub chosen:Option<Chosen>,
- /// The second of the day, and how many hurt lie about.
+ /// The second of the day or, in a mission of the campaign, since it began, and how many hurt lie about.
  pub hour:f64,
+ pub since:Option<f64>,
  pub victims:i64,
  /// How many times as fast as usual the game runs, where the player may say so, and which groups have somebody in them.
  pub speed:Option<u8>,
@@ -48,8 +48,12 @@ pub struct View<'a> {
  pub faces:Vec<(&'a str,Option<&'a str>)>,
  /// The command that waits for its target.
  pub armed:Option<&'a str>,
- /// What scripts tell the player, the newest last.
+ /// What is said in a scene, the newest last, and what went wrong for good. All else runs through the control display.
  pub messages:Vec<&'a str>,
+ pub problem:Option<&'a str>,
+ /// What scripts put up for the player to read, the first without a window around it.
+ pub hint:Option<&'a str>,
+ pub instruction:Option<&'a str>,
  /// The picture of a film that has the window to itself, and how wide it is for its height.
  pub cinema:Option<(egui::TextureId,f32)>,
  /// The picture of who says it, and how wide it is for its height.
@@ -74,6 +78,9 @@ pub struct View<'a> {
  pub saved:&'a [Kept],
  pub settings:Settings,
  pub briefing:Option<(&'a str,&'a str)>,
+ /// What the game advises for a mission of its campaign, and where that is on the map of the region.
+ pub tips:&'a str,
+ pub site:Option<[f32;2]>,
  /// The overview map with the signs on it, and where the player looks.
  pub chart:Option<(&'a Chart,&'a [(&'static str,[f32;2])],Look)>,
  /// How much of its half of the picture each black bar of a scene covers.
@@ -82,17 +89,17 @@ pub struct View<'a> {
  pub desk:Option<&'a Desk>,
 }
 impl View<'_> {
- fn blinks(&self,what:&str)->bool{self.desk.is_some_and(|desk|desk.blinks(what))}
+ pub fn blinks(&self,what:&str)->bool{self.desk.is_some_and(|desk|desk.blinks(what))}
  fn shut(&self,what:&str)->bool{self.desk.is_some_and(|desk|desk.shut(what))}
  fn teaches(&self)->bool{self.desk.is_some_and(|desk|desk.teaches)}
 }
 /// How high the picture of somebody who speaks is.
 const SPEAKER:f32=150.0;
 /// What the player asked for; the numbers index the lists of the `View`.
-pub enum Action {Skip,Pause,Menu,
+pub enum Action {Skip,Pause,Menu,Quit,
  /// The same map from the beginning, or the mission after it.
  Again,Next,
- Host(String),Save(String),Load(PathBuf),Forget(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
+ Host(String),Save(String),Load(PathBuf),Forget(PathBuf),Set(Settings),ShowUnit(usize),ShowIncident(usize),Look(Look),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
  /// The answer to the question of the mission.
@@ -108,17 +115,30 @@ pub enum Action {Skip,Pause,Menu,
 
 /// The list of saved games, to take one up or to be rid of it.
 fn load(ui:&mut egui::Ui,skin:&Skin,saved:&[Kept],actions:&mut Vec<Action>){
- if saved.is_empty(){return;}
- skin.plate(ui,|ui|ui.menu_button("Spielstand laden",|ui|actions.extend(choose(ui,skin,saved).map(|choice|match choice{Choice::Load(file)=>Action::Load(file),Choice::Delete(file)=>Action::Forget(file)}))).response).on_hover_text("F9 lädt den letzten");
+ actions.extend(choose(ui,skin,saved).map(|choice|match choice{Choice::Load(file)=>Action::Load(file),Choice::Delete(file)=>Action::Forget(file)}));
 }
-/// `shown` is the selected vehicle the list has already brought into view, `staffed` the one of the catalog whose crew
-/// the player puts together, with how many he wants of each he can choose, `fleet` the folder whose units are listed.
+/// A page of the menu that shows while the game waits: the first one or what one of its buttons leads to.
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum Sheet{Front,Others,Settings,Saves}
+/// The buttons of the first page that do something here, with the page they lead to, its title and what the menu says about them.
+const SHEETS:[(&str,Option<(Sheet,&str)>,&str);8]=[
+ ("savegames",Some((Sheet::Saves,"Spielstände")),"Dieses Spiel speichern oder ein früheres fortsetzen."),
+ ("options",Some((Sheet::Settings,"Einstellungen")),"Lautstärke, Musik, Größe der Fenster, Vollbild und Grafik."),
+ ("multiplayer",Some((Sheet::Others,"Mitspieler")),"Dieses Spiel für andere öffnen."),
+ ("startgame",None,"Beendet diese Karte und führt zum Hauptmenü. Was nicht gespeichert ist, geht verloren."),
+ ("freeplay",None,"Beendet diese Karte und führt zum Hauptmenü. Was nicht gespeichert ist, geht verloren."),
+ ("mods",None,"Beendet diese Karte und führt zum Hauptmenü. Was nicht gespeichert ist, geht verloren."),
+ ("quit",None,"Beendet openEM4. Was nicht gespeichert ist, geht verloren."),
+ ("back2game",None,"Zurück zum Einsatzgebiet. Esc macht dasselbe.")];
+/// `staffed` is the vehicle of the catalog whose crew the player puts together, with how many he wants of each he can choose,
+/// `fleet` the folder whose units are listed.
 /// While he `aims`, that vehicle comes with a right click on the place it is to go to.
-pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,marks:Marks,
+pub struct Hud {calling:bool,search:String,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,marks:Marks,
  /// How many of a vehicle are to come at once.
  pub many:usize,
- /// Whether the incidents are listed, or nothing as long as the player leaves that to the game.
- tasks:Option<bool>,
+ pub control:Control,
+ /// The page of the menu while that is open.
+ sheet:Option<Sheet>,
  /// The first vehicle of the list that is shown, and the first command.
  first:usize,
  page:usize,
@@ -135,7 +155,7 @@ pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(u
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{
-  Hud{calling,search:String::new(),shown:None,staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,tasks:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),title:String::new(),skin:Skin::default(),manual:Manual::default()}
+  Hud{calling,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),title:String::new(),skin:Skin::default(),manual:Manual::default()}
  }
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
@@ -145,7 +165,7 @@ impl Hud {
  /// Tells the mission which windows are open and what is chosen in them.
  pub fn report(&self,desk:&mut Desk,catalog:&[UnitSpec]){
   let staffed=self.staffed.as_ref().filter(|_|self.calling);
-  (desk.tasks,desk.aims,desk.fleet)=(self.tasks.unwrap_or(!desk.teaches),self.aims,FLEETS[..2].iter().position(|fleet|self.calling&&fleet.0==self.fleet));
+  (desk.tasks,desk.aims,desk.fleet)=(self.control.open(),self.aims,FLEETS[..2].iter().position(|fleet|self.calling&&fleet.0==self.fleet));
   desk.chosen=staffed.and_then(|(i,_)|catalog.get(*i)).map_or(String::new(),|unit|unit.name.clone());
   desk.riders=staffed.map_or(0,|(_,counts)|counts.iter().sum());
  }
@@ -155,6 +175,16 @@ impl Hud {
   Some((*i,crew(catalog.get(*i)?,counts)))
  }
  pub fn sent(&mut self){self.aims=false;}
+ /// Opens the menu, for a game that waits from now on.
+ pub fn menu(&mut self){self.sheet=Some(Sheet::Front);}
+ /// Lists the vehicles of the service of this number, or closes the list if it has them already.
+ pub fn list_fleet(&mut self,number:usize){
+  let fleet=FLEETS[number].0;
+  self.calling=!self.calling||self.fleet!=fleet;
+  (self.fleet,self.first,self.search)=(fleet.into(),0,String::new());
+  self.staffed=None;
+  self.aims=false;
+ }
  /// Opens the page about a vehicle of the catalog, with its usual crew.
  fn staff(&mut self,i:usize,view:&View){
   // Who learns to fill the seats finds one of each kind on board.
@@ -168,46 +198,37 @@ impl Hud {
 fn crew(unit:&UnitSpec,counts:&[usize])->Vec<String>{
  unit.choices.iter().zip(counts).flat_map(|((_,prototype,_),&count)|std::iter::repeat(prototype.clone()).take(count)).collect()
 }
-/// The window of a game that waits, which also says what the mission is about.
-fn pause(ctx:&egui::Context,skin:&Skin,view:&View,scale:f32,name:&mut String,actions:&mut Vec<Action>){
- let screen=ctx.screen_rect();
- ctx.layer_painter(egui::LayerId::background()).rect_filled(screen,0.0,Color32::from_black_alpha(140));
- let title=view.briefing.map(|(title,_)|title).filter(|title|!title.is_empty()).unwrap_or("Pause");
- skin.window(ctx,title,(Align2::CENTER_CENTER,egui::Vec2::ZERO),560.0,scale,|ui|{
-  if let Some((_,text))=view.briefing {
-   egui::ScrollArea::vertical().max_height(screen.height()*0.6).min_scrolled_height(screen.height()*0.6).show(ui,|ui|ui.label(RichText::new(text).strong()));
-   ui.add_space(8.0);
+/// A game that waits, as the game shows it: a click goes on.
+fn pause(ctx:&egui::Context,skin:&Skin,scale:f32,actions:&mut Vec<Action>){
+ egui::Area::new(egui::Id::new("pause")).order(egui::Order::Foreground).fixed_pos(egui::Pos2::ZERO).show(ctx,|ui|{
+  let whole=ctx.screen_rect();
+  if ui.allocate_rect(whole,egui::Sense::click()).clicked(){actions.push(Action::Pause);}
+  ui.painter().rect_filled(whole,0.0,Color32::from_black_alpha(160));
+  for (id,other,down,size) in [("id_pause","Pause",-5.0,24.0),("id_clicktocontinue","Klicken, um fortzufahren",25.0,13.0)] {
+   ui.painter().text(whole.center()+vec2(0.0,down)*scale,Align2::CENTER_CENTER,skin.word(id,other),bold(size*scale),Color32::WHITE);
   }
-  ui.horizontal(|ui|{
-   if skin.push(ui,if view.fresh{"Einsatz beginnen"}else{"Weiterspielen"}).on_hover_text("Esc").clicked(){actions.push(Action::Pause);}
-   if view.outcome.is_none()&&!view.joined {
-    let field=ui.add(egui::TextEdit::singleline(name).hint_text("Name des Spielstands").char_limit(menu::NAME).desired_width(150.0)).on_hover_text("Ein Spielstand gleichen Namens wird ersetzt. Ohne Namen bleiben die letzten zehn.");
-    let entered=field.lost_focus()&&ui.input(|input|input.key_pressed(egui::Key::Enter));
-    if skin.push(ui,"Speichern").on_hover_text("F5 speichert ohne Namen").clicked()||entered{actions.push(Action::Save(std::mem::take(name)));}
-   }
-   if !view.joined{load(ui,skin,view.saved,actions);}
-   if skin.push(ui,"Zum Hauptmenü").clicked(){actions.push(Action::Menu);}
-  });
-  ui.separator();
-  match &view.open {
-   _ if view.joined=>{ui.weak("Das Spiel läuft beim Gastgeber weiter. Speichern kann nur er.");},
-   Some((addresses,port,guests))=>{
-    let with=if guests.is_empty(){"Noch spielt niemand mit.".to_string()}else{format!("Es spielen mit: {}.",guests.join(", "))};
-    let own=if addresses.is_empty(){"dieses Rechners".to_string()}else{addresses.iter().map(|address|format!("{address}:{port}")).collect::<Vec<_>>().join(" oder ")};
-    ui.label(format!("Mitspieler treten im Hauptmenü mit der Adresse {own} bei. {with}"));
-   },
-   None=>{ui.horizontal(|ui|{
+ });
+}
+/// Where others can join, or how to have them.
+fn others(ui:&mut egui::Ui,skin:&Skin,view:&View,actions:&mut Vec<Action>){
+ match &view.open {
+  _ if view.joined=>{ui.label("Du spielst bei jemandem mit. Das Spiel läuft beim Gastgeber weiter, und speichern kann nur er.");},
+  Some((addresses,port,guests))=>{
+   let with=if guests.is_empty(){"Noch spielt niemand mit.".to_string()}else{format!("Es spielen mit: {}.",guests.join(", "))};
+   let own=if addresses.is_empty(){"dieses Rechners".to_string()}else{addresses.iter().map(|address|format!("{address}:{port}")).collect::<Vec<_>>().join(" oder ")};
+   ui.label(format!("Mitspieler treten im Hauptmenü mit der Adresse {own} bei. {with}"));
+  },
+  None=>{
+   ui.label("Wer diesen Rechner im Netz erreicht und das Passwort kennt, kann dann beitreten und Befehle geben. Ohne Passwort kann es jeder, der ihn erreicht.");
+   ui.horizontal(|ui|{
     let kept=egui::Id::new("password");
     let mut word=ui.data_mut(|data|data.get_temp::<String>(kept)).unwrap_or_default();
-    if skin.push(ui,"Für Mitspieler öffnen").on_hover_text("Wer diesen Rechner im Netz erreicht und das Passwort kennt, kann dann beitreten und Befehle geben.").clicked(){actions.push(Action::Host(word.clone()));}
-    ui.add(egui::TextEdit::singleline(&mut word).hint_text("Passwort").char_limit(64).desired_width(150.0)).on_hover_text("Ohne Passwort kann jeder beitreten, der diesen Rechner erreicht.");
+    ui.add(egui::TextEdit::singleline(&mut word).hint_text("Passwort").char_limit(64).desired_width(200.0));
+    if skin.push(ui,"Für Mitspieler öffnen").clicked(){actions.push(Action::Host(word.clone()));}
     ui.data_mut(|data|data.insert_temp(kept,word));
-   });},
-  }
-  ui.separator();
-  let mut settings=view.settings;
-  if settings.show(ui){actions.push(Action::Set(settings));}
- });
+   });
+  },
+ }
 }
 /// The parts of a score, by what the game calls them in its window.
 const PARTS:[(&str,fn(&Score)->f64);4]=[("Time",|score|score.time),("Budget",|score|score.budget),("PersonDmg",|score|score.persons),("PropertyDmg",|score|score.things)];
@@ -254,7 +275,7 @@ fn verdict(ctx:&egui::Context,skin:&Skin,view:&View,scale:f32,actions:&mut Vec<A
   if !won {
    // The game has no such button here. It goes between the two it has.
    if let Some((left,right))=place("btnMainMenu").zip(place("btnRepeat")).filter(|_|!view.joined) {
-    ui.allocate_ui_at_rect(Rect::from_min_max(left.right_top()+vec2(24.0,4.0)*scale,right.left_bottom()),|ui|load(ui,skin,view.saved,actions));
+    ui.allocate_ui_at_rect(Rect::from_min_max(left.right_top()+vec2(24.0,4.0)*scale,right.left_bottom()),|ui|if !view.saved.is_empty(){skin.plate(ui,|ui|ui.menu_button("Spielstand laden",|ui|load(ui,skin,view.saved,actions)).response);});
    }
   }else if let Some(field)=place("boxMessageTicker") {
    let words=ui.painter().layout_no_wrap(reason.clone(),bold(11.0*scale),Color32::WHITE);
@@ -273,15 +294,6 @@ fn verdict(ctx:&egui::Context,skin:&Skin,view:&View,scale:f32,actions:&mut Vec<A
   }
  }
 }
-fn status_look(status:u8)->(Color32,&'static str){
- match status {
-  2=>(Color32::from_rgb(70,170,90),"Einsatzbereit auf Wache"),
-  3=>(Color32::from_rgb(225,160,40),"Einsatz übernommen"),
-  4=>(Color32::from_rgb(215,70,60),"Am Einsatzort"),
-  _=>(Color32::from_rgb(90,150,220),"Einsatzbereit über Funk"),
- }
-}
-
 /// The picture of a film that has the window to itself, of this width for each height. Gives whether the player clicked.
 pub fn cinema(ctx:&egui::Context,picture:egui::TextureId,shape:f32)->bool{
  egui::Area::new(egui::Id::new("cinema")).order(egui::Order::Foreground).fixed_pos(egui::Pos2::ZERO).show(ctx,|ui|{
@@ -303,6 +315,8 @@ impl Hud {
   let screen=ctx.screen_rect();
   let scale=(screen.height()/HIGH).min(screen.width()/1024.0)*view.settings.size;
   if let Some((picture,shape))=view.cinema{return if cinema(ctx,picture,shape){vec![Action::Skip]}else{Vec::new()};}
+  if !view.paused||view.fresh{self.sheet=None;}
+  if let Some(sheet)=self.sheet{return self.device(ctx,view,sheet);}
   // A scene has the picture to itself, but for what is said in it.
   let windows=view.outcome.is_some()||view.bars<=0.0&&!view.shut("windows");
   let mut actions=if windows{self.windows(ctx,view,scale)}else{
@@ -310,15 +324,20 @@ impl Hud {
    for bar in [screen.with_max_y(screen.top()+high),screen.with_min_y(screen.bottom()-high)]{black.rect_filled(bar,0.0,Color32::BLACK);}
    // Missions hide the bar with the commands and still have him speak.
    if view.bars<=0.0{self.supervisor(ctx,view,scale,0.0);}
-   Vec::new()
+   self.control.hush();
+   let mut actions=Vec::new();
+   // The mission begins once the player has read what it is about, whatever it shows first.
+   if view.fresh{self.control.draw(ctx,&self.skin,view,scale,&mut actions);}
+   actions
   };
   let speaker=view.speaker.filter(|_|!windows&&view.bars>0.0||self.skin.dialog("supervisor").is_none());
-  if !view.messages.is_empty()||speaker.is_some() {
+  let messages:Vec<&str>=view.messages.iter().copied().filter(|_|!windows).chain(view.problem).collect();
+  if !messages.is_empty()||speaker.is_some() {
    // Not interactable, so a click on the map behind it still reaches the map.
    egui::Area::new(egui::Id::new("messages")).anchor(Align2::CENTER_BOTTOM,[0.0,if windows{-BAR.y*scale-10.0}else{-16.0}]).interactable(false).show(ctx,|ui|{
     egui::Frame::popup(ui.style()).show(ui,|ui|ui.horizontal(|ui|{
      if let Some((picture,shape))=speaker{ui.image((picture,egui::vec2(SPEAKER*shape,SPEAKER)));}
-     ui.vertical(|ui|for message in &view.messages {
+     ui.vertical(|ui|for message in &messages {
       let text=egui::RichText::new(*message).strong();
       // The comments of the missions are whole sentences.
       if message.chars().count()>100{ui.set_min_width(680.0);ui.add(egui::Label::new(text).wrap());}else{ui.add(egui::Label::new(text).extend());}
@@ -326,12 +345,12 @@ impl Hud {
     }));
    });
   }
+  if windows{self.texts(ctx,view,scale);}
   if let Some(question)=view.desk.and_then(|desk|desk.notice.as_deref()) {
-   self.skin.window(ctx,"Training",(Align2::CENTER_CENTER,egui::Vec2::ZERO),420.0,scale,|ui|{
-    ui.label(RichText::new(question).strong());
-    ui.add_space(8.0);
-    ui.horizontal(|ui|for (text,yes) in [("Starten",true),("Überspringen",false)]{if self.skin.push(ui,text).clicked(){actions.push(Action::Answer(yes));}});
-   });
+   ctx.layer_painter(egui::LayerId::background()).rect_filled(screen,0.0,Color32::from_black_alpha(128));
+   let show=|path:&str|match path.rsplit('/').next().unwrap_or(path){"textMessage"=>Show::text(question),"bmpModalDialogBG"=>Show::hidden(true),_=>Show::default()};
+   let half=vec2(512.0,384.0);
+   for click in self.skin.draw(ctx,"notice","",screen.center()-half*scale,half*2.0,scale,&show,|_,_|{}){actions.push(Action::Answer(click.path.ends_with("btnOk")));}
   }
   self.skin.let_go();
   // Mods put their own in the place of the windows of the game, which they hide for it.
@@ -341,76 +360,87 @@ impl Hud {
    actions.extend(told.into_iter().map(Action::Told));
   }
   verdict(ctx,&self.skin,view,scale,&mut actions);
-  if view.paused{pause(ctx,&self.skin,view,scale,&mut self.title,&mut actions);}
+  if view.paused&&!view.fresh{pause(ctx,&self.skin,scale,&mut actions);}
   actions
+ }
+ /// The menu of the game while that waits.
+ fn device(&mut self,ctx:&egui::Context,view:&View,sheet:Sheet)->Vec<Action>{
+  let mut actions=Vec::new();
+  ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.screen_rect(),0.0,Color32::from_black_alpha(120));
+  let (device,skin)=(Device::new(ctx,sheet!=Sheet::Front),&self.skin);
+  if sheet==Sheet::Front {
+   let title=view.briefing.map_or("",|briefing|briefing.0);
+   let say=|on:Option<&str>|SHEETS.iter().find(|known|on==Some(known.0)).map_or_else(||format!("{title}\n\nDas Spiel wartet.").trim().to_string(),|known|known.2.into());
+   let show=|path:&str|Show{off:path=="credits"||path=="savegames"&&view.joined,..Show::default()};
+   if let Some(clicked)=device.front(ctx,skin,&show,&say) {
+    match SHEETS.iter().find(|known|known.0==clicked) {
+     Some((_,Some((sheet,_)),_))=>self.sheet=Some(*sheet),
+     Some(("back2game",..))=>actions.push(Action::Pause),
+     Some(("quit",..))=>actions.push(Action::Quit),
+     Some(_)=>actions.push(Action::Menu),
+     None=>{},
+    }
+   }
+   return actions;
+  }
+  let title=SHEETS.iter().filter_map(|known|known.1).find(|known|known.0==sheet).map_or("",|known|known.1);
+  let name=&mut self.title;
+  let back=device.page(ctx,skin,title,|ui|match sheet {
+   Sheet::Settings=>{let mut settings=view.settings;if settings.show(ui){actions.push(Action::Set(settings));}},
+   Sheet::Others=>others(ui,skin,view,&mut actions),
+   _=>{
+    if view.outcome.is_none(){ui.horizontal(|ui|{
+     let field=ui.add(egui::TextEdit::singleline(name).hint_text("Name des Spielstands").char_limit(menu::NAME).desired_width(220.0)).on_hover_text("Ein Spielstand gleichen Namens wird ersetzt. Ohne Namen bleiben die letzten zehn.");
+     let entered=field.lost_focus()&&ui.input(|input|input.key_pressed(egui::Key::Enter));
+     if skin.push(ui,"Speichern").on_hover_text("F5 speichert ohne Namen, F9 lädt den letzten.").clicked()||entered{actions.push(Action::Save(std::mem::take(name)));}
+    });}
+    if view.saved.is_empty(){ui.label("Von dieser Karte ist noch kein Spiel gespeichert.");}
+    load(ui,skin,view.saved,&mut actions);
+   },
+  });
+  if back{self.sheet=Some(Sheet::Front);}
+  actions
+ }
+ /// What scripts put up to read: an instruction below the control display, and a hint without a window above the lower edge.
+ fn texts(&self,ctx:&egui::Context,view:&View,scale:f32){
+  let screen=ctx.screen_rect();
+  let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Middle,egui::Id::new("texts")));
+  if let Some(text)=view.instruction {
+   let words=painter.layout(text.into(),bold(11.0*scale),Color32::WHITE,492.0*scale);
+   let at=pos2(screen.center().x-256.0*scale,screen.top()+65.0*scale);
+   painter.rect_filled(Rect::from_min_size(at,vec2(512.0*scale,words.size().y+20.0*scale)),0.0,Color32::from_black_alpha(160));
+   painter.galley(at+vec2(10.0,10.0)*scale,words,Color32::WHITE);
+  }
+  if let Some(text)=view.hint {
+   let at=pos2(screen.center().x-300.0*scale,screen.bottom()-(HIGH-515.0)*scale);
+   for (off,colour) in [(1.2,Color32::BLACK),(0.0,Color32::WHITE)] {
+    let words=painter.layout(text.into(),bold(13.0*scale),colour,600.0*scale);
+    painter.galley(at+vec2(off,off)*scale,words,colour);
+   }
+  }
  }
  fn windows(&mut self,ctx:&egui::Context,view:&View,scale:f32)->Vec<Action>{
   let mut actions=Vec::new();
-  if view.outcome.is_none(){self.tasks(ctx,view,scale,&mut actions);}
+  if view.outcome.is_none(){self.control.draw(ctx,&self.skin,view,scale,&mut actions);}
   if let Some((chart,signs,look))=view.chart {
    let incidents=view.incidents.iter().map(|incident|[incident.at[0],incident.at[1]]);
    actions.extend(self.marks.draw(ctx,&self.skin,scale,chart,signs,incidents,look).map(Action::Look));
   }
   let below=if view.chart.is_none(){0.0}else if self.marks.folded{EDGE}else{chart::WINDOW.y}*scale;
-  let spoken=self.supervisor(ctx,view,scale,below);
-  self.service(ctx,view,scale,[below,spoken],&mut actions);
+  self.supervisor(ctx,view,scale,below);
   self.bar(ctx,view,scale,&mut actions);
   self.selection(ctx,view,scale,&mut actions);
   if self.calling {
    self.list(ctx,view,scale,&mut actions);
    self.order(ctx,view,scale,&mut actions);
   }
-  self.manual.draw(ctx);
+  self.manual.draw(ctx,view.selected.and_then(|i|view.units.get(i)).map(|unit|unit.name).or(view.person.map(|person|person.0)));
   actions
  }
- /// The incidents and what the mission wants done, below a button at the upper edge.
- fn tasks(&mut self,ctx:&egui::Context,view:&View,scale:f32,actions:&mut Vec<Action>){
-  // A mission that explains the windows lets the player open this one, so there it begins closed.
-  let mut open=self.tasks.unwrap_or(!view.teaches()&&!(view.incidents.is_empty()&&view.objectives.is_empty()));
-  let name=if view.objectives.is_empty(){format!("Einsätze: {}",view.incidents.len())}else{format!("Ziele: {} von {}",view.objectives.iter().filter(|objective|objective.1).count(),view.objectives.len())};
-  let button=egui::Area::new(egui::Id::new("tasks")).anchor(Align2::CENTER_TOP,[0.0,0.0]).show(ctx,|ui|{
-   let button=self.skin.tab(ui,open,RichText::new(name).strong()).on_hover_text(if open{"Zuklappen"}else{"Aufklappen"});
-   if view.blinks("tasks"){glow(ui.painter(),button.rect);}
-   button
-  }).inner;
-  if button.clicked(){open=!open;self.tasks=Some(open);}
-  if !open{return;}
-  self.skin.window(ctx,"",(Align2::CENTER_TOP,vec2(0.0,button.rect.bottom()+2.0)),260.0,scale,|ui|egui::ScrollArea::vertical().max_height(ctx.screen_rect().height()*0.55).min_scrolled_height(ctx.screen_rect().height()*0.55).show(ui,|ui|{
-   if let Some((name,count))=view.tally{ui.label(format!("{}: {count}",if name.eq_ignore_ascii_case("Not in car"){"Verletzte außerhalb der Fahrzeuge"}else{name}));}
-   for (text,done) in &view.objectives {
-    ui.horizontal_top(|ui|{
-     self.skin.light(ui,*done);
-     ui.add(egui::Label::new(RichText::new(*text).color(if *done{GREEN}else{Color32::WHITE})).wrap());
-    });
-   }
-   if view.incidents.is_empty()&&view.objectives.is_empty(){ui.label("Kein Einsatz offen.");}
-   for (i,incident) in view.incidents.iter().enumerate() {
-    ui.label(RichText::new(format!("{}  {}",i+1,incident.kind)).strong());
-    ui.horizontal(|ui|{
-     ui.weak("Braucht");
-     for (service,name) in SERVICES {
-      if incident.needs&service==0{continue;}
-      let there=incident.missing&service==0;
-      ui.label(RichText::new(name).color(if there{GREEN}else{RED})).on_hover_text(if there{"Ist am Einsatzort."}else{"Fehlt noch am Einsatzort."});
-     }
-    });
-    ui.add(egui::ProgressBar::new(incident.progress).desired_width(240.0).show_percentage());
-    ui.horizontal(|ui|{
-     if self.skin.push(ui,"Zeigen").clicked(){actions.push(Action::ShowIncident(i));}
-     let alarm=self.skin.plate(ui,|ui|ui.add_enabled(view.selected.is_some(),egui::Button::new("Alarmieren")))
-      .on_hover_text(format!("Taste {}",i+1)).on_disabled_hover_text("Erst ein eigenes Fahrzeug auswählen.");
-     if alarm.clicked(){actions.push(Action::Alarm(i));}
-    });
-    ui.separator();
-   }
-   if view.objectives.is_empty(){ui.label(format!("Abgeschlossen: {}",view.finished));}
-   if let Some(funds)=view.funds.filter(|funds|funds.trades()){ui.label(format!("Punkte: {}",funds.points));}
-  }));
- }
- /// The supervisor while he speaks, below the map, as the frame of his window is open to the right. Gives how high it is.
- fn supervisor(&mut self,ctx:&egui::Context,view:&View,scale:f32,top:f32)->f32{
-  let Some((film,_))=view.speaker.filter(|speaker|self.closed!=Some(speaker.0)) else{return 0.0};
-  let Some(size)=self.skin.extent(ctx,"supervisor") else{return 0.0};
+ /// The supervisor while he speaks, below the map, as the frame of his window is open to the right.
+ fn supervisor(&mut self,ctx:&egui::Context,view:&View,scale:f32,top:f32){
+  let Some((film,_))=view.speaker.filter(|speaker|self.closed!=Some(speaker.0)) else{return};
+  let Some(size)=self.skin.extent(ctx,"supervisor") else{return};
   let corner=ctx.screen_rect().right_top()+vec2(-size.x*scale,top);
   let show=|path:&str|if path=="supervisor"{Show::hidden(true)}else{Show{tip:(path=="btnOpenClose").then(||"Schließen".into()),..Show::default()}};
   let clicks=self.skin.draw(ctx,"supervisor","",corner,size,scale,&show,|ui,window|{
@@ -420,27 +450,6 @@ impl Hud {
    }
   });
   if !clicks.is_empty(){self.closed=Some(film);}
-  size.y*scale
- }
- /// The player's vehicles, below the map and the supervisor.
- fn service(&mut self,ctx:&egui::Context,view:&View,scale:f32,[below,spoken]:[f32;2],actions:&mut Vec<Action>){
-  if view.selected.is_none(){self.shown=None;}
-  if !view.units.iter().any(|unit|unit.own){return;}
-  let top=below+spoken;
-  let room=ctx.screen_rect().height()-top-BAR.y*scale-100.0*scale;
-  // Mods with a high window for the supervisor leave no place below it.
-  if spoken>0.0&&room<60.0{return;}
-  let shown=&mut self.shown;
-  self.skin.window(ctx,"Im Dienst",(Align2::RIGHT_TOP,vec2(0.0,top)),(chart::WINDOW.x-48.0)*scale,scale,|ui|egui::ScrollArea::vertical().max_height(room.max(60.0)).min_scrolled_height(room.max(60.0)).show(ui,|ui|for (i,unit) in view.units.iter().enumerate().filter(|(_,unit)|unit.own) {
-   let (colour,meaning)=status_look(unit.status);
-   ui.horizontal(|ui|{
-    ui.label(RichText::new(format!(" {} ",unit.status)).strong().color(Color32::WHITE).background_color(colour)).on_hover_text(meaning);
-    let row=ui.selectable_label(view.selected==Some(i),unit.name);
-    if row.clicked(){actions.push(Action::Select(i));*shown=Some(i);}
-    // One that was selected on the map may be far down the list.
-    else if view.selected==Some(i)&&*shown!=Some(i){row.scroll_to_me(Some(egui::Align::Center));*shown=Some(i);}
-   });
-  }));
  }
  /// The bar with the services, the groups, the speed, the counts and the commands.
  fn bar(&mut self,ctx:&egui::Context,view:&View,scale:f32,actions:&mut Vec<Action>){
@@ -475,13 +484,14 @@ impl Hud {
     "btnClose"=>Show::hidden(self.folded[0]),"btnOpen"=>Show::hidden(!self.folded[0]),
     "btnGroup"=>Show{on:self.gathers,tip:Some("Danach eine Nummer anklicken, um die Auswahl darauf zu legen.".into()),..Show::default()},
     "budget"=>Show::text(view.funds.map_or(String::new(),|funds|funds.budget.to_string())),
-    "timeofday"=>Show::text(format!("{:02}:{:02}",view.hour as u64/3600%24,view.hour as u64/60%60)),
+    "timeofday"=>{let time=view.since.unwrap_or(view.hour) as u64;Show::text(if view.since.is_some()&&time<3600{format!("{:02}:{:02}",time/60,time%60)}else{format!("{:02}:{:02}",time/3600%24,time/60%60)})},
     "survivors"=>Show::text(view.victims.to_string()),
     "countdown"=>match view.countdown {
      Some((left,colour))=>Show{text:Some(format!("{}:{:02}",left as u64/60,left as u64%60)),tint:Some(colour.map_or(Color32::WHITE,|[r,g,b]|egui::Rgba::from_rgb(r,g,b).into())),..Show::default()},
-     None=>Show::hidden(true),
+     // Where no time runs out the field has the points.
+     None=>view.funds.filter(|funds|funds.trades()).map_or(Show::hidden(true),|funds|Show{tint:Some(Color32::WHITE),..Show::text(funds.points.to_string())}),
     },
-    "bmpCountdownBG"=>Show::hidden(view.countdown.is_some()),
+    "bmpCountdownBG"=>Show::hidden(view.countdown.is_some()||view.funds.is_some_and(Funds::trades)),
     name=>Show::hidden(name.starts_with("buttonEqu")),
    }
   };
@@ -496,12 +506,8 @@ impl Hud {
     actions.push(if right||self.gathers{Action::Gather(group)}else{Action::Group(group)});
     self.gathers=false;
    }else if let Some(speed)=number("btnSpeed"){actions.push(if speed==0{Action::Pause}else{Action::Speed(speed as u8)});}
-   else if let Some(fleet)=FLEETS.iter().find(|fleet|fleet.1==name) {
-    self.calling=!self.calling||self.fleet!=fleet.0;
-    (self.fleet,self.first,self.search)=(fleet.0.into(),0,String::new());
-    self.staffed=None;
-    self.aims=false;
-   }else{match name{"btnGroup"=>self.gathers=!self.gathers,"btnOpen"|"btnClose"=>self.folded[0]=!self.folded[0],_=>{}}}
+   else if let Some(fleet)=FLEETS.iter().position(|fleet|fleet.1==name){self.list_fleet(fleet);}
+   else{match name{"btnGroup"=>self.gathers=!self.gathers,"btnOpen"|"btnClose"=>self.folded[0]=!self.folded[0],_=>{}}}
   }
  }
  /// The window about what is selected: how it is, who sits in it and who lies in it.
@@ -535,23 +541,14 @@ impl Hud {
   let screen=ctx.screen_rect();
   let corner=pos2(screen.right()-INFO*scale,screen.bottom()-if self.folded[1]{EDGE}else{BAR.y}*scale);
   let mut buttons=Vec::new();
-  let mut manual=false;
   let clicks=self.skin.draw(ctx,"infobar","dlg",corner,vec2(INFO,BAR.y),scale,&show,|ui,window|{
    let place=|path:&str|window.place(path).map(|place|Rect::from_min_size(corner+place.min.to_vec2()*scale,place.size()*scale));
    if let Some(field)=place("selection/selected") {
-    let hint=if unit.is_some(){"Ein Klick zeigt das Fahrzeug, die Leertaste auch."}else{"Rechtsklick auf die Karte schickt die Person dorthin, Rechtsklick auf ein Fahrzeug lässt sie einsteigen."};
+    let hint=if unit.is_some(){"Ein Klick zeigt das Fahrzeug. H schickt es zur Wache."}else{"Rechtsklick auf die Karte schickt die Person dorthin, Rechtsklick auf ein Fahrzeug lässt sie einsteigen."};
     if ui.interact(field,ui.id().with("face"),egui::Sense::click()).on_hover_text(hint).clicked(){buttons.extend(unit.map(|(i,_)|Action::ShowUnit(i)));}
-   }
-   if let Some(line)=place("infotext") {
-    let mut ui=ui.child_ui(line.translate(vec2(0.0,-3.0*scale)),egui::Layout::right_to_left(egui::Align::Center),None);
-    ui.style_mut().text_styles.insert(egui::TextStyle::Button,egui::FontId::proportional(10.0*scale));
-    (ui.spacing_mut().button_padding,ui.spacing_mut().interact_size.y)=(vec2(4.0,0.0)*scale,14.0*scale);
-    if self.manual.knows(name)&&ui.button("?").on_hover_text("Im Handbuch nachlesen").clicked(){manual=true;}
-    if let Some((i,_))=unit{if ui.button("Zur Wache").on_hover_text("Taste H").clicked(){buttons.push(Action::Home(i));}}
    }
   });
   actions.append(&mut buttons);
-  if manual{self.manual.show(name);}
   for Click{path,..} in clicks {
    if path=="btnOpen"||path=="btnClose"{self.folded[1]=!self.folded[1];}
    else if let Some(rider)=riders(&path){actions.push(Action::Out(rider.id));}
@@ -735,8 +732,8 @@ mod tests {
   let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let outcome=Outcome{won:false,reason:"Zu viele Opfer!".into(),score:None};
-  let view=View{joined:false,next:false,open:None,paused:false,fresh:false,saved:&[],settings:Settings{size:1.0,..Settings::default()},briefing:None,chart:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,person:None,commands:&[("Rescue".into(),true)],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some((75.0,Some([1.0,0.0,0.0]))),tally:Some(("Not in car",3)),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"],
-   chosen:Some(Chosen{prototype:"mod:lf.e4p".into(),life:1.0,riders:vec![Rider{id:7,name:"Feuerwehrmann".into(),prototype:"fire.e4p".into(),life:1.0}],patients:Vec::new()}),hour:43200.0,victims:1,speed:Some(1),groups:[false;6]};
+  let view=View{settings:Settings{size:1.0,..Settings::default()},incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,funds:None,person:None,commands:&[("Rescue".into(),true)],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some((75.0,Some([1.0,0.0,0.0]))),tally:Some(("Not in car",3)),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"],
+   chosen:Some(Chosen{prototype:"mod:lf.e4p".into(),life:1.0,riders:vec![Rider{id:7,name:"Feuerwehrmann".into(),prototype:"fire.e4p".into(),life:1.0}],patients:Vec::new()}),hour:43200.0,victims:1,speed:Some(1),..View::default()};
   let mut hud=Hud::new(true);
   hud.skin=Skin::of(&[
    ("browser",r#"<dialog><list id="listVehicles"><element id="vehicle"><button id="btnSelect" x="14" width="112" height="60"/></element></list></dialog>"#),
@@ -779,9 +776,7 @@ mod tests {
   assert!(click(20.0,20.0,Secondary).is_empty());
  }
  #[test] fn the_supervisor_goes_away_until_he_speaks_again(){
-  let mut view=View{joined:false,next:false,open:None,paused:false,fresh:false,saved:&[],settings:Settings{size:1.0,..Settings::default()},briefing:None,chart:None,bars:0.0,incidents:&[],finished:0,units:Vec::new(),selected:None,
-   catalog:&[],funds:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:Vec::new(),countdown:None,tally:None,outcome:None,awards:&[],cinema:None,speaker:None,messages:Vec::new(),
-   chosen:None,hour:43200.0,victims:0,speed:None,groups:[false;6]};
+  let mut view=View{settings:Settings{size:1.0,..Settings::default()},..View::default()};
   let mut hud=Hud::new(false);
   hud.skin=Skin::of(&[("supervisor",r#"<dialog><button id="btnOpenClose" x="10" y="100" width="40" height="40"/><staticbitmap id="supervisor" x="20" y="10" width="160" height="80"/><staticbitmap id="background" width="200" height="150"/></dialog>"#)]);
   let ctx=egui::Context::default();

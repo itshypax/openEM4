@@ -292,11 +292,49 @@ enum Page{Main,Campaign,Free,Join,Mods,
 const PAGES:[(&str,Page,&str,&str);7]=[
  ("startgame",Page::Campaign,"Kampagne","Die Missionen des Spiels in ihrer Reihenfolge. Jede lässt sich einzeln starten."),
  ("freeplay",Page::Free,"Freies Spiel","Das Training, das freie Spiel und deine eigenen Karten."),
- ("multiplayer",Page::Join,"Bei jemandem mitspielen","Dem Spiel von jemand anderem beitreten. Dein eigenes öffnest du im Pausenfenster für andere."),
+ ("multiplayer",Page::Join,"Bei jemandem mitspielen","Dem Spiel von jemand anderem beitreten. Dein eigenes öffnest du im Spiel unter Esc, Multiplayer."),
  ("mods",Page::Mods,"Mods","Die Karten und Missionen deiner Mods."),
  ("options",Page::Settings,"Einstellungen","Lautstärke, Musik, Größe der Fenster und Vollbild."),
  ("savegames",Page::Games,"Spielstände","Gespeicherte Spiele fortsetzen oder löschen."),
  ("credits",Page::About,"Über openEM4","Was openEM4 ist und woher die Bilder und Töne kommen.")];
+/// The device of the main menu: where its upper left corner is and how large it is drawn.
+pub struct Device{corner:egui::Pos2,scale:f32}
+impl Device {
+ /// It comes closer for a page one of its buttons leads to.
+ pub fn new(ctx:&egui::Context,page:bool)->Self{
+  let whole=ctx.screen_rect();
+  let near=ctx.animate_bool_with_time("near".into(),page,0.2);
+  let fit=|size:egui::Vec2|(whole.width()/size.x).min(whole.height()/size.y);
+  let scale=egui::lerp(fit(DEVICE[1])..=fit(SCREEN[1]),near);
+  Device{corner:whole.center()-(DEVICE[0]+(SCREEN[0]-DEVICE[0])*near)*scale,scale}
+ }
+ /// Its first page, with what `say` has about the button the pointer is on. Gives the button that was clicked.
+ pub fn front(&self,ctx:&egui::Context,skin:&Skin,show:&dyn Fn(&str)->Show,say:&dyn Fn(Option<&str>)->String)->Option<String>{
+  let on=skin.dialog("mainmenu").zip(ctx.pointer_hover_pos()).and_then(|(dialog,at)|dialog.button_at(((at-self.corner)/self.scale).to_pos2()));
+  let show=|path:&str|if path=="helpText"{Show::text(say(on))}else{show(path)};
+  skin.draw(ctx,"mainmenu","",self.corner,egui::vec2(1024.0,768.0),self.scale,&show,|_,_|{}).into_iter().next().map(|click|click.path)
+ }
+ /// A page with a title. Gives whether the player wants to go back.
+ pub fn page(&self,ctx:&egui::Context,skin:&Skin,title:&str,add:impl FnOnce(&mut egui::Ui))->bool{
+  let &Device{corner,scale}=self;
+  let show=|path:&str|Show::hidden(!["btnCancel","bmpPdaBackground"].contains(&path));
+  let clicks=skin.draw(ctx,"page","",corner,egui::vec2(1024.0,768.0),scale,&show,|ui,_|{
+   ui.painter().text(corner+egui::vec2(FIELD.min.x,273.0)*scale,egui::Align2::LEFT_CENTER,title,bold(11.0*scale),Color32::WHITE);
+   let field=egui::Rect::from_min_size(corner+FIELD.min.to_vec2()*scale,FIELD.size()*scale);
+   ui.allocate_ui_at_rect(field,|ui|{
+    ui.set_clip_rect(field);
+    let by=scale/USUAL;
+    let style=ui.style_mut();
+    for font in style.text_styles.values_mut(){font.size*=by;}
+    let spacing=&mut style.spacing;
+    for space in [&mut spacing.item_spacing,&mut spacing.button_padding,&mut spacing.interact_size]{*space*=by;}
+    for width in [&mut spacing.slider_width,&mut spacing.icon_width,&mut spacing.icon_width_inner,&mut spacing.icon_spacing]{*width*=by;}
+    add(ui);
+   });
+  });
+  clicks.iter().any(|click|click.path=="btnCancel")
+ }
+}
 /// The part of a page of the game that is empty, in the units of its file, and the device around the screen and the screen itself: middle and size.
 const FIELD:egui::Rect=egui::Rect{min:egui::pos2(255.0,301.0),max:egui::pos2(776.0,473.0)};
 const DEVICE:[egui::Vec2;2]=[egui::vec2(513.0,385.0),egui::vec2(890.0,535.0)];
@@ -415,44 +453,22 @@ impl Menu {
  }
  /// The menu on the device of the game, which comes closer for what one of its buttons leads to.
  fn device(&mut self,ctx:&egui::Context,wish:&mut Wish){
-  let whole=ctx.screen_rect();
-  let near=ctx.animate_bool_with_time("near".into(),self.page!=Page::Main,0.2);
-  let fit=|size:egui::Vec2|(whole.width()/size.x).min(whole.height()/size.y);
-  let scale=egui::lerp(fit(DEVICE[1])..=fit(SCREEN[1]),near);
-  let corner=whole.center()-(DEVICE[0]+(SCREEN[0]-DEVICE[0])*near)*scale;
-  let (skin,size)=(self.skin.clone(),egui::vec2(1024.0,768.0));
+  let (skin,device)=(self.skin.clone(),Device::new(ctx,self.page!=Page::Main));
   if self.page==Page::Main {
-   let on=|id:&str|skin.dialog("mainmenu").and_then(|dialog|dialog.place(id)).zip(ctx.pointer_hover_pos()).is_some_and(|(place,at)|place.contains(((at-corner)/scale).to_pos2()));
-   let text=match (&self.problem,PAGES.iter().find(|page|on(page.0))) {
+   let say=|on:Option<&str>|match (&self.problem,PAGES.iter().find(|page|on==Some(page.0))) {
     (_,Some(page))=>page.3,
     (Some(problem),None)=>problem,
-    (None,None) if on("quit")=>"openEM4 beenden.",
+    (None,None) if on==Some("quit")=>"openEM4 beenden.",
     _=>"openEM4\n\nEine freie Engine für die Karten und Mods von EMERGENCY 4.",
-   };
-   let show=|path:&str|match path{"helpText"=>Show::text(text),"back2game"=>Show::hidden(true),_=>Show::default()};
-   for click in skin.draw(ctx,"mainmenu","",corner,size,scale,&show,|_,_|{}) {
-    if click.path=="quit"{self.quits=true;}
-    if let Some(page)=PAGES.iter().find(|page|page.0==click.path){(self.page,self.problem)=(page.1,None);}
+   }.to_string();
+   if let Some(clicked)=device.front(ctx,&skin,&|path|Show::hidden(path=="back2game"),&say) {
+    if clicked=="quit"{self.quits=true;}
+    if let Some(page)=PAGES.iter().find(|page|page.0==clicked){(self.page,self.problem)=(page.1,None);}
    }
    return;
   }
-  let show=|path:&str|Show::hidden(!["btnCancel","bmpPdaBackground"].contains(&path));
-  let place=|area:egui::Rect|egui::Rect::from_min_size(corner+area.min.to_vec2()*scale,area.size()*scale);
-  let clicks=skin.draw(ctx,"page","",corner,size,scale,&show,|ui,_|{
-   ui.painter().text(corner+egui::vec2(FIELD.min.x,273.0)*scale,egui::Align2::LEFT_CENTER,self.title(),bold(11.0*scale),Color32::WHITE);
-   let field=place(FIELD);
-   ui.allocate_ui_at_rect(field,|ui|{
-    ui.set_clip_rect(field);
-    let by=scale/USUAL;
-    let style=ui.style_mut();
-    for font in style.text_styles.values_mut(){font.size*=by;}
-    let spacing=&mut style.spacing;
-    for space in [&mut spacing.item_spacing,&mut spacing.button_padding,&mut spacing.interact_size]{*space*=by;}
-    for width in [&mut spacing.slider_width,&mut spacing.icon_width,&mut spacing.icon_width_inner,&mut spacing.icon_spacing]{*width*=by;}
-    self.content(ui,wish);
-   });
-  });
-  if clicks.iter().any(|click|click.path=="btnCancel"){self.back();}
+  let title=self.title().to_string();
+  if device.page(ctx,&skin,&title,|ui|self.content(ui,wish)){self.back();}
  }
  fn content(&mut self,ui:&mut egui::Ui,wish:&mut Wish){
   if let Some(problem)=&self.problem{ui.colored_label(Color32::from_rgb(255,170,150),problem);}
@@ -544,11 +560,11 @@ impl Menu {
     None=>{},
    }
   }}
-  if none{ui.label("Noch ist kein Spiel gespeichert. Das geht im Spiel im Pausenfenster.");}
+  if none{ui.label("Noch ist kein Spiel gespeichert. Das geht im Spiel mit F5 oder unter Esc, Spielstände.");}
  }
  fn join(&mut self,ui:&mut egui::Ui){
   let wide=ui.spacing().interact_size.x*8.5;
-  ui.add(egui::TextEdit::singleline(&mut self.together.address).hint_text("Adresse des Gastgebers").char_limit(100).desired_width(wide)).on_hover_text("Der Gastgeber öffnet sein Spiel im Pausenfenster und liest dort die Adresse ab.");
+  ui.add(egui::TextEdit::singleline(&mut self.together.address).hint_text("Adresse des Gastgebers").char_limit(100).desired_width(wide)).on_hover_text("Der Gastgeber drückt im Spiel Esc, öffnet es unter Multiplayer und liest dort die Adresse ab.");
   ui.add(egui::TextEdit::singleline(&mut self.together.name).hint_text("Dein Name").char_limit(24).desired_width(wide));
   ui.add(egui::TextEdit::singleline(&mut self.together.word).password(true).hint_text("Passwort, wenn es eins gibt").char_limit(64).desired_width(wide));
   let ready=self.looking.is_none()&&!self.together.address.trim().is_empty();

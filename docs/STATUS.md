@@ -491,29 +491,33 @@ The picture covers the outline that stands at the beginning of the map file; lai
 
 ### Handbook
 
-F1 opens a page for each vehicle, person and tool, 51 in all, with the texts the game brings for them. Coloured words lead to a hint on how to do that. The tab at the side of the page about a vehicle and the question mark beside who is selected open the page about them. Vehicles that a mod names differently have no question mark, and the pages stay those of the base game.
+F6 opens a page for each vehicle, person and tool, 51 in all, with the texts the game brings for them. Coloured words lead to a hint on how to do that. It opens at the page about what is selected, and so does the tab at the side of the page about a vehicle. For vehicles that a mod names differently it opens where it was left, and the pages stay those of the base game.
 
 ### Saving
 
-F5 saves the game at any point and F9 goes back to the last one, as in the original; the pause window has buttons for both, and the menu offers "Fortsetzen" beside a map with a saved game. A name for the next saved game goes into the field in the pause window; those with a name all stay, and saving under the same name again replaces the old one. Of those without a name the last ten of each map are kept, and both windows list the older ones by how long ago they were saved. A saved game is deleted in either window, after a second click. Everything comes back, the traffic where it was; only games saved by an older openEM4 begin with empty streets.
+F5 saves the game at any point and F9 goes back to the last one, as in the original. Esc opens the main menu, whose page for saved games does the same, and before a map is started the menu offers "Fortsetzen" beside a map with a saved game. A name for the next saved game goes into the field on that page; those with a name all stay, and saving under the same name again replaces the old one. Of those without a name the last ten of each map are kept, and both windows list the older ones by how long ago they were saved. A saved game is deleted in either window, after a second click. Everything comes back, the traffic where it was; only games saved by an older openEM4 begin with empty streets.
 
 An openEM4 that keeps other things than the one that saved turns the file away and begins the map from the start.
 
 ### Briefing and settings
 
-A mission begins with its briefing, written and spoken; Esc has the game and its sounds wait, but for the music, and shows the text again. Mission 20 has a second briefing before the flood, which the player reads after the film. How loud it is, how loud the music is, how large the windows are and whether maps fill the screen is set in the menu or while the game waits, and kept in `settings.txt` beside the won missions.
+A mission begins with its briefing, written and spoken; the mission starts when the player shuts the control display that shows it, and the text stays there to be read again. P and Esc have the game and its sounds wait, but for the music. Mission 20 has a second briefing before the flood, which the player reads after the film. How loud it is, how loud the music is, how large the windows are and whether maps fill the screen is set in the menu or while the game waits, and kept in `settings.txt` beside the won missions.
 
 ### Windows over the map
 
-The windows come from the dialog files of the game under `UI/Game`: where each button, picture and text goes, and what it looks like idle, under the pointer, pressed and switched off. A mod that replaces such a file or a picture has its own window, as AUBPlus has with clear frames and its own names for the groups. Of the dialogs these are read: the bar at the bottom left, the window about what is selected at the bottom right, the list of vehicles, the page about one, and the overview map. The game was not watched for how it uses them; that follows from the names in the files and the hints on the buttons.
+The windows come from the dialog files of the game under `UI/Game`: where each button, picture and text goes, and what it looks like idle, under the pointer, pressed and switched off. A mod that replaces such a file or a picture has its own window, as AUBPlus has with clear frames and its own names for the groups. Of the dialogs these are read: the bar at the bottom left, the window about what is selected at the bottom right, the list of vehicles, the page about one, the overview map, the control display at the top, the questions of the training and the main menu. The game was not watched for how it uses them; that follows from its manual, the names in the files and the hints on the buttons.
 
-The bar has the four services, six groups, the speed of the game, the budget, the time of day, the number of hurt people, the countdown and the commands of what is selected. When there are more than 20 commands the last button turns the page. The speed goes up to three times the usual one and is left to nobody while others play along.
+The bar has the four services, six groups, the speed of the game, the budget, the time, the number of hurt people, the countdown and the commands of what is selected. The time is that of the day, and in a mission of the campaign how long it has gone on. In the free play the points stand where a mission has its countdown. When there are more than 20 commands the last button turns the page. The speed goes up to three times the usual one and is left to nobody while others play along.
 
 The window about what is selected shows its picture, how it is and who sits or lies in it. A click on somebody on a seat has them get out once the vehicle stands.
 
 A service opens the list of its vehicles with what one costs to send and how many wait at the station. A left click opens the page about one, with its seats, its tools and who can come along; a right click sends it right away with the usual crew. Where a mod has no picture for the list, the large one stands in with the name below it. A list of more than nine can be searched.
 
-What the game shows in the window at the top, openEM4 shows in one of its own, in the frame of the game: the incidents or what a mission wants done, the count it watches, and in the end the rating. The vehicles in service are listed below the map, each under the name its prototype has and with its status.
+The control display hangs at the top edge, and its handle or Tab pulls it down. In a mission it has four pages: the orders, the tasks with a red or green light, the map of the region with the place of the mission, and the tips of the game. In the free play and with others it has the incidents, each with what it still waits for; a click shows the place. While it is shut, messages run through the line at its lower edge, one after the other. How fast they run is a guess.
+
+A text a script puts up with `ShowHelpTextWindow` stands above the bar for about eight seconds, which is a guess too, or until the script takes it away. The rating of a mission is still a window of openEM4 in the frame of the game.
+
+The city between the missions, `campaign.e4m`, with its goals, purchases and the missions on the map of the region, is missing. The original also has the game wait while the list of vehicles is open; openEM4 lets it go on.
 
 ### Sound
 
@@ -525,7 +529,7 @@ Each mission plays its music and changes it with what happens, up to the piece f
 
 ### Hints, comments and films
 
-The hints of a mission are written at the bottom and spoken, one after the other, from the recordings of the game; one a mission puts up stays until it takes it down. The comments of the chief and of the trainer are films, which run with picture and sound in the window game and mods have for them, `Supervisor/supervisor.xml`, below the map; its button closes it until the next one; so do the calls of the free play and what the chief says when a mission is over.
+The hints of a mission run through the control display and are spoken, one after the other, from the recordings of the game; one a mission puts up stands below the display until it is taken down. In a scene, which hides the windows, they are written at the bottom. The comments of the chief and of the trainer are films, which run with picture and sound in the window game and mods have for them, `Supervisor/supervisor.xml`, below the map; its button closes it until the next one; so do the calls of the free play and what the chief says when a mission is over.
 
 The film before a mission and the one in the middle of mission 20 fill the window, and Esc, space or a click skips them. The screen in the training shows its films too.
 
@@ -547,7 +551,7 @@ The surroundings are heard as well: a map says where which sound belongs, and wh
 
 One openEM4 has the game: it runs the scripts, moves everybody and decides what happens. Those who join get the whole state of the game as a save file would hold it, and from then on ten times a second what has changed. They draw the same map with it, and glide between two reports for 0.14 seconds, so vehicles do not jump.
 
-A game is opened in the pause window or with `--host`. The window then shows the addresses of the computer and who has joined. Others enter an address and a name in the menu. Which map is played is told by the host, and the menu looks for the file with the same content among the maps and mods that are installed, so both sides need the same version of a mod.
+A game is opened on the page "Multiplayer" of the menu that Esc opens, or with `--host`. The page then shows the addresses of the computer and who has joined. Others enter an address and a name in the menu. Which map is played is told by the host, and the menu looks for the file with the same content among the maps and mods that are installed, so both sides need the same version of a mod.
 
 A host can set a password. It is never sent itself: the host gives each who connects a number made for him, and what comes back is a hash of the two. A wrong one is answered after a second, but many can be tried at once, so a short word is no protection on the internet. What is played after that is not encrypted.
 

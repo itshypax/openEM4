@@ -61,9 +61,13 @@ impl Manual {
  /// Whether there is a page about something, and opens it.
  pub fn knows(&self,name:&str)->bool{self.find(name).is_some()}
  pub fn show(&mut self,name:&str){if let Some(page)=self.find(name){(self.page,self.open,self.hint)=(page,true,None);}}
- pub fn draw(&mut self,ctx:&egui::Context){
+ /// `about` is the name of what is selected, whose page the key opens.
+ pub fn draw(&mut self,ctx:&egui::Context,about:Option<&str>){
   if self.pages.is_empty(){return;}
-  if ctx.input(|input|input.key_pressed(egui::Key::F1)){self.open=!self.open;}
+  if ctx.input(|input|input.key_pressed(egui::Key::F6)) {
+   self.open=!self.open;
+   if let Some(name)=about.filter(|_|self.open){self.show(name);}
+  }
   let mut open=self.open;
   egui::Window::new("Handbuch").open(&mut open).default_width(440.0).default_pos([ctx.screen_rect().center().x-220.0,90.0]).show(ctx,|ui|{
    let before=self.page;
