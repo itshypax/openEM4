@@ -4,7 +4,7 @@ struct Camera {
  eye: vec4<f32>, middle: vec4<f32>, rain: vec4<f32>, snow: vec4<f32>, lean: vec4<f32>, water: vec4<f32>,
  light: array<vec4<f32>, 17>,
  spots: array<Spot, 32>,
- shadow: mat4x4<f32>, sun: vec4<f32>, texel: vec4<f32>,
+ shadow: mat4x4<f32>, sun: vec4<f32>, texel: vec4<f32>, lens: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var lamp_texture: texture_2d<f32>;
@@ -18,6 +18,12 @@ struct Camera {
 @group(1) @binding(3) var floor_sampler: sampler;
 @group(1) @binding(5) var<uniform> floor_cells: array<vec4<u32>, 256>;
 @group(1) @binding(4) var sky_texture: texture_2d<f32>;
+// The newer look only: how deep the picture is, then half as wide how open to the sky each place is and how far away, and the picture without its water.
+@group(1) @binding(6) var depth_texture: texture_depth_multisampled_2d;
+@group(1) @binding(7) var open_texture: texture_2d<f32>;
+@group(2) @binding(0) var scene_texture: texture_2d<f32>;
+@group(2) @binding(1) var scene_open: texture_2d<f32>;
+@group(2) @binding(2) var scene_sampler: sampler;
 
 // How much of the sun gets here, from 0 to 1.
 fn sunny(world: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -172,6 +178,123 @@ fn ripples(at: vec2<f32>, away: f32) -> vec3<f32> {
  // Added as the screen shows it, as in `mirrored`.
  let shown = pow(lit, vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * shine;
  return vec4<f32>(fogged(v.position, pow(shown, vec3<f32>(2.2))), texel.a);
+}
+// One triangle over the whole screen.
+@vertex fn vs_screen(@builtin(vertex_index) corner: u32) -> @builtin(position) vec4<f32> {
+ return vec4<f32>(f32(corner & 1u) * 4.0 - 1.0, f32(corner >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+fn depth_at(pixel: vec2<i32>) -> f32 { return camera.lens.w / (textureLoad(depth_texture, pixel, 0) - camera.lens.z); }
+// Where what a pixel shows is, as the camera sees it: right, up and away.
+fn seen_at(pixel: vec2<i32>) -> vec3<f32> {
+ let size = vec2<i32>(textureDimensions(depth_texture));
+ let inside = clamp(pixel, vec2<i32>(0), size - 1);
+ let away = depth_at(inside);
+ let screen = (vec2<f32>(inside) + 0.5) / vec2<f32>(size) * 2.0 - 1.0;
+ return vec3<f32>(screen.x * camera.lens.x * away, -screen.y * camera.lens.y * away, away);
+}
+fn scattered(at: vec2<f32>) -> f32 { return fract(52.9829189 * fract(dot(floor(at), vec2<f32>(0.06711056, 0.00583715)))); }
+// Corners, gaps and what lies under a car get less light from the sky. What stands up to two metres away counts.
+const REACH: f32 = 80.0;
+@fragment fn fs_open(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+ let pixel = vec2<i32>(position.xy) * 2;
+ let at = seen_at(pixel);
+ let high = f32(textureDimensions(depth_texture).y);
+ let wide = min(REACH * high / (2.0 * camera.lens.y * at.z), high * 0.15);
+ if (wide < 3.0) { return vec4<f32>(1.0, at.z, 0.0, 0.0); }
+ // Of the two neighbours the nearer one is on the same surface.
+ let right = seen_at(pixel + vec2<i32>(1, 0)) - at; let left = at - seen_at(pixel - vec2<i32>(1, 0));
+ let down = seen_at(pixel + vec2<i32>(0, 1)) - at; let up = at - seen_at(pixel - vec2<i32>(0, 1));
+ var n = normalize(cross(select(left, right, abs(right.z) < abs(left.z)), select(up, down, abs(down.z) < abs(up.z))));
+ if (dot(n, at) > 0.0) { n = -n; }
+ let turn = scattered(position.xy) * 6.2832;
+ var hidden = 0.0;
+ for (var i = 0; i < 14; i++) {
+  let part = (f32(i) + 0.5) / 14.0;
+  let angle = turn + part * 31.4159;
+  let to = seen_at(pixel + vec2<i32>(vec2<f32>(cos(angle), sin(angle)) * part * wide)) - at;
+  let near = max(1.0 - dot(to, to) / (REACH * REACH), 0.0);
+  hidden += near * near * max(dot(to, n) - 1.0 - at.z * 0.0015, 0.0) / (dot(to, to) + 20.0);
+ }
+ return vec4<f32>(clamp(1.0 - hidden * REACH / 14.0 * 1.1, 0.0, 1.0), at.z, 0.0, 0.0);
+}
+@fragment fn fs_shut(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+ let away = depth_at(vec2<i32>(position.xy));
+ let size = vec2<i32>(textureDimensions(open_texture));
+ let middle = vec2<i32>(position.xy * 0.5);
+ var sum = vec2<f32>(0.0001);
+ for (var y = -2; y < 2; y++) { for (var x = -2; x < 2; x++) {
+  let there = textureLoad(open_texture, clamp(middle + vec2<i32>(x, y), vec2<i32>(0), size - 1), 0);
+  sum += vec2<f32>(there.r, 1.0) * max(1.0 - abs(there.g - away) / (away * 0.01 + 8.0), 0.0);
+ } }
+ // Fog lies in front of the darkness.
+ return vec4<f32>(vec3<f32>(mix(1.0, mix(0.3, 1.0, sum.x / sum.y), exp(-camera.fog.w * away))), 1.0);
+}
+// Noise with its slope, for water whose waves never line up.
+fn swell(at: vec2<f32>) -> vec2<f32> {
+ let cell = vec2<i32>(floor(at)); let f = fract(at);
+ let u = f * f * (3.0 - 2.0 * f); let du = 6.0 * f * (1.0 - f);
+ let row = vec2<u32>(cell + vec2<i32>(40000)); let next = row + 1u;
+ let a = random(row.x + row.y * 81920u); let b = random(next.x + row.y * 81920u);
+ let c = random(row.x + next.y * 81920u); let d = random(next.x + next.y * 81920u);
+ let both = a - b - c + d;
+ return du * vec2<f32>(b - a + both * u.y, c - a + both * u.x);
+}
+fn waves(at: vec2<f32>, away: f32) -> vec3<f32> {
+ let t = camera.water.x;
+ var slope = vec2<f32>(0.0);
+ var place = at; var long = 150.0; var turn = mat2x2<f32>(1.0, 0.0, 0.0, 1.0);
+ let turned = mat2x2<f32>(0.6, 0.8, -0.8, 0.6);
+ for (var i = 0; i < 5; i++) {
+  // Waves smaller than a pixel would only flicker.
+  slope += swell(place / long + vec2<f32>(0.35, 0.2) * t * (1.0 + f32(i) * 0.5)) * turn * clamp(long * 500.0 / away - 0.5, 0.0, 1.0);
+  place = turned * place; turn = turned * turn; long *= 0.52;
+ }
+ return normalize(vec3<f32>(slope * 0.05, 1.0));
+}
+// What the water mirrors of the picture, and how surely it was found there: a ray goes on until something is in front of it.
+fn mirrored_scene(place: vec3<f32>, way: vec3<f32>) -> vec4<f32> {
+ let size = vec2<f32>(textureDimensions(scene_open));
+ var before = 0.0; var t = 6.0;
+ for (var i = 0; i < 56; i++) {
+  let p = camera.view_proj * vec4<f32>(place + way * t, 1.0);
+  let uv = vec2<f32>(p.x, -p.y) / p.w * 0.5 + 0.5;
+  if (p.w <= 1.0 || any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { break; }
+  let behind = p.w - textureLoad(scene_open, vec2<i32>(uv * size), 0).g;
+  if (behind > 0.0 && behind < (t - before) + 40.0) {
+   var low = before; var high = t;
+   for (var k = 0; k < 5; k++) {
+    let middle = (low + high) * 0.5;
+    let q = camera.view_proj * vec4<f32>(place + way * middle, 1.0);
+    if (q.w > textureLoad(scene_open, vec2<i32>((vec2<f32>(q.x, -q.y) / q.w * 0.5 + 0.5) * size), 0).g) { high = middle; } else { low = middle; }
+   }
+   let q = camera.view_proj * vec4<f32>(place + way * high, 1.0);
+   let hit = vec2<f32>(q.x, -q.y) / q.w * 0.5 + 0.5;
+   let rim = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
+   return vec4<f32>(textureSampleLevel(scene_texture, scene_sampler, hit, 0.0).rgb, smoothstep(0.0, 0.08, rim));
+  }
+  before = t; t = t * 1.08 + 6.0;
+ }
+ return vec4<f32>(0.0);
+}
+@fragment fn fs_river(v: ModelOut) -> @location(0) vec4<f32> {
+ let texel = textureSample(color_texture, color_sampler, v.uv - v.normal.xy * camera.water.x);
+ let away = distance(camera.eye.xyz, v.world);
+ let n = waves(v.world.xy, away);
+ let seen = (v.world - camera.eye.xyz) / away;
+ var r = reflect(seen, n);
+ r.z = abs(r.z) + 0.02; r = normalize(r);
+ // The picture of the sky is made to be added to a colour, so it needs the blue behind it, and in fog the sky is as thick as what else is mirrored.
+ let clouds = textureSampleLevel(sky_texture, color_sampler, r.xy / (2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0))) + 0.5, 2.0).rgb;
+ let sky = mix(camera.fog.rgb, (clouds + vec3<f32>(0.2, 0.3, 0.42)) * day(), exp(-camera.fog.w * 8000.0));
+ let found = mirrored_scene(v.world, r);
+ // Real water would mirror less from so high above, but then little of it were left to see.
+ let shine = 0.25 + 0.75 * pow(1.0 - clamp(-dot(seen, n), 0.0, 1.0), 3.0);
+ let lit = texel.rgb * (shade(n, v.world) + lamps(v.world));
+ let sun = camera.sun.w * sunny(v.world, vec3<f32>(0.0, 0.0, 1.0)) * pow(max(dot(r, normalize(camera.sun.xyz)), 0.0), 400.0) * 2.0;
+ let water = mix(lit, mix(sky, found.rgb, found.a), shine) + camera.light[16].rgb * sun;
+ // Where it gets shallow the ground shows through. What stands in front of it is no ground.
+ let deep = textureLoad(scene_open, vec2<i32>(v.position.xy * 0.5), 0).g - 1.0 / v.position.w;
+ return vec4<f32>(fogged(v.position, water), texel.a * select(1.0, clamp(deep / 25.0, 0.0, 1.0), deep > 0.0));
 }
 // Coronas add their light to what is behind them.
 fn glowing(v: ModelOut) -> vec4<f32> {

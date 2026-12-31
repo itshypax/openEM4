@@ -37,7 +37,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Terrain, objects, bridges, lakes and rivers | |
-| A newer look with shadows, smooth edges and a sun that moves with the hour, switched on and off with F8 | It takes 128 MB more of the graphics card at 1600 x 900 |
+| A newer look with shadows, dark corners, water that mirrors its banks, smooth edges and a sun that moves with the hour, switched on and off with F8 | It takes 60 to 130 MB more of the graphics card at 1600 x 900, and 330 MB in 4K |
 | Flames, smoke, explosions and water jets from the emitter files of the game, and air that shimmers over a fire | |
 | Rain, snow, fog, storm and lightning | |
 | Light by the hour, from the time of day each map begins at, with street lamps, neon signs and lit windows at night | |

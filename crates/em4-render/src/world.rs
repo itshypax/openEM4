@@ -88,7 +88,9 @@ struct CameraUniform {view_proj:Mat4,terrain:[f32;4],
  water:[f32;4],
  light:[[f32;4];STEPS],spots:[[[f32;4];3];SPOTS],
  /// From the world to the picture of the shadows; the way to the sun and how hard shadows are; how wide a pixel of that picture is.
- shadow:Mat4,sun:[f32;4],texel:[f32;4]}
+ shadow:Mat4,sun:[f32;4],texel:[f32;4],
+ /// Half the width and height of the picture one unit away, and the two numbers that turn its depth into how far away something is.
+ lens:[f32;4]}
 /// How a texture's surfaces are drawn: opaque, opaque with the sky on them, as water, blended with the sky on them, blended over what is behind them, brightening that by its own colour, or added to it as light, always or at night.
 #[derive(Clone,Copy,PartialEq)]
 enum Surface {Solid,Shiny,Water,Glass,Blended,Pane,Glow,Lamp}
@@ -122,7 +124,10 @@ fn sorted(clouds:&[Cloud],eye:[f32;3],ahead:[f32;3])->(Vec<Particle>,Vec<(usize,
 struct Pipelines {solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,water:wgpu::RenderPipeline,glass:[wgpu::RenderPipeline;2],blended:[wgpu::RenderPipeline;2],pane:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain:wgpu::RenderPipeline,
  smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,haze:wgpu::RenderPipeline,fall:wgpu::RenderPipeline}
 /// The picture with more than one sample a pixel, and what draws the shadows: of whole surfaces, of those with holes, plain and shiny, and of the ground.
-struct Modern {picture:wgpu::TextureView,bind:wgpu::BindGroup,whole:wgpu::RenderPipeline,cut:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,ground:wgpu::RenderPipeline}
+struct Modern {picture:wgpu::TextureView,shade:Shade,shaders:[wgpu::RenderPipeline;2],bind:wgpu::BindGroup,whole:wgpu::RenderPipeline,cut:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,ground:wgpu::RenderPipeline}
+/// How open to the sky each place in the picture is, and the picture without its water, which mirrors it.
+struct Shade {open:wgpu::TextureView,picture:wgpu::TextureView,depth:wgpu::BindGroup,both:wgpu::BindGroup,scene:wgpu::BindGroup}
+const OPEN:wgpu::TextureFormat=wgpu::TextureFormat::Rg16Float;
 /// How many samples a pixel has in the newer look. Every card can do four.
 const SAMPLES:u32=4;
 struct Terrain {vertices:wgpu::Buffer,indices:wgpu::Buffer,index_count:u32,bind:wgpu::BindGroup}
@@ -209,13 +214,13 @@ fn screen_view(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration,format:wg
  device.create_texture(&wgpu::TextureDescriptor{label:Some("screen"),
   size:wgpu::Extent3d{width:config.width,height:config.height,depth_or_array_layers:1},
   mip_level_count:1,sample_count:samples,dimension:wgpu::TextureDimension::D2,format,
-  usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]}).create_view(&Default::default())
+  usage:wgpu::TextureUsages::RENDER_ATTACHMENT|if format==DEPTH&&samples>1{wgpu::TextureUsages::TEXTURE_BINDING}else{wgpu::TextureUsages::empty()},view_formats:&[]}).create_view(&Default::default())
 }
-fn behind(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration)->Option<wgpu::Texture>{
- config.usage.contains(wgpu::TextureUsages::COPY_SRC).then(||device.create_texture(&wgpu::TextureDescriptor{label:Some("behind"),
+fn behind(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration,modern:bool)->Option<wgpu::Texture>{
+ (modern||config.usage.contains(wgpu::TextureUsages::COPY_SRC)).then(||device.create_texture(&wgpu::TextureDescriptor{label:Some("behind"),
   size:wgpu::Extent3d{width:config.width,height:config.height,depth_or_array_layers:1},
   mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:config.format,
-  usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}))
+  usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST|if modern{wgpu::TextureUsages::RENDER_ATTACHMENT}else{wgpu::TextureUsages::empty()},view_formats:&[]}))
 }
 fn texture_entry(binding:u32,dimension:wgpu::TextureViewDimension)->wgpu::BindGroupLayoutEntry{
  wgpu::BindGroupLayoutEntry{binding,visibility:wgpu::ShaderStages::FRAGMENT,count:None,
@@ -245,10 +250,63 @@ pub fn half_image(w:u32,h:u32,pixels:&[u8])->(u32,u32,Vec<u8>){
  (nw,nh,out)
 }
 
+/// What `lens` in the shader holds, taken from the matrix: how far away something is comes out as `w/(depth-z)`.
+fn lens(m:Mat4)->[f32;4]{
+ let row=|r:usize|[m[0][r],m[1][r],m[2][r]];
+ let dot=|a:[f32;3],b:[f32;3]|a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+ let far=dot(row(2),row(3));
+ [1.0/dot(row(0),row(0)).sqrt(),1.0/dot(row(1),row(1)).sqrt(),far,m[3][2]-far*m[3][3]]
+}
+fn world_pass<'a>(encoder:&'a mut wgpu::CommandEncoder,view:&'a wgpu::TextureView,resolve_target:Option<&'a wgpu::TextureView>,depth:&'a wgpu::TextureView,clear:Option<wgpu::Color>,store:wgpu::StoreOp)->wgpu::RenderPass<'a>{
+ encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("world pass"),
+  color_attachments:&[Some(wgpu::RenderPassColorAttachment{view,resolve_target,ops:wgpu::Operations{load:clear.map_or(wgpu::LoadOp::Load,wgpu::LoadOp::Clear),store}})],
+  depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:depth,
+   depth_ops:Some(wgpu::Operations{load:if clear.is_some(){wgpu::LoadOp::Clear(1.0)}else{wgpu::LoadOp::Load},store:wgpu::StoreOp::Store}),stencil_ops:None}),
+  timestamp_writes:None,occlusion_query_set:None})
+}
 /// The camera alone, for the pass that draws the shadows and cannot read them.
 fn sun_layout(device:&wgpu::Device)->wgpu::BindGroupLayout{
  device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("sun"),entries:&[wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,count:None,
   ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None}}]})
+}
+fn depth_entry()->wgpu::BindGroupLayoutEntry{
+ wgpu::BindGroupLayoutEntry{binding:6,visibility:wgpu::ShaderStages::FRAGMENT,count:None,
+  ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2,multisampled:true}}
+}
+/// What the passes read that darken corners: the depth, that and how open each place is, and for water the picture without it.
+fn shade_layouts(device:&wgpu::Device)->[wgpu::BindGroupLayout;3]{
+ let flat=wgpu::TextureViewDimension::D2;
+ [&[depth_entry()][..],&[depth_entry(),texture_entry(7,flat)],&[texture_entry(0,flat),texture_entry(1,flat),sampler_entry(2)]]
+  .map(|entries|device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shade"),entries}))
+}
+impl Shade {
+ /// Everything here is as large as the window.
+ fn new(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration,depth:&wgpu::TextureView,scene:&wgpu::Texture)->Self{
+  let open=device.create_texture(&wgpu::TextureDescriptor{label:Some("open"),size:wgpu::Extent3d{width:config.width.div_ceil(2),height:config.height.div_ceil(2),depth_or_array_layers:1},
+   mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:OPEN,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]}).create_view(&Default::default());
+  let sampler=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
+  let [deep,both,water]=shade_layouts(device);
+  let bind=|layout:&wgpu::BindGroupLayout,entries:&[wgpu::BindGroupEntry]|device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shade"),layout,entries});
+  let picture=scene.create_view(&Default::default());
+  let (depth,open_entry)=(wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::TextureView(depth)},|binding|wgpu::BindGroupEntry{binding,resource:wgpu::BindingResource::TextureView(&open)});
+  let (depth,both,scene)=(bind(&deep,&[depth.clone()]),bind(&both,&[depth,open_entry(7)]),bind(&water,&[wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&picture)},open_entry(1),
+   wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&sampler)}]));
+  Self{depth,both,scene,open,picture}
+ }
+}
+/// What measures how open each place is, and what darkens the picture by it.
+fn shaders(device:&wgpu::Device,format:wgpu::TextureFormat,camera:&wgpu::BindGroupLayout)->[wgpu::RenderPipeline;2]{
+ let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("shade shader"),source:wgpu::ShaderSource::Wgsl(include_str!("world.wgsl").into())});
+ let [deep,both,_]=shade_layouts(device);
+ let dims=wgpu::BlendState{color:wgpu::BlendComponent{src_factor:wgpu::BlendFactor::Dst,dst_factor:wgpu::BlendFactor::Zero,operation:wgpu::BlendOperation::Add},alpha:wgpu::BlendComponent::OVER};
+ [(&deep,"fs_open",OPEN,None,1),(&both,"fs_shut",format,Some(dims),SAMPLES)].map(|(group,fs,format,blend,count)|{
+  let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some(fs),bind_group_layouts:&[camera,group],push_constant_ranges:&[]});
+  device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some(fs),layout:Some(&layout),
+   vertex:wgpu::VertexState{module:&shader,entry_point:"vs_screen",buffers:&[],compilation_options:Default::default()},
+   fragment:Some(wgpu::FragmentState{module:&shader,entry_point:fs,compilation_options:Default::default(),
+    targets:&[Some(wgpu::ColorTargetState{format,blend,write_mask:wgpu::ColorWrites::COLOR})]}),
+   primitive:Default::default(),depth_stencil:None,multisample:wgpu::MultisampleState{count,..Default::default()},multiview:None})
+ })
 }
 /// All pipelines for so many samples a pixel, and with more than one also those of the shadows.
 fn pipelines(device:&wgpu::Device,format:wgpu::TextureFormat,[camera,plain,shine,floor]:[&wgpu::BindGroupLayout;4],samples:u32)->(Pipelines,Option<[wgpu::RenderPipeline;4]>){
@@ -269,9 +327,10 @@ fn pipelines(device:&wgpu::Device,format:wgpu::TextureFormat,[camera,plain,shine
  let keep=wgpu::BlendComponent{src_factor:wgpu::BlendFactor::Zero,dst_factor:wgpu::BlendFactor::One,operation:wgpu::BlendOperation::Add};
  let light=|weighted:bool|wgpu::BlendState{alpha:keep,color:wgpu::BlendComponent{
   src_factor:if weighted{wgpu::BlendFactor::SrcAlpha}else{wgpu::BlendFactor::One},dst_factor:wgpu::BlendFactor::One,operation:wgpu::BlendOperation::Add}};
+ let [_,_,scene]=shade_layouts(device);
  let pipeline=|label:&str,group:&wgpu::BindGroupLayout,vs:&str,fs:&str,buffers:&[wgpu::VertexBufferLayout],blend:wgpu::BlendState,depth_write:bool|{
   let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some(label),
-   bind_group_layouts:&[camera,group],push_constant_ranges:&[]});
+   bind_group_layouts:&[camera,group,&scene][..if fs=="fs_river"{3}else{2}],push_constant_ranges:&[]});
   device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some(label),layout:Some(&layout),
    vertex:wgpu::VertexState{module:&shader,entry_point:vs,buffers,compilation_options:Default::default()},
    fragment:Some(wgpu::FragmentState{module:&shader,entry_point:fs,compilation_options:Default::default(),
@@ -285,7 +344,7 @@ fn pipelines(device:&wgpu::Device,format:wgpu::TextureFormat,[camera,plain,shine
  };
  let solid=pipeline("solid models",plain,"vs_model",if samples>1{"fs_leaves"}else{"fs_solid"},&model_buffers,wgpu::BlendState::REPLACE,true);
  let shiny=pipeline("shiny models",shine,"vs_shiny","fs_shiny",&model_buffers,wgpu::BlendState::REPLACE,true);
- let water=pipeline("water",shine,"vs_model","fs_water",&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
+ let water=pipeline("water",shine,"vs_model",if samples>1{"fs_river"}else{"fs_water"},&model_buffers,wgpu::BlendState::ALPHA_BLENDING,true);
  let glass=[("fs_glass_firm",true),("fs_glass",false)].map(|(fs,firm)|pipeline("glass models",shine,"vs_shiny",fs,&model_buffers,wgpu::BlendState::ALPHA_BLENDING,firm));
  let blended=[("fs_blended_firm",true),("fs_blended",false)].map(|(fs,firm)|pipeline("blended models",plain,"vs_model",fs,&model_buffers,wgpu::BlendState::ALPHA_BLENDING,firm));
  // Light hides nothing, and neither does a particle, so they leave the depth alone.
@@ -340,7 +399,7 @@ impl WorldRenderer {
   let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,
    mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,
    anisotropy_clamp:8,..Default::default()});
-  let (depth,behind)=(screen_view(device,&gpu.config,DEPTH,1),behind(device,&gpu.config));
+  let (depth,behind)=(screen_view(device,&gpu.config,DEPTH,1),behind(device,&gpu.config,false));
   let pipes=pipelines(device,gpu.config.format,[&camera_layout,&texture_layout,&shiny_layout,&floor_layout],1).0;
   Ok(Self{pipes,modern:None,shadow,sun:(SUN,0.0),ground:0.0,gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
    night:0.0,flow:0.0,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),air:None,runs:Vec::new(),terrain:None,uploads:Uploads::default()})
@@ -355,8 +414,11 @@ impl WorldRenderer {
  fn screens(&mut self){
   let (device,config)=(&self.gpu.device,&self.gpu.config);
   self.depth=screen_view(device,config,DEPTH,if self.modern.is_some(){SAMPLES}else{1});
-  if let Some(modern)=&mut self.modern{modern.picture=screen_view(device,config,config.format,SAMPLES);}
-  self.behind=behind(device,config);
+  self.behind=behind(device,config,self.modern.is_some());
+  if let (Some(modern),Some(scene))=(&mut self.modern,&self.behind){
+   modern.picture=screen_view(device,config,config.format,SAMPLES);
+   modern.shade=Shade::new(device,config,&self.depth,scene);
+  }
  }
  /// Shows the world with shadows and smooth edges, or as the game does. What only one of the two needs is made anew.
  pub fn set_modern(&mut self,on:bool){
@@ -365,10 +427,12 @@ impl WorldRenderer {
   let (pipes,shadows)=pipelines(device,config.format,[&self.camera_layout,&self.texture_layout,&self.shiny_layout,&self.floor_layout],if on{SAMPLES}else{1});
   self.pipes=pipes;
   self.shadow=shadow_view(device,if on{SHADOWS}else{1});
-  self.modern=shadows.map(|[whole,cut,shiny,ground]|Modern{picture:screen_view(device,config,config.format,SAMPLES),whole,cut,shiny,ground,
+  self.depth=screen_view(device,config,DEPTH,if on{SAMPLES}else{1});
+  self.behind=behind(device,config,on);
+  self.modern=shadows.zip(self.behind.as_ref()).map(|([whole,cut,shiny,ground],scene)|Modern{picture:screen_view(device,config,config.format,SAMPLES),whole,cut,shiny,ground,
+   shade:Shade::new(device,config,&self.depth,scene),shaders:shaders(device,config.format,&self.camera_layout),
    bind:device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("sun"),layout:&sun_layout(device),entries:&[wgpu::BindGroupEntry{binding:0,resource:self.camera_buffer.as_entire_binding()}]})});
   self.camera_bind=camera_group(&self.gpu,&self.camera_layout,&self.camera_buffer,&self.lamps,&self.beam,&self.shadow);
-  self.screens();
  }
 
  /// `half_extent` is the distance from the map centre to its edge along x and y.
@@ -643,6 +707,27 @@ impl WorldRenderer {
    }
   }
  }
+ /// Draws all surfaces of these kinds, one kind after the other.
+ fn surfaces<'a>(&'a self,pass:&mut wgpu::RenderPass<'a>,kinds:&[(&'a wgpu::RenderPipeline,Surface)]){
+  for &(pipeline,wanted) in kinds {
+   if wanted==Surface::Lamp&&self.night<=0.0{continue;}
+   pass.set_pipeline(pipeline);
+   if let Some(modern)=self.modern.as_ref().filter(|_|wanted==Surface::Water){pass.set_bind_group(2,&modern.shade.scene,&[]);}
+   for m in &self.models {
+    // Most of what is hidden is a model of its own, which need not be drawn at all.
+    if m.places.iter().all(|place|place[3]==0.0)||!m.batches.iter().any(|b|self.textures[b.texture.0].surface==wanted){continue;}
+    pass.set_vertex_buffer(0,m.vertices.slice());
+    pass.set_vertex_buffer(1,m.instances.slice());
+    pass.set_index_buffer(m.indices.slice(),wgpu::IndexFormat::Uint32);
+    for b in &m.batches {
+     let texture=&self.textures[b.texture.0];
+     if texture.surface!=wanted{continue;}
+     pass.set_bind_group(1,&texture.bind,&[]);
+     pass.draw_indexed(b.indices.clone(),0,0..m.places.len() as u32);
+    }
+   }
+  }
+ }
  /// Draws the world, then lets `overlay` add its own passes on top of the same frame, such as a user interface.
  pub fn render(&mut self,view_proj:Mat4,eye:[f32;3],ahead:[f32;3],overlay:impl FnOnce(&wgpu::Device,&wgpu::Queue,&mut wgpu::CommandEncoder,&wgpu::TextureView))->Result<(),wgpu::SurfaceError>{
   self.sort_air(eye,ahead);
@@ -662,7 +747,7 @@ impl WorldRenderer {
   let (shadow,texel)=sunlight(view_proj,eye,self.ground,sun);
   self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&CameraUniform{shadow,sun:with(sun,hard),texel:[texel;4],view_proj,terrain:self.terrain_params,
    fog:with(color,w.fog/SIGHT),eye:with(eye,FALL),middle:with(std::array::from_fn(|i|eye[i]+ahead[i]*FALL*0.5),drops as f32),
-   rain:with(w.rain_at,self.night),snow:with(w.snow_at,LOWEST),lean:with(w.lean,w.flash),water:[self.flow,0.0,0.0,0.0],light:self.light,spots}));
+   rain:with(w.rain_at,self.night),snow:with(w.snow_at,LOWEST),lean:with(w.lean,w.flash),water:[self.flow,0.0,0.0,0.0],light:self.light,spots,lens:lens(view_proj)}));
   // Where nothing is, the fog is thick.
   let lit=self.light[STEPS-1];
   let sky=[0.32,0.45,0.62].iter().zip(lit).map(|(part,lit)|part*lit.min(1.0)*(1.0+w.flash)).collect::<Vec<f32>>();
@@ -672,14 +757,15 @@ impl WorldRenderer {
   let (hot,air):(Vec<_>,Vec<_>)=self.runs.iter().map(|(cloud,range)|(&self.clouds[*cloud],range.clone())).partition(|(cloud,_)|cloud.air==Air::Bends);
   // With more samples a pixel the picture is drawn elsewhere, and each pass ends with bringing it to the window.
   let (picture,window)=self.modern.as_ref().map_or((&view,None),|modern|(&modern.picture,Some(&view)));
-  let store=if window.is_none()||self.behind.is_some()&&!hot.is_empty(){wgpu::StoreOp::Store}else{wgpu::StoreOp::Discard};
+  let bends=!hot.is_empty()&&self.gpu.config.usage.contains(wgpu::TextureUsages::COPY_SRC);
+  let store=if window.is_none()||bends{wgpu::StoreOp::Store}else{wgpu::StoreOp::Discard};
+  let whole=[(&self.pipes.solid,Surface::Solid),(&self.pipes.shiny,Surface::Shiny)];
+  // Blended surfaces and light go last so they see everything solid behind them.
+  let rest=[(&self.pipes.water,Surface::Water),(&self.pipes.glass[0],Surface::Glass),(&self.pipes.blended[0],Surface::Blended),(&self.pipes.glass[1],Surface::Glass),(&self.pipes.blended[1],Surface::Blended),
+   (&self.pipes.pane,Surface::Pane),(&self.pipes.glow,Surface::Glow),(&self.pipes.lamp,Surface::Lamp)];
   {
-   let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("world pass"),
-    color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:picture,resolve_target:window,ops:wgpu::Operations{
-     load:wgpu::LoadOp::Clear(wgpu::Color{r:clear[0],g:clear[1],b:clear[2],a:1.0}),store}})],
-    depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,
-     depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None}),
-    timestamp_writes:None,occlusion_query_set:None});
+   let clear=wgpu::Color{r:clear[0],g:clear[1],b:clear[2],a:1.0};
+   let mut pass=world_pass(&mut encoder,picture,None,&self.depth,Some(clear),wgpu::StoreOp::Store);
    pass.set_bind_group(0,&self.camera_bind,&[]);
    if let Some(t)=&self.terrain {
     pass.set_pipeline(&self.pipes.terrain);
@@ -688,24 +774,25 @@ impl WorldRenderer {
     pass.set_index_buffer(t.indices.slice(..),wgpu::IndexFormat::Uint32);
     pass.draw_indexed(0..t.index_count,0,0..1);
    }
-   // Blended surfaces and light go last so they see everything solid behind them.
-   for (pipeline,wanted) in [(&self.pipes.solid,Surface::Solid),(&self.pipes.shiny,Surface::Shiny),(&self.pipes.water,Surface::Water),(&self.pipes.glass[0],Surface::Glass),(&self.pipes.blended[0],Surface::Blended),(&self.pipes.glass[1],Surface::Glass),(&self.pipes.blended[1],Surface::Blended),(&self.pipes.pane,Surface::Pane),(&self.pipes.glow,Surface::Glow),(&self.pipes.lamp,Surface::Lamp)] {
-    if wanted==Surface::Lamp&&self.night<=0.0{continue;}
-    pass.set_pipeline(pipeline);
-    for m in &self.models {
-     // Most of what is hidden is a model of its own, which need not be drawn at all.
-     if m.places.iter().all(|place|place[3]==0.0)||!m.batches.iter().any(|b|self.textures[b.texture.0].surface==wanted){continue;}
-     pass.set_vertex_buffer(0,m.vertices.slice());
-     pass.set_vertex_buffer(1,m.instances.slice());
-     pass.set_index_buffer(m.indices.slice(),wgpu::IndexFormat::Uint32);
-     for b in &m.batches {
-      let texture=&self.textures[b.texture.0];
-      if texture.surface!=wanted{continue;}
-      pass.set_bind_group(1,&texture.bind,&[]);
-      pass.draw_indexed(b.indices.clone(),0,0..m.places.len() as u32);
-     }
+   self.surfaces(&mut pass,&whole);
+   if let Some(modern)=&self.modern {
+    drop(pass);
+    // What is solid is there: it darkens its own corners before smoke and glass come over it, and is what water mirrors.
+    let steps=[(&modern.shade.open,None,&modern.shade.depth),(picture,Some(&modern.shade.picture),&modern.shade.both)];
+    for (pipeline,(view,resolve_target,bind)) in modern.shaders.iter().zip(steps) {
+     let load=if resolve_target.is_some(){wgpu::LoadOp::Load}else{wgpu::LoadOp::Clear(wgpu::Color::WHITE)};
+     let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("shade pass"),
+      color_attachments:&[Some(wgpu::RenderPassColorAttachment{view,resolve_target,ops:wgpu::Operations{load,store:wgpu::StoreOp::Store}})],
+      depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+     pass.set_pipeline(pipeline);
+     pass.set_bind_group(0,&self.camera_bind,&[]);
+     pass.set_bind_group(1,bind,&[]);
+     pass.draw(0..3,0..1);
     }
+    pass=world_pass(&mut encoder,picture,window,&self.depth,None,store);
+    pass.set_bind_group(0,&self.camera_bind,&[]);
    }
+   self.surfaces(&mut pass,&rest);
    if let Some(buffer)=self.air.as_ref().filter(|_|!air.is_empty()) {
     pass.set_vertex_buffer(0,buffer.slice(..));
     for (c,range) in air {
@@ -720,7 +807,7 @@ impl WorldRenderer {
     pass.draw(0..6,0..drops+flakes);
    }
   }
-  if let Some(behind)=self.behind.as_ref().filter(|_|!hot.is_empty()) {
+  if let Some(behind)=self.behind.as_ref().filter(|_|bends) {
    encoder.copy_texture_to_texture(frame.texture.as_image_copy(),behind.as_image_copy(),behind.size());
    let copy=behind.create_view(&Default::default());
    let binds:Vec<_>=hot.iter().map(|(c,_)|self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("hot air"),layout:&self.shiny_layout,entries:&[
@@ -752,6 +839,13 @@ mod tests {
  #[test] fn the_shader_is_valid(){
   let module=wgpu::naga::front::wgsl::parse_str(include_str!("world.wgsl")).unwrap_or_else(|e|panic!("{}",e.emit_to_string(include_str!("world.wgsl"))));
   wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(),wgpu::naga::valid::Capabilities::empty()).validate(&module).unwrap();
+ }
+ #[test] fn the_lens_tells_how_far_away_something_is(){
+  let m=crate::camera::mul(crate::camera::perspective(0.8,1.6,10.0,9000.0),crate::camera::look_at([300.0,-200.0,900.0],[0.0,50.0,0.0],[0.0,0.0,1.0]));
+  let [x,y,z,w]=lens(m);
+  let p=crate::camera::transform_point(m,[40.0,90.0,20.0]);
+  assert!((w/(p[2]/p[3]-z)-p[3]).abs()<p[3]*0.01);
+  assert!((y-0.4f32.tan()).abs()<1e-3&&(x-1.6*0.4f32.tan()).abs()<1e-3);
  }
  #[test] fn a_spot_knows_where_on_its_picture_a_place_is(){
   let spot=Spot{origin:[10.0,20.0,5.0],along:[-4.0,0.0],across:[1.0,2.0],colour:[1.0;3],beam:true};

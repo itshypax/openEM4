@@ -80,9 +80,11 @@ F8 or the settings switch between the look of the game and a newer one while pla
 
 - Every pixel has four samples, also at the edges of leaves and fences, which are holes in a picture.
 - Houses, trees, vehicles, persons and hills throw shadows, up to 300 metres from the camera. How dark they are comes from the picture of the light the map names, whose shaded side they take. Rain, fog and snow weaken them, and they are gone at night. The lamps of the map throw none.
+- Corners, gaps between houses and the ground below a car are darker, by what stands within two metres of them.
+- Water mirrors what stands beside it and the sky, has waves that never line up, glitters in the sun and gets clearer towards the bank. It can only mirror what is in the picture: what lies beyond its edge or behind something else is replaced by the sky.
 - The sun rises in the east and sets in the west, on the way it takes in May over the middle of Germany. How bright the ground is stays as the map has it.
 
-At 1600 x 900 it takes 128 MB more of the graphics card, and the more the larger the window is. On an RTX 4070 Ti SUPER both looks ran at about 150 pictures a second, as the processor sets the pace there. Weaker cards were not tried. The table with the strengths of the shadows near the end of a map is not used.
+In mission 13 it takes 63 MB more of the graphics card at 1600 x 900 and 329 MB more in 4K (818 against 489). On an RTX 4070 Ti SUPER that map ran at 495 pictures a second against 548, and in 4K at 373 against 551. Weaker cards were not tried. The table with the strengths of the shadows near the end of a map is not used.
 
 ## Vehicles, pathfinding, traffic
 
