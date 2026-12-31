@@ -3562,7 +3562,7 @@ mod tests {
   assert_eq!(out_of_garage(&grid,&unit),None);
  }
  #[test] fn a_bus_stands_at_each_stop_once(){
-  let halt=|x:f32,y:f32,taxi:bool|Halt{name:String::new(),taxi,kerb:[x,y-250.0,0.0],road:[x,y,0.0]};
+  let halt=|x:f32,y:f32,taxi:bool|Halt{name:String::new(),id:0,taxi,kerb:[x,y-250.0,0.0],road:[x,y,0.0]};
   let halts=[halt(500.0,0.0,true),halt(1000.0,-150.0,false),halt(1500.0,300.0,false)];
   let mut unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,PERSON_BOUNDS);
   unit.speed=240.0;

@@ -1,7 +1,7 @@
 //! Changes what a map has besides its objects: the ground, its areas, triggers and paths, the weather and the first view.
 //! Every other byte stays, as in `e4m_write`.
 use std::{collections::HashSet,io};
-use crate::{e4m::{self,bad_map,line_at,narrow_at,records,text_at,u32_at,Area,Course,Path,Sky,SpawnPoint,Stop,Trigger,View,Waits,RECORD},e4m_write::{floats,free_id,head,narrow,numbers,wide}};
+use crate::{e4m::{self,bad_map,f32_at,line_at,narrow_at,records,text_at,u32_at,Area,Course,Gate,Halt,Medium,Path,Sky,SpawnPoint,Stop,Trigger,View,Waits,BRIDGE_POINT,GATE_LONG,HALT,RECORD},e4m_write::{floats,free_id,head,narrow,numbers,wide}};
 
 const AREA:u32=64;
 const PATH:u32=256;
@@ -11,6 +11,8 @@ const WAITING:u32=65536;
 const AMBIENCE:u32=0x20000;
 /// How long the record of a waiting point is behind its box.
 const WAITING_LONG:usize=53;
+/// The same for a bridge point.
+const BRIDGE_LONG:usize=94;
 /// The lists behind the objects and the water in the order they stand in, each with its count in front. The two zeros
 /// are numbers of another use: the second is 12 in maps nobody has drawn on yet, else both are 0.
 const LISTS:[u32;8]=[AREA,PATH,128,0,0,TRIGGER,4096,SPAWN];
@@ -27,7 +29,15 @@ pub enum Shape {
  Spawn{vehicles:bool,every:f32,path:String,cast:Vec<(String,f32)>,taxi:Option<bool>},
  /// Two points: the place, and one in the direction they look.
  Wait{waits:Waits,reach:f32,chance:f32,seconds:f32,spread:f32,radius:f32},
+ /// Two points: where people wait for the bus or the taxi, and where it stands.
+ Halt{taxi:bool},
+ /// Two points: the place, and one the way they drive. Goes to `Drawing::gates`, for the map has these without an id.
+ Gate{leaves:bool,medium:Medium,reach:f32,kind:u32},
 }
+/// Where the trigger zone of a halt lies, with the people in the middle and the vehicle at [0,-250].
+const ZONE:[[f32;3];4]=[[-500.0,-375.0,0.0],[-500.0,-125.0,0.0],[500.0,-125.0,0.0],[500.0,-375.0,0.0]];
+/// How long the record of a halt is behind its box, up to its zone.
+const HALT_HEAD:usize=72;
 #[derive(Debug,Clone,PartialEq)]
 pub struct Line {
  /// None for one that is not on the map yet.
@@ -40,6 +50,9 @@ pub struct Drawing {
  /// New ones, and those that take the place of what has the same id.
  pub lines:Vec<Line>,
  pub erased:HashSet<u32>,
+ /// All gates of the map, in place of those it has.
+ pub gates:Option<Vec<Gate>>,
+ pub hour:Option<[u32;3]>,
  /// With the picture that says how light it is at each hour.
  pub weather:Option<(Sky,String)>,
  pub view:Option<View>,
@@ -54,12 +67,40 @@ impl From<&SpawnPoint> for Line {fn from(point:&SpawnPoint)->Self{Self{id:Some(p
  shape:Shape::Spawn{vehicles:point.vehicles,every:point.interval,path:point.path.clone(),cast:point.prototypes.iter().cloned().zip(point.chances.iter().copied()).collect(),taxi:point.taxi}}}}
 impl From<&Stop> for Line {fn from(stop:&Stop)->Self{Self{id:Some(stop.id),name:stop.name.clone(),points:vec![stop.position,std::array::from_fn(|i|stop.position[i]+stop.towards[i]*stop.reach)],
  shape:Shape::Wait{waits:stop.waits,reach:stop.reach,chance:stop.chance,seconds:stop.seconds,spread:stop.spread,radius:stop.radius}}}}
+impl From<&Halt> for Line {fn from(halt:&Halt)->Self{Self{id:Some(halt.id),name:halt.name.clone(),points:vec![halt.kerb,halt.road],shape:Shape::Halt{taxi:halt.taxi}}}}
+impl From<&Gate> for Line {fn from(gate:&Gate)->Self{
+ let shape=Shape::Gate{leaves:gate.leaves,medium:gate.medium,reach:gate.reach,kind:gate.kind};
+ let mut line=Self{id:None,name:String::new(),points:vec![gate.position],shape};
+ let far=line.ahead().unwrap_or(0.0);
+ line.points.push(std::array::from_fn(|i|gate.position[i]+gate.towards[i]*far));
+ line
+}}
+/// The direction from one place to another.
+fn towards(from:[f32;3],to:[f32;3])->[f32;3]{
+ let to:[f32;3]=std::array::from_fn(|i|to[i]-from[i]);
+ let far=to.iter().map(|v|v*v).sum::<f32>().sqrt();
+ if far>0.0{to.map(|v|v/far)}else{[1.0,0.0,0.0]}
+}
 impl Line {
- fn kind(&self)->u32{match self.shape{Shape::Area{..}=>AREA,Shape::Trigger{..}=>TRIGGER,Shape::Path{..}=>PATH,Shape::Spawn{..}=>SPAWN,Shape::Wait{..}=>WAITING}}
+ /// How far off the second point is where it only says which way things go.
+ pub fn ahead(&self)->Option<f32>{
+  match self.shape {
+   Shape::Wait{reach,..}=>Some(reach),
+   Shape::Halt{..}=>Some(250.0),
+   // What a map has for a gate one leaves by is of no use and may be anything.
+   Shape::Gate{leaves,reach,..}=>Some(if leaves||!reach.is_finite(){300.0}else{reach.clamp(50.0,10_000.0)}),
+   _=>None,
+  }
+ }
+ pub fn gate(&self)->Option<Gate>{
+  let (Shape::Gate{leaves,medium,reach,kind},&[position,to])=(&self.shape,&self.points[..]) else{return None};
+  Some(Gate{leaves:*leaves,medium:*medium,position,towards:towards(position,to),reach:*reach,kind:*kind})
+ }
+ fn kind(&self)->u32{match self.shape{Shape::Area{..}=>AREA,Shape::Trigger{..}=>TRIGGER,Shape::Path{..}=>PATH,Shape::Spawn{..}=>SPAWN,Shape::Wait{..}=>WAITING,Shape::Halt{..}=>HALT,Shape::Gate{..}=>0}}
  /// How many points it has at least.
- pub fn least(&self)->usize{match self.shape{Shape::Spawn{..}=>1,Shape::Path{..}|Shape::Wait{..}=>2,_=>3}}
+ pub fn least(&self)->usize{match self.shape{Shape::Spawn{..}=>1,Shape::Path{..}|Shape::Wait{..}|Shape::Halt{..}|Shape::Gate{..}=>2,_=>3}}
  /// Whether its points can be more or fewer.
- pub fn grows(&self)->bool{!matches!(self.shape,Shape::Spawn{..}|Shape::Wait{..})}
+ pub fn grows(&self)->bool{!matches!(self.shape,Shape::Spawn{..}|Shape::Wait{..}|Shape::Halt{..}|Shape::Gate{..})}
  /// Sets another point. The stretch it divides is followed as far to the right as before on both sides of it.
  pub fn insert(&mut self,at:usize,point:[f32;3]){
   if let Shape::Path{beside,..}=&mut self.shape{if let Some(&same)=beside.get(at.saturating_sub(1)).or(beside.last()){beside.insert(at.min(beside.len()),same);}}
@@ -146,9 +187,7 @@ impl Line {
     floats(&at.map(|v|v-long),&mut out);
     floats(&at.map(|v|v+long),&mut out);
     numbers(&[0x104],&mut out);
-    let to:[f32;3]=std::array::from_fn(|i|ahead[i]-at[i]);
-    let far=to.iter().map(|v|v*v).sum::<f32>().sqrt();
-    let to=if far>0.0{to.map(|v|v/far)}else{[1.0,0.0,0.0]};
+    let to=towards(at,ahead);
     // A direction nobody changed keeps its last digits.
     let was=old.and_then(|old|old.get(body+4..body+16)).filter(|was|(0..3).all(|i|(f32::from_bits(u32_at(was,i*4).unwrap_or(0))-to[i]).abs()<1e-3));
     match was{Some(was)=>out.extend(was),None=>floats(&to,&mut out)}
@@ -158,6 +197,37 @@ impl Line {
     numbers(&[Waits::ALL.iter().find(|known|known.0==*waits)?.1],&mut out);
     floats(&[*chance,*seconds,*spread,*radius],&mut out);
    }
+   Shape::Halt{taxi}=>{
+    let [kerb,road]=self.points[..].try_into().ok()?;
+    let zone=match old{Some(old)=>u32_at(old,body+HALT_HEAD-4)? as usize,None=>ZONE.len()};
+    let behind=body+HALT_HEAD+zone*12+28;
+    let three=|old:&[u8],at:usize|->Option<[f32;3]>{Some([f32_at(old,at)?,f32_at(old,at+4)?,f32_at(old,at+8)?])};
+    if let Some(old)=old.filter(|old|three(old,body+4)==Some(kerb)&&three(old,body+16)==Some(road)){out.extend(old.get(body-24..behind)?);}
+    else {
+     let [x,y,_]=towards(kerb,[road[0],road[1],kerb[2]]);
+     let turn=[-y,-x,0.0,x,-y,0.0,0.0,0.0,1.0];
+     // The zone keeps the form it has, wherever the halt goes.
+     let mut own=ZONE.to_vec();
+     if let Some(old)=old {
+      let from=three(old,body+4)?;
+      let was=[f32_at(old,body+28)?,f32_at(old,body+32)?,f32_at(old,body+40)?,f32_at(old,body+44)?];
+      own=(0..zone).map(|i|{let p=three(old,body+HALT_HEAD+i*12)?;let [x,y]=[p[0]-from[0],p[1]-from[1]];Some([was[0]*x+was[2]*y,was[1]*x+was[3]*y,p[2]-from[2]])}).collect::<Option<_>>()?;
+     }
+     let points:Vec<[f32;3]>=own.iter().map(|p|[kerb[0]+turn[0]*p[0]+turn[1]*p[1],kerb[1]+turn[3]*p[0]+turn[4]*p[1],kerb[2]+p[2]]).collect();
+     floats(&[0.0;6],&mut out);
+     numbers(&[0x102],&mut out);
+     for part in [&kerb[..],&road,&turn]{floats(part,&mut out);}
+     numbers(&[0x102,points.len() as u32],&mut out);
+     for point in &points{floats(point,&mut out);}
+     out.extend([1,255,255,255]);
+     for pick in [f32::min as fn(f32,f32)->f32,f32::max]{floats(&std::array::from_fn::<f32,3,_>(|i|points.iter().map(|p|p[i]).reduce(pick).unwrap_or(0.0)),&mut out);}
+    }
+    // Who gets out here, which the game has for no bus and no taxi.
+    match old{Some(old)=>out.extend(old.get(behind..text_at(old,behind)?.1+2)?),None=>wide("none",&mut out)}
+    numbers(&[u32::from(*taxi)],&mut out);
+    out.push(old.and_then(|old|old.last().copied()).unwrap_or(1));
+   }
+   Shape::Gate{..}=>return None,
   }
   Some(out)
  }
@@ -178,6 +248,16 @@ fn list(bytes:&[u8],from:usize,kind:u32)->Option<List>{
   let end=match starts.last(){Some(last)=>text_at(bytes,last.1+12)?.1+26+WAITING_LONG,None=>heads(bytes,from,AMBIENCE).first()?.1-4};
   let count=starts.first().map_or(end,|start|start.1).checked_sub(4)?;
   return (u32_at(bytes,count)? as usize==starts.len()).then_some(List{count,starts,end});
+ }
+ // The halts stand behind the bridge points, and those behind all texts.
+ if kind==HALT {
+  let starts=heads(bytes,from,kind);
+  let count=match starts.first() {
+   Some(first)=>first.1-4,
+   None=>match heads(bytes,from,BRIDGE_POINT).last(){Some(last)=>text_at(bytes,last.1+12)?.1+26+BRIDGE_LONG,None=>from+e4m::halts_at(&bytes[from..])?+4},
+  };
+  let end=match starts.last(){Some(last)=>{let body=text_at(bytes,last.1+12)?.1+26;let zone=u32_at(bytes,body+HALT_HEAD-4)? as usize;text_at(bytes,body+HALT_HEAD+zone*12+28)?.1+7},None=>count+4};
+  return (u32_at(bytes,count)? as usize==starts.len()&&end<=bytes.len()).then_some(List{count,starts,end});
  }
  let slot=LISTS.iter().position(|&known|known==kind)?;
  let starts=heads(bytes,from,kind);
@@ -209,11 +289,27 @@ pub fn redraw(bytes:&[u8],drawing:&Drawing)->io::Result<Vec<u8>>{
   out.splice(at-23..end,new);
   Ok(())
  };
+ let gates=|out:&mut Vec<u8>|->io::Result<()>{
+  if drawing.gates.is_none()&&drawing.hour.is_none(){return Ok(());}
+  let (at,count)=e4m::gates_at(&bytes[from..]).map(|(at,count)|(from+at,count)).ok_or_else(||bad_map("the map has no gates and no time of day"))?;
+  if let Some(gates)=&drawing.gates {
+   let mut new=Vec::new();
+   numbers(&[gates.len() as u32],&mut new);
+   for gate in gates {
+    numbers(&[0x102,u32::from(gate.leaves),gate.medium as u32],&mut new);
+    for part in [&gate.position[..],&gate.towards,&[gate.reach]]{floats(part,&mut new);}
+    numbers(&[gate.kind],&mut new);
+   }
+   out.splice(at+12..at+16+count*GATE_LONG,new);
+  }
+  if let Some(hour)=drawing.hour{out[at..at+12].copy_from_slice(&hour.iter().flat_map(|part|part.to_le_bytes()).collect::<Vec<_>>());}
+  Ok(())
+ };
  let mut free=free_id(bytes,next);
- for kind in [WAITING,0,SPAWN,TRIGGER,PATH,AREA] {
-  if kind==0{weather(&mut out)?;continue;}
+ for kind in [HALT,WAITING,0,SPAWN,TRIGGER,PATH,AREA] {
+  if kind==0{weather(&mut out)?;gates(&mut out)?;continue;}
   if !drawing.lines.iter().any(|line|line.kind()==kind)&&(drawing.erased.is_empty()||!heads(bytes,from,kind).iter().any(|head|drawing.erased.contains(&head.0))){continue;}
-  let list=list(bytes,from,kind).ok_or_else(||bad_map(if kind==WAITING{"this map has no place for waiting points"}else{"the areas and paths of this map could not be read"}))?;
+  let list=list(bytes,from,kind).ok_or_else(||bad_map(if matches!(kind,WAITING|HALT){"this map has no place for waiting points and halts"}else{"the areas and paths of this map could not be read"}))?;
   let mut new=Vec::new();
   let mut count=0u32;
   let unread=||bad_map("an area or a path of this map could not be read");
@@ -261,6 +357,9 @@ mod tests {
   floats(&[10.0,20.0,900.0,90.0,45.0,0.0],&mut map);
   numbers(&[0,0],&mut map);
   narrow("Default",&mut map);
+  // No bridge points and no halts.
+  numbers(&[0,0],&mut map);
+  map.extend([0;40]);
   map
  }
  #[test] fn areas_paths_and_the_ground_are_drawn_changed_and_erased(){
@@ -283,7 +382,7 @@ mod tests {
   path.points.push([0.0,100.0,5.0]);
   path.shape=Shape::Path{course:Course::Circle,speed:2.0,beside:vec![100.0,100.0,40.0]};
   let (sky,view)=(Sky{rain:1.0,fog_color:[7,8,9],..Sky::default()},View{eye:[1.0,2.0,300.0],yaw:10.0,pitch:50.0});
-  let changed=redraw(&full,&Drawing{heights:Some(vec![32512,32528,32512,32512]),lines:vec![path],erased:[map.areas[0].id].into(),weather:Some((sky,"Textures/longer.tga".into())),view:Some(view)}).unwrap();
+  let changed=redraw(&full,&Drawing{heights:Some(vec![32512,32528,32512,32512]),lines:vec![path],erased:[map.areas[0].id].into(),weather:Some((sky,"Textures/longer.tga".into())),view:Some(view),..Drawing::default()}).unwrap();
   let map=e4m::parse(&changed).unwrap();
   assert_eq!((map.areas.iter().map(|area|area.name.as_str()).collect::<Vec<_>>(),map.paths[0].points.len(),map.paths[0].course,map.paths[0].speed,map.triggers.len()),(vec!["yard"],4,Course::Circle,2.0,1));
   assert_eq!(map.paths[0].beside,[100.0,100.0,40.0,40.0]);
@@ -303,6 +402,31 @@ mod tests {
   if let Shape::Spawn{cast,taxi,..}=&mut from.shape{cast.pop();*taxi=Some(true);}
   let less=e4m::parse(&redraw(&full,&Drawing{lines:vec![from],erased:[stop.id.unwrap()].into(),..Drawing::default()}).unwrap()).unwrap();
   assert_eq!((less.stops.len(),less.spawn_points[0].prototypes.len(),less.spawn_points[0].taxi),(0,1,Some(true)));
+ }
+ #[test] fn halts_gates_and_the_hour_are_set_changed_and_taken_away(){
+  let halt=Line{id:None,name:"bus".into(),points:vec![[10.0,20.0,3.0],[260.0,20.0,3.0]],shape:Shape::Halt{taxi:false}};
+  let full=redraw(&bare(),&Drawing{lines:vec![halt.clone(),halt],..Drawing::default()}).unwrap();
+  let map=e4m::parse(&full).unwrap();
+  assert_eq!((map.halts.len(),map.halts[0].taxi,map.halts[0].kerb,map.halts[0].road),(2,false,[10.0,20.0,3.0],[260.0,20.0,3.0]));
+  let mut own=Line::from(&map.halts[0]);
+  assert_eq!(redraw(&full,&Drawing{lines:vec![own.clone()],..Drawing::default()}).unwrap(),full);
+  // Turned and back again its zone is where it was, on the side of the vehicle.
+  own.points[1]=[10.0,270.0,3.0];
+  own.shape=Shape::Halt{taxi:true};
+  let turned=redraw(&full,&Drawing{lines:vec![own.clone()],erased:[map.halts[1].id].into(),..Drawing::default()}).unwrap();
+  let map=e4m::parse(&turned).unwrap();
+  assert_eq!((map.halts.len(),map.halts[0].taxi,map.halts[0].road),(1,true,[10.0,270.0,3.0]));
+  let zone=|bytes:&[u8]|{let at=bytes.windows(4).rposition(|w|w==[1,255,255,255]).unwrap()+4;[0,1,3,4].map(|i|f32_at(bytes,at+i*4).unwrap())};
+  assert_eq!((zone(&full),zone(&turned)),([135.0,-480.0,385.0,520.0],[-490.0,145.0,510.0,395.0]));
+
+  let mut gate=Line::from(&map.gates[0]);
+  assert_eq!((gate.points[1],gate.gate().as_ref()),([1405.0,6.0,7.0],Some(&map.gates[0])));
+  gate.points[1]=[5.0,-94.0,7.0];
+  let gates=vec![map.gates[0].clone(),gate.gate().unwrap()];
+  let more=e4m::parse(&redraw(&full,&Drawing{gates:Some(gates.clone()),hour:Some([22,5,0]),..Drawing::default()}).unwrap()).unwrap();
+  assert_eq!((&more.gates,more.gates[1].towards,more.hour,more.halts.len(),more.sky),(&gates,[0.0,-1.0,0.0],Some([22,5,0]),2,map.sky));
+  let none=e4m::parse(&redraw(&full,&Drawing{gates:Some(Vec::new()),..Drawing::default()}).unwrap()).unwrap();
+  assert_eq!((none.gates.len(),none.hour),(0,Some([7,30,0])));
  }
  #[test] fn a_point_more_or_less_leaves_the_other_stretches_where_they_were(){
   let mut path=Line{id:None,name:String::new(),points:vec![[0.0;3];3],shape:Shape::Path{course:Course::Forward,speed:6.0,beside:vec![10.0,20.0]}};

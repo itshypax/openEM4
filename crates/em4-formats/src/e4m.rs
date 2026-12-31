@@ -317,6 +317,7 @@ pub struct Stop {
 #[derive(Debug,Clone,PartialEq,Serialize)]
 pub struct Halt {
  pub name:String,
+ pub id:u32,
  pub taxi:bool,
  /// Where one waits, and where the vehicle stands.
  pub kerb:[f32;3],
@@ -382,7 +383,7 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let triggers=scan_triggers(&bytes[r.at.min(bytes.len())..]);
  let rest=&bytes[r.at.min(bytes.len())..];
  let (liquids,paths,spawn_points,bridge_points,stops,halts,fires)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest),scan_stops(rest),scan_halts(rest),scan_fires(rest));
- let (view,cameras,talk)=scan_cameras(rest).map_or((None,Vec::new(),Talk::default()),|(view,cameras,[at,_])|(Some(view),cameras,talk(rest,at).unwrap_or_default()));
+ let (view,cameras,talk)=scan_cameras(rest).map_or((None,Vec::new(),Talk::default()),|(view,cameras,[at,_])|(Some(view),cameras,talk(rest,at).map(|talk|talk.0).unwrap_or_default()));
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
@@ -503,9 +504,9 @@ const LIQUID:u32=32;
 const PATH:u32=256;
 const AMBIENCE:u32=0x20000;
 const SPAWN_POINT:u32=16384;
-const BRIDGE_POINT:u32=0x40000;
+pub(crate) const BRIDGE_POINT:u32=0x40000;
 const WAITING_POINT:u32=65536;
-const HALT:u32=0x80000;
+pub(crate) const HALT:u32=0x80000;
 /// The kinds of waiting points where boats land: with their truck, or on their own.
 const LANDINGS:[u32;2]=[6,7];
 pub(crate) fn u32_at(bytes:&[u8],at:usize)->Option<u32>{Some(u32::from_le_bytes(bytes.get(at..at+4)?.try_into().ok()?))}
@@ -679,13 +680,13 @@ fn scan_stops(bytes:&[u8])->Vec<Stop>{
  }).collect()
 }
 fn scan_halts(bytes:&[u8])->Vec<Halt>{
- records(bytes,HALT).into_iter().filter_map(|(name,_,_,body)|{
+ records(bytes,HALT).into_iter().filter_map(|(name,id,_,body)|{
   let mut at=[0f32;6];
   for (i,v) in at.iter_mut().enumerate(){*v=f32_at(bytes,body+4+i*4).filter(|v|v.is_finite())?;}
   // A rotation, the outline of the zone with its colour and box, and a text come ahead of what stops there.
   let points=u32_at(bytes,body+68).filter(|&count|count<256)? as usize;
   let taxi=match u32_at(bytes,text_at(bytes,body+100+points*12)?.1+2)?{0=>false,1=>true,_=>return None};
-  Some(Halt{name,taxi,kerb:[at[0],at[1],at[2]],road:[at[3],at[4],at[5]]})
+  Some(Halt{name,id,taxi,kerb:[at[0],at[1],at[2]],road:[at[3],at[4],at[5]]})
  }).collect()
 }
 fn view_at(bytes:&[u8],at:usize)->Option<View>{
@@ -717,8 +718,11 @@ pub(crate) fn narrow_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
  let text=bytes.get(at+4..end).filter(|text|text.iter().all(|&b|b>=32&&b!=127)&&bytes.get(end)==Some(&0))?;
  Some((text.iter().map(|&b|b as char).collect(),end+1))
 }
+/// Where the counts of the bridge points and of the halts stand, behind the last of the texts.
+pub(crate) fn halts_at(bytes:&[u8])->Option<usize>{let (..,[at,_])=scan_cameras(bytes)?;Some(talk(bytes,at)?.1)}
 /// The groups of texts behind the cameras: a count, each with its name, a count and the keys, then the name of the group for all others.
-fn talk(bytes:&[u8],at:usize)->Option<Talk>{
+/// With where they end.
+fn talk(bytes:&[u8],at:usize)->Option<(Talk,usize)>{
  let (count,mut at)=(u32_at(bytes,at)?,at+4);
  let mut groups=Vec::new();
  for _ in 0..count {
@@ -729,14 +733,15 @@ fn talk(bytes:&[u8],at:usize)->Option<Talk>{
   for _ in 0..texts{let (key,end)=text_at(bytes,at)?;keys.push(key);at=end+2;}
   groups.push((name,keys));
  }
- Some(Talk{groups,default:narrow_at(bytes,at)?.0})
+ let (default,end)=narrow_at(bytes,at)?;
+ Some((Talk{groups,default},end))
 }
 /// Where the picture stands that says how light it is at each hour, the only TGA a map names. The weather is ahead of it.
 pub(crate) fn sky_at(bytes:&[u8])->Option<usize>{
  let end=bytes.windows(5).position(|w|w.eq_ignore_ascii_case(b".tga\0"))?+4;
  Some((4..256).map_while(|chars|end.checked_sub(chars+4).map(|at|(at,chars))).find(|&(at,chars)|u32_at(bytes,at)==Some(chars as u32))?.0)
 }
-const GATE_LONG:usize=44;
+pub(crate) const GATE_LONG:usize=44;
 /// Where the time of day stands that a map begins at, ahead of the gates and the weather, and how many gates there are.
 pub(crate) fn gates_at(bytes:&[u8])->Option<(usize,usize)>{
  let end=sky_at(bytes)?.checked_sub(23)?;
@@ -874,7 +879,8 @@ mod tests {
   name("Civil",&mut b);b.extend(2u32.to_le_bytes());wide("M02_CIVIL01",&mut b);wide("M02_CIVIL02",&mut b);
   name("Mute",&mut b);b.extend(0u32.to_le_bytes());
   name("Civil",&mut b);
-  let told=talk(&b,3).unwrap();
+  let (told,end)=talk(&b,3).unwrap();
+  assert_eq!(end,b.len());
   assert_eq!((told.groups,told.default),(vec![("Civil".to_string(),vec!["M02_CIVIL01".to_string(),"M02_CIVIL02".to_string()]),("Mute".to_string(),Vec::new())],"Civil".to_string()));
   assert_eq!(talk(&b[..30],3),None);
  }
@@ -1074,7 +1080,7 @@ mod tests {
   bytes.extend_from_slice(&[0;4*12+28]);
   wide("none",&mut bytes);bytes.extend_from_slice(&1u32.to_le_bytes());
   let map=parse(&bytes).unwrap();
-  assert_eq!(map.halts,[Halt{name:"bus_town".into(),taxi:true,kerb:[1.0,2.0,3.0],road:[4.0,5.0,6.0]}]);
+  assert_eq!(map.halts,[Halt{name:"bus_town".into(),id:map.halts[0].id,taxi:true,kerb:[1.0,2.0,3.0],road:[4.0,5.0,6.0]}]);
   assert_eq!(map.landings,[Landing{name:"pier".into(),id:9,truck:true,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],radius:350.0}]);
   let stop=Stop{name:"pier".into(),id:8,waits:Waits::Anybody,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],reach:308.0,chance:1.0,seconds:5.0,spread:3.0,radius:350.0};
   assert_eq!(map.stops,[stop.clone(),Stop{id:9,waits:Waits::Truck,..stop}]);

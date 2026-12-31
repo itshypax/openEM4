@@ -2784,6 +2784,7 @@ impl Stage {
   HELICOPTERS.iter().find(|heli|heli.0==kind).map(|heli|heli.1)
  }
  /// The time of day in seconds after midnight.
+ pub fn set_hour(&mut self,seconds:f64){self.clock=Some(seconds);}
  pub fn hour(&self)->f64{self.clock.unwrap_or(daylight::NOON)}
  /// How high the top of a prototype is above its origin.
  fn top(&mut self,prototype:&str)->f64{

@@ -8,7 +8,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**84 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**85 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/85.svg" width="640" alt="">
 
@@ -20,7 +20,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **95 %** |
-| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/75.svg" width="300" alt=""> | **73 %** |
+| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/75.svg" width="300" alt=""> | **75 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
 - **Free play:** incidents happen by the lists of the game, on both maps.
@@ -110,7 +110,8 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Calling, buying and selling vehicles for the money everybody shares | No budget or vehicles of one's own |
 | Finding a host again after the connection broke | It gives up after about three minutes |
 | A server that shows nothing itself and waits while nobody is there | The server still needs a graphics card |
-| Editor for what stands on a map, the terrain, areas, triggers and paths, who appears and waits where, the weather and the light, with undo | The floor texture, water, gates and the stops of buses cannot be changed |
+| Editor for what stands on a map, the terrain, areas, triggers and paths, who appears and waits where, with undo | The floor texture, water, fires and cameras cannot be changed |
+| Editing where called vehicles come in and leave, the stops of buses and taxis, the hour, the weather and the light | |
 | Changed maps are saved apart from the game and played from the menu | Whether the original game opens them was not tried |
 
 A game is played together on the same map file. Whoever is in another network needs the port 24004 opened at the router of the host, or a VPN.

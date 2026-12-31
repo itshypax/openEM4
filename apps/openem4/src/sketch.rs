@@ -1,7 +1,7 @@
 //! What the editor changes besides the objects: the ground, the areas, triggers and paths, the weather and the first view.
 use std::{fs,ops::Range,path::Path};
 use egui::{Color32,Pos2,Stroke};
-use em4_formats::{e4m::{ground_z,Course,Map,Sky,View,Waits,CELL},e4m_draw::{Drawing,Line,Shape}};
+use em4_formats::{e4m::{ground_z,Course,Gate,Map,Medium,Sky,View,Waits,CELL,EVERYONE},e4m_draw::{Drawing,Line,Shape}};
 use em4_render::camera::{transform_point,Mat4};
 use crate::{assets,scripts::Stage,weather::Weather};
 
@@ -14,9 +14,19 @@ const REACH:f32=512.0;
 /// How many finds the list of what may appear at a spawn point shows.
 const FINDS:usize=12;
 
+/// The kinds of vehicles a gate can be for.
+const KINDS:[(u32,&str);29]=[(EVERYONE,"alle Fahrzeuge"),(1,"Kran"),(2,"Brückenleger"),(3,"FGr I"),(4,"ASF"),(5,"Dekon-P"),(6,"DLK"),(7,"RW"),(8,"TLF"),(9,"LF"),(10,"FLB"),(11,"LPF"),(12,"FMB"),(13,"TFMB"),(14,"SW"),(15,"MTW"),
+ (16,"PHC"),(17,"STW"),(18,"WaWe"),(19,"Fluchtwagen"),(20,"ITW"),(21,"NEF"),(22,"RHC"),(23,"RHF"),(24,"RTW"),(100,"Bulldozer"),(101,"Transporter für Bulldozer"),(200,"GTF"),(300,"GTW")];
+/// What the list calls a gate, which has no name of its own.
+fn title(line:&Line)->String{
+ let Shape::Gate{leaves,medium,kind,..}=line.shape else{return if line.name.is_empty(){"ohne Namen".into()}else{line.name.clone()}};
+ let who=KINDS.iter().find(|known|known.0==kind).map_or_else(||format!("Art {kind}"),|known|known.1.to_string());
+ format!("{}{}, {who}",if leaves{"Ausfahrt"}else{"Einfahrt"},match medium{Medium::Land=>"",Medium::Water=>" für Boote",Medium::Air=>" durch die Luft"})
+}
+
 /// What takes one change back.
 #[derive(Debug,PartialEq)]
-pub enum Undo {Line(usize,Line,bool),Ground(Vec<(usize,u16)>,Vec<(u64,[f64;3])>),Weather(Sky,String),View(Option<View>)}
+pub enum Undo {Line(usize,Line,bool),Ground(Vec<(usize,u16)>,Vec<(u64,[f64;3])>),Weather(Sky,String),View(Option<View>),Hour(Option<[u32;3]>)}
 struct Drawn {line:Line,gone:bool,touched:bool}
 impl Drawn {
  fn whole(&self)->bool{self.line.points.len()>=self.line.least()}
@@ -54,6 +64,9 @@ fn colour(line:&Line)->Color32{
   Shape::Path{..}=>Color32::from_rgb(120,220,110),
   Shape::Spawn{..}=>Color32::from_rgb(235,120,220),
   Shape::Wait{..}=>Color32::from_rgb(110,225,225),
+  Shape::Halt{..}=>Color32::from_rgb(170,150,255),
+  Shape::Gate{leaves:false,..}=>Color32::from_rgb(250,240,110),
+  Shape::Gate{..}=>Color32::from_rgb(230,150,110),
   Shape::Trigger{..}=>Color32::from_rgb(255,190,60),
   Shape::Area{terrain,..} if terrain.contains("Water")=>Color32::from_rgb(90,160,255),
   Shape::Area{terrain,..} if terrain=="Barricade"||terrain.starts_with("No ")=>Color32::from_rgb(240,90,80),
@@ -78,6 +91,7 @@ pub struct Sketch {
  /// Set while the picture for the light has not been loaded again.
  relit:bool,
  view:Option<View>,viewed:bool,
+ hour:Option<[u32;3]>,timed:bool,
  grounds:Vec<String>,lights:Vec<String>,
  search:String,
  /// The persons and the vehicles that can appear, and the word that looks for one.
@@ -103,14 +117,14 @@ fn lights(root:&Path)->Vec<String>{
 
 impl Sketch {
  pub fn new(root:&Path,map:&Map)->Self{
-  let lines=map.areas.iter().map(Line::from).chain(map.triggers.iter().map(Line::from)).chain(map.paths.iter().map(Line::from)).chain(map.spawn_points.iter().map(Line::from)).chain(map.stops.iter().map(Line::from)).map(|line|Drawn{line,gone:false,touched:false}).collect();
+  let lines=map.areas.iter().map(Line::from).chain(map.triggers.iter().map(Line::from)).chain(map.paths.iter().map(Line::from)).chain(map.spawn_points.iter().map(Line::from)).chain(map.stops.iter().map(Line::from)).chain(map.halts.iter().map(Line::from)).chain(map.gates.iter().map(Line::from)).map(|line|Drawn{line,gone:false,touched:false}).collect();
   Self{lines,chosen:None,point:None,held:false,drawing:None,brush:Brush::Raise,radius:400.0,force:100.0,stroke:None,waiting:Vec::new(),shaped:false,sky:map.sky,light:map.light.clone(),weathered:false,relit:false,
-   view:map.view,viewed:false,grounds:grounds(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
+   view:map.view,viewed:false,hour:map.hour,timed:false,grounds:grounds(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
  }
  /// The places of what is drawn go to where the ground is: each point of a path, and an area as a whole to its lowest one.
  fn settle(line:&mut Line,height:&impl Fn(f32,f32)->f32){
   for point in &mut line.points{point[2]=height(point[0],point[1]);}
-  if let Shape::Wait{reach,..}=line.shape {
+  if let Some(reach)=line.ahead() {
    // The second point only says which way they look.
    if let [at,ahead]=&mut line.points[..] {
     let to=[ahead[0]-at[0],ahead[1]-at[1]];
@@ -175,7 +189,9 @@ impl Sketch {
   let Some(there)=drawn.line.points.get_mut(point) else{return};
   let by=[ground[0]-there[0],ground[1]-there[1]];
   *there=ground;
-  if point==0&&matches!(drawn.line.shape,Shape::Wait{..}){for i in 0..2{drawn.line.points[1][i]+=by[i];}}
+  // Whoever comes in drives as far as the second point.
+  if let (1,Shape::Gate{leaves:false,reach,..},[at,to])=(point,&mut drawn.line.shape,&drawn.line.points[..]){*reach=(to[0]-at[0]).hypot(to[1]-at[1]);}
+  if point==0&&drawn.line.ahead().is_some(){for i in 0..2{drawn.line.points[1][i]+=by[i];}}
   drawn.touched=true;
   Self::settle(&mut drawn.line,height);
  }
@@ -210,6 +226,7 @@ impl Sketch {
    Undo::Ground(heights,moved)=>{self.waiting.extend(heights);for (id,at) in moved{if let Some(rotation)=stage.thing(id).map(|thing|thing.rotation){stage.shift(id,at,rotation);}}}
    Undo::Weather(sky,light)=>{self.relit|=light!=self.light;(self.sky,self.light)=(sky,light);stage.weather=Weather::new(&self.sky);}
    Undo::View(view)=>self.view=view,
+   Undo::Hour(hour)=>{self.hour=hour;self.dial(stage);}
   }
  }
  /// The button goes down to work the ground.
@@ -266,7 +283,9 @@ impl Sketch {
  /// The picture for the light, if it is another one since the last call.
  pub fn relit(&mut self)->Option<&str>{std::mem::take(&mut self.relit).then_some(&*self.light)}
  pub fn drawing(&self,map:&Map)->Drawing{
-  Drawing{heights:self.shaped.then(||map.heights.clone()),lines:self.lines.iter().filter(|drawn|drawn.touched&&!drawn.gone&&drawn.whole()).map(|drawn|drawn.line.clone()).collect(),
+  let gates=|gone:bool|self.lines.iter().filter(move |drawn|gone||!drawn.gone).filter(|drawn|matches!(drawn.line.shape,Shape::Gate{..}));
+  Drawing{gates:gates(true).any(|drawn|drawn.touched).then(||gates(false).filter_map(|drawn|drawn.line.gate()).collect::<Vec<Gate>>()),hour:self.hour.filter(|_|self.timed),
+   heights:self.shaped.then(||map.heights.clone()),lines:self.lines.iter().filter(|drawn|drawn.touched&&!drawn.gone&&drawn.whole()&&!matches!(drawn.line.shape,Shape::Gate{..})).map(|drawn|drawn.line.clone()).collect(),
    erased:self.lines.iter().filter(|drawn|drawn.gone).filter_map(|drawn|drawn.line.id).collect(),weather:self.weathered.then(||(self.sky,self.light.clone())),view:self.view.filter(|_|self.viewed)}
  }
  /// Shows all lines over the map.
@@ -282,13 +301,16 @@ impl Sketch {
     let Some(ends)=eye.stretch(line.points[a],line.points[b]).filter(|ends|screen.intersects(egui::Rect::from_two_pos(ends[0],ends[1]))) else{continue};
     painter.line_segment(ends,stroke);
     // A mark on every stretch says which way a path goes.
-    if matches!(line.shape,Shape::Path{..}|Shape::Wait{..}) {
+    if matches!(line.shape,Shape::Path{..})||line.ahead().is_some() {
      let (from,to)=if matches!(line.shape,Shape::Path{course:Course::Backward,..}){(ends[1],ends[0])}else{(ends[0],ends[1])};
      let ahead=(to-from).normalized();
      let middle=from+(to-from)*0.5;
      if from.distance(to)>24.0{for side in [1.0,-1.0]{painter.line_segment([middle,middle-ahead*8.0+egui::vec2(-ahead.y,ahead.x)*5.0*side],stroke);}}
     }
-    if n==0&&!chosen&&!line.name.is_empty()&&eye.look.eye[2]<4000.0{painter.text(ends[0],egui::Align2::LEFT_BOTTOM,&line.name,egui::FontId::proportional(12.0),stroke.color);}
+    if n==0&&!chosen&&(!line.name.is_empty()||matches!(line.shape,Shape::Gate{..}))&&eye.look.eye[2]<4000.0{
+     // The gates for several kinds of vehicles often begin at one place.
+     let above=if matches!(line.shape,Shape::Gate{..}){self.lines[..i].iter().filter(|other|!other.gone&&matches!(other.line.shape,Shape::Gate{..})&&(0..2).all(|axis|(other.line.points[0][axis]-line.points[0][axis]).abs()<80.0)).count()}else{0};
+     painter.text(ends[0]-egui::vec2(0.0,above as f32*13.0),egui::Align2::LEFT_BOTTOM,title(line),egui::FontId::proportional(12.0),stroke.color);}
    }
    // How far off a path may run for those on it to stop here, and where they begin.
    if let Shape::Wait{reach,..}=line.shape {
@@ -322,26 +344,29 @@ impl Sketch {
   ui.separator();
   ui.strong("Neu zeichnen");
   ui.horizontal_wrapped(|ui|for (label,shape) in [("Fläche",Shape::Area{terrain:"Freely accessible".into(),height:REACH}),("Auslöser",Shape::Trigger{by:4,only:String::new(),height:REACH}),("Weg",Shape::Path{course:Course::Forward,speed:6.0,beside:vec![100.0]}),
-   ("Startpunkt",Shape::Spawn{vehicles:true,every:30.0,path:String::new(),cast:Vec::new(),taxi:None}),("Wartepunkt",Shape::Wait{waits:Waits::Anybody,reach:100.0,chance:1.0,seconds:5.0,spread:3.0,radius:100.0})] {
-   let on=self.drawing.as_ref().is_some_and(|drawing|std::mem::discriminant(drawing)==std::mem::discriminant(&shape));
+   ("Startpunkt",Shape::Spawn{vehicles:true,every:30.0,path:String::new(),cast:Vec::new(),taxi:None}),("Wartepunkt",Shape::Wait{waits:Waits::Anybody,reach:100.0,chance:1.0,seconds:5.0,spread:3.0,radius:100.0}),
+   ("Haltestelle",Shape::Halt{taxi:false}),("Einfahrt",Shape::Gate{leaves:false,medium:Medium::Land,reach:500.0,kind:EVERYONE}),("Ausfahrt",Shape::Gate{leaves:true,medium:Medium::Land,reach:500.0,kind:EVERYONE})] {
+   let on=self.drawing.as_ref().is_some_and(|drawing|std::mem::discriminant(drawing)==std::mem::discriminant(&shape)&&!matches!((drawing,&shape),(Shape::Gate{leaves:a,..},Shape::Gate{leaves:b,..}) if a!=b));
    if ui.selectable_label(on,label).clicked(){self.stop();self.chosen=None;self.drawing=(!on).then_some(shape);}
   });
   match &self.drawing {
    Some(Shape::Wait{..})=>{ui.label("Ein Klick setzt ihn. Ziehen, bevor man loslässt, bestimmt die Blickrichtung.");}
    Some(Shape::Spawn{..})=>{ui.label("Ein Klick setzt ihn.");}
+   Some(Shape::Halt{..})=>{ui.label("Ein Klick setzt den Bordstein, an dem gewartet wird. Ziehen, bevor man loslässt, zeigt zur Straße.");}
+   Some(Shape::Gate{leaves,..})=>{ui.label(if *leaves{"Ein Klick setzt sie. Ziehen, bevor man loslässt, bestimmt die Richtung nach draußen."}else{"Ein Klick setzt sie. Ziehen, bevor man loslässt, zeigt auf den Sammelpunkt."});}
    Some(_)=>{ui.label("Jeder Klick setzt einen Punkt, Esc beendet.");}
    None=>{}
   }
   ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Suchen").desired_width(f32::INFINITY));
   let word=self.search.to_lowercase();
-  egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (title,kind) in [("Flächen",0),("Auslöser",1),("Wege",2),("Startpunkte",3),("Wartepunkte",4)] {
+  egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (heading,kind) in [("Flächen",0),("Auslöser",1),("Wege",2),("Startpunkte",3),("Wartepunkte",4),("Haltestellen",5),("Ein- und Ausfahrten",6)] {
    let found:Vec<usize>=(0..self.lines.len()).filter(|&i|{
     let drawn=&self.lines[i];
-    !drawn.gone&&kind==match drawn.line.shape{Shape::Area{..}=>0,Shape::Trigger{..}=>1,Shape::Path{..}=>2,Shape::Spawn{..}=>3,Shape::Wait{..}=>4}&&drawn.line.name.to_lowercase().contains(&word)
+    !drawn.gone&&kind==match drawn.line.shape{Shape::Area{..}=>0,Shape::Trigger{..}=>1,Shape::Path{..}=>2,Shape::Spawn{..}=>3,Shape::Wait{..}=>4,Shape::Halt{..}=>5,Shape::Gate{..}=>6}&&title(&drawn.line).to_lowercase().contains(&word)
    }).collect();
-   egui::CollapsingHeader::new(format!("{title} ({})",found.len())).id_source(title).open((!word.is_empty()).then_some(true)).show(ui,|ui|for i in found {
+   egui::CollapsingHeader::new(format!("{heading} ({})",found.len())).id_source(heading).open((!word.is_empty()).then_some(true)).show(ui,|ui|for i in found {
     let line=&self.lines[i].line;
-    if ui.selectable_label(self.chosen==Some(i),if line.name.is_empty(){"ohne Namen"}else{&line.name}).clicked() {
+    if ui.selectable_label(self.chosen==Some(i),title(line)).clicked() {
      (self.chosen,self.point,self.drawing)=(Some(i),None,None);
      look=self.lines[i].line.points.first().copied();
     }
@@ -356,8 +381,8 @@ impl Sketch {
   let mut turned=false;
   let stretch=self.point;
   let line=&mut self.lines[i].line;
-  ui.strong(match line.shape{Shape::Area{..}=>"Fläche",Shape::Trigger{..}=>"Auslöser",Shape::Path{..}=>"Weg",Shape::Spawn{..}=>"Startpunkt",Shape::Wait{..}=>"Wartepunkt"});
-  ui.horizontal(|ui|{ui.label("Name");ui.add(egui::TextEdit::singleline(&mut line.name).char_limit(60).desired_width(f32::INFINITY)).on_hover_text("Unter diesem Namen finden ihn Skripte.");});
+  ui.strong(match line.shape{Shape::Area{..}=>"Fläche",Shape::Trigger{..}=>"Auslöser",Shape::Path{..}=>"Weg",Shape::Spawn{..}=>"Startpunkt",Shape::Wait{..}=>"Wartepunkt",Shape::Halt{..}=>"Haltestelle",Shape::Gate{leaves:false,..}=>"Einfahrt",Shape::Gate{..}=>"Ausfahrt"});
+  if !matches!(line.shape,Shape::Gate{..}){ui.horizontal(|ui|{ui.label("Name");ui.add(egui::TextEdit::singleline(&mut line.name).char_limit(60).desired_width(f32::INFINITY)).on_hover_text("Unter diesem Namen finden ihn Skripte.");});}
   let tall=|ui:&mut egui::Ui,height:&mut f32|{ui.add(egui::DragValue::new(height).prefix("Höhe ").speed(2.0).range(1.0..=20_000.0).max_decimals(0));};
   match &mut line.shape {
    Shape::Area{terrain,height}=>{
@@ -403,6 +428,17 @@ impl Sketch {
     let words:Vec<String>=self.wanted.to_lowercase().split_whitespace().map(str::to_string).collect();
     if !words.is_empty(){for (label,prototype) in self.cast[usize::from(*vehicles)].iter().filter(|ware|words.iter().all(|word|ware.0.to_lowercase().contains(word))).take(FINDS){if ui.selectable_label(false,label).clicked(){cast.push((prototype.clone(),1.0));}}}
    }
+   Shape::Halt{taxi}=>{
+    ui.horizontal(|ui|for (kind,label) in [(false,"für Busse"),(true,"für Taxis")]{ui.radio_value(taxi,kind,label);});
+    ui.weak("Der erste Punkt ist der Bordstein, der zweite der Platz des Fahrzeugs.");
+   }
+   Shape::Gate{leaves,medium,reach,kind}=>{
+    ui.horizontal(|ui|for (out,label) in [(false,"Einfahrt"),(true,"Ausfahrt")]{turned|=ui.radio_value(leaves,out,label).changed();});
+    ui.horizontal(|ui|for (way,label) in [(Medium::Land,"an Land"),(Medium::Water,"auf dem Wasser"),(Medium::Air,"in der Luft")]{ui.radio_value(medium,way,label);});
+    egui::ComboBox::from_id_source("whom").width(260.0).selected_text(KINDS.iter().find(|known|known.0==*kind).map_or_else(||format!("Art {kind}"),|known|known.1.to_string())).show_ui(ui,|ui|for (of,label) in KINDS{ui.selectable_value(kind,of,label);})
+     .response.on_hover_text("Fahrzeuge nehmen die Einfahrt für ihre Art, und nur ohne eine solche die für alle.");
+    if !*leaves{turned|=ui.add(egui::DragValue::new(reach).prefix("Sammelpunkt nach ").speed(2.0).range(50.0..=10_000.0).max_decimals(0)).on_hover_text("So weit fahren gerufene Fahrzeuge herein, 40 sind ein Meter.").changed();}
+   }
    Shape::Wait{waits,reach,chance,seconds,spread,radius}=>{
     for (who,label) in [(Waits::Anybody,"Passanten bleiben stehen"),(Waits::Sitting,"Passanten setzen sich"),(Waits::Gangsters,"Verbrecher bleiben stehen"),(Waits::Truck,"Anleger für den Bootstransporter"),(Waits::Boat,"Anleger für das Boot")]{ui.radio_value(waits,who,label);}
     if matches!(waits,Waits::Truck|Waits::Boat){ui.add(egui::DragValue::new(radius).prefix("Umkreis zum Anklicken ").speed(2.0).range(50.0..=2000.0).max_decimals(0));}
@@ -426,7 +462,9 @@ impl Sketch {
   });
   if gone{undo.push(self.state(i));(self.lines[i].gone,self.lines[i].touched,self.chosen,self.changed)=(true,true,None,true);}
  }
- /// The weather, the light and where the camera begins.
+ /// Shows the map in the light of the hour it begins at.
+ fn dial(&self,stage:&mut Stage){if let Some([hour,minute,second])=self.hour{stage.set_hour(f64::from(hour*3600+minute*60+second));}}
+ /// The weather, the light, the hour and where the camera begins.
  pub fn setting(&mut self,ui:&mut egui::Ui,stage:&mut Stage,undo:&mut Vec<Undo>){
   let before=(self.sky,self.light.clone());
   ui.strong("Wetter am Anfang");
@@ -440,6 +478,18 @@ impl Sketch {
    (self.changed,self.weathered,self.relit)=(true,true,self.relit||before.1!=self.light);
    stage.weather=Weather::new(&self.sky);
    if !matches!(undo.last(),Some(Undo::Weather(..))){undo.push(Undo::Weather(before.0,before.1));}
+  }
+  if let Some(was)=self.hour {
+   ui.add_space(6.0);
+   ui.strong("Uhrzeit am Anfang");
+   let [mut hour,mut minute,second]=was;
+   ui.horizontal(|ui|{ui.add(egui::DragValue::new(&mut hour).speed(0.1).range(0..=23));ui.label(":");ui.add(egui::DragValue::new(&mut minute).speed(0.3).range(0..=59).custom_formatter(|v,_|format!("{v:02.0}")));ui.label("Uhr");})
+    .response.on_hover_text("Missionen beginnen um diese Zeit. Das freie Spiel hat eine eigene in seinen Einstellungen.");
+   if [hour,minute,second]!=was {
+    if !matches!(undo.last(),Some(Undo::Hour(_))){undo.push(Undo::Hour(self.hour));}
+    (self.hour,self.timed,self.changed)=(Some([hour,minute,second]),true,true);
+    self.dial(stage);
+   }
   }
   ui.add_space(6.0);
   ui.strong("Startansicht");
@@ -534,5 +584,29 @@ mod tests {
   sketch.press(between,Some([100.0,20.0,0.0]),&flat);
   sketch.release();
   assert_eq!(points(&sketch),[[50.0,20.0,0.0],[150.0,20.0,0.0]]);
+ }
+ #[test] fn gates_go_to_the_map_all_together_and_only_once_one_changed(){
+  let mut map=field();
+  let gate=|x:f32,leaves:bool|Gate{leaves,medium:Medium::Land,position:[x,0.0,0.0],towards:[1.0,0.0,0.0],reach:400.0,kind:EVERYONE};
+  map.gates=vec![gate(0.0,false),gate(-900.0,true)];
+  let mut sketch=Sketch::new(Path::new("nowhere"),&map);
+  let camera=OrbitCamera{target:[0.0;3],yaw:0.0,pitch:1.5,distance:1000.0};
+  sketch.eye=Eye{view_proj:camera.view_proj(1.0),size:[800.0;2],look:View::default()};
+  let flat=|_:f32,_:f32|0.0;
+  assert!(sketch.drawing(&map).gates.is_none());
+  // Pulled further away, the gathering point turns the gate and says how far one drives.
+  let i=sketch.lines.iter().position(|drawn|drawn.line.gate().is_some()).unwrap();
+  let undo=sketch.state(i);
+  (sketch.chosen,sketch.point,sketch.held)=(Some(i),Some(1),true);
+  sketch.drag([0.0,600.0,0.0],&flat);
+  let changed=sketch.drawing(&map);
+  let gates=changed.gates.unwrap();
+  assert_eq!((gates[0].towards,gates[0].reach,&gates[1],changed.lines.len()),([0.0,1.0,0.0],600.0,&map.gates[1],0));
+  sketch.undo(&mut Stage::default(),undo);
+  assert_eq!(sketch.drawing(&map).gates.unwrap(),map.gates);
+  // One taken away leaves the other.
+  (sketch.chosen,sketch.point)=(Some(i),None);
+  sketch.remove().unwrap();
+  assert_eq!(sketch.drawing(&map).gates.unwrap(),map.gates[1..]);
  }
 }
