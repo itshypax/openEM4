@@ -17,7 +17,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
-| [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
+| [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **85 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **95 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
@@ -75,7 +75,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 |---|---|
 | All 4882 scripts of the game and 42 mods parse and run | AUBPlus asks for 25 names in vain in its first minute, most of them for how the game groups its buttons |
 | Commands with their icons, targets, priorities and pointers, and windows of a mod's own that can be clicked and written in | Several of the windows were seen in pictures only, nobody has played with them |
-| Action lists, triggers, timers, objectives and briefings | |
+| Action lists, triggers, timers, objectives and briefings; things that show another model, such as a broken window | |
 | English texts where a mod has no German ones | |
 | Fleet, dispatch desks, alarm and radio status of AUBPlus | Physics is falling and floating only, nothing tumbles |
 

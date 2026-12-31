@@ -699,6 +699,12 @@ pub struct Thing {
  pub name:String,
  /// The path of the prototype as the game writes it, such as `mod:Prototypes/Vehicles/a.e4p`.
  pub prototype:String,
+ /// The model a script had it show in place of its own, such as a broken window.
+ #[serde(default)]
+ pub remade:Option<String>,
+ /// Whether the map keeps quiet about it when it is a gangster on the run.
+ #[serde(default)]
+ pub unmarked:bool,
  pub kind:i64,
  pub position:[f64;3],
  /// Row-major 3x3 as in the map file: world = rotation * local.
@@ -930,7 +936,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,passable:false,name:name.to_string(),prototype:prototype.to_string(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,passable:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -4445,6 +4451,14 @@ impl Stage {
    "PopIgnoreEnergy"=>{thing.spared=thing.spared.saturating_sub(1);Value::Void},
    "IsWaiting"=>truth(matches!(thing.actions.front(),Some(Action::Wait(_)))),
    "SetHighlighted"=>{thing.highlighted=args.first().is_some_and(Value::truth);Value::Void},
+   // Missions leave out the ending of the file.
+   "ChangeModel"=>{
+    let file=text(0).to_string();
+    thing.remade=(!file.is_empty()).then(||if file.to_lowercase().ends_with(".v3o"){file}else{format!("{file}.v3o")});
+    change=Some(Change::Child(id));
+    Value::Void
+   },
+   "SetDisableGangsterSymbol"=>{thing.unmarked=args.first().is_none_or(Value::truth);Value::Void},
    "SetParticleEffectStrength"=>{thing.faded=1.0-args.first().map_or(1.0,Value::float).clamp(0.0,1.0);Value::Void},
    "GetMaxHealth"=>Value::Float(thing.strength),
    "SetMaxHealth"=>{thing.strength=args.first().map_or(WHOLE,Value::float);Value::Void},
@@ -8062,6 +8076,15 @@ mod tests {
   assert_eq!((man.position,man.seated()),([500.0,400.0,0.0],false));
   assert_eq!(scripts.stage().log,["EActionFlyTo","before EActionLiftWithRope 81","EActionLiftWithRope","before EActionEvacuatePerson 82","before EActionEvacuatePerson 82",
    "EActionEvacuatePerson","EActionFlyTo","EActionUnfastenPerson","EActionFlyTo","EActionLetDownEngineer"]);
+ }
+ #[test] fn a_changed_model_is_found_without_its_ending(){
+  let mut stage=Stage::default();
+  stage.add(Thing::new(5,"wbreak","window.e4p",OBJECT,[0.0;3]));
+  for name in ["mod:Models/broken","mod:Models/broken.V3O"] {
+   stage.changes.clear();
+   stage.method(5,"ChangeModel",&[Value::text(name)]);
+   assert_eq!((stage.thing(5).unwrap().remade.as_ref().unwrap().to_lowercase(),stage.changes.as_slice()),("mod:models/broken.v3o".into(),[Change::Child(5)].as_slice()));
+  }
  }
  #[test] fn who_is_trapped_at_the_start_comes_free_by_shears_or_by_dragging(){
   let mut stage=stage();

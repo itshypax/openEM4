@@ -1916,10 +1916,10 @@ const LITTERS:([&str;2],usize)=(["mod:Models/Objects/ObjectChildren/fgr_t_stretc
 /// An object scripts created: which model shows it and which instance of that.
 struct Prop {thing:u64,kind:usize,slot:u32}
 /// How an object of a prototype shows: as it is, without the parts that are objects of their own or are switched off, as a
-/// model only the thing with this id shows as, because it moves, half burnt down, or burnt out.
+/// model only the thing with this id shows as, because it moves, half burnt down, burnt out, or the model a script named.
 // shortcut: each mix of parts is a model of its own, read when it first shows; draw parts one by one, as with vehicles, once a thing goes through dozens.
 #[derive(Debug)]
-enum Shape {Whole,Less{apart:bool,off:Vec<String>},Own(u64),HalfBurnt,Burnt}
+enum Shape {Whole,Less{apart:bool,off:Vec<String>},Own(u64),HalfBurnt,Burnt,Remade(String)}
 /// A thing in an animation of its model, a gate that opens: `at` is the seconds it has been in it, `kind` the model it
 /// shows as meanwhile, or nothing if its model has no such animation. `frames` is empty once it has come to its end.
 struct Swing {prototype:String,animation:String,at:f32,kind:Option<usize>,still:Vec<Vertex>,frames:Vec<Frame>}
@@ -1954,6 +1954,7 @@ fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Op
   // Scripts have it in an animation, which is not to be mixed with the one it has from the start.
   Shape::Own(_)=>loader.model(renderer,prototype).ok().map(|(buffers,_)|(buffers,None)),
   Shape::Less{apart,off}=>loader.less(renderer,prototype,*apart,off).ok(),
+  Shape::Remade(file)=>assets::load_tool(&loader.root,file).and_then(|mesh|loader.buffers(renderer,&mesh)).map_err(|error|eprintln!("changed model: {file}: {error}")).ok().map(|buffers|(buffers,None)),
   Shape::HalfBurnt|Shape::Burnt=>loader.burnt(renderer,prototype,matches!(shape,Shape::Burnt)).ok().map(|buffers|(buffers,None)),
  };
  // Scripts create many objects that are only there to run commands; their prototype has no model.
@@ -1966,9 +1967,9 @@ fn kind(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Op
  kinds.len()-1
 }
 /// Where among `kinds` the model is that a thing shows in place of its own, if it has one for that: burnt as far as it is,
-/// or in the animation scripts gave it, see `Swing`.
+/// the one a script named, or in the animation scripts gave it, see `Swing`.
 fn changed(renderer:&mut WorldRenderer,loader:&mut Loader,kinds:&mut Vec<(String,Option<ModelId>)>,swings:&mut HashMap<u64,Swing>,thing:&Thing)->Option<usize>{
- let burnt=match thing.burnt(){scripts::BURNT=>Some(Shape::Burnt),scripts::HALF_BURNT=>Some(Shape::HalfBurnt),_=>None};
+ let burnt=match thing.burnt(){scripts::BURNT=>Some(Shape::Burnt),scripts::HALF_BURNT=>Some(Shape::HalfBurnt),_=>thing.remade.clone().map(Shape::Remade)};
  burnt.map(|shape|kind(renderer,loader,kinds,&thing.prototype,shape)).filter(|&at|kinds[at].1.is_some())
   .or_else(||swing(renderer,loader,kinds,swings,thing))
 }

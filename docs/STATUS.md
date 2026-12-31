@@ -274,9 +274,13 @@ Scripts ask whether a point lies in water or in a virtual object, by its real ou
 
 A virtual object that is a barricade keeps vehicles out until a script makes a road of it. So does every other kind of ground that `Specs/terrain.xml` of the game or the mod closes to cars, trucks and vehicles for rough ground, such as `No vehicles` in parks and yards, unless an open road lies over it. Rails are still open to all, and persons go through barricades. Scripts contaminate persons and objects and clean them, give a thing a radius in which people get contaminated, take a carried person out of the arms of its carrier, change how many a vehicle seats and carries, and ask for the place in front of the door of a house or behind it.
 
+### Other models
+
+A script can have a thing show another model in place of its own. Mission 15 breaks the windows of a house with it, each in its place. A shot from outside at somebody in the house still ends at the wall, so it breaks no window by itself; only the two the mission breaks when the gangsters behind them show themselves go. Mission `d01` keeps its rebels off the overview map with `SetDisableGangsterSymbol`.
+
 ### What is missing
 
-In its first minute AUBPlus still asks for 30 names of the game in vain. Twelve of them put commands into groups, the others are such as `SetPlacement` and `SetDeselectCaller`, of which nothing here shows what they do.
+In its first minute AUBPlus still asks for 25 names of the game in vain. Twelve of them put commands into groups, the others are such as `SetPlacement` and `SetDeselectCaller`, of which nothing here shows what they do.
 
 Scripts open windows of their own with `GameDialog`: they load a dialog file, show or hide the window and its parts by their names, write into its texts and turn its switches. A window shows from the moment it is loaded, which follows from the mods: most never open theirs, and many hide it right after. A click on a button calls `OnClickedElement` of the mission with the names of the window and the button; a switch has turned by then. Between its buttons the map keeps the clicks, as some of these windows cover the whole screen. They stay when a mission hides the windows of the game, since mods do that to put their own in their place. The files are made for a screen of four to three; on a wider one a window keeps to the edge it is nearer to.
 

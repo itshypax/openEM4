@@ -12,7 +12,7 @@ impl Stage {
   let flat=|at:[f64;3]|[at[0] as f32,at[1] as f32];
   let mut signs:Vec<_>=self.stages().map(|landing|("tfmbpoint",[landing.position[0],landing.position[1]])).collect();
   signs.extend(self.spans.iter().filter(|span|span.by.is_none()).map(|span|("frgrbpoint",[span.place.position[0],span.place.position[1]])));
-  let shown:Vec<_>=self.things().filter(|thing|!thing.hidden&&thing.inside.is_none()&&(thing.kind==VEHICLE&&thing.commandable||thing.kind==PERSON&&(thing.role==SQUAD||thing.hurt.is_some()&&!thing.dead&&thing.role!=ANIMAL||thing.role==GANGSTER&&thing.fleeing)))
+  let shown:Vec<_>=self.things().filter(|thing|!thing.hidden&&thing.inside.is_none()&&(thing.kind==VEHICLE&&thing.commandable||thing.kind==PERSON&&(thing.role==SQUAD||thing.hurt.is_some()&&!thing.dead&&thing.role!=ANIMAL||thing.role==GANGSTER&&thing.fleeing&&!thing.unmarked)))
    .map(|thing|{
     // Who is carried stays in the list where it was taken up.
     let at=thing.carrier.and_then(|carrier|self.thing(carrier)).unwrap_or(thing).position;
@@ -43,5 +43,7 @@ mod tests {
   let mut stage=Stage::default();
   for thing in [engine,car,victim,aboard,thief,person(6,"03 Polizei Auenburg",SQUAD),person(7,"Civil",1)]{stage.add(thing);}
   assert_eq!(stage.signs(),[("fir_v",[1.0,0.0]),("injured",[6.0,0.0]),("fleeing",[5.0,0.0]),("pol_p",[6.0,0.0])]);
+  stage.method(5,"SetDisableGangsterSymbol",&[Value::Int(1)]);
+  assert!(!stage.signs().iter().any(|sign|sign.0=="fleeing"));
  }
 }
