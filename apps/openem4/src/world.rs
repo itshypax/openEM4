@@ -123,8 +123,6 @@ fn opens(prototype:&str)->bool{
  let name=prototype.rsplit('/').next().unwrap_or(prototype);
  ["gate","schranke","barrier","tor_"].iter().any(|word|name.contains(word))
 }
-/// Between what heights something stands in the way of a person.
-const BODY:(f32,f32)=(25.0,70.0);
 /// Where one placed model has something between `band.0` and `band.1` above the ground there or above what `floors` have a
 /// few steps up, for a grid of such cells.
 fn footprint(vertices:&[ModelVertex],indices:&[u32],transform:Mat4,band:(f32,f32),cell:f32,floors:Option<&Grid>,ground:impl Fn(f32,f32)->f32)->Vec<[f32;2]>{
@@ -1308,7 +1306,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
    let ways=assets::resolve_game_ref(&loader.root,&instances[key].0).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_assembly::entrances(&bytes)).unwrap_or_default();
    entries.extend(places.iter().flat_map(|&(_,place)|ways.iter().map(move |&door|transform_point(place,door))));
   }
-  walls.push((vertices,indices,places,(BODY.0,BODY.1.min(band(key).1))));
+  walls.push((vertices,indices,places,(nav::BODY.0,nav::BODY.1.min(band(key).1))));
  }
  renderer.set_lamps(Lamps::SIDE as u32,&lamps.pixels);
  let things=report.grid.clone();
@@ -2996,10 +2994,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
           let line=scripts.stage().thing(id).filter(|thing|goal.is_some()&&thing.line().is_some()).map(Thing::way);
           f.unit.send(line.unwrap_or_else(||goal.map_or(Vec::new(),|goal|{
            let (from,to)=(f.unit.place(),[goal[0] as f32,goal[1] as f32]);
-           // shortcut: up on a roof or a platform a person walks straight, over its edge too, and by the door of a house as the crow flies; give storeys ways of their own once somebody has to walk round there.
+           // shortcut: up on something a person that finds no way walks straight, over its edge too, and by the door of a house as the crow flies; let it stay once no mission needs it down.
            let raised=f.unit.position[2]>grid.entry(from,surface_z(&map,&grid,from[0],from[1]))+nav::STEP;
-           if raised{scripts.stage().doors(f.unit.position.map(f64::from),goal).iter().chain([&goal]).map(|stop|[stop[0] as f32,stop[1] as f32]).collect()}
-           else{on_foot(feet.path(from,to).unwrap_or_default(),from,to)}
+           let doors=if raised{scripts.stage().doors(f.unit.position.map(f64::from),goal).iter().chain([&goal]).map(|stop|[stop[0] as f32,stop[1] as f32]).collect()}else{Vec::new()};
+           if doors.len()>1{return doors;}
+           let high=raised.then(||grid.high_path(from,f.unit.position[2],to,|p|surface_z(&map,&grid,p[0],p[1]))).flatten();
+           match high {
+            Some((way,true))=>way,
+            Some((mut way,false))=>{let below=*way.last().unwrap_or(&from);way.extend(on_foot(feet.path(below,to).unwrap_or_default(),below,to));way},
+            None if raised=>doors,
+            None=>on_foot(feet.path(from,to).unwrap_or_default(),from,to),
+           }
           })));
           f.sent=true;
          },

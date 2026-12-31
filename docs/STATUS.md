@@ -414,6 +414,8 @@ The multi-purpose boat picks up who is drowning, a diver swims out and brings up
 
 Upper floors and roofs are the work of the turntable ladder: a firefighter goes up in the basket, takes a hurt person over his shoulder or an unhurt one by the hand, and both come down with it. Whoever is in a house the ladder stands at leaves it by the ladder alone.
 
+Up on a roof or a platform a person walks over what one can stand on there: round the edge, round parapets, boxes and containers, and down to the ground by a stair if there is one. On the oil rig of mission 12 two walkers were seen to go round a row of containers; the way down a stair is only tested on a small grid. One that finds no way still walks straight, over the edge too, so that no mission waits for him forever. Rooms above the ground floor of a house are not looked at.
+
 The rescue helicopter hovers over a roof, takes people up on the rope and sets them down where it lands.
 
 ### Choosing a crew

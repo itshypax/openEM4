@@ -11,6 +11,8 @@ pub const STEP:f32=20.0;
 const JUMP:f32=80.0;
 /// How high above the ground the floor of a house may lie that one walks into: a flight of steps.
 pub const STAIR:f32=60.0;
+/// Between what heights above its feet something stands in the way of a person.
+pub const BODY:(f32,f32)=(25.0,70.0);
 
 #[derive(Clone,Default)]
 pub struct Grid {cell:f32,width:usize,height:usize,half:[f32;2],blocked:Vec<bool>,
@@ -71,6 +73,68 @@ impl Grid {
  /// Where one stands who comes in from the ground at the height `z`: on a floor a few steps up, if there is one.
  pub fn entry(&self,p:[f32;2],z:f32)->f32{
   self.at(p).and_then(|cell|self.storeys.get(&cell)).and_then(|storeys|storeys.iter().copied().filter(|&storey|storey>z&&storey<=z+STAIR).reduce(f32::min)).unwrap_or(z)
+ }
+ /// The surface of the cell next in height to `z`, no more than a step off, unless something on it is in the way of a person:
+ /// the top of a parapet or of a box is a surface too.
+ // shortcut: a wall that goes on up into the next storey has no top here; look at the faces of the walls once a house has rooms upstairs.
+ fn footing(&self,cell:usize,z:f32)->Option<f32>{
+  let storeys=self.storeys.get(&cell)?;
+  let at=storeys.iter().copied().filter(|storey|(storey-z).abs()<=STEP).min_by(|a,b|(a-z).abs().total_cmp(&(b-z).abs()))?;
+  (!storeys.iter().any(|storey|(BODY.0..=BODY.1).contains(&(storey-at)))).then_some(at)
+ }
+ /// The way of somebody up on a thing at the height `z`, over what one can stand on there: to `to`, or else to where it
+ /// comes down to the ground as `ground` tells it, on the side of `to`, which the second value says. None if there is neither.
+ pub fn high_path(&self,from:[f32;2],z:f32,to:[f32;2],ground:impl Fn([f32;2])->f32)->Option<(Vec<[f32;2]>,bool)>{
+  let (start,goal)=(self.at(from)?,self.at(to)?);
+  let first=self.footing(start,z)?;
+  let key=|cell:usize,z:f32|(cell,z.to_bits());
+  let mut known=HashMap::from([(key(start,first),(0u32,None))]);
+  let mut open=BinaryHeap::from([Reverse((0u32,start,first.to_bits()))]);
+  let (mut found,mut down):(_,Option<(f32,(usize,u32))>)=(None,None);
+  while let Some(Reverse((cost,cell,bits)))=open.pop() {
+   if known[&(cell,bits)].0<cost{continue;}
+   if cell==goal{found=Some((cell,bits));break;}
+   let (z,p)=(f32::from_bits(bits),self.centre(cell));
+   if (z-ground(p)).abs()<=STEP*2.0 {
+    let whole=cost as f32+(to[0]-p[0]).hypot(to[1]-p[1])*10.0/self.cell;
+    if down.is_none_or(|(least,_)|whole<least){down=Some((whole,(cell,bits)));}
+   }
+   // On a stair one cell has several heights, one above the other.
+   let within=self.storeys.get(&cell).into_iter().flatten().filter(|storey|**storey!=z&&(**storey-z).abs()<=STEP).map(|&storey|(cell,storey,1));
+   let beside=self.neighbours(cell).filter_map(|(next,step)|{
+    let corners=[cell-cell%self.width+next%self.width,next-next%self.width+cell%self.width];
+    (step==10||corners.iter().all(|&corner|self.footing(corner,z).is_some())).then(||Some((next,self.footing(next,z)?,step))).flatten()
+   });
+   for (next,height,step) in within.chain(beside) {
+    let total=cost+step;
+    let old=known.entry(key(next,height)).or_insert((u32::MAX,None));
+    if total<old.0{*old=(total,Some((cell,bits)));open.push(Reverse((total,next,height.to_bits())));}
+   }
+  }
+  let end=found.or(down.map(|(_,node)|node))?;
+  let mut nodes=vec![end];
+  while let Some(&(_,Some(before)))=known.get(nodes.last()?){nodes.push(before);}
+  let mut points:Vec<([f32;2],f32)>=nodes.iter().rev().map(|&(cell,bits)|(self.centre(cell),f32::from_bits(bits))).collect();
+  if found.is_some(){points.last_mut()?.0=to;}
+  let (mut corners,mut anchor,mut i)=(Vec::new(),(from,first),0);
+  while i<points.len() {
+   let mut j=i;
+   while j+1<points.len()&&self.high_line(anchor,points[j+1]){j+=1;}
+   corners.push(points[j].0);
+   anchor=points[j];
+   i=j+1;
+  }
+  Some((corners,found.is_some()))
+ }
+ /// Whether one can walk straight from one place up there to another.
+ fn high_line(&self,(a,mut z):([f32;2],f32),(b,end):([f32;2],f32))->bool{
+  let steps=((b[0]-a[0]).hypot(b[1]-a[1])/(self.cell/2.0)).ceil().max(1.0) as usize;
+  (0..=steps).all(|i|{
+   let t=i as f32/steps as f32;
+   let next=self.at([a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]).and_then(|cell|self.footing(cell,z));
+   z=next.unwrap_or(z);
+   next.is_some()
+  })&&(z-end).abs()<=STEP
  }
  pub fn deck(&self,p:[f32;2])->Option<f32>{self.at(p).map(|c|self.decks[c]).filter(|&z|z>f32::MIN)}
  /// Blocks every free cell that cannot be reached from the largest connected free area,
@@ -393,6 +457,23 @@ mod tests {
   grid.raise([10.0,10.0],5.0);
   grid.raise([12.0,12.0],-3.0);
   assert_eq!(grid.deck([10.0,10.0]),Some(5.0));
+ }
+ #[test] fn a_person_on_a_roof_walks_round_its_edge_and_down_the_stairs(){
+  let mut grid=Grid::new([CELL*20.0;2]);
+  let at=|x:usize,y:usize|[(x as f32+0.5)*CELL,(y as f32+0.5)*CELL];
+  // A roof like a U with a parapet across one leg but for its last cell, and stairs down at the end of the other.
+  for x in 0..9{for y in 0..9{if !(3..6).contains(&x)||y<3{grid.floor(at(x,y),200.0);}}}
+  for x in 0..2{grid.floor(at(x,5),240.0);}
+  for step in 1..11{grid.floor(at(8+step,8),200.0-step as f32*18.0);}
+  let on=|p:[f32;2]|grid.at(p).is_some_and(|cell|grid.storeys.contains_key(&cell));
+  let (way,there)=grid.high_path(at(0,8),200.0,at(8,8),|_|0.0).unwrap();
+  assert!(there&&way.last()==Some(&at(8,8))&&way.iter().all(|&p|on(p)),"{way:?}");
+  let length=std::iter::once(at(0,8)).chain(way.iter().copied()).zip(&way).map(|(a,b)|(b[0]-a[0]).hypot(b[1]-a[1])).sum::<f32>();
+  assert!(length>CELL*15.0,"{length}");
+  let (way,there)=grid.high_path(at(6,4),200.0,at(19,2),|_|0.0).unwrap();
+  assert!(!there&&way.last().unwrap()[0]>at(16,8)[0],"{way:?}");
+  // Nobody jumps: with no stairs there is no way.
+  assert!(grid.high_path(at(6,4),200.0,at(19,2),|_|-300.0).is_none());
  }
  #[test] fn a_person_stands_on_the_storey_at_its_feet(){
   let mut grid=Grid::new([320.0,320.0]);

@@ -16,7 +16,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
-| [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
+| [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **88 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **85 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **95 %** |
@@ -67,7 +67,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Ways round walls and through doors, also inside houses | |
 | Work with the tool in hand, in the animations of the game; women and children walk their own way, who is hurt falls, who treats kneels down and gets up | How tools lie in the hand was not compared |
 | Carrying the hurt on a stretcher, over the shoulder or by the hand | The stretcher vanishes at the door of the ambulance, the game has no animation for loading it |
-| Arrests, questioning, stopping and sending off civilians | On a roof they walk straight and over the edge |
+| Arrests, questioning, stopping and sending off civilians | On a roof they walk round what stands there, but straight and over the edge where they find no way |
 
 ### Script API for mods
 
