@@ -42,6 +42,44 @@ pub fn model_matrix(position:[f32;3],rotation:&[f32;9])->Mat4{
  [[r[0],r[3],r[6],0.0],[r[1],r[4],r[7],0.0],[r[2],r[5],r[8],0.0],[position[0],position[1],position[2],1.0]]
 }
 
+/// How many pixels the picture of the shadows has along a side.
+pub const SHADOWS:u32=4096;
+/// How far from the camera shadows still fall.
+const DARK:f32=12_000.0;
+/// How far below the ground at the target and above it things that shadows fall on can be, and how far towards the sun those that throw them.
+const DEEP:f32=400.0;
+const TALL:f32=1200.0;
+const THROW:f32=5000.0;
+/// The view of the sun on what the camera sees, and how wide one of its pixels is. `sun` is the way towards it.
+pub fn sunlight(view_proj:Mat4,eye:[f32;3],ground:f32,sun:[f32;3])->(Mat4,f32){
+ let row=|r:usize|[view_proj[0][r],view_proj[1][r],view_proj[2][r]];
+ let (x,y,w)=(row(0),row(1),row(3));
+ let sun=normalize(sun);
+ let right=normalize(cross([0.0,1.0,0.0],sun));
+ let up=cross(sun,right);
+ let (mut low,mut high)=([f32::MAX;3],[f32::MIN;3]);
+ for [a,b] in [[-1.0,-1.0],[1.0,-1.0],[1.0,1.0],[-1.0,1.0]] {
+  // The ray through a corner lies in the two planes that show as that column and that row of the picture.
+  let mut ray=normalize(cross(std::array::from_fn(|i|x[i]-w[i]*a),std::array::from_fn(|i|y[i]-w[i]*b)));
+  if dot(ray,w)<0.0{ray=ray.map(|v|-v);}
+  let [from,to]=[ground-DEEP,ground+TALL].map(|height|(height-eye[2])/if ray[2].abs()<1e-5{1e-5}else{ray[2]});
+  let (from,to)=(from.min(to).max(0.0),from.max(to).min(DARK));
+  if from>to{continue;}
+  for t in [from,to] {
+   let at:[f32;3]=std::array::from_fn(|i|eye[i]+ray[i]*t);
+   for (i,axis) in [right,up,sun].into_iter().enumerate(){let v=dot(at,axis);low[i]=low[i].min(v);high[i]=high[i].max(v);}
+  }
+ }
+ if low[0]>high[0]{(low,high)=([-1.0;3],[1.0;3]);}
+ // The side grows in steps and the middle moves by whole pixels, or the edges of the shadows would crawl with every move.
+ let side=1.15f32.powf(((high[0]-low[0]).max(high[1]-low[1]).max(100.0)*1.01).log(1.15).ceil());
+ let texel=side/SHADOWS as f32;
+ let middle=[0,1].map(|i|((low[i]+high[i])/2.0/texel).round()*texel);
+ let (near,far)=(high[2]+THROW,low[2]-DEEP);
+ let (s,d)=(2.0/side,1.0/(near-far));
+ ([[right[0]*s,up[0]*s,-sun[0]*d,0.0],[right[1]*s,up[1]*s,-sun[1]*d,0.0],[right[2]*s,up[2]*s,-sun[2]*d,0.0],[-middle[0]*s,-middle[1]*s,near*d,1.0]],texel)
+}
+
 const FOV_Y:f32=0.698; // 40 degrees
 
 /// Looks at a ground point from a distance, like the camera of the original game.
@@ -89,6 +127,17 @@ mod tests {
   assert!(seen([0.0;3],1.0)&&seen([0.0,170.0,0.0],1.0)&&seen([0.0,0.0,-170.0],1.0));
   assert!(!seen([0.0,250.0,0.0],20.0)&&!seen([0.0,0.0,250.0],20.0)&&seen([0.0,250.0,0.0],100.0));
   assert!(!seen([900.0,0.0,0.0],20.0));
+ }
+ #[test] fn the_sun_sees_what_the_camera_sees(){
+  for (pitch,distance) in [(0.9,800.0),(0.3,3000.0),(1.5,9000.0),(0.05,500.0)] {
+   let cam=OrbitCamera{target:[1000.0,-500.0,40.0],yaw:0.7,pitch,distance};
+   let (sun,texel)=sunlight(cam.view_proj(1.6),cam.eye(),40.0,[0.35,-0.45,0.82]);
+   let at=transform_point(sun,cam.target);
+   assert!(at[0].abs()<=1.0&&at[1].abs()<=1.0&&(0.0..1.0).contains(&at[2])&&at[3]==1.0,"{at:?}");
+   // What is higher is nearer to the sun.
+   assert!(transform_point(sun,[1000.0,-500.0,400.0])[2]<at[2]);
+   assert!(texel>0.1&&texel<8.0,"{texel}");
+  }
  }
  #[test] fn target_lands_in_screen_centre(){
   let cam=OrbitCamera{target:[100.0,-50.0,7.0],yaw:0.7,pitch:0.9,distance:800.0};

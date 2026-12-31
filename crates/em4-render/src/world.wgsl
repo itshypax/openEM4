@@ -4,11 +4,14 @@ struct Camera {
  eye: vec4<f32>, middle: vec4<f32>, rain: vec4<f32>, snow: vec4<f32>, lean: vec4<f32>, water: vec4<f32>,
  light: array<vec4<f32>, 17>,
  spots: array<Spot, 32>,
+ shadow: mat4x4<f32>, sun: vec4<f32>, texel: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var lamp_texture: texture_2d<f32>;
 @group(0) @binding(2) var lamp_sampler: sampler;
 @group(0) @binding(3) var beam_texture: texture_2d<f32>;
+@group(0) @binding(4) var shadow_texture: texture_depth_2d;
+@group(0) @binding(5) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var color_texture: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var floor_texture: texture_2d_array<f32>;
@@ -16,10 +19,29 @@ struct Camera {
 @group(1) @binding(5) var<uniform> floor_cells: array<vec4<u32>, 256>;
 @group(1) @binding(4) var sky_texture: texture_2d<f32>;
 
+// How much of the sun gets here, from 0 to 1.
+fn sunny(world: vec3<f32>, n: vec3<f32>) -> f32 {
+ // A step off the surface keeps it from throwing a shadow on itself.
+ let at = camera.shadow * vec4<f32>(world + n * camera.texel.x * 2.0, 1.0);
+ let uv = vec2<f32>(at.x, -at.y) * 0.5 + 0.5;
+ let rim = max(abs(at.x), abs(at.y));
+ if (rim >= 1.0 || at.z >= 1.0) { return 1.0; }
+ let step = 1.0 / vec2<f32>(textureDimensions(shadow_texture));
+ var sum = 0.0;
+ for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+  sum += textureSampleCompareLevel(shadow_texture, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * step * 1.3, at.z);
+ } }
+ return mix(sum / 9.0, 1.0, smoothstep(0.9, 1.0, rim));
+}
 // The colours of the light run from the side that is turned away from the sun to the one that faces it.
-fn shade(normal: vec3<f32>) -> vec3<f32> {
+fn shade(normal: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
  let n = normalize(normal + vec3<f32>(0.00001));
- let turned = (dot(n, normalize(vec3<f32>(0.35, -0.45, 0.82))) * 0.5 + 0.5) * 15.999;
+ // A low sun throws long shadows but leaves the ground as bright as the picture of the light has it.
+ let facing = dot(n, normalize(vec3<f32>(normalize(camera.sun.xy) * 0.57, 0.82)));
+ var side = facing * 0.5 + 0.5;
+ // What another thing keeps the sun from looks like what is turned away from it.
+ if (camera.sun.w > 0.0 && facing > 0.0) { side = mix(side, 0.2 + 0.15 * side, smoothstep(0.0, 0.25, facing) * camera.sun.w * (1.0 - sunny(world, n) * smoothstep(0.0, 0.15, dot(n, normalize(camera.sun.xyz))))); }
+ let turned = side * 15.999;
  let step = u32(max(turned, 0.0));
  return mix(camera.light[step].rgb, camera.light[step + 1u].rgb, fract(turned)) * (1.0 + camera.lean.w);
 }
@@ -67,8 +89,19 @@ fn placed(v: ModelIn) -> ModelOut {
 @fragment fn fs_solid(v: ModelOut) -> @location(0) vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
  if (texel.a < 0.5) { discard; }
- return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal) + lamps(v.world))), 1.0);
+ return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal, v.world) + lamps(v.world))), 1.0);
 }
+// The same with more samples a pixel: how much of it a leaf or a fence covers says how many of them it gets.
+@fragment fn fs_leaves(v: ModelOut) -> @location(0) vec4<f32> {
+ let texel = textureSample(color_texture, color_sampler, v.uv);
+ let covered = clamp((texel.a - 0.5) / max(fwidth(texel.a), 0.001) + 0.5, 0.0, 1.0);
+ if (covered < 0.05) { discard; }
+ return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal, v.world) + lamps(v.world))), covered);
+}
+struct DarkOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_dark(v: ModelIn) -> DarkOut { return DarkOut(camera.shadow * mat4x4<f32>(v.m0, v.m1, v.m2, v.m3) * vec4<f32>(v.pos, 1.0), v.uv); }
+@vertex fn vs_dark_ground(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> { return camera.shadow * vec4<f32>(pos, 1.0); }
+@fragment fn fs_dark(v: DarkOut) { if (textureSample(color_texture, color_sampler, v.uv).a < 0.5) { discard; } }
 // Blended surfaces are drawn twice: first where they cover what is behind them, then where one looks through them.
 // Only the first hides what is drawn later, or a fire would vanish behind a pane.
 const FIRM: f32 = 0.9;
@@ -77,7 +110,7 @@ const FIRM: f32 = 0.9;
 fn blended(v: ModelOut, least: f32, most: f32) -> vec4<f32> {
  let texel = textureSample(color_texture, color_sampler, v.uv);
  if (texel.a < least || texel.a >= most) { discard; }
- return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal) + lamps(v.world))), texel.a);
+ return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal, v.world) + lamps(v.world))), texel.a);
 }
 struct ShinyOut { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) seen: vec3<f32>, @location(3) facing: vec3<f32>, @location(4) world: vec3<f32> };
 @vertex fn vs_shiny(v: ModelIn) -> ShinyOut {
@@ -100,7 +133,7 @@ fn mirrored(v: ShinyOut, color: vec3<f32>, amount: f32) -> vec3<f32> {
  let r = reflect(normalize(v.seen), normalize(v.facing + vec3<f32>(0.00001)));
  let ball = r.xy / (2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0)) + 0.00001) + 0.5;
  let sky = textureSample(sky_texture, color_sampler, ball).rgb * day();
- let shown = pow(color * (shade(v.normal) + lamps(v.world)), vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * amount;
+ let shown = pow(color * (shade(v.normal, v.world) + lamps(v.world)), vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * amount;
  return pow(shown, vec3<f32>(2.2));
 }
 @fragment fn fs_shiny(v: ShinyOut) -> @location(0) vec4<f32> {
@@ -135,7 +168,7 @@ fn ripples(at: vec2<f32>, away: f32) -> vec3<f32> {
  let sky = textureSample(sky_texture, color_sampler, r.xy / (2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0))) + 0.5).rgb * day();
  // The flatter one looks at water, the more of the sky it shows and the less of its ground.
  let shine = 0.5 + 0.5 * pow(1.0 - clamp(-dot(seen, n), 0.0, 1.0), 3.0);
- let lit = texel.rgb * (shade(vec3<f32>(0.0, 0.0, 1.0)) + lamps(v.world));
+ let lit = texel.rgb * (shade(vec3<f32>(0.0, 0.0, 1.0), v.world) + lamps(v.world));
  // Added as the screen shows it, as in `mirrored`.
  let shown = pow(lit, vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * shine;
  return vec4<f32>(fogged(v.position, pow(shown, vec3<f32>(2.2))), texel.a);
@@ -240,5 +273,5 @@ struct TerrainOut { @builtin(position) position: vec4<f32>, @location(0) normal:
  let tile = floor(t);
  let cell = u32(tile.y * camera.terrain.z + tile.x);
  let texel = textureSample(floor_texture, floor_sampler, t - tile, i32(floor_cells[cell / 4u][cell % 4u]));
- return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal) + lamps(v.world))), 1.0);
+ return vec4<f32>(fogged(v.position, texel.rgb * (shade(v.normal, v.world) + lamps(v.world))), 1.0);
 }

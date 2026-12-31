@@ -70,9 +70,19 @@ Fog takes on the colour the map gives it and grows with the distance. Rain and s
 
 The light follows the hour: every map names a picture with the colours of its day, so a morning is blue, an evening red and a night dark enough for blue lights to stand out. Missions start at the hour their map holds: mission 1 at 16:38, mission 5 at 22:15. The dawn of mission 6 breaks within three minutes, and the free play begins at the hour of its settings.
 
-The sun does not move across the sky. Shadows and anti-aliasing are missing. Parts bring parts of their own, such as the signals for pedestrians on a post. From 20 to 6 o'clock the lamps are on: they light the street, the cars and the people below them, neon signs shine on the wall behind them, and about half of the windows are lit.
+In the look of the game the sun stands still and nothing throws a shadow. Parts bring parts of their own, such as the signals for pedestrians on a post. From 20 to 6 o'clock the lamps are on: they light the street, the cars and the people below them, neon signs shine on the wall behind them, and about half of the windows are lit.
 
 The lamps on road blocks, cranes, aircraft and landing pads glow or flash, some by day too, and a switch a mission wants used flashes red until somebody has. Cars the map has standing about stay dark.
+
+### The newer look
+
+F8 or the settings switch between the look of the game and a newer one while playing, and the choice is kept. A new installation begins with the look of the game.
+
+- Every pixel has four samples, also at the edges of leaves and fences, which are holes in a picture.
+- Houses, trees, vehicles, persons and hills throw shadows, up to 300 metres from the camera. How dark they are comes from the picture of the light the map names, whose shaded side they take. Rain, fog and snow weaken them, and they are gone at night. The lamps of the map throw none.
+- The sun rises in the east and sets in the west, on the way it takes in May over the middle of Germany. How bright the ground is stays as the map has it.
+
+At 1600 x 900 it takes 128 MB more of the graphics card, and the more the larger the window is. On an RTX 4070 Ti SUPER both looks ran at about 150 pictures a second, as the processor sets the pace there. Weaker cards were not tried. The table with the strengths of the shadows near the end of a map is not used.
 
 ## Vehicles, pathfinding, traffic
 

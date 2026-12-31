@@ -29,6 +29,14 @@ impl Daylight {
  }
 }
 
+/// Where the sun stands so many seconds after midnight, as a way towards it, and how hard its shadows are. East is +x and north +y.
+/// It takes the way of a day in May over the middle of Germany, and stays above the ground at night, when its shadows are gone.
+pub fn sun(seconds:f64)->([f32;3],f32){
+ let turn=((seconds.rem_euclid(DAY)-NOON)/DAY*std::f64::consts::TAU) as f32;
+ let ((ns,nc),(ds,dc))=(50.0f32.to_radians().sin_cos(),15.0f32.to_radians().sin_cos());
+ let height=ns*ds+nc*dc*turn.cos();
+ ([-dc*turn.sin(),nc*ds-ns*dc*turn.cos(),height.max(0.2)],((height-0.03)/0.2).clamp(0.0,1.0))
+}
 /// When the clock starts, in seconds after midnight, and how many times faster than a real one it runs.
 /// A mission begins at the hour of its map, or without one at that of the free play that leads to it.
 pub fn start(root:&Path,map:&str,campaign:bool,hour:Option<[u32;3]>)->(f64,f64){
@@ -60,6 +68,13 @@ fn mission(campaign:&str,params:&str,map:&str)->Option<f64>{
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test]
+ fn the_sun_rises_in_the_east_and_is_gone_at_night(){
+  let at=|hour:f64|sun(hour*3600.0);
+  let (morning,noon,evening)=(at(8.0),at(12.0),at(17.0));
+  assert!(morning.0[0]>0.3&&evening.0[0]< -0.3&&noon.0[0].abs()<1e-3&&noon.0[1]< -0.5&&noon.0[2]>0.8);
+  assert_eq!([morning.1,noon.1,evening.1,at(0.0).1,at(4.0).1],[1.0,1.0,1.0,0.0,0.0]);
+ }
  #[test]
  fn the_light_follows_the_hour(){
   // Two columns and four rows: black at midnight, and at noon half grey in the shade and white in the light.

@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit,HEADROOM},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
+use crate::{assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,daylight::{self,Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit,HEADROOM},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -2663,6 +2663,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      // Keys already down when the window gains focus belong to another program.
      if event.state==ElementState::Pressed{if !is_synthetic&&!used{held.insert(code);}}else{held.remove(&code);}
      let pressed=event.state==ElementState::Pressed&&!is_synthetic&&!used;
+     if pressed&&code==KeyCode::F8 {
+      settings.modern=!settings.modern;
+      messages.push((if settings.modern{"Neue Grafik mit Schatten"}else{"Originalgrafik"}.into(),0.0));
+      if let Err(error)=settings.save(){problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
+     }
      if let Some((editor,scripts))=editor.as_mut().zip(scripts.as_mut()) {
       let either=|a,b|held.contains(&a)||held.contains(&b);
       let (control,shift)=(either(KeyCode::ControlLeft,KeyCode::ControlRight),either(KeyCode::ShiftLeft,KeyCode::ShiftRight));
@@ -3534,6 +3539,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if let Some(daylight)=&daylight{renderer.light=daylight.at(hour);}
      renderer.night=lamps::night(hour);
      renderer.flow+=dt;
+     renderer.set_modern(settings.modern);
+     let (sun,hard)=daylight::sun(hour);
+     // Clouds, which the picture does not show, take most of the shadows.
+     let sky=renderer.weather;
+     renderer.sun=(sun,hard*(1.0-0.8*sky.rain.max(sky.fog).max(sky.snow).min(1.0)));
+     renderer.ground=camera.target[2];
      let shown=renderer.render(camera.view_proj(renderer.aspect()),camera.eye(),camera.ahead(),|device,queue,encoder,frame|overlay.paint(&drawn,size,device,queue,encoder,frame));
      match shown {
       Ok(())=>{},

@@ -8,13 +8,13 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**87 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**88 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
-<img src="docs/progress/85.svg" width="640" alt="">
+<img src="docs/progress/90.svg" width="640" alt="">
 
 | Area | Progress | |
 |---|---|--:|
-| [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **93 %** |
+| [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
@@ -36,9 +36,10 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Terrain, objects, bridges, lakes and rivers | Shadows and anti-aliasing, and a switch between the look of the original and a newer one |
+| Terrain, objects, bridges, lakes and rivers | The ground shimmers when seen from far away |
+| A newer look with shadows, smooth edges and a sun that moves with the hour, switched on and off with F8 | It takes 128 MB more of the graphics card at 1600 x 900 |
 | Flames, smoke, explosions and water jets from the emitter files of the game, and air that shimmers over a fire | Smoke is not sorted by distance |
-| Rain, snow, fog, storm and lightning | The sun does not move across the sky |
+| Rain, snow, fog, storm and lightning | |
 | Light by the hour, from the time of day each map begins at, with street lamps, neon signs and lit windows at night | |
 | Animated trees, flags, billboards, doors and gates | |
 | Shining paint and glass that mirrors the sky | How strong the original shines was not compared |
@@ -151,6 +152,7 @@ Files of the game and of mods are only read. Won missions, settings, saved games
 | Home | Show where the last called vehicle appeared |
 | F1 | Open and close the handbook |
 | F5, F9 | Save, load the last saved game |
+| F8 | Switch between the look of the game and the newer one |
 | Click on the overview map | Show that place |
 | Esc | Pause; skip a film |
 
