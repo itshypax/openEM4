@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
+use crate::{assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,daylight::{Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -18,6 +18,8 @@ const STRIP_ABOVE:f32=6.0;
 /// How many things can be pointed out at once.
 const NOTICES:usize=32;
 
+/// How often a map that is not shown yet asks whether it may.
+const HELD:Duration=Duration::from_millis(10);
 #[derive(Default)]
 pub struct Options {
  /// Start view: x, y, distance, yaw and pitch in degrees.
@@ -31,6 +33,8 @@ pub struct Options {
  pub settings:Settings,
  /// The saved game of the map to take up.
  pub load:Option<PathBuf>,
+ /// The port of the menu this map loads behind, which says when to show it.
+ pub held:Option<u16>,
  /// Opens the window without taking the keyboard from the window in use, for tests that run beside other work.
  pub background:bool,
  /// Lets others join from the start, on this port, and with `serve` shows nothing of the game here.
@@ -2327,9 +2331,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let name=assets::map_name(map_path);
  let mut ahead=Ahead::new(&root,map.objects.iter().map(|object|object.prototype.as_str()));
  let event_loop=EventLoop::new()?;
+ let fullscreen=(options.settings.fullscreen&&!options.background&&!options.serve).then_some(winit::window::Fullscreen::Borderless(None));
  let window=Arc::new(WindowBuilder::new().with_title(format!("openEM4 - {name}"))
-  .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background).with_visible(!options.serve)
-  .with_fullscreen((options.settings.fullscreen&&!options.background&&!options.serve).then_some(winit::window::Fullscreen::Borderless(None))).build(&event_loop)?);
+  .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background).with_visible(!options.serve&&options.held.is_none())
+  .with_fullscreen(fullscreen.clone().filter(|_|options.held.is_none())).build(&event_loop)?);
  // The graphics card takes seconds to be ready, in which the scripts can begin.
  let shown=window.clone();
  let renderer=thread::spawn(move||pollster::block_on(WorldRenderer::new(shown)));
@@ -2521,7 +2526,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut rotating,mut cursor)=(false,(0.0f64,0.0f64));
  // The pointer moves the picture at its edges while the window has the keys and the pointer is in it.
  let (mut focused,mut within)=(window.has_focus(),false);
- let (started,mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),Instant::now(),0u32);
+ let (mut started,mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),Instant::now(),0u32);
  // The player reads what the mission is about before it begins.
  let mut editor=options.edit.then(||Editor::new(&loader.root,map_path,&map,bytes));
  let mut fresh=!options.background&&!options.serve&&!options.edit&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
@@ -2540,7 +2545,23 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // Whether a host that was lost is there again.
  let mut seeking:Option<std::sync::mpsc::Receiver<Result<(),String>>>=None;
  let addresses=coop::addresses();
- event_loop.run(move |event,target|match if serve&&matches!(event,Event::AboutToWait) {
+ let mut hidden=options.held.map(Held::loaded).transpose()?;
+ event_loop.run(move |event,target|{
+ if let Some(menu)=&mut hidden {
+  match menu.wanted() {
+   None=>if matches!(event,Event::AboutToWait){thread::sleep(HELD);},
+   Some(false)=>target.exit(),
+   Some(true)=>{
+    window.set_fullscreen(fullscreen.clone());
+    window.set_visible(true);
+    if !options.background{window.focus_window();}
+    (started,last_frame,fps_since)=(Instant::now(),Instant::now(),Instant::now());
+    hidden=None;
+   },
+  }
+  return;
+ }
+ match if serve&&matches!(event,Event::AboutToWait) {
   // A window nobody sees is never asked to draw itself.
   thread::sleep(SERVED);
   Event::WindowEvent{window_id:window.id(),event:WindowEvent::RedrawRequested}
@@ -3403,7 +3424,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   },
   Event::AboutToWait=>window.request_redraw(),
   _=>{},
- })?;
+ }})?;
  Ok(())
 }
 

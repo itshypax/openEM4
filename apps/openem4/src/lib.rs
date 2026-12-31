@@ -2,6 +2,7 @@
 pub mod assets;
 pub mod chart;
 pub mod coop;
+pub mod curtain;
 pub mod editor;
 pub mod film;
 pub mod funds;

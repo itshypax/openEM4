@@ -2,7 +2,7 @@
 use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,sync::Arc,time::{Duration,Instant,SystemTime}};
 use egui::{Color32,RichText};
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
-use crate::{assets,coop,hud,music,overlay::Overlay,scripts,settings::Settings,voices::{Screen,Theatre}};
+use crate::{assets,coop,curtain::Behind,hud,music,overlay::Overlay,scripts,settings::Settings,voices::{Screen,Theatre}};
 
 /// A map to play, with the name the player reads.
 #[derive(Clone,Debug,PartialEq)]
@@ -183,11 +183,11 @@ pub fn next(map:&Path)->Option<PathBuf>{
  missions.next()
 }
 /// The arguments for a map or, without one, for the menu: those openEM4 was started with, less what belonged to the map before.
-fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:Option<&Path>)->Vec<String>{
+pub(crate) fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:Option<&Path>)->Vec<String>{
  let mut out=Vec::new();
  let mut given=given;
  while let Some(argument)=given.next() {
-  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name"].contains(&argument.as_str()){given.next();}else if !["--load","--no-intro","--serve","--edit"].contains(&argument.as_str()){out.push(argument);}
+  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name","--held"].contains(&argument.as_str()){given.next();}else if !["--load","--no-intro","--serve","--edit"].contains(&argument.as_str()){out.push(argument);}
  }
  // Who comes back from a map has seen the intro.
  match map{Some(map)=>out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]),None=>out.push("--no-intro".into())}
@@ -271,7 +271,13 @@ pub fn join(map:&Path,address:&str,name:&str,word:&str,view:Option<[f32;5]>)->st
  Command::new(env::current_exe()?).args(arguments(env::args().skip(1),Some(map),None)).args(["--join",address.trim(),"--name",name.trim()]).args(view.into_iter().flatten()).env(coop::PASSWORD,word).spawn().map(|_|())
 }
 
+/// How long the pointer rests on a map before it is loaded.
+const AIMED:Duration=Duration::from_millis(250);
 struct Menu{game:Option<PathBuf>,together:Together,
+ /// The map that loads while the player still looks around, and whether it was clicked.
+ behind:Option<Behind>,going:bool,
+ /// The map the pointer is on and since when.
+ aimed:Option<(PathBuf,Instant)>,
  /// The search for the map of a game that is to be joined, which would hold up the picture.
  looking:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,
  /// The map the player wants to change.
@@ -280,11 +286,32 @@ struct Menu{game:Option<PathBuf>,together:Together,
  kept:HashMap<PathBuf,Vec<Kept>>}
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
-  Menu{together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings,problem:None,kept:HashMap::new(),game}
+  Menu{behind:None,going:false,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings,problem:None,kept:HashMap::new(),game}
+ }
+ /// Loads a map that is likely to be wanted. One at a time, as a large mod fills gigabytes of memory.
+ fn prepare(&mut self,map:&Path,game:Option<&Path>){
+  if self.behind.as_ref().is_some_and(|behind|behind.map==map&&behind.game.as_deref()==game){return;}
+  self.behind=None;
+  match Behind::load(map,game) {
+   Ok(behind)=>self.behind=Some(behind),
+   Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error}).")),
+  }
+ }
+ /// Whether the map that was clicked shows now, which ends the menu.
+ fn gone(&mut self)->bool{
+  if !self.going{return false;}
+  match self.behind.as_mut().map(Behind::show) {
+   Some(Ok(shown))=>shown,
+   failed=>{
+    if let Some(Err(error))=failed{self.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."));}
+    (self.behind,self.going)=(None,false);
+    false
+   },
+  }
  }
  /// The map the player clicked, and the saved game to take up. What is behind the menu shows through it.
  fn draw(&mut self,ctx:&egui::Context,behind:Option<&egui::TextureHandle>)->Option<(PathBuf,Option<PathBuf>)>{
-  let (mut picked,mut dropped)=(None,None);
+  let (mut picked,mut dropped,mut aimed)=(None,None,None);
   if self.game.is_none() {
    egui::CentralPanel::default().show(ctx,|ui|{
     ui.heading("openEM4");
@@ -313,6 +340,7 @@ impl Menu {
    ctx.layer_painter(egui::LayerId::background()).image(picture.id(),whole,egui::Rect::from_center_size(egui::pos2(0.5,0.5),seen),Color32::WHITE);
    (aside.fill,centre.fill)=(Color32::from_black_alpha(215),Color32::from_black_alpha(200));
   }
+  let mut likely=None;
   egui::SidePanel::left("sources").frame(aside).resizable(false).exact_width(300.0).show(ctx,|ui|{
    ui.add_space(16.0);
    ui.heading("openEM4");
@@ -333,12 +361,16 @@ impl Menu {
     }
     ui.add_space(12.0);
     ui.weak("Einstellungen");
-    if self.settings.show(ui){if let Err(error)=self.settings.save(){self.problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}}
+    if self.settings.show(ui){
+     // What loads behind the menu has the settings from before.
+     if !self.going{self.behind=None;}
+     if let Err(error)=self.settings.save(){self.problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
+    }
     ui.add_space(12.0);
    });
    egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (i,source) in self.sources.iter().enumerate() {
     if i>0&&source.name!=OWN&&(i==1||self.sources[i-1].name==OWN){ui.add_space(8.0);ui.weak("Mods");}
-    if ui.selectable_label(self.chosen==i,&source.name).clicked(){self.chosen=i;}
+    if ui.selectable_label(self.chosen==i,&source.name).clicked(){self.chosen=i;likely=source.maps.first().map(|entry|entry.map.clone());}
    });
   });
   egui::CentralPanel::default().frame(centre).show(ctx,|ui|{
@@ -357,7 +389,11 @@ impl Menu {
       let done=mark(&entry.map).filter(|_|mission).and_then(|mark|self.won.get(&mark));
       let label=if mission{format!("{}. {}",i+1,entry.label)}else{entry.label.clone()};
       ui.horizontal(|ui|{
-       if ui.allocate_ui_with_layout(egui::vec2(350.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|ui.button(label)).inner.clicked(){picked=Some((entry.map.clone(),None));}
+       if ui.allocate_ui_with_layout(egui::vec2(350.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|{
+        let button=ui.button(label);
+        if button.hovered(){aimed=Some(entry.map.clone());}
+        button
+       }).inner.clicked(){picked=Some((entry.map.clone(),None));}
        if ui.button("Bearbeiten").on_hover_text("Objekte setzen, verschieben und entfernen. Gespeichert wird eine eigene Karte, das Spiel bleibt, wie es ist.").clicked(){self.edited=Some(entry.map.clone());}
        let kept=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map));
        if let Some(last)=kept.first() {
@@ -378,6 +414,19 @@ impl Menu {
     }
    });
   });
+  if self.going {
+   egui::Area::new("loading".into()).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER,[0.0,0.0]).show(ctx,|ui|egui::Frame::window(ui.style()).inner_margin(20.0).show(ui,|ui|ui.horizontal(|ui|{
+    ui.spinner();
+    ui.label("Die Karte wird geladen ...");
+   })));
+   return None;
+  }
+  match (aimed,&self.aimed) {
+   (Some(map),Some((before,since))) if map==*before=>if since.elapsed()>AIMED{likely=Some(map);},
+   (map,_)=>self.aimed=map.map(|map|(map,Instant::now())),
+  }
+  if self.aimed.is_some(){ctx.request_repaint_after(AIMED);}
+  if let Some(map)=likely.filter(|_|picked.is_none()){self.prepare(&map,None);}
   if let Some(map)=dropped {
    match fs::remove_file(&map) {
     Ok(())=>{let _=fs::remove_file(map.with_extension("root"));},
@@ -439,8 +488,10 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,pro
     }
     if let Some(map)=menu.edited.take(){match edit(&map){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}}
     if let Some((map,game))=picked {
-     match open(Some(&map),game.as_deref()){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
+     menu.prepare(&map,game.as_deref());
+     menu.going=true;
     }
+    if menu.gone(){target.exit();}
     let size=renderer.size();
     match renderer.render(|device,queue,encoder,frame|overlay.paint(&drawn,size,device,queue,encoder,frame)) {
      Ok(())=>{},
@@ -448,7 +499,7 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,pro
      Err(wgpu::SurfaceError::OutOfMemory)=>target.exit(),
      Err(wgpu::SurfaceError::Timeout)=>log::warn!("GPU surface timeout"),
     }
-    if theatre.is_some()||backdrop.is_some()||menu.looking.is_some()||overlay.context.has_requested_repaint(){window.request_redraw();}
+    if theatre.is_some()||backdrop.is_some()||menu.looking.is_some()||menu.going||overlay.context.has_requested_repaint(){window.request_redraw();}
    },
    _=>window.request_redraw(),
   }

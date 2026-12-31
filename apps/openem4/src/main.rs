@@ -42,6 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         return openem4::world::run(&PathBuf::from(map), openem4::world::Options { camera, nav_image, call, scripts, settings, load, background,
+            held: value("--held").map(|port| port.parse::<u16>().map_err(|_| "--held needs the number of a port")).transpose()?,
             host, serve, edit: args.iter().any(|a| a == "--edit"), word, join });
     }
     if let Some(index) = args.iter().position(|a| a == "--scan") {
