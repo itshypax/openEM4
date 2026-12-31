@@ -92,7 +92,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Main menu of the game with campaign, maps, mods and training; maps load behind it before the click | |
-| Windows of the game, drawn from its own files or those of the mod: commands, crew, vehicle lists, overview map, result of a mission | The windows for the incidents and the pause are openEM4's own |
+| Windows of the game, drawn from its own files or those of the mod: commands, crew, vehicle lists, overview map, result of a mission. Pause and incidents, which openEM4 shows its own way, have the frame, the buttons and the lights of the game | |
 | Game speed up to three times, and six groups of units | |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
 | Saved games with a name, and the last ten without one; the menu deletes them | |

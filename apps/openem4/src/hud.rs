@@ -107,9 +107,9 @@ pub enum Action {Skip,Pause,Menu,
  Out(u64)}
 
 /// The list of saved games, to take one up or to be rid of it.
-fn load(ui:&mut egui::Ui,saved:&[Kept],actions:&mut Vec<Action>){
+fn load(ui:&mut egui::Ui,skin:&Skin,saved:&[Kept],actions:&mut Vec<Action>){
  if saved.is_empty(){return;}
- ui.menu_button("Spielstand laden",|ui|actions.extend(choose(ui,saved).map(|choice|match choice{Choice::Load(file)=>Action::Load(file),Choice::Delete(file)=>Action::Forget(file)}))).response.on_hover_text("F9 lädt den letzten");
+ skin.plate(ui,|ui|ui.menu_button("Spielstand laden",|ui|actions.extend(choose(ui,skin,saved).map(|choice|match choice{Choice::Load(file)=>Action::Load(file),Choice::Delete(file)=>Action::Forget(file)}))).response).on_hover_text("F9 lädt den letzten");
 }
 /// `shown` is the selected vehicle the list has already brought into view, `staffed` the one of the catalog whose crew
 /// the player puts together, with how many he wants of each he can choose, `fleet` the folder whose units are listed.
@@ -179,14 +179,14 @@ fn pause(ctx:&egui::Context,skin:&Skin,view:&View,scale:f32,name:&mut String,act
    ui.add_space(8.0);
   }
   ui.horizontal(|ui|{
-   if ui.button(if view.fresh{"Einsatz beginnen"}else{"Weiterspielen"}).on_hover_text("Esc").clicked(){actions.push(Action::Pause);}
+   if skin.push(ui,if view.fresh{"Einsatz beginnen"}else{"Weiterspielen"}).on_hover_text("Esc").clicked(){actions.push(Action::Pause);}
    if view.outcome.is_none()&&!view.joined {
     let field=ui.add(egui::TextEdit::singleline(name).hint_text("Name des Spielstands").char_limit(menu::NAME).desired_width(150.0)).on_hover_text("Ein Spielstand gleichen Namens wird ersetzt. Ohne Namen bleiben die letzten zehn.");
     let entered=field.lost_focus()&&ui.input(|input|input.key_pressed(egui::Key::Enter));
-    if ui.button("Speichern").on_hover_text("F5 speichert ohne Namen").clicked()||entered{actions.push(Action::Save(std::mem::take(name)));}
+    if skin.push(ui,"Speichern").on_hover_text("F5 speichert ohne Namen").clicked()||entered{actions.push(Action::Save(std::mem::take(name)));}
    }
-   if !view.joined{load(ui,view.saved,actions);}
-   if ui.button("Zum Hauptmenü").clicked(){actions.push(Action::Menu);}
+   if !view.joined{load(ui,skin,view.saved,actions);}
+   if skin.push(ui,"Zum Hauptmenü").clicked(){actions.push(Action::Menu);}
   });
   ui.separator();
   match &view.open {
@@ -199,7 +199,7 @@ fn pause(ctx:&egui::Context,skin:&Skin,view:&View,scale:f32,name:&mut String,act
    None=>{ui.horizontal(|ui|{
     let kept=egui::Id::new("password");
     let mut word=ui.data_mut(|data|data.get_temp::<String>(kept)).unwrap_or_default();
-    if ui.button("Für Mitspieler öffnen").on_hover_text("Wer diesen Rechner im Netz erreicht und das Passwort kennt, kann dann beitreten und Befehle geben.").clicked(){actions.push(Action::Host(word.clone()));}
+    if skin.push(ui,"Für Mitspieler öffnen").on_hover_text("Wer diesen Rechner im Netz erreicht und das Passwort kennt, kann dann beitreten und Befehle geben.").clicked(){actions.push(Action::Host(word.clone()));}
     ui.add(egui::TextEdit::singleline(&mut word).hint_text("Passwort").char_limit(64).desired_width(150.0)).on_hover_text("Ohne Passwort kann jeder beitreten, der diesen Rechner erreicht.");
     ui.data_mut(|data|data.insert_temp(kept,word));
    });},
@@ -254,7 +254,7 @@ fn verdict(ctx:&egui::Context,skin:&Skin,view:&View,scale:f32,actions:&mut Vec<A
   if !won {
    // The game has no such button here. It goes between the two it has.
    if let Some((left,right))=place("btnMainMenu").zip(place("btnRepeat")).filter(|_|!view.joined) {
-    ui.allocate_ui_at_rect(Rect::from_min_max(left.right_top()+vec2(24.0,4.0)*scale,right.left_bottom()),|ui|load(ui,view.saved,actions));
+    ui.allocate_ui_at_rect(Rect::from_min_max(left.right_top()+vec2(24.0,4.0)*scale,right.left_bottom()),|ui|load(ui,skin,view.saved,actions));
    }
   }else if let Some(field)=place("boxMessageTicker") {
    let words=ui.painter().layout_no_wrap(reason.clone(),bold(11.0*scale),Color32::WHITE);
@@ -330,7 +330,7 @@ impl Hud {
    self.skin.window(ctx,"Training",(Align2::CENTER_CENTER,egui::Vec2::ZERO),420.0,scale,|ui|{
     ui.label(RichText::new(question).strong());
     ui.add_space(8.0);
-    ui.horizontal(|ui|for (text,yes) in [("Starten",true),("Überspringen",false)]{if ui.button(text).clicked(){actions.push(Action::Answer(yes));}});
+    ui.horizontal(|ui|for (text,yes) in [("Starten",true),("Überspringen",false)]{if self.skin.push(ui,text).clicked(){actions.push(Action::Answer(yes));}});
    });
   }
   self.skin.let_go();
@@ -368,8 +368,8 @@ impl Hud {
   // A mission that explains the windows lets the player open this one, so there it begins closed.
   let mut open=self.tasks.unwrap_or(!view.teaches()&&!(view.incidents.is_empty()&&view.objectives.is_empty()));
   let name=if view.objectives.is_empty(){format!("Einsätze: {}",view.incidents.len())}else{format!("Ziele: {} von {}",view.objectives.iter().filter(|objective|objective.1).count(),view.objectives.len())};
-  let button=egui::Area::new(egui::Id::new("tasks")).anchor(Align2::CENTER_TOP,[0.0,4.0]).show(ctx,|ui|{
-   let button=ui.add(egui::Button::new(RichText::new(name).strong()).selected(open)).on_hover_text(if open{"Zuklappen"}else{"Aufklappen"});
+  let button=egui::Area::new(egui::Id::new("tasks")).anchor(Align2::CENTER_TOP,[0.0,0.0]).show(ctx,|ui|{
+   let button=self.skin.tab(ui,open,RichText::new(name).strong()).on_hover_text(if open{"Zuklappen"}else{"Aufklappen"});
    if view.blinks("tasks"){glow(ui.painter(),button.rect);}
    button
   }).inner;
@@ -378,8 +378,10 @@ impl Hud {
   self.skin.window(ctx,"",(Align2::CENTER_TOP,vec2(0.0,button.rect.bottom()+2.0)),260.0,scale,|ui|egui::ScrollArea::vertical().max_height(ctx.screen_rect().height()*0.55).min_scrolled_height(ctx.screen_rect().height()*0.55).show(ui,|ui|{
    if let Some((name,count))=view.tally{ui.label(format!("{}: {count}",if name.eq_ignore_ascii_case("Not in car"){"Verletzte außerhalb der Fahrzeuge"}else{name}));}
    for (text,done) in &view.objectives {
-    let (mark,colour)=if *done{("☑",GREEN)}else{("☐",Color32::WHITE)};
-    ui.label(RichText::new(format!("{mark} {text}")).color(colour));
+    ui.horizontal_top(|ui|{
+     self.skin.light(ui,*done);
+     ui.add(egui::Label::new(RichText::new(*text).color(if *done{GREEN}else{Color32::WHITE})).wrap());
+    });
    }
    if view.incidents.is_empty()&&view.objectives.is_empty(){ui.label("Kein Einsatz offen.");}
    for (i,incident) in view.incidents.iter().enumerate() {
@@ -394,8 +396,8 @@ impl Hud {
     });
     ui.add(egui::ProgressBar::new(incident.progress).desired_width(240.0).show_percentage());
     ui.horizontal(|ui|{
-     if ui.button("Zeigen").clicked(){actions.push(Action::ShowIncident(i));}
-     let alarm=ui.add_enabled(view.selected.is_some(),egui::Button::new("Alarmieren"))
+     if self.skin.push(ui,"Zeigen").clicked(){actions.push(Action::ShowIncident(i));}
+     let alarm=self.skin.plate(ui,|ui|ui.add_enabled(view.selected.is_some(),egui::Button::new("Alarmieren")))
       .on_hover_text(format!("Taste {}",i+1)).on_disabled_hover_text("Erst ein eigenes Fahrzeug auswählen.");
      if alarm.clicked(){actions.push(Action::Alarm(i));}
     });

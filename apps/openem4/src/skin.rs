@@ -372,18 +372,43 @@ impl Skin {
    self.items(ui,&item.inside,at,scale,&format!("{path}/"),show,clicks);
   }
  }
+ /// A button of egui on the plate the buttons of the game have.
+ pub fn plate(&self,ui:&mut egui::Ui,add:impl FnOnce(&mut egui::Ui)->egui::Response)->egui::Response{
+  self.plated(ui,"Notice/button",false,add)
+ }
+ /// The tab a window hangs from, which stays pressed while that is open.
+ pub fn tab(&self,ui:&mut egui::Ui,open:bool,text:egui::RichText)->egui::Response{self.plated(ui,"BaseWindow/toggle",open,|ui|ui.add(egui::Button::new(text).min_size(vec2(100.0,24.0))))}
+ fn plated(&self,ui:&mut egui::Ui,file:&str,held:bool,add:impl FnOnce(&mut egui::Ui)->egui::Response)->egui::Response{
+  let [on,over,down]=["on","ov","cl"].map(|state|self.picture(ui.ctx(),&format!("mod:UI/Game/{file}_{state}.dds")));
+  let (Some(on),Some(over),Some(down))=(on,over,down) else{return add(ui)};
+  let behind=ui.painter().add(egui::Shape::Noop);
+  let button=ui.scope(|ui|{
+   let looks=&mut ui.visuals_mut().widgets;
+   for look in [&mut looks.inactive,&mut looks.hovered,&mut looks.active,&mut looks.open]{(look.weak_bg_fill,look.bg_stroke)=(Color32::TRANSPARENT,egui::Stroke::NONE);}
+   // The plates have a slanted corner, which the text must not reach.
+   let padding=&mut ui.spacing_mut().button_padding;
+   *padding=vec2(padding.x*2.5,padding.y*2.0);
+   add(ui)
+  }).inner;
+  let picture=if held||button.is_pointer_button_down_on(){down}else if button.hovered()||button.has_focus(){over}else{on};
+  let edge=button.rect.height()*0.4;
+  ui.painter().set(behind,stretched(&picture,[12.0,edge],button.rect,if button.enabled(){Color32::WHITE}else{Color32::from_gray(110)}));
+  button
+ }
+ /// The light in front of what a mission wants done, red until it is.
+ pub fn light(&self,ui:&mut egui::Ui,done:bool){
+  let size=ui.text_style_height(&egui::TextStyle::Body)*1.1;
+  let field=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::hover()).0;
+  match self.picture(ui.ctx(),&format!("mod:UI/Game/BaseWindow/e3gui_win_objective_button{}_nos3tc.tga",if done{"_pressed"}else{""})) {
+   Some(picture)=>picture.fill(ui.painter(),field,Color32::WHITE),
+   None=>{ui.painter().circle_filled(field.center(),size*0.3,if done{Color32::GREEN}else{Color32::RED});},
+  }
+ }
+ pub fn push(&self,ui:&mut egui::Ui,text:impl Into<egui::WidgetText>)->egui::Response{self.plate(ui,|ui|ui.button(text))}
  /// The frame of the game around something, behind what is drawn after this.
  pub fn frame(&self,painter:&egui::Painter,field:Rect,scale:f32)->egui::Shape{
   let Some(picture)=self.picture(painter.ctx(),FRAME.0) else{return egui::Shape::rect_filled(field,6.0,Color32::from_rgb(38,84,96))};
-  let (from,to)=(picture.used,field);
-  let cut=|area:Rect,edge:f32|[[area.left(),area.left()+edge,area.right()-edge,area.right()],[area.top(),area.top()+edge,area.bottom()-edge,area.bottom()]];
-  let (source,target)=(cut(from,FRAME.1),cut(to,FRAME.1*scale));
-  let mut mesh=egui::Mesh::with_texture(picture.id());
-  for x in 0..3{for y in 0..3 {
-   let part=|edges:&[[f32;4];2]|Rect::from_min_max(pos2(edges[0][x],edges[1][y]),pos2(edges[0][x+1],edges[1][y+1]));
-   mesh.add_rect_with_uv(part(&target),picture.part(part(&source)),Color32::WHITE);
-  }}
-  mesh.into()
+  stretched(&picture,[FRAME.1,FRAME.1*scale],field,Color32::WHITE)
  }
  /// A window in the frame of the game, at an edge or a corner of the screen.
  pub fn window<R>(&self,ctx:&egui::Context,title:&str,anchor:(Align2,Vec2),width:f32,scale:f32,add:impl FnOnce(&mut egui::Ui)->R)->R{
@@ -399,6 +424,17 @@ impl Skin {
    inner.inner
   }).inner
  }
+}
+/// A picture on a field of another size, which keeps its corners: how large they are in the picture and on the field.
+fn stretched(picture:&Picture,edges:[f32;2],field:Rect,tint:Color32)->egui::Shape{
+ let cut=|area:Rect,edge:f32|[[area.left(),area.left()+edge,area.right()-edge,area.right()],[area.top(),area.top()+edge,area.bottom()-edge,area.bottom()]];
+ let (source,target)=(cut(picture.used,edges[0]),cut(field,edges[1]));
+ let mut mesh=egui::Mesh::with_texture(picture.id());
+ for x in 0..3{for y in 0..3 {
+  let part=|lines:&[[f32;4];2]|Rect::from_min_max(pos2(lines[0][x],lines[1][y]),pos2(lines[0][x+1],lines[1][y+1]));
+  mesh.add_rect_with_uv(part(&target),picture.part(part(&source)),tint);
+ }}
+ mesh.into()
 }
 /// What the player did in a window of a mod: which window, by its number and its name, and which part of it.
 #[derive(Debug,PartialEq)]

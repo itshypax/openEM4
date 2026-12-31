@@ -235,21 +235,19 @@ impl Backdrop {
 /// What the player wants with a saved game: to take it up, or to be rid of it.
 pub enum Choice {Load(PathBuf),Delete(PathBuf)}
 /// Lists saved games.
-pub fn choose(ui:&mut egui::Ui,kept:&[Kept])->Option<Choice>{
+pub fn choose(ui:&mut egui::Ui,skin:&Skin,kept:&[Kept])->Option<Choice>{
  let mut choice=None;
  egui::ScrollArea::vertical().max_height(300.0).show(ui,|ui|for one in kept{ui.horizontal(|ui|{
-  if ui.button(one.label(SystemTime::now())).clicked(){choice=Some(Choice::Load(one.file.clone()));ui.close_menu();}
-  if delete(ui){choice=Some(Choice::Delete(one.file.clone()));}
+  if skin.push(ui,one.label(SystemTime::now())).clicked(){choice=Some(Choice::Load(one.file.clone()));ui.close_menu();}
+  if delete(ui,skin){choice=Some(Choice::Delete(one.file.clone()));}
  });});
  choice
 }
 /// A button for what cannot be brought back, which asks once more.
-fn delete(ui:&mut egui::Ui)->bool{
- ui.menu_button("Löschen",|ui|{
-  let sure=ui.button("Endgültig löschen").clicked();
-  if sure{ui.close_menu();}
-  sure
- }).inner.unwrap_or(false)
+fn delete(ui:&mut egui::Ui,skin:&Skin)->bool{
+ let mut sure=false;
+ skin.plate(ui,|ui|ui.menu_button("Löschen",|ui|if skin.push(ui,"Endgültig löschen").clicked(){sure=true;ui.close_menu();}).response);
+ sure
 }
 
 /// The address and the name the player last joined a game with.
@@ -500,15 +498,15 @@ impl Menu {
    let label=if missions{format!("{}. {}",i+1,entry.label)}else{entry.label.clone()};
    ui.horizontal(|ui|{
     if ui.allocate_ui_with_layout(egui::vec2(wide,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|{
-     let button=ui.button(label);
+     let button=self.skin.push(ui,label);
      if button.hovered(){wish.aimed=Some(entry.map.clone());}
      button
     }).inner.clicked(){wish.picked=Some((entry.map.clone(),None));}
-    if ui.button("Bearbeiten").on_hover_text("Objekte setzen, verschieben und entfernen. Gespeichert wird eine eigene Karte, das Spiel bleibt, wie es ist.").clicked(){self.edited=Some(entry.map.clone());}
+    if self.skin.push(ui,"Bearbeiten").on_hover_text("Objekte setzen, verschieben und entfernen. Gespeichert wird eine eigene Karte, das Spiel bleibt, wie es ist.").clicked(){self.edited=Some(entry.map.clone());}
     if let Some(last)=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map)).first() {
-     if ui.button("Fortsetzen").on_hover_text(format!("Spielstand laden: {}",last.label(SystemTime::now()))).clicked(){wish.picked=Some((entry.map.clone(),Some(last.file.clone())));}
+     if self.skin.push(ui,"Fortsetzen").on_hover_text(format!("Spielstand laden: {}",last.label(SystemTime::now()))).clicked(){wish.picked=Some((entry.map.clone(),Some(last.file.clone())));}
     }
-    if source.name==OWN&&delete(ui){wish.dropped=Some(entry.map.clone());}
+    if source.name==OWN&&delete(ui,&self.skin){wish.dropped=Some(entry.map.clone());}
     if let Some(percent)=done{ui.colored_label(Color32::from_rgb(150,235,150),if *percent>0{format!("☑ Erfüllt, {percent} %")}else{"☑ Erfüllt".into()});}
    });
   }
@@ -521,7 +519,7 @@ impl Menu {
    if kept.is_empty(){continue;}
    none=false;
    ui.strong(if source.name==GAME{entry.label.clone()}else{format!("{}: {}",source.name,entry.label)});
-   match ui.push_id(&entry.map,|ui|choose(ui,kept)).inner {
+   match ui.push_id(&entry.map,|ui|choose(ui,&self.skin,kept)).inner {
     Some(Choice::Load(file))=>wish.picked=Some((entry.map.clone(),Some(file))),
     Some(Choice::Delete(file))=>{
      if let Err(error)=fs::remove_file(&file){self.problem=Some(format!("Der Spielstand lässt sich nicht löschen ({error})."));}
@@ -538,7 +536,7 @@ impl Menu {
   ui.add(egui::TextEdit::singleline(&mut self.together.name).hint_text("Dein Name").char_limit(24).desired_width(wide));
   ui.add(egui::TextEdit::singleline(&mut self.together.word).password(true).hint_text("Passwort, wenn es eins gibt").char_limit(64).desired_width(wide));
   let ready=self.looking.is_none()&&!self.together.address.trim().is_empty();
-  if ui.add_enabled(ready,egui::Button::new(if self.looking.is_some(){"Verbinde ..."}else{"Beitreten"})).clicked() {
+  if self.skin.plate(ui,|ui|ui.add_enabled(ready,egui::Button::new(if self.looking.is_some(){"Verbinde ..."}else{"Beitreten"}))).clicked() {
    self.problem=self.together.save().err().map(|error|format!("Die Adresse lässt sich nicht merken ({error})."));
    let maps:Vec<PathBuf>=self.sources.iter().flat_map(|source|source.maps.iter().chain(&source.missions)).map(|entry|entry.map.clone()).collect();
    let (address,word,(to,from))=(self.together.address.clone(),self.together.word.clone(),std::sync::mpsc::channel());
