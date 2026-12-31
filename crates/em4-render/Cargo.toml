@@ -10,3 +10,5 @@ winit = "0.29"
 pollster = "0.3"
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"
+# The one wgpu uses, to give it images in memory of our own.
+ash = "0.37"

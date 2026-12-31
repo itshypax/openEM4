@@ -1,6 +1,6 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
-use std::{collections::{BTreeSet,HashMap,HashSet},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},mpsc::{self,Receiver,Sender,TryRecvError},Arc},thread,time::{Duration,Instant}};
+use std::{collections::{BTreeSet,HashMap,HashSet,VecDeque},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},mpsc::{self,Receiver,Sender,TryRecvError},Arc,Mutex},thread,time::{Duration,Instant}};
 use em4_formats::{e4m::{self,Area,BridgePoint,Halt,Liquid,Map,View},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Air,Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,Spot,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
@@ -167,18 +167,7 @@ type Wall=(Vec<ModelVertex>,Vec<u32>,Vec<(u64,Mat4)>,(f32,f32));
 /// Says which cells each thing covers.
 fn wall_off(feet:&mut Footways,walls:&[Wall],grid:&Grid,map:&Map)->Vec<(u64,Vec<usize>)>{
  let (jobs,ground):(Vec<(&Wall,&(u64,Mat4))>,&Grid)=(walls.iter().flat_map(|wall|wall.2.iter().map(move |place|(wall,place))).collect(),&feet.ground);
- let next=AtomicUsize::new(0);
- let work=||{
-  let mut done=Vec::new();
-  while let Some(((vertices,indices,_,band),(id,place)))=jobs.get(next.fetch_add(1,Ordering::Relaxed)) {
-   done.push((*id,ground.covered(&footprint(vertices,indices,*place,*band,nav::FOOT_CELL,Some(grid),|x,y|surface_z(map,grid,x,y)))));
-  }
-  done
- };
- let covered:Vec<(u64,Vec<usize>)>=thread::scope(|scope|{
-  let workers:Vec<_>=(0..thread::available_parallelism().map_or(1,usize::from)).map(|_|scope.spawn(work)).collect();
-  workers.into_iter().flat_map(|worker|worker.join().unwrap()).collect()
- });
+ let covered=assets::on_all_cores(&jobs,|((vertices,indices,_,band),(id,place))|(*id,ground.covered(&footprint(vertices,indices,*place,*band,nav::FOOT_CELL,Some(grid),|x,y|surface_z(map,grid,x,y)))));
  for (_,cells) in &covered{feet.ground.fill(cells);}
  covered
 }
@@ -845,6 +834,59 @@ impl Workshop {
   false
  }
 }
+/// Reads all a map shows on all cores, while its scripts begin: first the models, then the pictures on them.
+struct Ahead {models:Receiver<(String,Result<assets::Covered,String>)>,pictures:Receiver<(String,Picture)>,read:HashMap<String,Result<assets::Covered,String>>,arrived:HashSet<String>}
+/// How many pictures lie ready at most, so that a large mod is not in memory twice.
+const READY:usize=256;
+impl Ahead {
+ fn new<'a>(root:&Path,prototypes:impl Iterator<Item=&'a str>)->Self{
+  let mut seen=HashSet::new();
+  let mut wanted:Vec<String>=prototypes.filter(|prototype|seen.insert(prototype.to_ascii_lowercase())).map(str::to_string).collect();
+  // In the order in which they are asked for.
+  wanted.sort_by_key(|prototype|!is_deck(&prototype.to_ascii_lowercase()));
+  let work=Arc::new((root.to_path_buf(),wanted,AtomicUsize::new(0),Mutex::new((HashSet::<String>::new(),VecDeque::<String>::new()))));
+  let (built,models)=mpsc::channel();
+  let (decoded,pictures)=mpsc::sync_channel(READY);
+  for _ in 0..thread::available_parallelism().map_or(1,usize::from) {
+   let (work,built,decoded)=(work.clone(),built.clone(),decoded.clone());
+   thread::spawn(move||{
+    let (root,wanted,next,shelf)=&*work;
+    while let Some(prototype)=wanted.get(next.fetch_add(1,Ordering::Relaxed)) {
+     let covered=assets::load_covered(root,prototype);
+     {
+      let (known,queue)=&mut *shelf.lock().unwrap();
+      for path in covered.iter().flat_map(worn) {if known.insert(path.into()){queue.push_back(path.into());}}
+     }
+     if built.send((prototype.clone(),covered)).is_err(){return;}
+    }
+    // Whoever is still at a model takes the pictures of that one, too.
+    loop {
+     let Some(path)=shelf.lock().unwrap().1.pop_front() else{return};
+     let picture=assets::picture(Path::new(&path));
+     if decoded.send((path,picture)).is_err(){return;}
+    }
+   });
+  }
+  Ahead{models,pictures,read:HashMap::new(),arrived:HashSet::new()}
+ }
+ /// A prototype with all its pictures, which go to `pictures`. Without the threads the caller reads what is missing.
+ fn take(&mut self,prototype:&str,pictures:&mut HashMap<String,Picture>)->Option<Result<assets::Covered,String>>{
+  while !self.read.contains_key(prototype) {let (name,covered)=self.models.recv().ok()?;self.read.insert(name,covered);}
+  let covered=self.read.remove(prototype)?;
+  for path in covered.iter().flat_map(worn) {
+   while !self.arrived.contains(path) {
+    let Ok((name,picture))=self.pictures.recv() else{break};
+    self.arrived.insert(name.clone());
+    pictures.insert(name,picture);
+   }
+  }
+  Some(covered)
+ }
+}
+/// The files of the pictures on a prototype.
+fn worn((body,cover,doors):&assets::Covered)->impl Iterator<Item=&str>{
+ [body].into_iter().chain(cover).chain(doors.iter().map(|(_,door)|door)).flat_map(|mesh|&mesh.surfaces).map(|surface|surface.texture.as_str()).filter(|path|!path.is_empty())
+}
 /// Turns prototypes into models for the renderer and remembers the textures already uploaded.
 struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureId,loaded:usize,missing:usize,warnings:BTreeSet<String>,
  /// What shows on surfaces that shine by their alpha, and on those that shine everywhere.
@@ -947,8 +989,8 @@ impl Loader {
   Ok((self.buffers(renderer,&mesh)?,Sway::of(mesh)))
  }
  /// A prototype that does not move, and apart from it what covers a house that can be entered and the doors of that.
- fn covered(&mut self,renderer:&mut WorldRenderer,prototype:&str)->Result<([Option<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>)>;2],Vec<(Attachment,Mesh)>),String>{
-  let (mesh,cover,doors)=assets::load_covered(&self.root,prototype)?;
+ fn covered(&mut self,renderer:&mut WorldRenderer,prototype:&str,ahead:&mut Ahead)->Result<([Option<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>)>;2],Vec<(Attachment,Mesh)>),String>{
+  let (mesh,cover,doors)=ahead.take(prototype,&mut self.pictures).unwrap_or_else(||assets::load_covered(&self.root,prototype))?;
   Ok(([Some((self.buffers(renderer,&mesh)?,Sway::of(mesh))),cover.and_then(|cover|Some((self.buffers(renderer,&cover).ok()?,Sway::of(cover))))],doors))
  }
  /// The parts of a thing that scripts switched off, by name. They switch many a thing by names its prototype has no part for.
@@ -1127,7 +1169,7 @@ fn for_walkers(root:&Path,prototype:&str)->Vec<e4p_lights::Light>{
 }
 
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
-fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grounds:&assets::Grounds,unseen:&HashSet<u64>)->Result<LoadReport,String>{
+fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,ahead:&mut Ahead,map:&Map,grounds:&assets::Grounds,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
  let mut report=LoadReport{grid:Grid::new(map.half_extent()),feet:Footways::new(map.half_extent()),covers:Covers::default(),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
@@ -1143,10 +1185,11 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grounds:
  let mut lamps=Lamps::new(map.half_extent());
  let mut pictures:HashMap<String,Option<(u32,u32,Vec<u8>)>>=HashMap::new();
  let (mut walls,mut entries,mut covering)=(Vec::new(),Vec::new(),HashMap::<u64,[Vec<usize>;2]>::new());
+ let mut solids:Vec<(&str,Vec<ModelVertex>,Vec<u32>,Vec<(u64,Mat4)>)>=Vec::new();
  for key in &order {
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
-  let ((buffers,sway),cover,doors)=match loader.covered(renderer,prototype){
+  let ((buffers,sway),cover,doors)=match loader.covered(renderer,prototype,ahead){
    Ok(([Some(model),cover],doors))=>(model,cover,doors),
    Ok(_)=>continue,
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
@@ -1200,40 +1243,43 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grounds:
     for (_,&transform) in placed.iter().zip(&transforms).filter(|(i,_)|seen(i)){lamps.shine(light,transform,(*width,*height,pixels));}
    }
   }
-  let (vertices,indices,_)=buffers;
-  let transforms:Vec<Mat4>=placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(_,&t)|t).collect();
-  if is_deck(key) {
-   for &transform in &transforms {upward(&vertices,&indices,transform,|p,z|report.grid.raise(p,z));}
-  }
+  report.models+=1;report.objects+=placed.iter().filter(|i|seen(i)).count();
+  solids.push((key.as_str(),buffers.0,buffers.1,placed.iter().zip(&transforms).filter(|(i,_)|seen(i)).map(|(&i,&place)|(map.objects[i].id as u64,place)).collect()));
+ }
+ for (_,vertices,indices,places) in solids.iter().filter(|(key,..)|is_deck(key)) {
+  for &(_,place) in places {upward(vertices,indices,place,|p,z|report.grid.raise(p,z));}
+ }
+ // shortcut: trees are told by their folder, a tree model elsewhere blocks with its whole crown.
+ let band=|key:&str|(OBSTACLE_BAND.0,if key.contains("/trees/"){TRUNK_TOP}else{OBSTACLE_BAND.1});
+ // The vehicles a map comes with are scenery: they stand in the way and incidents happen at them.
+ let stands=|key:&str|!is_deck(key)&&!opens(key)&&!key.contains("/persons/");
+ let things:Vec<_>=solids.iter().flat_map(|solid|solid.3.iter().map(move |&(id,place)|(solid,id,place))).collect();
+ let found=assets::on_all_cores(&things,|&((key,vertices,indices,_),_,place)|{
+  let mut floors=Vec::new();
   // Persons stand where vehicles drive; they are no wall. They do stand on roofs, platforms and the floors of houses, but in no tree.
   if !key.contains("/persons/")&&!key.contains("/trees/") {
    // The small faces of a model meet the same spot again and again, which takes seconds on a large map unless it is told once.
    let mut told=[i32::MAX;3];
-   for &transform in &transforms {
-    upward(&vertices,&indices,transform,|p,z|{
-     let spot=[p[0]/nav::CELL,p[1]/nav::CELL,z*2.0/nav::STEP].map(|v|v.floor() as i32);
-     if spot!=told&&z>surface_z(map,&report.grid,p[0],p[1])+nav::STEP{report.grid.floor(p,z);}
-     told=spot;
-    });
-   }
+   upward(vertices,indices,place,|p,z|{
+    let spot=[p[0]/nav::CELL,p[1]/nav::CELL,z*2.0/nav::STEP].map(|v|v.floor() as i32);
+    if spot!=told&&z>surface_z(map,&report.grid,p[0],p[1])+nav::STEP{floors.push((p,z));}
+    told=spot;
+   });
   }
-  if !is_deck(key)&&!opens(key)&&!key.contains("/persons/") {
-   // shortcut: trees are told by their folder, a tree model elsewhere blocks with its whole crown.
-   let band=(OBSTACLE_BAND.0,if key.contains("/trees/"){TRUNK_TOP}else{OBSTACLE_BAND.1});
-   let ids:Vec<u64>=placed.iter().filter(|i|seen(i)).map(|&i|map.objects[i].id as u64).collect();
-   for (&id,&transform) in ids.iter().zip(&transforms) {
-    let points=footprint(&vertices,&indices,transform,band,nav::CELL,None,|x,y|surface_z(map,&report.grid,x,y));
-    covering.entry(id).or_default()[0]=report.grid.covered(&points);
-    for p in points{report.grid.block(p);}
-   }
-   if key.contains("/openhouses/") {
-    let ways=assets::resolve_game_ref(&loader.root,prototype).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_assembly::entrances(&bytes)).unwrap_or_default();
-    entries.extend(transforms.iter().flat_map(|&place|ways.iter().map(move |&door|transform_point(place,door))));
-   }
-   walls.push((vertices,indices,ids.into_iter().zip(transforms.iter().copied()).collect(),(BODY.0,BODY.1.min(band.1))));
-   // The vehicles a map comes with are scenery: they stand in the way and incidents happen at them.
+  let blocks=if stands(key){footprint(vertices,indices,place,band(key),nav::CELL,None,|x,y|surface_z(map,&report.grid,x,y))}else{Vec::new()};
+  (floors,report.grid.covered(&blocks))
+ });
+ for (&((key,..),id,_),(floors,cells)) in things.iter().zip(found) {
+  for (p,z) in floors{report.grid.floor(p,z);}
+  if stands(key){report.grid.fill(&cells);covering.entry(id).or_default()[0]=cells;}
+ }
+ for (key,vertices,indices,places) in solids {
+  if !stands(key){continue;}
+  if key.contains("/openhouses/") {
+   let ways=assets::resolve_game_ref(&loader.root,&instances[key].0).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_assembly::entrances(&bytes)).unwrap_or_default();
+   entries.extend(places.iter().flat_map(|&(_,place)|ways.iter().map(move |&door|transform_point(place,door))));
   }
-  report.models+=1;report.objects+=transforms.len();
+  walls.push((vertices,indices,places,(BODY.0,BODY.1.min(band(key).1))));
  }
  renderer.set_lamps(Lamps::SIDE as u32,&lamps.pixels);
  let things=report.grid.clone();
@@ -2279,6 +2325,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let floor=eft::parse(&fs::read(&floor_path)?)?;
  println!("Map {}: {}x{} grid, {} objects",map_path.display(),map.width,map.height,map.objects.len());
  let name=assets::map_name(map_path);
+ let mut ahead=Ahead::new(&root,map.objects.iter().map(|object|object.prototype.as_str()));
+ let event_loop=EventLoop::new()?;
+ let window=Arc::new(WindowBuilder::new().with_title(format!("openEM4 - {name}"))
+  .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background).with_visible(!options.serve)
+  .with_fullscreen((options.settings.fullscreen&&!options.background&&!options.serve).then_some(winit::window::Fullscreen::Borderless(None))).build(&event_loop)?);
+ // The graphics card takes seconds to be ready, in which the scripts can begin.
+ let shown=window.clone();
+ let renderer=thread::spawn(move||pollster::block_on(WorldRenderer::new(shown)));
  // The mission sets the map up before anything is shown: what it hides is never drawn.
  let mut scripts=(options.scripts||options.join.is_some()||options.edit).then(||Scripts::load(&root,&map,&name));
  // Without a sound device the game runs silent.
@@ -2314,11 +2368,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // What went wrong in scripts or with what they asked for, so that each is said once.
  let mut reported:HashSet<String>=HashSet::new();
 
- let event_loop=EventLoop::new()?;
- let window=Arc::new(WindowBuilder::new().with_title(format!("openEM4 - {name}"))
-  .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background).with_visible(!options.serve)
-  .with_fullscreen((options.settings.fullscreen&&!options.background&&!options.serve).then_some(winit::window::Fullscreen::Borderless(None))).build(&event_loop)?);
- let mut renderer=pollster::block_on(WorldRenderer::new(window.clone()))?;
+ let mut renderer=renderer.join().map_err(|_|"the graphics card cannot be used")??;
  let mut daylight=Daylight::load(&root,&map.light);
  let (vertices,indices)=terrain_mesh(&map);
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
@@ -2348,7 +2398,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  map.liquids=waters.iter().filter(|liquid|scripts.as_mut().is_none_or(|scripts|scripts.stage().flows(&liquid.name))).cloned().collect();
  let grounds=assets::Grounds::load(&loader.root);
- let report=load_objects(&mut renderer,&mut loader,&map,&grounds,&unseen)?;
+ let report=load_objects(&mut renderer,&mut loader,&mut ahead,&map,&grounds,&unseen)?;
+ drop(ahead);
  println!("Loaded {} objects as {} models, {} textures ({} missing), in {:.1} s",
   report.objects,report.models,loader.loaded,loader.missing,started.elapsed().as_secs_f32());
  if !report.failed.is_empty(){
@@ -3895,14 +3946,32 @@ mod tests {
   assert_eq!(transform_point(m,[1.0,1.0,0.0]),[10.0,-10.0,60.0,1.0]);
   assert_eq!(transform_point(m,[-1.0,-1.0,0.0]),[-10.0,-10.0,40.0,1.0]);
  }
- #[test] fn the_workshop_reads_a_prototype_once_and_decodes_only_unknown_pictures(){
-  let root=std::env::temp_dir().join(format!("openem4-workshop-{}",std::process::id())).join("Data");
+ /// A folder with one car that wears two pictures.
+ fn garage(name:&str)->PathBuf{
+  let root=std::env::temp_dir().join(format!("openem4-{name}-{}",std::process::id())).join("Data");
   fs::create_dir_all(&root).unwrap();
   let surface=|picture:&str|format!("SRF, body, 0, 0, 0, {picture}, 517, 0, 0, 0, , 0, 0\n");
   fs::write(root.join("car.v3o"),format!("[VNUM=1.43]\n{}{}D,0,0,0,0,256,0,0,0\nD,100,0,0,0,256,0,1024,0\nD,0,100,0,0,256,0,0,1024\nP,3,1,2,3,0,0,0,0,1\n",surface("new.png"),surface("old.png"))).unwrap();
   for name in ["new.png","old.png"]{image::save_buffer(root.join(name),&[9;4],1,1,image::ColorType::Rgba8).unwrap();}
   let word=|text:&str|(text.len() as u32).to_le_bytes().into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>();
   fs::write(root.join("car.e4p"),[word("ModelName"),4u32.to_le_bytes().to_vec(),word("mod:car.v3o")].concat()).unwrap();
+  root
+ }
+ #[test] fn what_is_read_ahead_comes_with_its_pictures(){
+  let root=garage("ahead");
+  let mut ahead=Ahead::new(&root,["mod:none.e4p","mod:car.e4p","mod:Car.e4p"].into_iter());
+  let mut pictures=HashMap::new();
+  assert_eq!(ahead.take("mod:car.e4p",&mut pictures).unwrap().unwrap().0.surfaces.len(),2);
+  let mut names:Vec<_>=pictures.iter().map(|(path,picture)|(path.rsplit(['/','\\']).next().unwrap(),picture.is_ok())).collect();
+  names.sort();
+  assert_eq!(names,[("new.png",true),("old.png",true)]);
+  assert!(ahead.take("mod:none.e4p",&mut pictures).unwrap().is_err());
+  // Nobody reads what was not on the map; the caller does it.
+  assert!(ahead.take("mod:other.e4p",&mut pictures).is_none());
+  fs::remove_dir_all(root.parent().unwrap()).unwrap();
+ }
+ #[test] fn the_workshop_reads_a_prototype_once_and_decodes_only_unknown_pictures(){
+  let root=garage("workshop");
   let old=assets::load_static(&root,"mod:car.e4p").unwrap().surfaces[1].texture.clone();
   let mut workshop=Workshop::new(root.clone());
   let wait=|workshop:&mut Workshop,prototype:&str|{

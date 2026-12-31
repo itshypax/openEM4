@@ -10,6 +10,7 @@
 - **v0.8:** Cooperative multiplayer and headless dedicated server. Others can join a running game and command its vehicles, and a server runs without showing anything. It still needs a graphics card.
 - **v0.9:** Modern editor and optional enhanced rendering: shadows, anti-aliasing and newer shaders. The player can switch between the look of the original game, with its shading and shadows, and the newer one while playing. Objects, houses, vehicles and persons of a map can be placed, moved and removed. Terrain, paths and triggers cannot be edited yet.
 - **v1.0:** Playable release gated by tested compatibility.
+- **After that, as an experiment:** a HUD of our own that mods can change by the same means as the one of the game. It stands beside the original HUD and does not replace it. Whether it stays is decided once it has been tried.
 
 Version milestones are goals and not fixed release commitments.
 

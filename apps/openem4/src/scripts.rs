@@ -2,7 +2,7 @@
 //! Scripts see every object as a `Thing`. What they change is listed in `Stage::changes`,
 //! which the world reads to follow them.
 use serde::{Deserialize,Serialize};
-use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc};
+use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc,sync::Arc};
 use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Halt,Landing,Liquid,Map,Scoring,Stop,Talk,Trigger,View,Waits},e4p_assembly::{self,FireChild},emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{funds::Funds,game::{word,Word},hud};
@@ -1114,7 +1114,7 @@ pub struct Stage {
  tops:HashMap<String,f64>,
  /// The houses that can be entered with the floor of each, once somebody was looked for in them.
  #[serde(skip)]
- floors:Option<Vec<(u64,Rc<Floor>)>>,
+ floors:Option<Vec<(u64,Arc<Floor>)>>,
  /// The ground of the map: its size in points and the height at each.
  #[serde(skip)]
  pub ground:Option<(usize,usize,Vec<u16>)>,
@@ -1295,14 +1295,14 @@ struct Prototype {ladder:Option<Ladder>,
  cushion:Option<[f32;3]>,
  /// The doors of a vehicle.
  hinged:Vec<Hinged>,
- floor:Option<Rc<Floor>>}
+ floor:Option<Arc<Floor>>}
 /// The floor of a house that can be entered: the triangles of its model one can stand on and the box around them on the ground.
 struct Floor {low:[f32;2],high:[f32;2],triangles:Vec<[[f32;3];3]>}
 impl Floor {
- fn new(triangles:Vec<[[f32;3];3]>)->Option<Rc<Floor>>{
+ fn new(triangles:Vec<[[f32;3];3]>)->Option<Arc<Floor>>{
   let reach=|start:f32,pick:fn(f32,f32)->f32|std::array::from_fn(|i|triangles.iter().flatten().fold(start,|far,corner|pick(far,corner[i])));
   let (low,high)=(reach(f32::MAX,f32::min),reach(f32::MIN,f32::max));
-  (!triangles.is_empty()).then(||Rc::new(Floor{low,high,triangles}))
+  (!triangles.is_empty()).then(||Arc::new(Floor{low,high,triangles}))
  }
  /// How far above the floor a place lies, as the house has it: above that of its levels which is nearest. Nothing beside the floor.
  fn above(&self,at:[f64;3])->Option<f64>{
@@ -1352,6 +1352,41 @@ fn nearest(points:&[[f64;3]],at:[f64;3])->Option<(usize,[f64;3])>{
  };
  (0..points.len().saturating_sub(1).max(points.len().min(1))).map(|i|(i,stretch(i))).min_by(|a,b|a.1.0.total_cmp(&b.1.0)).map(|(i,(_,spot))|(i,spot))
 }
+fn read_prototype(root:Option<&Path>,materials:&HashMap<String,Material>,path:&str)->Prototype{
+ let bytes=root.and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
+ let attached=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments);
+ let hinged=attached.iter().filter(|part|part.door_axis.is_some()).map(|part|Hinged{name:part.name.to_lowercase(),purpose:part.purpose.into(),sounds:part.sounds.clone()}).collect();
+ let mut ladder=Ladder::new(&attached);
+ if let Some(crane)=ladder.as_mut().filter(|ladder|ladder.is_crane()) {
+  let last=attached.iter().filter(|part|part.name.to_lowercase().starts_with("arm")).max_by_key(|part|part.name.to_lowercase());
+  if let Some([_,_,ahead,_])=last.zip(root).and_then(|(part,root)|assets::extent(root,&part.prototype)){crane.ends(ahead);}
+ }
+ let named:Vec<_>=attached.into_iter().filter(|part|!part.name.is_empty()).collect();
+ let own=named.iter().filter(|part|part.own).map(|part|(part.name.clone(),part.prototype.clone(),part.position,part.rotation,part.category=="ceiling")).collect();
+ let parts=named.into_iter().map(|part|(part.name,part.position)).collect();
+ let (passengers,transports)=e4p_assembly::seats(&bytes);
+ let stem=path.strip_suffix(".e4p").unwrap_or(path);
+ let other=Some(stem.strip_suffix("injured").map_or_else(||format!("{stem}injured.e4p"),|empty|format!("{empty}.e4p")))
+  .filter(|other|root.is_some_and(|root|assets::resolve_game_ref(root,other).is_some()));
+ let (fires,effects)=e4p_assembly::fire_children(&bytes).into_iter().map(|fire|fire_place(materials,fire)).unzip();
+ let particle=e4p_assembly::particle(&bytes);
+ let lasts=particle.as_ref().and_then(|name|{
+  let file=assets::resolve_game_ref(root?,&format!("Emitters/{name}.xml"))?;
+  emitter::duration(&emitter::layers(&assets::read_text(&file).ok()?)).map(f64::from)
+ });
+ let made=e4p_assembly::material(&bytes).map(|name|material(materials,&name)).unwrap_or_default();
+ let (doors,cushion)=(e4p_assembly::entrances(&bytes),e4p_assembly::jump_target(&bytes));
+ let floor=root.filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
+ let [siren,gender,voice]=e4p_assembly::sounds(&bytes).map(i64::from);
+ Prototype{ladder,siren:voices::siren(siren),voice:voices::folder(gender,voice),gender,name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
+  passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,explosion:e4p_assembly::explosion(&bytes),resistance:e4p_assembly::resistances(&bytes),made,doors,cushion,hinged,floor}
+}
+fn material(materials:&HashMap<String,Material>,name:&str)->Material{materials.get(&name.to_lowercase()).copied().unwrap_or_default()}
+/// A place that can burn and what it shows then.
+fn fire_place(materials:&HashMap<String,Material>,fire:FireChild)->(Place,Vec<(bool,String,[f32;3],f32)>){
+ (Place{material:material(materials,&fire.material),name:fire.name,id:fire.id,at:fire.position,reach:fire.reach.map(f64::from),linked:!fire.unlinked,inside:fire.inside},
+  fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
+}
 /// The materials of `Specs/materials.xml` by their names in small letters.
 fn materials(text:&str)->HashMap<String,Material>{
  let value=|line:&str,key:&str|line.split_once(key).and_then(|(_,rest)|rest.split('"').next().map(str::to_string));
@@ -1370,51 +1405,23 @@ fn light(fire:&mut (bool,f64),material:&Material){
 impl Stage {
  pub fn seconds(&self)->f64{self.seconds}
  fn prototype(&mut self,path:&str)->&Prototype{
-  if !self.prototypes.contains_key(path) {
-   let bytes=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,path)).and_then(|file|std::fs::read(file).ok()).unwrap_or_default();
-   let attached=e4p_assembly::parse(&bytes).map_or(Vec::new(),|assembly|assembly.attachments);
-   let hinged=attached.iter().filter(|part|part.door_axis.is_some()).map(|part|Hinged{name:part.name.to_lowercase(),purpose:part.purpose.into(),sounds:part.sounds.clone()}).collect();
-   let mut ladder=Ladder::new(&attached);
-   if let Some(crane)=ladder.as_mut().filter(|ladder|ladder.is_crane()) {
-    let last=attached.iter().filter(|part|part.name.to_lowercase().starts_with("arm")).max_by_key(|part|part.name.to_lowercase());
-    if let Some([_,_,ahead,_])=last.zip(self.root.as_ref()).and_then(|(part,root)|assets::extent(root,&part.prototype)){crane.ends(ahead);}
-   }
-   let named:Vec<_>=attached.into_iter().filter(|part|!part.name.is_empty()).collect();
-   let own=named.iter().filter(|part|part.own).map(|part|(part.name.clone(),part.prototype.clone(),part.position,part.rotation,part.category=="ceiling")).collect();
-   let parts=named.into_iter().map(|part|(part.name,part.position)).collect();
-   let (passengers,transports)=e4p_assembly::seats(&bytes);
-   let stem=path.strip_suffix(".e4p").unwrap_or(path);
-   let other=Some(stem.strip_suffix("injured").map_or_else(||format!("{stem}injured.e4p"),|empty|format!("{empty}.e4p")))
-    .filter(|other|self.root.as_ref().is_some_and(|root|assets::resolve_game_ref(root,other).is_some()));
-   let (fires,effects)=e4p_assembly::fire_children(&bytes).into_iter().map(|fire|self.fire_place(fire)).unzip();
-   let particle=e4p_assembly::particle(&bytes);
-   let lasts=particle.as_ref().and_then(|name|{
-    let file=assets::resolve_game_ref(self.root.as_ref()?,&format!("Emitters/{name}.xml"))?;
-    emitter::duration(&emitter::layers(&assets::read_text(&file).ok()?)).map(f64::from)
-   });
-   let made=e4p_assembly::material(&bytes).map(|name|self.material(&name)).unwrap_or_default();
-   let (doors,cushion)=(e4p_assembly::entrances(&bytes),e4p_assembly::jump_target(&bytes));
-   let floor=self.root.as_ref().filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
-   let [siren,gender,voice]=e4p_assembly::sounds(&bytes).map(i64::from);
-   self.prototypes.insert(path.to_string(),Prototype{ladder,siren:voices::siren(siren),voice:voices::folder(gender,voice),gender,name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
-    passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,explosion:e4p_assembly::explosion(&bytes),resistance:e4p_assembly::resistances(&bytes),made,doors,cushion,hinged,floor});
-  }
+  if !self.prototypes.contains_key(path){self.meet(&[path]);}
   &self.prototypes[path]
  }
- /// What the game says of a material.
- fn material(&mut self,name:&str)->Material{
+ /// Reads the prototypes of these paths on all cores.
+ fn meet(&mut self,paths:&[&str]){
+  self.materials();
+  let (root,materials)=(self.root.as_deref(),self.materials.as_ref().unwrap());
+  self.prototypes.extend(assets::on_all_cores(paths,|path|(path.to_string(),read_prototype(root,materials,path))));
+ }
+ /// What the game says of its materials.
+ fn materials(&mut self)->&HashMap<String,Material>{
   let root=&self.root;
   self.materials.get_or_insert_with(||materials(&root.as_ref().and_then(|root|assets::resolve_game_ref(root,"Specs/materials.xml")).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default()))
-   .get(&name.to_lowercase()).copied().unwrap_or_default()
- }
- /// A place that can burn and what it shows then.
- fn fire_place(&mut self,fire:FireChild)->(Place,Vec<(bool,String,[f32;3],f32)>){
-  (Place{material:self.material(&fire.material),name:fire.name,id:fire.id,at:fire.position,reach:fire.reach.map(f64::from),linked:!fire.unlinked,inside:fire.inside},
-   fire.effects.into_iter().map(|effect|(effect.large,effect.name,effect.position,effect.turn)).collect())
  }
  /// Adds a place of the map that can burn: a thing nobody sees or clicks, with a prototype of its own that has just this place.
  fn add_fire(&mut self,fire:&FireChild){
-  let (place,effects)=self.fire_place(FireChild{position:[0.0;3],..fire.clone()});
+  let (place,effects)=fire_place(self.materials(),FireChild{position:[0.0;3],..fire.clone()});
   let prototype=format!("fire {}",fire.id);
   self.prototypes.insert(prototype.clone(),Prototype{fires:vec![place],effects:vec![effects],..Prototype::default()});
   self.add(Thing::new(fire.id.into(),&fire.name,&prototype,LOOSE_FIRE,fire.position.map(f64::from)));
@@ -4846,10 +4853,10 @@ impl Scripts {
   Scripts{interp:Interp::new(stage),commands:HashMap::new(),mission:None,mission_object:None,outcome:None,campaign:false,next:(0.0,0.0),on_road:Vec::new(),problems:BTreeSet::new()}
  }
  /// Takes a script in and learns the commands it defines.
- pub fn add(&mut self,source:&str)->Result<Module,String>{
-  let script=em4_script::parse(source).map_err(|e|e.to_string())?;
+ pub fn add(&mut self,source:&str)->Result<Module,String>{Ok(self.install(&em4_script::parse(source).map_err(|e|e.to_string())?))}
+ fn install(&mut self,script:&em4_script::Script)->Module{
   let before=self.interp.instances.len();
-  let module=self.interp.load(&script);
+  let module=self.interp.load(script);
   self.problems.extend(std::mem::take(&mut self.interp.errors));
   for object in &self.interp.instances[before..] {
    let Value::Object(instance)=object else{continue};
@@ -4868,12 +4875,14 @@ impl Scripts {
     targets:self.interp.host.targets.iter().rev().find(|(set,_)|matches!(set,Value::Object(o) if Rc::ptr_eq(o,instance))).map(|&(_,kinds)|kinds)};
    self.commands.insert(name.to_lowercase(),command);
   }
-  Ok(module)
+  module
  }
  /// The scripts of a map: every command of the game and of the mod, the mod's first, and the
  /// script of the mission, with the things and places of the map.
  pub fn load(root:&Path,map:&Map,map_name:&str)->Scripts{
   let mut stage=Stage{root:Some(root.to_path_buf()),grounds:assets::Grounds::load(root),..Default::default()};
+  let prototypes:Vec<&str>=map.objects.iter().map(|object|object.prototype.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
+  stage.meet(&prototypes);
   for object in &map.objects {
    let mut thing=Thing::new(object.id as u64,&object.name,&object.prototype,object.kind as i64,object.position.map(f64::from));
    thing.rotation=object.rotation.map(f64::from);
@@ -4942,11 +4951,13 @@ impl Scripts {
    let name=if map_name.eq_ignore_ascii_case("dfreeplay"){"freeplay_d"}else{"freeplay"};
    scripts.interp.host.music=Music::load(root,name,0.0);
   }
-  for file in commands.values().chain(&mission) {
-   let Some(source)=assets::read(file).ok().and_then(|bytes|em4_script::source(&bytes)) else{continue};
-   match scripts.add(&source) {
-    Ok(module)=>if Some(file)==mission.as_ref(){scripts.mission=Some(module);},
-    Err(error)=>{scripts.problems.insert(format!("{}: {error}",file.display()));},
+  let sources:Vec<_>=commands.values().chain(&mission).collect();
+  let read=assets::on_all_cores(&sources,|file|assets::read(file).ok().and_then(|bytes|em4_script::source(&bytes)).map(|source|em4_script::parse(&source)));
+  for (file,script) in sources.into_iter().zip(read) {
+   match script.map(|script|script.map(|script|scripts.install(&script))) {
+    None=>{},
+    Some(Ok(module))=>if Some(file)==mission.as_ref(){scripts.mission=Some(module);},
+    Some(Err(error))=>{scripts.problems.insert(format!("{}: {error}",file.display()));},
    }
   }
   scripts

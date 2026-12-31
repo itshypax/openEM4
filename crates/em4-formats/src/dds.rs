@@ -42,6 +42,70 @@ pub fn blocks(bytes:&[u8])->Option<Blocks> {
  }
  Some(Blocks{width,height,kind,levels})
 }
+/// Packs a picture into blocks of 4 x 4 pixels: DXT5, or DXT1 if nothing of it can be seen through.
+/// The colours of a block lie on the diagonal of the box around them, which is not the best line through them but takes
+/// a quarter of the time to find.
+pub fn pack_blocks(width:usize,height:usize,pixels:&[u8],opaque:bool)->Vec<u8>{
+ let mut out=Vec::with_capacity(width.div_ceil(4)*height.div_ceil(4)*if opaque{8}else{16});
+ for top in (0..height).step_by(4) {for left in (0..width).step_by(4) {
+  let mut block=[[0i32;4];16];
+  for (y,line) in block.chunks_exact_mut(4).enumerate() {
+   let row=&pixels[(top+y).min(height-1)*width*4..][..width*4];
+   for (x,pixel) in line.iter_mut().enumerate() {
+    let at=(left+x).min(width-1)*4;
+    let from:&[u8;4]=row[at..at+4].try_into().unwrap();
+    *pixel=from.map(i32::from);
+   }
+  }
+  if !opaque{out.extend(pack_alpha(&block.map(|pixel|pixel[3])));}
+  out.extend(pack_colours(&block));
+ }}
+ out
+}
+fn pack_alpha(alpha:&[i32;16])->[u8;8]{
+ let (low,high)=(alpha.iter().copied().min().unwrap(),alpha.iter().copied().max().unwrap());
+ let mut bits=0u64;
+ if high>low {
+  for (i,&a) in alpha.iter().enumerate() {
+   // The two ends come first, then the six steps down from the higher one.
+   let step=((a-low)*14+(high-low))/((high-low)*2);
+   bits|=(match step{7=>0,0=>1,step=>8-step as u64})<<(i*3);
+  }
+ }
+ (bits<<16|(low as u64)<<8|high as u64).to_le_bytes()
+}
+fn pack_colours(block:&[[i32;4];16])->[u8;8]{
+ let (mut low,mut high)=([255;3],[0;3]);
+ // What nobody sees must not pull the colours of the rest its way.
+ let counts=if block.iter().any(|pixel|pixel[3]>0){1}else{0};
+  for pixel in block {if pixel[3]>=counts {for c in 0..3{low[c]=low[c].min(pixel[c]);high[c]=high[c].max(pixel[c]);}}}
+ let widest=(0..3).max_by_key(|&c|high[c]-low[c]).unwrap();
+ let middle:[i32;3]=std::array::from_fn(|c|(low[c]+high[c])/2);
+ let mut together=[0;3];
+ for pixel in block {if pixel[3]>=counts {let by=pixel[widest]-middle[widest];for c in 0..3{together[c]+=(pixel[c]-middle[c])*by;}}}
+ for c in 0..3 {
+  let inset=(high[c]-low[c])/32;
+  (low[c],high[c])=(low[c]+inset,high[c]-inset);
+  // Where one colour falls while the widest one rises, the other diagonal is meant.
+  if together[c]<0{std::mem::swap(&mut low[c],&mut high[c]);}
+ }
+ let short=|[r,g,b]:[i32;3]|((r*31+127)/255)<<11|((g*63+127)/255)<<5|((b*31+127)/255);
+ let long=|v:i32|{let (r,g,b)=(v>>11,v>>5&63,v&31);[r<<3|r>>2,g<<2|g>>4,b<<3|b>>2]};
+ let (a,b)=(short(high),short(low));
+ let (first,second)=(a.max(b),a.min(b));
+ let (from,to)=(long(second),long(first));
+ let along:[i32;3]=std::array::from_fn(|c|to[c]-from[c]);
+ let length=along.iter().map(|v|v*v).sum::<i32>();
+ let mut bits=0u32;
+ if length>0 {
+  for (i,pixel) in block.iter().enumerate() {
+   let far=(0..3).map(|c|(pixel[c]-from[c])*along[c]).sum::<i32>();
+   let step=((far*6+length)/(length*2)).clamp(0,3);
+   bits|=[1,3,2,0][step as usize]<<(i*2);
+  }
+ }
+ (u64::from(bits)<<32|(second as u64)<<16|first as u64).to_le_bytes()
+}
 pub fn decode_dds(bytes:&[u8])->io::Result<RgbaImage> {
  if bytes.len()<128 || &bytes[..4]!=b"DDS " || le32(&bytes[4..8])!=124 || le32(&bytes[76..80])!=32 {
   return Err(bad("invalid DDS header"));

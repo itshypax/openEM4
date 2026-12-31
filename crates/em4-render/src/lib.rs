@@ -1,5 +1,6 @@
 //! wgpu renderers: the empty picture behind the menu and the world renderer.
 pub mod camera;
+mod memory;
 pub mod world;
 use std::sync::Arc;
 use winit::window::Window;
@@ -13,12 +14,11 @@ impl Gpu {
     /// `wanted` features are enabled only where the adapter has them.
     pub(crate) async fn new(window: Arc<Window>, wanted: wgpu::Features) -> Result<Self, String> {
         let size = window.inner_size();
-        let instance = wgpu::Instance::default();
-        let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
-        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface), force_fallback_adapter: false,
-        }).await.ok_or("No suitable GPU adapter found")?;
+        // To ask every interface which cards it knows takes DirectX seconds, and Vulkan would be taken in the end.
+        let (surface, adapter) = match Self::card(&window, wgpu::Backends::VULKAN).await {
+            Ok(card) => card,
+            Err(_) => Self::card(&window, wgpu::Backends::all()).await?,
+        };
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("openEM4 device"), required_features: adapter.features() & wanted,
             required_limits: wgpu::Limits::default(),
@@ -34,6 +34,17 @@ impl Gpu {
             view_formats: vec![], desired_maximum_frame_latency: 2 };
         surface.configure(&device, &config);
         Ok(Self { surface, device, queue, config })
+    }
+    async fn card(window: &Arc<Window>, backends: wgpu::Backends) -> Result<(wgpu::Surface<'static>, wgpu::Adapter), String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..Default::default() });
+        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface), force_fallback_adapter: false,
+        }).await.ok_or("No suitable GPU adapter found")?;
+        // A card that only counts with the processor is worse than a real one behind another interface.
+        if backends == wgpu::Backends::VULKAN && adapter.get_info().device_type == wgpu::DeviceType::Cpu { return Err("only drawn by the processor".into()); }
+        Ok((surface, adapter))
     }
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
         self.config.width = width; self.config.height = height;

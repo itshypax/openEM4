@@ -1,5 +1,5 @@
 //! Locating and loading game assets below `Data/` or `Mods/<name>/`. Never writes.
-use std::{collections::{HashMap,HashSet},fs,path::{Path,PathBuf}};
+use std::{collections::{HashMap,HashSet},fs,path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},Arc,RwLock},time::{Duration,Instant}};
 use em4_formats::{dds,e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Frame,Mesh,Shine,Vertex},v3o_packed};
 
 fn is_mod_root(root:&Path)->bool{
@@ -33,19 +33,42 @@ pub fn data_root(path:&Path)->Result<PathBuf,String>{
 }
 /// The folder with the texts of a game or a mod. Mods from elsewhere bring only the English ones.
 pub fn language(data:&Path)->&'static str{if !data.join("Lang/de").is_dir()&&data.join("Lang/en").is_dir(){"Lang/en"}else{"Lang/de"}}
+/// Does the same with each of these on all cores and gives what came of it in their order.
+pub fn on_all_cores<T:Sync,R:Send>(items:&[T],work:impl Fn(&T)->R+Sync)->Vec<R>{
+ let next=AtomicUsize::new(0);
+ let mut done:Vec<(usize,R)>=std::thread::scope(|scope|{
+  let one=||{let mut done=Vec::new();while let Some((i,item))=Some(next.fetch_add(1,Ordering::Relaxed)).and_then(|i|Some((i,items.get(i)?))){done.push((i,work(item)));}done};
+  let workers:Vec<_>=(0..std::thread::available_parallelism().map_or(1,usize::from).min(items.len())).map(|_|scope.spawn(one)).collect();
+  workers.into_iter().flat_map(|worker|worker.join().unwrap()).collect()
+ });
+ done.sort_by_key(|(i,_)|*i);
+ done.into_iter().map(|(_,result)|result).collect()
+}
+/// What lies in a folder of the game, by the names in small letters: each with whether it is a folder, and when it was listed.
+/// Mods spell half of their files otherwise than they name them, and to ask the disk for each of thousands takes seconds.
+struct Listed{names:HashMap<String,(PathBuf,bool)>,at:Instant}
+fn listed(folder:&Path)->Arc<Listed>{
+ static KNOWN:RwLock<Option<HashMap<PathBuf,Arc<Listed>>>>=RwLock::new(None);
+ if let Some(list)=KNOWN.read().unwrap().as_ref().and_then(|known|known.get(folder)){return list.clone();}
+ let names=fs::read_dir(folder).into_iter().flatten().flatten().map(|entry|(entry.file_name().to_string_lossy().to_lowercase(),(entry.path(),entry.file_type().is_ok_and(|kind|kind.is_dir())))).collect();
+ let list=Arc::new(Listed{names,at:Instant::now()});
+ KNOWN.write().unwrap().get_or_insert_default().insert(folder.to_path_buf(),list.clone());
+ list
+}
+/// For how long a list is believed, which is about while a map loads. After that the disk has the last word, as files come and go.
+/// Tests change theirs all the time.
+const LISTED:Duration=Duration::from_secs(if cfg!(test){0}else{20});
 pub fn lookup_in_root(root:&Path,relative:&str)->Option<PathBuf>{
  if relative.split('/').any(|c|c==".."||c.contains(':')){return None;}
  if let Some((_,file))=relative.split_at_checked(8).filter(|(folder,_)|folder.eq_ignore_ascii_case("Lang/de/")&&language(root)=="Lang/en"){return lookup_in_root(root,&format!("Lang/en/{file}"));}
- // Exact spelling is the common case and skips one directory listing per path component.
- let direct=root.join(relative);
- if direct.is_file(){return Some(direct);}
- let mut current=root.to_path_buf();
- for component in relative.split('/'){
-  if component.is_empty()||component=="."{continue;}
-  current=fs::read_dir(&current).ok()?.flatten().find(|e|
-   e.file_name().to_string_lossy().eq_ignore_ascii_case(component))?.path();
+ let (mut current,mut folder,mut old)=(root.to_path_buf(),true,false);
+ for component in relative.split('/').filter(|component|!component.is_empty()&&*component!=".") {
+  let list=listed(&current);
+  old|=list.at.elapsed()>LISTED;
+  let Some((path,is_folder))=list.names.get(&component.to_lowercase()) else{return old.then(||root.join(relative)).filter(|file|file.is_file())};
+  (current,folder)=(path.clone(),*is_folder);
  }
- current.is_file().then_some(current)
+ (!folder).then_some(current).filter(|file|!old||file.is_file())
 }
 pub fn resolve_game_ref(root:&Path,reference:&str)->Option<PathBuf>{
  // `base:` is the original game, also for a mod that has a file of that name.
@@ -96,8 +119,9 @@ pub enum Picture {
  /// With whether a surface that wears it is drawn blended, and whether it can be seen through nowhere.
  Blocks(dds::Blocks,bool,bool),
 }
-/// From how many pixels on a picture is packed that is not. Mods bring hundreds of PNG files, which took 8 GB of a graphics card.
-const LARGE:usize=1<<20;
+/// From how many pixels on a picture is packed that is not. Mods bring hundreds of PNG files, which took 8 GB of a graphics card;
+/// a sign or an icon loses more by it than it saves.
+const LARGE:usize=1<<14;
 pub fn picture(path:&Path)->Result<Picture,String>{
  let bytes=read(path).map_err(|e|e.to_string())?;
  let (width,height,pixels)=decode(path,&bytes)?;
@@ -109,23 +133,13 @@ pub fn picture(path:&Path)->Result<Picture,String>{
   None=>Picture::Pixels(width,height,pixels),
  })
 }
-/// Packs a picture in all of its sizes. The simplest way to find the colours of a block is a hundred times faster than the best one.
+/// Packs a picture in all of its sizes.
 fn pack(width:u32,height:u32,pixels:Vec<u8>,opaque:bool)->dds::Blocks{
- let (kind,format)=if opaque{(1,texpresso::Format::Bc1)}else{(3,texpresso::Format::Bc3)};
- let how=texpresso::Params{algorithm:texpresso::Algorithm::RangeFit,weigh_colour_by_alpha:true,..Default::default()};
  let mut levels=Vec::new();
  let mut level=(width,height,pixels);
  loop {
-  let (w,h)=(level.0 as usize,level.1 as usize);
-  let mut blocks=vec![0;format.compressed_size(w,h)];
-  // In strips of whole blocks, one for each core.
-  let rows=h.div_ceil(4).div_ceil(std::thread::available_parallelism().map_or(1,usize::from))*4;
-  std::thread::scope(|scope|for (strip,out) in level.2.chunks(rows*w*4).zip(blocks.chunks_mut(format.compressed_size(w,rows))) {
-   let mut work=move||format.compress(strip,w,strip.len()/(w*4),how,out);
-   if h>rows{scope.spawn(work);}else{work();}
-  });
-  levels.push(blocks);
-  if w.max(h)==1{return dds::Blocks{width,height,kind,levels};}
+  levels.push(dds::pack_blocks(level.0 as usize,level.1 as usize,&level.2,opaque));
+  if level.0.max(level.1)==1{return dds::Blocks{width,height,kind:if opaque{1}else{3},levels};}
   level=em4_render::world::half_image(level.0,level.1,&level.2);
  }
 }
@@ -404,40 +418,41 @@ fn units_of(root:&Path,mission:Option<u32>)->Vec<UnitSpec>{
  let label=|id:&str|texts.get(&format!("id_name_{}",id.to_lowercase())).cloned().unwrap_or_else(||id.to_string());
  for data in [Some(root.to_path_buf()),base_data(root).filter(|base|base!=root)].into_iter().flatten() {
   let Some(vehicles)=child(&data,"Units").and_then(|units|child(&units,"Vehicles")) else{continue};
-  let persons=child(&data,"Units").and_then(|units|child(&units,"Personnel")).map_or(HashMap::new(),|dir|folders(&dir).iter().flat_map(|group|folders(group)).filter_map(|unit|{
-   let text=sheet(&unit)?;
+  // There are hundreds of these small files.
+  let sheets=|dir:PathBuf|{let units:Vec<PathBuf>=folders(&dir).iter().flat_map(|group|folders(group)).collect();let read=on_all_cores(&units,|unit|sheet(unit));units.into_iter().zip(read)};
+  let persons=child(&data,"Units").and_then(|units|child(&units,"Personnel")).map_or(HashMap::new(),|dir|sheets(dir).filter_map(|(_,text)|{
+   let text=text?;
    let freeplay=text.find("<freeplay").unwrap_or(0);
    Some((attribute(&text,0,"unit","id")?.to_string(),(attribute(&text,freeplay,"prototype","name")?.to_string(),count(&text[freeplay..],"price"))))
   }).collect::<HashMap<_,_>>());
   let mut found=Vec::new();
-  for group in folders(&vehicles) {
-   for unit in folders(&group) {
-    let Some(text)=sheet(&unit) else{continue};
-    // Campaign and freeplay may name different prototypes and prices.
-    let freeplay=text.find("<freeplay").unwrap_or(0);
-    let from=match mission {
-     None=>freeplay,
-     Some(index)=>{
-      let named=|&at:&usize|attribute(&text,at,"missions","value").is_some_and(|list|list.split_whitespace().any(|number|number.parse()==Ok(index)));
-      let Some(at)=text[..freeplay].match_indices("<missions ").map(|(at,_)|at).find(named) else{continue};
-      at
-     },
-    };
-    if let (Some(name),Some(prototype))=(attribute(&text,0,"unit","id"),attribute(&text,from,"prototype","name")) {
-     let (usual,all)=crew(&text[from..]);
-     found.push(UnitSpec{name:name.to_string(),label:label(name),group:group.file_name().unwrap_or_default().to_string_lossy().into_owned(),prototype:prototype.to_string(),
-      crew:usual.iter().filter_map(|id|Some(persons.get(*id)?.0.clone())).collect(),
-      choices:all.iter().filter_map(|id|{let (prototype,price)=persons.get(*id)?.clone();Some((label(id),prototype,price))}).collect(),price:count(&text[from..],"price"),
-      places:["space","loadspace"].map(|tag|count(&text[from..],tag)),load:None});
-    }
+  for (unit,text) in sheets(vehicles) {
+   let (Some(text),Some(group))=(text,unit.parent()) else{continue};
+   // Campaign and freeplay may name different prototypes and prices.
+   let freeplay=text.find("<freeplay").unwrap_or(0);
+   let from=match mission {
+    None=>freeplay,
+    Some(index)=>{
+     let named=|&at:&usize|attribute(&text,at,"missions","value").is_some_and(|list|list.split_whitespace().any(|number|number.parse()==Ok(index)));
+     let Some(at)=text[..freeplay].match_indices("<missions ").map(|(at,_)|at).find(named) else{continue};
+     at
+    },
+   };
+   if let (Some(name),Some(prototype))=(attribute(&text,0,"unit","id"),attribute(&text,from,"prototype","name")) {
+    let (usual,all)=crew(&text[from..]);
+    found.push(UnitSpec{name:name.to_string(),label:label(name),group:group.file_name().unwrap_or_default().to_string_lossy().into_owned(),prototype:prototype.to_string(),
+     crew:usual.iter().filter_map(|id|Some(persons.get(*id)?.0.clone())).collect(),
+     choices:all.iter().filter_map(|id|{let (prototype,price)=persons.get(*id)?.clone();Some((label(id),prototype,price))}).collect(),price:count(&text[from..],"price"),
+     places:["space","loadspace"].map(|tag|count(&text[from..],tag)),load:None});
    }
   }
-  let kind=|unit:&UnitSpec|resolve_game_ref(root,&unit.prototype).and_then(|file|fs::read(file).ok()).and_then(|bytes|e4p_assembly::task_type(&bytes)).map(i64::from);
+  let mut kinds:Vec<Option<i64>>=on_all_cores(&found,|unit|resolve_game_ref(root,&unit.prototype).and_then(|file|fs::read(file).ok()).and_then(|bytes|e4p_assembly::task_type(&bytes)).map(i64::from));
   for (load,truck) in crate::scripts::RIDES {
-   let find=|kinds:i64|found.iter().position(|unit|kind(unit)==Some(kinds));
+   let find=|wanted:i64|kinds.iter().position(|kind|*kind==Some(wanted));
    if let (Some(load),Some(truck))=(find(load),find(truck)) {
     found[truck].load=Some((found[load].prototype.clone(),found[load].places));
     found.remove(load);
+    kinds.remove(load);
    }
   }
   if !found.is_empty(){return found;}
@@ -502,7 +517,8 @@ pub fn load_burnt(root:&Path,prototype:&str,full:bool)->Result<Mesh,String>{
 }
 /// A prototype that does not move, and apart from it what covers it: the storeys above the floor of a house that
 /// can be entered, placed as they sit on it, and the doors of such a house. All without the parts that are objects of their own.
-pub fn load_covered(root:&Path,prototype:&str)->Result<(Mesh,Option<Mesh>,Vec<(Attachment,Mesh)>),String>{
+pub type Covered=(Mesh,Option<Mesh>,Vec<(Attachment,Mesh)>);
+pub fn load_covered(root:&Path,prototype:&str)->Result<Covered,String>{
  let (mut mesh,parts)=load_parts(root,prototype)?;
  let house=parts.iter().any(|(place,_)|place.category=="ceiling");
  let (mut cover,mut doors):(Option<Mesh>,_)=(None,Vec::new());
@@ -728,9 +744,15 @@ mod tests {
    [(["doctor_m","medic","doctor_m"].map(|file|format!("mod:p/{file}.e4p")).to_vec(),[3,9]),(vec![],[0,0])]);
   fs::remove_dir_all(base).unwrap();
  }
+ #[test] fn work_for_all_cores_comes_back_in_order(){
+  let numbers:Vec<u32>=(0..1000).collect();
+  assert_eq!(on_all_cores(&numbers,|n|n*2),numbers.iter().map(|n|n*2).collect::<Vec<_>>());
+  assert!(on_all_cores(&[] as &[u32],|n|*n).is_empty());
+ }
  #[test] fn a_packed_picture_looks_like_the_one_it_was_made_of(){
-  let pixels:Vec<u8>=(0..16*8).flat_map(|at|[(at%16*16) as u8,90,(at/16*2) as u8,255]).collect();
   for (kind,opaque) in [(1,true),(3,false)] {
+   // Red rises where blue falls.
+   let pixels:Vec<u8>=(0..16*8).flat_map(|at|[(at%16*16) as u8,90,240-(at%16*16) as u8,if opaque{255}else{40+(at%16*8+at/16) as u8}]).collect();
    let blocks=pack(16,8,pixels.clone(),opaque);
    assert_eq!((blocks.kind,blocks.levels.len()),(kind,5));
    // Read back by the decoder of the game's own pictures.
@@ -739,7 +761,7 @@ mod tests {
    file.extend(&blocks.levels[0]);
    let back=dds::decode_dds(&file).unwrap().pixels;
    let off=back.iter().zip(&pixels).map(|(a,b)|a.abs_diff(*b)).max().unwrap();
-   assert!(off<40,"{off}");
+   assert!(off<12,"{off}");
   }
  }
  #[test] fn packed_and_plain_files_read_the_same(){

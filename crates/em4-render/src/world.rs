@@ -84,7 +84,7 @@ struct CameraUniform {view_proj:Mat4,terrain:[f32;4],
 #[derive(Clone,Copy,PartialEq)]
 enum Surface {Solid,Shiny,Water,Glass,Blended,Pane,Glow,Lamp}
 struct Texture {view:wgpu::TextureView,bind:wgpu::BindGroup,surface:Surface}
-struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,instances:wgpu::Buffer,
+struct Model {vertices:Span,indices:Span,batches:Vec<Batch>,instances:Span,
  /// Where each instance stands, and 0 for one that is not drawn.
  places:Vec<[f32;4]>}
 /// What a particle does to what is behind it.
@@ -92,6 +92,12 @@ struct Model {vertices:wgpu::Buffer,indices:wgpu::Buffer,batches:Vec<Batch>,inst
 pub enum Air {Covers,Adds,Bends}
 struct Cloud {texture:TextureId,air:Air,particles:wgpu::Buffer,room:u32,count:u32}
 struct Terrain {vertices:wgpu::Buffer,indices:wgpu::Buffer,index_count:u32,bind:wgpu::BindGroup}
+
+/// A piece of a buffer that many models share. wgpu makes each buffer as large as the next power of two.
+struct Span {buffer:Arc<wgpu::Buffer>,range:std::ops::Range<u64>}
+impl Span {fn slice(&self)->wgpu::BufferSlice<'_>{self.buffer.slice(self.range.clone())}}
+/// How large the buffers are that models share. wgpu takes memory for smaller ones in advance, up to twice as much as it needs.
+const SHARED:u64=33<<20;
 
 const DEPTH:wgpu::TextureFormat=wgpu::TextureFormat::Depth32Float;
 
@@ -109,8 +115,10 @@ impl Uploads {
 }
 
 /// How many bytes of textures may wait to be sent off.
-const WAITING:usize=256<<20;
+const WAITING:usize=32<<20;
 pub struct WorldRenderer {
+ // It goes first, as memory cannot be given back to a card that is closed.
+ shelf:crate::memory::Shelf,
  gpu:crate::Gpu,depth:wgpu::TextureView,
  /// A copy of the picture for what bends it, if the window can be copied from.
  behind:Option<wgpu::Texture>,
@@ -130,6 +138,8 @@ pub struct WorldRenderer {
  textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,terrain:Option<Terrain>,
  /// Bytes of textures that were handed over and not sent off yet.
  waiting:usize,
+ /// The buffer that takes the next models, how full it is, and what of that has yet to be sent.
+ shared:Option<(Arc<wgpu::Buffer>,u64,Vec<u8>)>,
  uploads:Uploads,
 }
 
@@ -254,7 +264,7 @@ impl WorldRenderer {
   let fall=pipeline("rain and snow",&texture_layout,"vs_fall","fs_fall",&[],wgpu::BlendState::ALPHA_BLENDING,false);
   let (depth,behind)=(depth_view(device,&gpu.config),behind(device,&gpu.config));
   Ok(Self{gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   solid,shiny,water,glass,blended,pane,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),waiting:0,terrain_pipeline,smoke,fire,haze,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None,uploads:Uploads::default()})
+   solid,shiny,water,glass,blended,pane,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,terrain_pipeline,smoke,fire,haze,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None,uploads:Uploads::default()})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -327,9 +337,10 @@ impl WorldRenderer {
   let limit=device.limits().max_texture_dimension_2d;
   if width>limit||height>limit{return Err(format!("texture {width}x{height} exceeds the GPU limit {limit}"));}
   let (format,size)=match kind {1=>(wgpu::TextureFormat::Bc1RgbaUnormSrgb,8),2=>(wgpu::TextureFormat::Bc2RgbaUnormSrgb,16),_=>(wgpu::TextureFormat::Bc3RgbaUnormSrgb,16)};
-  let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("model texture"),
+  let desc=wgpu::TextureDescriptor{label:Some("model texture"),
    size:wgpu::Extent3d{width,height,depth_or_array_layers:1},mip_level_count:levels.len() as u32,sample_count:1,
-   dimension:wgpu::TextureDimension::D2,format,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+   dimension:wgpu::TextureDimension::D2,format,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]};
+  let texture=self.shelf.texture(device,&desc).unwrap_or_else(||device.create_texture(&desc));
   for (mip,level) in levels.iter().enumerate() {
    let [across,down]=[width,height].map(|side|(side>>mip).max(1).div_ceil(4));
    queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:mip as u32,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
@@ -340,10 +351,8 @@ impl WorldRenderer {
  }
  /// Takes in a texture for which `bytes` were handed over.
  fn keep(&mut self,texture:wgpu::Texture,blended:bool,bytes:usize)->TextureId{
-  let (device,queue)=(&self.gpu.device,&self.gpu.queue);
-  // wgpu keeps a copy of all that is handed over until something is submitted, which a map only does once it is loaded.
-  self.waiting+=bytes;
-  if self.waiting>=WAITING{self.waiting=0;queue.submit([]);device.poll(wgpu::Maintain::Wait);}
+  self.wait(bytes);
+  let device=&self.gpu.device;
   let view=texture.create_view(&Default::default());
   let bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("model texture"),layout:&self.texture_layout,entries:&[
    wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
@@ -407,22 +416,43 @@ impl WorldRenderer {
 
  /// One mesh drawn once per instance transform.
  pub fn add_model(&mut self,vertices:&[ModelVertex],indices:&[u32],batches:Vec<Batch>,instances:&[Mat4])->ModelId{
-  let device=&self.gpu.device;
-  self.models.push(Model{
-   vertices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model vertices"),contents:bytemuck::cast_slice(vertices),
-    usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST}),
-   indices:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model indices"),contents:bytemuck::cast_slice(indices),usage:wgpu::BufferUsages::INDEX}),
-   batches,
-   instances:device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("model instances"),contents:bytemuck::cast_slice(instances),
-    usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST}),
+  let [vertices,indices,placed]=self.share([bytemuck::cast_slice(vertices),bytemuck::cast_slice(indices),bytemuck::cast_slice(instances)]);
+  self.models.push(Model{vertices,indices,batches,instances:placed,
    places:instances.iter().map(|place|place[3]).collect()});
   ModelId(self.models.len()-1)
+ }
+ /// Puts these one behind the other into the buffer models share.
+ fn share(&mut self,parts:[&[u8];3])->[Span;3]{
+  let size=parts.iter().map(|part|part.len() as u64).sum::<u64>();
+  if self.shared.as_ref().is_some_and(|(_,used,_)|used+size>SHARED){self.send_shared();self.shared=None;}
+  let device=&self.gpu.device;
+  let (buffer,used,unsent)=self.shared.get_or_insert_with(||(Arc::new(device.create_buffer(&wgpu::BufferDescriptor{label:Some("models"),size:size.max(SHARED),
+   usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::INDEX|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false})),0,Vec::new()));
+  parts.map(|part|{
+   unsent.extend(part);
+   let from=std::mem::replace(used,*used+part.len() as u64);
+   Span{buffer:buffer.clone(),range:from..*used}
+  })
+ }
+ /// Sends the models that were added. In one piece, as each one makes a buffer of its own on the graphics card.
+ fn send_shared(&mut self){
+  let Some((buffer,used,unsent))=&mut self.shared else{return};
+  if unsent.is_empty(){return;}
+  self.gpu.queue.write_buffer(buffer,*used-unsent.len() as u64,unsent);
+  let sent=std::mem::take(unsent).len();
+  self.wait(sent);
+ }
+ /// Sends off what was handed over once it is much: wgpu keeps a copy of it until something is submitted, which a map only
+ /// does once it is loaded.
+ fn wait(&mut self,bytes:usize){
+  self.waiting+=bytes;
+  if self.waiting>=WAITING{self.waiting=0;self.gpu.queue.submit([]);self.gpu.device.poll(wgpu::Maintain::Wait);}
  }
  /// Bends a model, all its instances at once. It takes the vertices the model was added with, elsewhere.
  pub fn set_vertices(&mut self,model:ModelId,vertices:&[ModelVertex]){
   let bytes=bytemuck::cast_slice(vertices);
-  let buffer=&self.models[model.0].vertices;
-  if bytes.len() as u64==buffer.size(){self.uploads.add(Target::Vertices(model.0),0,bytes);}
+  let room=&self.models[model.0].vertices.range;
+  if bytes.len() as u64==room.end-room.start{self.uploads.add(Target::Vertices(model.0),0,bytes);}
  }
  /// Moves one instance of a model; how many there are is fixed when it is added.
  pub fn set_instance(&mut self,model:ModelId,index:u32,transform:Mat4){
@@ -452,6 +482,7 @@ impl WorldRenderer {
  }
  /// The commands that bring everything to where it belongs since the last picture.
  fn copies(&mut self)->wgpu::CommandBuffer{
+  self.send_shared();
   let (device,up)=(&self.gpu.device,&mut self.uploads);
   let mut encoder=device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("uploads")});
   let size=up.bytes.len() as u64;
@@ -462,8 +493,8 @@ impl WorldRenderer {
    };
    self.gpu.queue.write_buffer(&buffer,0,&up.bytes);
    for (target,offset,range) in up.targets.drain(..) {
-    let to=match target{Target::Vertices(i)=>&self.models[i].vertices,Target::Instances(i)=>&self.models[i].instances,Target::Particles(i)=>&self.clouds[i].particles};
-    encoder.copy_buffer_to_buffer(&buffer,range.start as u64,to,offset,range.len() as u64);
+    let (to,from)=match target{Target::Vertices(i)=>{let span=&self.models[i].vertices;(&*span.buffer,span.range.start)},Target::Instances(i)=>{let span=&self.models[i].instances;(&*span.buffer,span.range.start)},Target::Particles(i)=>(&self.clouds[i].particles,0)};
+    encoder.copy_buffer_to_buffer(&buffer,range.start as u64,to,from+offset,range.len() as u64);
    }
    up.bytes.clear();
    up.buffer=Some(buffer);
@@ -518,9 +549,9 @@ impl WorldRenderer {
     for m in &self.models {
      // Most of what is hidden is a model of its own, which need not be drawn at all.
      if m.places.iter().all(|place|place[3]==0.0)||!m.batches.iter().any(|b|self.textures[b.texture.0].surface==wanted){continue;}
-     pass.set_vertex_buffer(0,m.vertices.slice(..));
-     pass.set_vertex_buffer(1,m.instances.slice(..));
-     pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);
+     pass.set_vertex_buffer(0,m.vertices.slice());
+     pass.set_vertex_buffer(1,m.instances.slice());
+     pass.set_index_buffer(m.indices.slice(),wgpu::IndexFormat::Uint32);
      for b in &m.batches {
       let texture=&self.textures[b.texture.0];
       if texture.surface!=wanted{continue;}

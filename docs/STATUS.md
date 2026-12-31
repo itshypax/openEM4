@@ -38,7 +38,9 @@ The drum of a concrete mixer turns and crews shift about while they stand; those
 
 ### Shine and transparency
 
-DDS files go to the graphics card packed as they are, with the smaller sizes they bring. PNG, TGA and JPEG files of a megapixel or more are packed while a map loads. The free map of BFERF, which has 844 PNG files, takes 2.7 GB of the graphics card that way and 8.4 GB without it; AUBPlus takes 2.1 GB, the free map of the game half a gigabyte.
+DDS files go to the graphics card packed as they are, with the smaller sizes they bring. PNG, TGA and JPEG files of more than 128 x 128 pixels are packed while a map loads. Textures lie one right behind the other in large blocks of memory, and models share large buffers. wgpu gives each a place of its own instead, which it rounds up to a power of two. On a card without Vulkan the textures are still placed by wgpu. The free map of BFERF, which has 844 PNG files, takes 1.6 GB of the graphics card, AUBPlus takes 1.0 GB, the free map of the game half a gigabyte.
+
+A map is read by all cores of the processor: prototypes, models, pictures, scripts and the ground that things stand on. With the files in the cache of Windows and 16 cores the free map of BFERF shows after about 5 seconds and that of AUBPlus after about 4. The first start after the computer was switched on takes longer, as the files come from the disk; how much has not been measured.
 
 The alpha of a texture says how much one sees of a surface, unless the prototype has `AlphaReflection` 1: there it says how much the place shines, and the surface is drawn solid with the sky on it: `alpha_spec.dds`, a picture of a mirror ball with clouds and the sun, looked up by where the view is thrown back to. Which picture belongs to the field is taken from its name. With `Reflection` 1, which many vehicles have, the sky of `reflection_spec.dds` shows everywhere, on glass and puddles too, which stay as clear as their alpha says. Nearly all of these vehicles have doors without the field; a door takes the shine of its vehicle. How strong the original shines has not been compared.
 
