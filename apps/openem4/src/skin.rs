@@ -14,7 +14,9 @@ pub fn bold(size:f32)->FontId{FontId::new(size,FontFamily::Name("bold".into()))}
 
 /// How an item looks, by itself or in one of the states of a button.
 #[derive(Clone,Debug,PartialEq)]
-struct Look{image:String,tint:Color32,text:String,align:Align2,size:f32,bold:bool,colour:Color32}
+struct Look{image:String,tint:Color32,text:String,align:Align2,size:f32,bold:bool,colour:Color32,
+ /// How much of the field stays free of text: left, top, right and bottom.
+ margin:[f32;4]}
 /// One entry of a dialog file. Its place is that inside the one it lies in.
 #[derive(Clone,Debug)]
 pub struct Item{pub id:String,kind:String,pub at:Vec2,pub size:Vec2,look:Look,states:Vec<(String,Look)>,tip:String,pub inside:Vec<Item>}
@@ -89,10 +91,11 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
   // The size is the number in the name of the font, in points of a screen with 96 to the inch.
   let points=font.split(|c:char|!c.is_ascii_digit()).filter_map(|part|part.parse::<f32>().ok()).next().unwrap_or(8.0);
   let written=has("text");
+  let margin=["left","top","right","bottom"].map(|side|has(&format!("textmargin{side}")).parse().unwrap_or(0.0));
   Look{image:has("image").into(),tint:colour(has("imagecolor")).unwrap_or(Color32::WHITE),
    text:if let Some(text)=texts.get(&written.to_lowercase()){text.clone()}else if written.starts_with("ID_")||written.starts_with('('){String::new()}else{written.into()},
    align:Align2([match has("texthalign"){"right"=>Align::Max,"center"=>Align::Center,"" if middle=>Align::Center,_=>Align::Min},match has("textvalign"){"bottom"=>Align::Max,"center"=>Align::Center,"" if middle=>Align::Center,_=>Align::Min}]),
-   size:points*96.0/72.0,bold:font.contains("bold"),colour:colour(has("textcolor")).or_else(||colour(has("color"))).unwrap_or(Color32::WHITE)}
+   size:points*96.0/72.0,bold:font.contains("bold"),colour:colour(has("textcolor")).or_else(||colour(has("color"))).unwrap_or(Color32::WHITE),margin}
  };
  const STATES:[&str;6]=["normal","highlighted","pressed","true","false","disabled"];
  let mut styles=HashMap::new();
@@ -111,7 +114,18 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
   while let Some(item)=stack.pop() {
    let done=item.kind==name;
    let Some(parent)=stack.last_mut() else{return Some(item)};
-   if STATES.contains(&item.kind.as_str()){parent.states.push((item.kind,item.look));}else{parent.inside.push(item);}
+   if STATES.contains(&item.kind.as_str()) {
+    let mut look=item.look;
+    // Some states have their picture and their text as items of their own.
+    for inner in item.inside {
+     if look.image.is_empty(){look.image=inner.look.image.clone();}
+     if look.text.is_empty()&&!inner.look.text.is_empty() {
+      let right=parent.size.x-inner.at.x-inner.size.x;
+      look=Look{image:look.image,tint:look.tint,margin:[inner.at.x,inner.at.y,right,0.0],..inner.look};
+     }
+    }
+    parent.states.push((item.kind,look));
+   }else{parent.inside.push(item);}
    if done{break;}
   }
  }
@@ -176,24 +190,33 @@ fn likeness(names:&[String],prototype:&str)->Option<usize>{
  })
 }
 impl Skin {
+ /// The dialogs of these files with the texts of game and mod in them.
+ fn dialogs(root:&Path,texts:&HashMap<String,String>,wanted:&[(&'static str,&str)])->HashMap<&'static str,Item>{
+  let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
+  // Where a mod has one that cannot be read, that of the game does.
+  wanted.iter().filter_map(|&(name,path)|Some((name,[FOLDER,"base:UI/Game/"].into_iter().find_map(|folder|read(&file(&format!("{folder}{path}"))?,&file,texts))?))).collect()
+ }
+ fn texts(root:&Path)->HashMap<String,String>{
+  // A mod often brings only the texts it changes.
+  [assets::base_data(root),Some(root.to_path_buf())].into_iter().flatten()
+   .flat_map(|data|scripts::files(&data.join(assets::language(&data)),"xml")).filter_map(|file|assets::read_text(&file).ok())
+   .flat_map(|text|scripts::strings(&text)).map(|(key,text)|(key,text.replace("\\n","\n"))).collect()
+ }
+ /// The pages of the main menu.
+ pub fn menu(root:&Path)->Skin{
+  let dialogs=Self::dialogs(root,&Self::texts(root),&[("mainmenu","MainMenu/mainmenu.xml"),("page","MainMenu/Freeplay/freeplaymenu.xml")]);
+  Skin{root:root.into(),dialogs,..Skin::default()}
+ }
  pub fn load(root:&Path)->Skin{
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
-  // A mod often brings only the texts it changes.
-  let texts:HashMap<String,String>=[assets::base_data(root),Some(root.to_path_buf())].into_iter().flatten()
-   .flat_map(|data|scripts::files(&data.join(assets::language(&data)),"xml")).filter_map(|file|assets::read_text(&file).ok())
-   .flat_map(|text|scripts::strings(&text)).map(|(key,text)|(key,text.replace("\\n","\n"))).collect();
-  let dialogs=[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
-   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml")]
-   .into_iter().filter_map(|(name,path)|{
-    // Where a mod has one that cannot be read, that of the game does.
-    let mut dialog=[FOLDER,"base:UI/Game/"].into_iter().find_map(|folder|read(&file(&format!("{folder}{path}"))?,&file,&texts))?;
-    // The game has the third camera button above the map and not beside the other two.
-    if let Some(buttons)=dialog.inside.iter_mut().find(|item|item.id=="radarbox") {
-     let row=buttons.inside.iter().find(|item|item.id=="radar_position1").map(|item|item.at.y);
-     if let Some((third,row))=buttons.inside.iter_mut().find(|item|item.id=="radar_position3").zip(row){third.at.y=row;}
-    }
-    Some((name,dialog))
-   }).collect();
+  let texts=Self::texts(root);
+  let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
+   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml")]);
+  // The game has the third camera button above the map and not beside the other two.
+  if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {
+   let row=buttons.inside.iter().find(|item|item.id=="radar_position1").map(|item|item.at.y);
+   if let Some((third,row))=buttons.inside.iter_mut().find(|item|item.id=="radar_position3").zip(row){third.at.y=row;}
+  }
   let names:HashMap<String,String>=["base:","mod:"].into_iter().filter_map(|from|file(&format!("{from}Lang/de/infotexts.xml"))).flat_map(|text|scripts::strings(&text)).collect();
   let (mut faces,mut gear)=(HashMap::new(),HashMap::new());
   for data in [assets::base_data(root),Some(root.to_path_buf())].into_iter().flatten() {
@@ -334,7 +357,12 @@ impl Skin {
    if !text.is_empty()&&!matches!(item.kind.as_str(),"box"|"textedit") {
     let font=if look.bold{bold(look.size*scale)}else{FontId::proportional(look.size*scale)};
     let (painter,colour)=(ui.painter().with_clip_rect(field.expand(2.0*scale)),wanted.tint.unwrap_or(look.colour));
-    let inner=field.shrink2(vec2(2.0*scale,0.0));
+    let mut inner=field.shrink2(vec2(2.0*scale,0.0));
+    if wanted.text.is_none(){let [left,top,right,bottom]=look.margin;
+     // The letters of the game begin this much below the upper edge of their line, judged by where its buttons have room for them.
+     let top=if look.margin==[0.0;4]{0.0}else{top+look.size*0.35};
+     inner=Rect::from_min_max(inner.min+vec2(left,top)*scale,inner.max-vec2(right,bottom)*scale);
+    }
     if button&&wanted.text.is_some(){let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(Align2::CENTER_CENTER.anchor_size(inner.center(),words.size()).min,words,colour);}
     // What has room for several lines fills them.
     else if item.size.y>look.size*2.5{let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(look.align.align_size_within_rect(words.size(),inner).min,words,colour);}

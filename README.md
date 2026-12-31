@@ -8,7 +8,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**82 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**83 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
 <img src="docs/progress/80.svg" width="640" alt="">
 
@@ -19,7 +19,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/80.svg" width="300" alt=""> | **82 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **95 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/70.svg" width="300" alt=""> | **70 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
@@ -91,7 +91,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Menu with campaign, maps, mods and training | |
+| Main menu of the game with campaign, maps, mods and training; maps load behind it before the click | |
 | Windows of the game, drawn from its own files or those of the mod: commands, crew, vehicle lists, overview map, result of a mission | The windows for the incidents and the pause are openEM4's own |
 | Game speed up to three times, and six groups of units | |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |

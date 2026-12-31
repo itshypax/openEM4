@@ -1,14 +1,17 @@
 //! What starts without a map: the missions and maps of the game and its mods to choose from.
-use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,sync::Arc,time::{Duration,Instant,SystemTime}};
-use egui::{Color32,RichText};
+use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,rc::Rc,sync::Arc,time::{Duration,Instant,SystemTime}};
+use egui::Color32;
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
-use crate::{assets,coop,curtain::Behind,hud,music,overlay::Overlay,scripts,settings::Settings,voices::{Screen,Theatre}};
+use crate::{assets,coop,curtain::Behind,hud,music,overlay::Overlay,scripts,settings::Settings,skin::{bold,Show,Skin},voices::{Screen,Theatre}};
 
 /// A map to play, with the name the player reads.
 #[derive(Clone,Debug,PartialEq)]
 struct Entry{label:String,map:PathBuf}
 /// The game or a mod with its missions in the order of the campaign and its other maps.
-struct Source{name:String,awards:Vec<String>,missions:Vec<Entry>,maps:Vec<Entry>}
+struct Source{name:String,
+ /// The picture a mod shows itself with.
+ icon:PathBuf,
+ awards:Vec<String>,missions:Vec<Entry>,maps:Vec<Entry>}
 /// Maps nobody plays alone, by how their names begin: those of the multiplayer, what the editor saved and the picture behind
 /// the campaign.
 const LEFT_OUT:[&str;3]=["multiplayer","autosave","campaign"];
@@ -23,6 +26,7 @@ pub(crate) fn state_dir()->Option<PathBuf>{
 }
 /// What the menu calls the maps the player changed.
 const OWN:&str="Eigene Karten";
+const GAME:&str="Hauptspiel";
 /// Where the maps go that the player changed.
 pub(crate) fn own_maps()->Option<PathBuf>{state_dir().map(|dir|dir.join("maps"))}
 fn is_game(folder:&Path)->bool{folder.join("Data/Specs").is_dir()&&folder.join("Data/Maps").is_dir()}
@@ -161,7 +165,7 @@ fn source(name:String,root:&Path)->Source{
  }).collect();
  // The training comes first, and the free play before maps that only have a file name.
  maps.sort_by_key(|entry|(entry.label!="Training",!entry.label.starts_with("Freies Spiel"),entry.label.to_lowercase()));
- Source{awards:awards(root,&won()),name,missions,maps}
+ Source{awards:awards(root,&won()),name,icon:root.join("e4mod.dds"),missions,maps}
 }
 /// The game first, then its mods by name, each if it has something to play.
 fn sources(game:&Path)->Vec<Source>{
@@ -171,8 +175,8 @@ fn sources(game:&Path)->Vec<Source>{
  let mut own:Vec<Entry>=own_maps().and_then(|folder|fs::read_dir(folder).ok()).into_iter().flatten().flatten().map(|entry|entry.path()).filter(|map|map.extension().is_some_and(|kind|kind=="e4m"))
   .filter_map(|map|Some(Entry{label:map.file_stem()?.to_string_lossy().into_owned(),map})).collect();
  own.sort_by_key(|entry|entry.label.to_lowercase());
- let own=Source{name:OWN.into(),awards:Vec::new(),missions:Vec::new(),maps:own};
- [source("Hauptspiel".into(),&game.join("Data")),own].into_iter().chain(mods).filter(|source|!source.missions.is_empty()||!source.maps.is_empty()).collect()
+ let own=Source{name:OWN.into(),icon:PathBuf::new(),awards:Vec::new(),missions:Vec::new(),maps:own};
+ [source(GAME.into(),&game.join("Data")),own].into_iter().chain(mods).filter(|source|!source.missions.is_empty()||!source.maps.is_empty()).collect()
 }
 
 /// The mission of the campaign that follows on this one.
@@ -271,9 +275,34 @@ pub fn join(map:&Path,address:&str,name:&str,word:&str,view:Option<[f32;5]>)->st
  Command::new(env::current_exe()?).args(arguments(env::args().skip(1),Some(map),None)).args(["--join",address.trim(),"--name",name.trim()]).args(view.into_iter().flatten()).env(coop::PASSWORD,word).spawn().map(|_|())
 }
 
+/// What the menu shows: its first page or what one of the buttons there leads to.
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum Page{Main,Campaign,Free,Join,Mods,
+ /// One of the sources.
+ Mod(usize),Games,Settings,About}
+/// The pages by the buttons of the game that lead there, with their titles and what the menu says about them.
+const PAGES:[(&str,Page,&str,&str);7]=[
+ ("startgame",Page::Campaign,"Kampagne","Die Missionen des Spiels in ihrer Reihenfolge. Jede lässt sich einzeln starten."),
+ ("freeplay",Page::Free,"Freies Spiel","Das Training, das freie Spiel und deine eigenen Karten."),
+ ("multiplayer",Page::Join,"Bei jemandem mitspielen","Dem Spiel von jemand anderem beitreten. Dein eigenes öffnest du im Pausenfenster für andere."),
+ ("mods",Page::Mods,"Mods","Die Karten und Missionen deiner Mods."),
+ ("options",Page::Settings,"Einstellungen","Lautstärke, Musik, Größe der Fenster und Vollbild."),
+ ("savegames",Page::Games,"Spielstände","Gespeicherte Spiele fortsetzen oder löschen."),
+ ("credits",Page::About,"Über openEM4","Was openEM4 ist und woher die Bilder und Töne kommen.")];
+/// The part of a page of the game that is empty, in the units of its file, and the device around the screen and the screen itself: middle and size.
+const FIELD:egui::Rect=egui::Rect{min:egui::pos2(255.0,301.0),max:egui::pos2(776.0,473.0)};
+const DEVICE:[egui::Vec2;2]=[egui::vec2(513.0,385.0),egui::vec2(890.0,535.0)];
+const SCREEN:[egui::Vec2;2]=[egui::vec2(513.0,363.0),egui::vec2(600.0,385.0)];
+/// How large the page of the game is drawn where the text on it has its usual size.
+const USUAL:f32=1.5;
+/// What the player did on a page: the map he clicked with the saved game to take up, one of his own he deleted, the one
+/// the pointer is on and the one he will probably click next.
+#[derive(Default)]
+struct Wish{picked:Option<(PathBuf,Option<PathBuf>)>,dropped:Option<PathBuf>,aimed:Option<PathBuf>,likely:Option<PathBuf>}
+
 /// How long the pointer rests on a map before it is loaded.
 const AIMED:Duration=Duration::from_millis(250);
-struct Menu{game:Option<PathBuf>,together:Together,
+struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Together,
  /// The map that loads while the player still looks around, and whether it was clicked.
  behind:Option<Behind>,going:bool,
  /// The map the pointer is on and since when.
@@ -281,12 +310,13 @@ struct Menu{game:Option<PathBuf>,together:Together,
  /// The search for the map of a game that is to be joined, which would hold up the picture.
  looking:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,
  /// The map the player wants to change.
- edited:Option<PathBuf>,typed:String,sources:Vec<Source>,chosen:usize,won:Won,settings:Settings,problem:Option<String>,
+ edited:Option<PathBuf>,typed:String,sources:Vec<Source>,won:Won,settings:Settings,problem:Option<String>,
  /// The saved games of each map that was listed.
  kept:HashMap<PathBuf,Vec<Kept>>}
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
-  Menu{behind:None,going:false,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),chosen:0,won:won(),settings,problem:None,kept:HashMap::new(),game}
+  let skin=Rc::new(game.as_deref().map_or_else(Skin::default,|game|Skin::menu(&game.join("Data"))));
+  Menu{page:Page::Main,quits:false,skin,behind:None,going:false,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
  /// Loads a map that is likely to be wanted. One at a time, as a large mod fills gigabytes of memory.
  fn prepare(&mut self,map:&Path,game:Option<&Path>){
@@ -311,7 +341,6 @@ impl Menu {
  }
  /// The map the player clicked, and the saved game to take up. What is behind the menu shows through it.
  fn draw(&mut self,ctx:&egui::Context,behind:Option<&egui::TextureHandle>)->Option<(PathBuf,Option<PathBuf>)>{
-  let (mut picked,mut dropped,mut aimed)=(None,None,None);
   if self.game.is_none() {
    egui::CentralPanel::default().show(ctx,|ui|{
     ui.heading("openEM4");
@@ -332,88 +361,23 @@ impl Menu {
    });
    return None;
   }
-  let (mut aside,mut centre)=(egui::Frame::side_top_panel(&ctx.style()),egui::Frame::central_panel(&ctx.style()));
   if let Some(picture)=behind {
    let whole=ctx.screen_rect();
    let shape=whole.width()/whole.height().max(1.0);
    let seen=egui::vec2((shape/BACKDROP).min(1.0),(BACKDROP/shape).min(1.0));
    ctx.layer_painter(egui::LayerId::background()).image(picture.id(),whole,egui::Rect::from_center_size(egui::pos2(0.5,0.5),seen),Color32::WHITE);
-   (aside.fill,centre.fill)=(Color32::from_black_alpha(215),Color32::from_black_alpha(200));
   }
-  let mut likely=None;
-  egui::SidePanel::left("sources").frame(aside).resizable(false).exact_width(300.0).show(ctx,|ui|{
-   ui.add_space(16.0);
-   ui.heading("openEM4");
-   ui.add_space(8.0);
-   egui::TopBottomPanel::bottom("settings").frame(egui::Frame::none()).show_separator_line(false).show_inside(ui,|ui|{
-    ui.add_space(8.0);
-    ui.weak("Bei jemandem mitspielen");
-    ui.add(egui::TextEdit::singleline(&mut self.together.address).hint_text("Adresse des Gastgebers").char_limit(100)).on_hover_text("Der Gastgeber öffnet sein Spiel im Pausenfenster und liest dort die Adresse ab.");
-    ui.add(egui::TextEdit::singleline(&mut self.together.name).hint_text("Dein Name").char_limit(24));
-    ui.add(egui::TextEdit::singleline(&mut self.together.word).password(true).hint_text("Passwort, wenn es eins gibt").char_limit(64));
-    let ready=self.looking.is_none()&&!self.together.address.trim().is_empty();
-    if ui.add_enabled(ready,egui::Button::new(if self.looking.is_some(){"Verbinde ..."}else{"Beitreten"})).clicked() {
-     self.problem=self.together.save().err().map(|error|format!("Die Adresse lässt sich nicht merken ({error})."));
-     let maps:Vec<PathBuf>=self.sources.iter().flat_map(|source|source.maps.iter().chain(&source.missions)).map(|entry|entry.map.clone()).collect();
-     let (address,word,(to,from))=(self.together.address.clone(),self.together.word.clone(),std::sync::mpsc::channel());
-     std::thread::spawn(move ||to.send(coop::look(&address,&word,maps)));
-     self.looking=Some(from);
-    }
-    ui.add_space(12.0);
-    ui.weak("Einstellungen");
-    if self.settings.show(ui){
-     // What loads behind the menu has the settings from before.
-     if !self.going{self.behind=None;}
-     if let Err(error)=self.settings.save(){self.problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
-    }
-    ui.add_space(12.0);
+  let mut wish=Wish::default();
+  if ctx.input(|input|input.key_pressed(egui::Key::Escape)){self.back();}
+  if ["mainmenu","page"].iter().all(|name|self.skin.dialog(name).is_some()){self.device(ctx,&mut wish);}else {
+   // Without the pages of the game there are plain ones.
+   egui::CentralPanel::default().show(ctx,|ui|{
+    ui.horizontal_wrapped(|ui|for (_,page,title,_) in PAGES{if ui.selectable_label(self.page==page,title).clicked(){self.page=page;}});
+    ui.separator();
+    self.content(ui,&mut wish);
    });
-   egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (i,source) in self.sources.iter().enumerate() {
-    if i>0&&source.name!=OWN&&(i==1||self.sources[i-1].name==OWN){ui.add_space(8.0);ui.weak("Mods");}
-    if ui.selectable_label(self.chosen==i,&source.name).clicked(){self.chosen=i;likely=source.maps.first().map(|entry|entry.map.clone());}
-   });
-  });
-  egui::CentralPanel::default().frame(centre).show(ctx,|ui|{
-   let Some(source)=self.sources.get(self.chosen) else{return};
-   ui.add_space(8.0);
-   ui.heading(&source.name);
-   if let Some(problem)=&self.problem{ui.colored_label(Color32::from_rgb(235,120,100),problem);}
-   egui::ScrollArea::vertical().auto_shrink([false;2]).id_source(self.chosen).show(ui,|ui|{
-    for (title,entries) in [("Karten",&source.maps),("Missionen",&source.missions)] {
-     if entries.is_empty(){continue;}
-     ui.add_space(12.0);
-     ui.label(RichText::new(title).strong());
-     if title=="Missionen"{for award in &source.awards{ui.colored_label(Color32::from_rgb(235,200,90),award);}}
-     for (i,entry) in entries.iter().enumerate() {
-      let mission=title=="Missionen";
-      let done=mark(&entry.map).filter(|_|mission).and_then(|mark|self.won.get(&mark));
-      let label=if mission{format!("{}. {}",i+1,entry.label)}else{entry.label.clone()};
-      ui.horizontal(|ui|{
-       if ui.allocate_ui_with_layout(egui::vec2(350.0,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|{
-        let button=ui.button(label);
-        if button.hovered(){aimed=Some(entry.map.clone());}
-        button
-       }).inner.clicked(){picked=Some((entry.map.clone(),None));}
-       if ui.button("Bearbeiten").on_hover_text("Objekte setzen, verschieben und entfernen. Gespeichert wird eine eigene Karte, das Spiel bleibt, wie es ist.").clicked(){self.edited=Some(entry.map.clone());}
-       let kept=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map));
-       if let Some(last)=kept.first() {
-        if ui.button("Fortsetzen").on_hover_text(format!("Spielstand laden: {}",last.label(SystemTime::now()))).clicked(){picked=Some((entry.map.clone(),Some(last.file.clone())));}
-       }
-       let mut gone=None;
-       if !kept.is_empty() {
-        ui.menu_button("Spielstände",|ui|match choose(ui,kept){Some(Choice::Load(file))=>picked=Some((entry.map.clone(),Some(file))),Some(Choice::Delete(file))=>gone=Some(file),None=>{}});
-       }
-       if let Some(file)=gone {
-        if let Err(error)=fs::remove_file(&file){self.problem=Some(format!("Der Spielstand lässt sich nicht löschen ({error})."));}
-        *kept=games(&entry.map);
-       }
-       if source.name==OWN&&delete(ui){dropped=Some(entry.map.clone());}
-       if let Some(percent)=done{ui.colored_label(Color32::from_rgb(110,200,120),if *percent>0{format!("☑ Erfüllt, {percent} %")}else{"☑ Erfüllt".into()});}
-      });
-     }
-    }
-   });
-  });
+  }
+  let Wish{picked,dropped,aimed,mut likely}=wish;
   if self.going {
    egui::Area::new("loading".into()).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER,[0.0,0.0]).show(ctx,|ui|egui::Frame::window(ui.style()).inner_margin(20.0).show(ui,|ui|ui.horizontal(|ui|{
     ui.spinner();
@@ -433,9 +397,154 @@ impl Menu {
     Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht löschen ({error}).")),
    }
    self.sources=self.game.as_deref().map(sources).unwrap_or_default();
-   self.chosen=self.sources.iter().position(|source|source.name==OWN).unwrap_or(0);
   }
   picked
+ }
+ fn back(&mut self){self.page=if matches!(self.page,Page::Mod(_)){Page::Mods}else{Page::Main};}
+ fn title(&self)->&str{
+  if let Page::Mod(i)=self.page{return self.sources.get(i).map_or("",|source|&source.name);}
+  PAGES.iter().find(|page|page.1==self.page).map_or("",|page|page.2)
+ }
+ /// The menu on the device of the game, which comes closer for what one of its buttons leads to.
+ fn device(&mut self,ctx:&egui::Context,wish:&mut Wish){
+  let whole=ctx.screen_rect();
+  let near=ctx.animate_bool_with_time("near".into(),self.page!=Page::Main,0.2);
+  let fit=|size:egui::Vec2|(whole.width()/size.x).min(whole.height()/size.y);
+  let scale=egui::lerp(fit(DEVICE[1])..=fit(SCREEN[1]),near);
+  let corner=whole.center()-(DEVICE[0]+(SCREEN[0]-DEVICE[0])*near)*scale;
+  let (skin,size)=(self.skin.clone(),egui::vec2(1024.0,768.0));
+  if self.page==Page::Main {
+   let on=|id:&str|skin.dialog("mainmenu").and_then(|dialog|dialog.place(id)).zip(ctx.pointer_hover_pos()).is_some_and(|(place,at)|place.contains(((at-corner)/scale).to_pos2()));
+   let text=match (&self.problem,PAGES.iter().find(|page|on(page.0))) {
+    (_,Some(page))=>page.3,
+    (Some(problem),None)=>problem,
+    (None,None) if on("quit")=>"openEM4 beenden.",
+    _=>"openEM4\n\nEine freie Engine für die Karten und Mods von EMERGENCY 4.",
+   };
+   let show=|path:&str|match path{"helpText"=>Show::text(text),"back2game"=>Show::hidden(true),_=>Show::default()};
+   for click in skin.draw(ctx,"mainmenu","",corner,size,scale,&show,|_,_|{}) {
+    if click.path=="quit"{self.quits=true;}
+    if let Some(page)=PAGES.iter().find(|page|page.0==click.path){(self.page,self.problem)=(page.1,None);}
+   }
+   return;
+  }
+  let show=|path:&str|Show::hidden(!["btnCancel","bmpPdaBackground"].contains(&path));
+  let place=|area:egui::Rect|egui::Rect::from_min_size(corner+area.min.to_vec2()*scale,area.size()*scale);
+  let clicks=skin.draw(ctx,"page","",corner,size,scale,&show,|ui,_|{
+   ui.painter().text(corner+egui::vec2(FIELD.min.x,273.0)*scale,egui::Align2::LEFT_CENTER,self.title(),bold(11.0*scale),Color32::WHITE);
+   let field=place(FIELD);
+   ui.allocate_ui_at_rect(field,|ui|{
+    ui.set_clip_rect(field);
+    let by=scale/USUAL;
+    let style=ui.style_mut();
+    for font in style.text_styles.values_mut(){font.size*=by;}
+    let spacing=&mut style.spacing;
+    for space in [&mut spacing.item_spacing,&mut spacing.button_padding,&mut spacing.interact_size]{*space*=by;}
+    for width in [&mut spacing.slider_width,&mut spacing.icon_width,&mut spacing.icon_width_inner,&mut spacing.icon_spacing]{*width*=by;}
+    self.content(ui,wish);
+   });
+  });
+  if clicks.iter().any(|click|click.path=="btnCancel"){self.back();}
+ }
+ fn content(&mut self,ui:&mut egui::Ui,wish:&mut Wish){
+  if let Some(problem)=&self.problem{ui.colored_label(Color32::from_rgb(255,170,150),problem);}
+  let [game,own]=[GAME,OWN].map(|name|self.sources.iter().position(|source|source.name==name));
+  match self.page {
+   Page::Main=>{},
+   Page::Join=>self.join(ui),
+   Page::Settings=>if self.settings.show(ui){
+    // What loads behind the menu has the settings from before.
+    if !self.going{self.behind=None;}
+    if let Err(error)=self.settings.save(){self.problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
+   },
+   Page::About=>{
+    ui.label(concat!("openEM4 ",env!("CARGO_PKG_VERSION"),", freie Software unter der MIT-Lizenz."));
+    ui.label("Bilder, Töne, Karten und Regeln liest openEM4 aus deiner Installation von EMERGENCY 4 Deluxe und aus deinen Mods. Es ändert dort nichts und bringt selbst nichts davon mit.");
+    ui.label("Quelltext: github.com/itshypax/openEM4");
+   },
+   page=>{egui::ScrollArea::vertical().auto_shrink([false;2]).id_source(format!("{page:?}")).show(ui,|ui|match page {
+    Page::Campaign=>if let Some(i)=game{self.entries(ui,i,true,wish);},
+    Page::Free=>{
+     if let Some(i)=game{self.entries(ui,i,false,wish);}
+     if let Some(i)=own{ui.strong(OWN);self.entries(ui,i,false,wish);}
+    },
+    Page::Mod(i)=>for missions in [false,true]{self.entries(ui,i,missions,wish);},
+    Page::Mods=>self.mods(ui,wish),
+    _=>self.games(ui,wish),
+   });},
+  }
+ }
+ fn mods(&mut self,ui:&mut egui::Ui,wish:&mut Wish){
+  if self.sources.iter().all(|source|[GAME,OWN].contains(&source.name.as_str())){ui.label("Im Ordner Mods des Spiels liegt noch keine Mod mit Karten.");}
+  for (i,source) in self.sources.iter().enumerate() {
+   if [GAME,OWN].contains(&source.name.as_str()){continue;}
+   let high=ui.spacing().interact_size.y*1.6;
+   let row=ui.add_sized([ui.available_width(),high],egui::Button::new("").frame(false));
+   if !ui.is_rect_visible(row.rect){continue;}
+   if row.hovered(){ui.painter().rect_filled(row.rect,3.0,Color32::from_white_alpha(30));}
+   let icon=egui::Rect::from_min_size(row.rect.min,egui::Vec2::splat(high)).shrink(2.0);
+   if let Some(picture)=self.skin.picture(ui.ctx(),&source.icon.to_string_lossy()){picture.fill(ui.painter(),icon,Color32::WHITE);}
+   let font=egui::TextStyle::Button.resolve(ui.style());
+   ui.painter().text(egui::pos2(icon.right()+high*0.3,row.rect.center().y),egui::Align2::LEFT_CENTER,&source.name,font,Color32::WHITE);
+   if row.clicked(){self.page=Page::Mod(i);wish.likely=source.maps.first().map(|entry|entry.map.clone());}
+  }
+ }
+ /// The maps of a source, or its missions.
+ fn entries(&mut self,ui:&mut egui::Ui,i:usize,missions:bool,wish:&mut Wish){
+  let Some(source)=self.sources.get(i) else{return};
+  let entries=if missions{&source.missions}else{&source.maps};
+  if missions{for award in &source.awards{ui.colored_label(Color32::from_rgb(235,200,90),award);}}
+  let wide=ui.spacing().interact_size.x*8.5;
+  for (i,entry) in entries.iter().enumerate() {
+   let done=mark(&entry.map).filter(|_|missions).and_then(|mark|self.won.get(&mark));
+   let label=if missions{format!("{}. {}",i+1,entry.label)}else{entry.label.clone()};
+   ui.horizontal(|ui|{
+    if ui.allocate_ui_with_layout(egui::vec2(wide,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|{
+     let button=ui.button(label);
+     if button.hovered(){wish.aimed=Some(entry.map.clone());}
+     button
+    }).inner.clicked(){wish.picked=Some((entry.map.clone(),None));}
+    if ui.button("Bearbeiten").on_hover_text("Objekte setzen, verschieben und entfernen. Gespeichert wird eine eigene Karte, das Spiel bleibt, wie es ist.").clicked(){self.edited=Some(entry.map.clone());}
+    if let Some(last)=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map)).first() {
+     if ui.button("Fortsetzen").on_hover_text(format!("Spielstand laden: {}",last.label(SystemTime::now()))).clicked(){wish.picked=Some((entry.map.clone(),Some(last.file.clone())));}
+    }
+    if source.name==OWN&&delete(ui){wish.dropped=Some(entry.map.clone());}
+    if let Some(percent)=done{ui.colored_label(Color32::from_rgb(150,235,150),if *percent>0{format!("☑ Erfüllt, {percent} %")}else{"☑ Erfüllt".into()});}
+   });
+  }
+ }
+ /// The saved games of all maps.
+ fn games(&mut self,ui:&mut egui::Ui,wish:&mut Wish){
+  let mut none=true;
+  for source in &self.sources{for entry in source.missions.iter().chain(&source.maps) {
+   let kept=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map));
+   if kept.is_empty(){continue;}
+   none=false;
+   ui.strong(if source.name==GAME{entry.label.clone()}else{format!("{}: {}",source.name,entry.label)});
+   match ui.push_id(&entry.map,|ui|choose(ui,kept)).inner {
+    Some(Choice::Load(file))=>wish.picked=Some((entry.map.clone(),Some(file))),
+    Some(Choice::Delete(file))=>{
+     if let Err(error)=fs::remove_file(&file){self.problem=Some(format!("Der Spielstand lässt sich nicht löschen ({error})."));}
+     *kept=games(&entry.map);
+    },
+    None=>{},
+   }
+  }}
+  if none{ui.label("Noch ist kein Spiel gespeichert. Das geht im Spiel im Pausenfenster.");}
+ }
+ fn join(&mut self,ui:&mut egui::Ui){
+  let wide=ui.spacing().interact_size.x*8.5;
+  ui.add(egui::TextEdit::singleline(&mut self.together.address).hint_text("Adresse des Gastgebers").char_limit(100).desired_width(wide)).on_hover_text("Der Gastgeber öffnet sein Spiel im Pausenfenster und liest dort die Adresse ab.");
+  ui.add(egui::TextEdit::singleline(&mut self.together.name).hint_text("Dein Name").char_limit(24).desired_width(wide));
+  ui.add(egui::TextEdit::singleline(&mut self.together.word).password(true).hint_text("Passwort, wenn es eins gibt").char_limit(64).desired_width(wide));
+  let ready=self.looking.is_none()&&!self.together.address.trim().is_empty();
+  if ui.add_enabled(ready,egui::Button::new(if self.looking.is_some(){"Verbinde ..."}else{"Beitreten"})).clicked() {
+   self.problem=self.together.save().err().map(|error|format!("Die Adresse lässt sich nicht merken ({error})."));
+   let maps:Vec<PathBuf>=self.sources.iter().flat_map(|source|source.maps.iter().chain(&source.missions)).map(|entry|entry.map.clone()).collect();
+   let (address,word,(to,from))=(self.together.address.clone(),self.together.word.clone(),std::sync::mpsc::channel());
+   std::thread::spawn(move ||to.send(coop::look(&address,&word,maps)));
+   self.looking=Some(from);
+  }
  }
 }
 
@@ -491,7 +600,7 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,pro
      menu.prepare(&map,game.as_deref());
      menu.going=true;
     }
-    if menu.gone(){target.exit();}
+    if menu.gone()||menu.quits{target.exit();}
     let size=renderer.size();
     match renderer.render(|device,queue,encoder,frame|overlay.paint(&drawn,size,device,queue,encoder,frame)) {
      Ok(())=>{},
@@ -551,6 +660,47 @@ mod tests {
   let after=|map:&str|next(&game.join(map)).map(|map|map.file_stem().unwrap().to_string_lossy().into_owned());
   assert_eq!(["Data/Maps/m02.e4m","Data/Maps/m01.e4m","Data/Maps/freeplay.e4m","Mods/Stadt/Maps/m01.e4m"].map(after),[Some("m01".into()),None,None,None]);
   fs::remove_dir_all(&game).unwrap();
+ }
+ #[test] fn the_buttons_of_the_game_lead_through_the_menu(){
+  let entry=|name:&str|Entry{label:name.into(),map:format!("Maps/{name}.e4m").into()};
+  let source=|name:&str,missions:Vec<Entry>|Source{name:name.into(),icon:PathBuf::new(),awards:Vec::new(),missions,maps:vec![entry("frei")]};
+  let skin=Skin::of(&[
+   ("mainmenu",r#"<dialog><button id="startgame" x="259" y="251" width="156" height="43"/><button id="mods" x="259" y="440" width="156" height="43"/><button id="quit" x="604" y="440" width="156" height="43"/></dialog>"#),
+   ("page",r#"<dialog><button id="btnCancel" x="649" y="502" width="145" height="35"/><button id="btnOk" x="234" y="502" width="145" height="35"/></dialog>"#)]);
+  let mut menu=Menu{game:Some("Spiel".into()),sources:vec![source(GAME,vec![entry("m01")]),source("Stadt",Vec::new())],skin:Rc::new(skin),problem:None,..Menu::new(None,Settings::default())};
+  let ctx=egui::Context::default();
+  crate::skin::dress(&ctx);
+  let mut time=0.0;
+  let mut click=|menu:&mut Menu,x:f32,y:f32|{
+   let mut picked=None;
+   for step in 0..6 {
+    // Between the pages the device takes a moment to come closer.
+    time+=0.3;
+    let (scale,middle)=if menu.page==Page::Main{((1200.0f32/890.0).min(720.0/535.0),DEVICE[0])}else{((1200.0f32/600.0).min(720.0/385.0),SCREEN[0])};
+    let pos=egui::pos2(600.0,360.0)+(egui::vec2(x,y)-middle)*scale;
+    let press=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    let events=match step{2=>vec![egui::Event::PointerMoved(pos)],3=>vec![press(true)],4=>vec![press(false)],_=>Vec::new()};
+    let input=egui::RawInput{time:Some(time),screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,720.0))),events,..Default::default()};
+    // The pointer stays too short on a map to have it loaded.
+    menu.aimed=None;
+    let _=ctx.run(input,|ctx|picked=menu.draw(ctx,None).or(picked.take()));
+    if step==4{break;}
+   }
+   picked
+  };
+  assert!(click(&mut menu,300.0,270.0).is_none());
+  assert_eq!(menu.page,Page::Campaign);
+  assert_eq!(click(&mut menu,FIELD.min.x+20.0,FIELD.min.y+6.0),Some(("Maps/m01.e4m".into(),None)));
+  assert!(click(&mut menu,300.0,520.0).is_none());
+  assert_eq!(menu.page,Page::Campaign);
+  assert!(click(&mut menu,700.0,520.0).is_none());
+  assert_eq!(menu.page,Page::Main);
+  click(&mut menu,300.0,460.0);
+  assert_eq!(menu.page,Page::Mods);
+  assert!(!menu.quits);
+  click(&mut menu,700.0,520.0);
+  click(&mut menu,700.0,460.0);
+  assert!(menu.quits);
  }
  #[test] fn awards_come_for_missions_that_went_well(){
   let game=env::temp_dir().join(format!("openem4-awards-{}",std::process::id()));
