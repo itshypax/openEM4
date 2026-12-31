@@ -190,7 +190,7 @@ A firefighter of AUBPlus fetches binder and a broom from his vehicle and works o
 
 Kneeling down, sitting down or falling happens once and leaves him where it ends.
 
-Women and children have a walk, a run and a way of standing of their own; which one a person has follows from the `defanim` of the prototype. Who is hurt while on his feet goes down before he lies there. Who treats or examines somebody kneels down first and gets up afterwards, and so do a scout at work and a marksman who takes aim. Repairing, using a switch, negotiating, asking, diving and spraying each have their animation. Which one belongs to which work was told by the names, no file of the game says it. This changes only how it looks: the work takes as long as before.
+Women and children have a walk, a run and a way of standing of their own; which one a person has follows from the `defanim` of the prototype. Who is hurt while on his feet goes down before he lies there. Who treats or examines somebody kneels down first and gets up afterwards, and so do a scout at work and a marksman who takes aim. Repairing, using a switch, negotiating, asking, diving and spraying each have their animation. Which one belongs to which work was told by the names, no file of the game says it. This changes only how it looks: the work takes as long as before. A marksman told to take aim stays down on his knee until he is told to stop, also after a shot.
 
 ### Carrying the hurt
 

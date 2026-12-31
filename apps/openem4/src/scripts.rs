@@ -130,6 +130,8 @@ const STRETCHER:[(&str,f32);2]=[("paramedicget",1.168),("paramedicput",1.167)];
 // shortcut: one for every injury, pick it by the reason of the injury once it is known which the game takes.
 pub const LYING:&str=crate::assets::LIES;
 pub const TREATING:&str="treatinjured1";
+/// The one of a marksman who aims.
+const AIMS:&str="targetrifle";
 /// The one of a diver who goes down.
 pub const DIVING_DOWN:&str="diverdown";
 /// What a fire loses of its temperature each second for each unit of energy it is fought with.
@@ -4679,7 +4681,11 @@ impl Stage {
     Value::Void
    },
    // shortcut: what it was doing goes on, as scripts tell it what to do before they hurt it; stop its walk once one is seen to slide.
-   "Injure"=>{thing.fall(flag);change=Some(Change::Child(id));Value::Void},
+   "Injure"=>{
+    thing.fall(flag);
+    // Some say with it how much life is left, others with a `bool` something that is not known.
+    if let Some(&Value::Float(life))=args.get(1){thing.life=life.clamp(0.0,WHOLE);}
+    change=Some(Change::Child(id));Value::Void},
    "Kill"=>{thing.fall(flag);thing.dead=true;thing.life=0.0;change=Some(Change::Child(id));Value::Void},
    // The dead are not hurt to scripts, which ask for both.
    "IsInjured"=>truth(thing.hurt.is_some()&&!thing.dead),
@@ -5621,7 +5627,7 @@ impl Scripts {
      Some(&mut Action::Aim(up))=>{
       thing.actions.pop_front();
       thing.aiming=up;
-      (thing.animation,thing.acting)=(if up{"targetrifle"}else{""}.into(),up);
+      (thing.animation,thing.acting)=(if up{AIMS}else{""}.into(),up);
      },
      Some(&mut Action::Shoot{target,left,chases})=>{
       let from=thing.position;
@@ -6284,7 +6290,10 @@ impl Scripts {
    }
    // With nothing left to do a person stands idle again: the commands of AUBPlus put it in an animation for their
    // work and never take it out. What the game does there has not been observed.
-   if let Some(thing)=self.interp.host.thing_mut(id).filter(|thing|thing.acting&&thing.actions.is_empty()){thing.acting=false;thing.animation.clear();}
+   if let Some(thing)=self.interp.host.thing_mut(id).filter(|thing|thing.acting&&thing.actions.is_empty()){
+    // Who took aim stays down until he is told to stop, also after a shot.
+    if thing.aiming&&thing.equipment==RIFLE{thing.animation=AIMS.into();}else{thing.acting=false;thing.animation.clear();}
+   }
   }
  }
 }
@@ -8076,6 +8085,20 @@ mod tests {
   assert_eq!((man.position,man.seated()),([500.0,400.0,0.0],false));
   assert_eq!(scripts.stage().log,["EActionFlyTo","before EActionLiftWithRope 81","EActionLiftWithRope","before EActionEvacuatePerson 82","before EActionEvacuatePerson 82",
    "EActionEvacuatePerson","EActionFlyTo","EActionUnfastenPerson","EActionFlyTo","EActionLetDownEngineer"]);
+ }
+ #[test] fn a_marksman_stays_in_his_aim_until_he_is_told_to_stop(){
+  let mut stage=Stage::default();
+  for id in [5,6]{stage.add(Thing::new(id,"p","p.e4p",PERSON,[id as f64*100.0,0.0,0.0]));}
+  stage.thing_mut(5).unwrap().equip(RIFLE);
+  stage.method(6,"Injure",&[Value::Int(1),Value::Float(250.0)]);
+  assert_eq!(stage.thing(6).unwrap().life,250.0);
+  stage.method(5,"PushActionPrepareAim",&[Value::Int(NEW_LIST)]);
+  let mut scripts=Scripts::new(stage);
+  for _ in 0..3{scripts.step(0.1);}
+  assert_eq!(scripts.stage().thing(5).unwrap().animation(),AIMS);
+  scripts.stage().method(5,"PushActionAimEnd",&[Value::Int(NEW_LIST)]);
+  for _ in 0..3{scripts.step(0.1);}
+  assert_eq!(scripts.stage().thing(5).unwrap().animation(),"");
  }
  #[test] fn a_changed_model_is_found_without_its_ending(){
   let mut stage=Stage::default();
