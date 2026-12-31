@@ -480,7 +480,7 @@ Each mission plays its music and changes it with what happens, up to the piece f
 
 ### Hints, comments and films
 
-The hints of a mission are written at the bottom and spoken, one after the other, from the recordings of the game; one a mission puts up stays until it takes it down. The comments of the chief and of the trainer are films, which run beside the text with picture and sound; so do the calls of the free play and what the chief says when a mission is over.
+The hints of a mission are written at the bottom and spoken, one after the other, from the recordings of the game; one a mission puts up stays until it takes it down. The comments of the chief and of the trainer are films, which run with picture and sound in the window game and mods have for them, `Supervisor/supervisor.xml`, below the map; its button closes it until the next one; so do the calls of the free play and what the chief says when a mission is over.
 
 The film before a mission and the one in the middle of mission 20 fill the window, and Esc, space or a click skips them. The screen in the training shows its films too.
 

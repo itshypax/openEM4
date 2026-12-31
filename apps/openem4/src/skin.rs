@@ -182,7 +182,7 @@ impl Skin {
   let texts:HashMap<String,String>=[assets::base_data(root),Some(root.to_path_buf())].into_iter().flatten()
    .flat_map(|data|scripts::files(&data.join(assets::language(&data)),"xml")).filter_map(|file|assets::read_text(&file).ok())
    .flat_map(|text|scripts::strings(&text)).map(|(key,text)|(key,text.replace("\\n","\n"))).collect();
-  let dialogs=[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),
+  let dialogs=[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
    ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml")]
    .into_iter().filter_map(|(name,path)|{
     // Where a mod has one that cannot be read, that of the game does.
@@ -236,6 +236,11 @@ impl Skin {
  pub fn button(&self,ctx:&egui::Context,prototype:&str,kind:&str)->[Option<Picture>;3]{["on","ov","cl"].map(|state|self.face(ctx,prototype,kind,state))}
  pub fn gear(&self,prototype:&str)->&[(String,PathBuf)]{self.gear.get(&prototype.to_lowercase()).map_or(&[],Vec::as_slice)}
  pub fn dialog(&self,name:&str)->Option<&Item>{self.dialogs.get(name)}
+ /// How much of a dialog its picture named `background` fills.
+ pub fn extent(&self,ctx:&egui::Context,name:&str)->Option<Vec2>{
+  let back=self.dialog(name)?.find("background")?;
+  Some(back.at+self.picture(ctx,&back.look.image).map_or(back.size,|picture|picture.used.max.to_vec2()))
+ }
  /// Whether a window of a mod takes a click here.
  pub fn holds(&self,at:Pos2)->bool{self.held.borrow().iter().any(|field|field.contains(at))}
  pub fn let_go(&self){self.held.borrow_mut().clear();}

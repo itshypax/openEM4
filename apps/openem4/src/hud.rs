@@ -126,6 +126,8 @@ pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(u
  gathers:bool,
  /// Whether the bar with the commands and the window about what is selected are folded away.
  folded:[bool;2],
+ /// The film of the supervisor the player closed.
+ closed:Option<egui::TextureId>,
  /// What the next saved game is to be called.
  title:String,
  pub skin:Skin,
@@ -133,7 +135,7 @@ pub struct Hud {calling:bool,search:String,shown:Option<usize>,staffed:Option<(u
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{
-  Hud{calling,search:String::new(),shown:None,staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,tasks:None,first:0,page:0,gathers:false,folded:[false;2],marks:Marks::default(),title:String::new(),skin:Skin::default(),manual:Manual::default()}
+  Hud{calling,search:String::new(),shown:None,staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,tasks:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),title:String::new(),skin:Skin::default(),manual:Manual::default()}
  }
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
@@ -306,13 +308,16 @@ impl Hud {
   let mut actions=if windows{self.windows(ctx,view,scale)}else{
    let (black,high)=(ctx.layer_painter(egui::LayerId::background()),screen.height()/2.0*view.bars);
    for bar in [screen.with_max_y(screen.top()+high),screen.with_min_y(screen.bottom()-high)]{black.rect_filled(bar,0.0,Color32::BLACK);}
+   // Missions hide the bar with the commands and still have him speak.
+   if view.bars<=0.0{self.supervisor(ctx,view,scale,0.0);}
    Vec::new()
   };
-  if !view.messages.is_empty()||view.speaker.is_some() {
+  let speaker=view.speaker.filter(|_|!windows&&view.bars>0.0||self.skin.dialog("supervisor").is_none());
+  if !view.messages.is_empty()||speaker.is_some() {
    // Not interactable, so a click on the map behind it still reaches the map.
    egui::Area::new(egui::Id::new("messages")).anchor(Align2::CENTER_BOTTOM,[0.0,if windows{-BAR.y*scale-10.0}else{-16.0}]).interactable(false).show(ctx,|ui|{
     egui::Frame::popup(ui.style()).show(ui,|ui|ui.horizontal(|ui|{
-     if let Some((picture,shape))=view.speaker{ui.image((picture,egui::vec2(SPEAKER*shape,SPEAKER)));}
+     if let Some((picture,shape))=speaker{ui.image((picture,egui::vec2(SPEAKER*shape,SPEAKER)));}
      ui.vertical(|ui|for message in &view.messages {
       let text=egui::RichText::new(*message).strong();
       // The comments of the missions are whole sentences.
@@ -346,7 +351,9 @@ impl Hud {
    let incidents=view.incidents.iter().map(|incident|[incident.at[0],incident.at[1]]);
    actions.extend(self.marks.draw(ctx,&self.skin,scale,chart,signs,incidents,look).map(Action::Look));
   }
-  self.service(ctx,view,scale,&mut actions);
+  let below=if view.chart.is_none(){0.0}else if self.marks.folded{EDGE}else{chart::WINDOW.y}*scale;
+  let spoken=self.supervisor(ctx,view,scale,below);
+  self.service(ctx,view,scale,[below,spoken],&mut actions);
   self.bar(ctx,view,scale,&mut actions);
   self.selection(ctx,view,scale,&mut actions);
   if self.calling {
@@ -398,12 +405,29 @@ impl Hud {
    if let Some(funds)=view.funds.filter(|funds|funds.trades()){ui.label(format!("Punkte: {}",funds.points));}
   }));
  }
- /// The player's vehicles, below the map.
- fn service(&mut self,ctx:&egui::Context,view:&View,scale:f32,actions:&mut Vec<Action>){
+ /// The supervisor while he speaks, below the map, as the frame of his window is open to the right. Gives how high it is.
+ fn supervisor(&mut self,ctx:&egui::Context,view:&View,scale:f32,top:f32)->f32{
+  let Some((film,_))=view.speaker.filter(|speaker|self.closed!=Some(speaker.0)) else{return 0.0};
+  let Some(size)=self.skin.extent(ctx,"supervisor") else{return 0.0};
+  let corner=ctx.screen_rect().right_top()+vec2(-size.x*scale,top);
+  let show=|path:&str|if path=="supervisor"{Show::hidden(true)}else{Show{tip:(path=="btnOpenClose").then(||"Schließen".into()),..Show::default()}};
+  let clicks=self.skin.draw(ctx,"supervisor","",corner,size,scale,&show,|ui,window|{
+   if let Some(field)=window.place("supervisor") {
+    let field=Rect::from_min_size(corner+field.min.to_vec2()*scale,field.size()*scale);
+    ui.painter().image(film,field,Rect::from_min_max(egui::Pos2::ZERO,pos2(1.0,1.0)),Color32::WHITE);
+   }
+  });
+  if !clicks.is_empty(){self.closed=Some(film);}
+  size.y*scale
+ }
+ /// The player's vehicles, below the map and the supervisor.
+ fn service(&mut self,ctx:&egui::Context,view:&View,scale:f32,[below,spoken]:[f32;2],actions:&mut Vec<Action>){
   if view.selected.is_none(){self.shown=None;}
   if !view.units.iter().any(|unit|unit.own){return;}
-  let top=if view.chart.is_none(){0.0}else if self.marks.folded{EDGE}else{chart::WINDOW.y}*scale;
+  let top=below+spoken;
   let room=ctx.screen_rect().height()-top-BAR.y*scale-100.0*scale;
+  // Mods with a high window for the supervisor leave no place below it.
+  if spoken>0.0&&room<60.0{return;}
   let shown=&mut self.shown;
   self.skin.window(ctx,"Im Dienst",(Align2::RIGHT_TOP,vec2(0.0,top)),(chart::WINDOW.x-48.0)*scale,scale,|ui|egui::ScrollArea::vertical().max_height(room.max(60.0)).min_scrolled_height(room.max(60.0)).show(ui,|ui|for (i,unit) in view.units.iter().enumerate().filter(|(_,unit)|unit.own) {
    let (colour,meaning)=status_look(unit.status);
@@ -751,6 +775,31 @@ mod tests {
   // The button of the service closes its list, and then there is nothing to call.
   assert!(click(30.0,bar+40.0,Primary).is_empty());
   assert!(click(20.0,20.0,Secondary).is_empty());
+ }
+ #[test] fn the_supervisor_goes_away_until_he_speaks_again(){
+  let mut view=View{joined:false,next:false,open:None,paused:false,fresh:false,saved:&[],settings:Settings{size:1.0,..Settings::default()},briefing:None,chart:None,bars:0.0,incidents:&[],finished:0,units:Vec::new(),selected:None,
+   catalog:&[],funds:None,person:None,commands:&[],faces:Vec::new(),desk:None,armed:None,objectives:Vec::new(),countdown:None,tally:None,outcome:None,awards:&[],cinema:None,speaker:None,messages:Vec::new(),
+   chosen:None,hour:43200.0,victims:0,speed:None,groups:[false;6]};
+  let mut hud=Hud::new(false);
+  hud.skin=Skin::of(&[("supervisor",r#"<dialog><button id="btnOpenClose" x="10" y="100" width="40" height="40"/><staticbitmap id="supervisor" x="20" y="10" width="160" height="80"/><staticbitmap id="background" width="200" height="150"/></dialog>"#)]);
+  let ctx=egui::Context::default();
+  crate::skin::dress(&ctx);
+  let mut drawn=|speaker:u64,events:Vec<egui::Event>|{
+   view.speaker=Some((egui::TextureId::User(speaker),1.3));
+   let input=egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,vec2(1024.0,HIGH))),events,..Default::default()};
+   let shapes=ctx.run(input,|ctx|{hud.draw(ctx,&view);}).shapes;
+   shapes.iter().any(|shape|shape.shape.texture_id()==egui::TextureId::User(speaker))
+  };
+  // The first time only measures the window.
+  drawn(1,Vec::new());
+  assert!(drawn(1,Vec::new()));
+  let pos=pos2(1024.0-200.0+30.0,120.0);
+  let press=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+  drawn(1,vec![egui::Event::PointerMoved(pos)]);
+  drawn(1,vec![press(true)]);
+  drawn(1,vec![press(false)]);
+  assert!(!drawn(1,Vec::new()));
+  assert!(drawn(2,Vec::new()));
  }
  #[test] fn the_window_of_a_result_leads_on(){
   let score=Score{efficiency:0.87,persons:1.0,things:0.5,time:0.1,budget:1.0,seconds:95.0,spent:400};
