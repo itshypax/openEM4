@@ -839,7 +839,10 @@ impl Workshop {
  }
 }
 /// Reads all a map shows on all cores, while its scripts begin: first the models, then the pictures on them.
-struct Ahead {models:Receiver<(String,Result<assets::Covered,String>)>,pictures:Receiver<(String,Picture)>,read:HashMap<String,Result<assets::Covered,String>>,arrived:HashSet<String>}
+struct Ahead {
+ /// The prototypes in the order in which they come.
+ wanted:Vec<String>,
+ models:Receiver<(String,Result<assets::Covered,String>)>,pictures:Receiver<(String,Picture)>,read:HashMap<String,Result<assets::Covered,String>>,arrived:HashSet<String>}
 /// How many pictures lie ready at most, so that a large mod is not in memory twice.
 const READY:usize=256;
 impl Ahead {
@@ -848,7 +851,7 @@ impl Ahead {
   let mut wanted:Vec<String>=prototypes.filter(|prototype|seen.insert(prototype.to_ascii_lowercase())).map(str::to_string).collect();
   // In the order in which they are asked for.
   wanted.sort_by_key(|prototype|!is_deck(&prototype.to_ascii_lowercase()));
-  let work=Arc::new((root.to_path_buf(),wanted,AtomicUsize::new(0),Mutex::new((HashSet::<String>::new(),VecDeque::<String>::new()))));
+  let work=Arc::new((root.to_path_buf(),wanted.clone(),AtomicUsize::new(0),Mutex::new((HashSet::<String>::new(),VecDeque::<String>::new()))));
   let (built,models)=mpsc::channel();
   let (decoded,pictures)=mpsc::sync_channel(READY);
   for _ in 0..thread::available_parallelism().map_or(1,usize::from) {
@@ -871,7 +874,7 @@ impl Ahead {
     }
    });
   }
-  Ahead{models,pictures,read:HashMap::new(),arrived:HashSet::new()}
+  Ahead{wanted,models,pictures,read:HashMap::new(),arrived:HashSet::new()}
  }
  /// A prototype with all its pictures, which go to `pictures`. Without the threads the caller reads what is missing.
  fn take(&mut self,prototype:&str,pictures:&mut HashMap<String,Picture>)->Option<Result<assets::Covered,String>>{
@@ -891,6 +894,8 @@ impl Ahead {
 fn worn((body,cover,doors):&assets::Covered)->impl Iterator<Item=&str>{
  [body].into_iter().chain(cover).chain(doors.iter().map(|(_,door)|door)).flat_map(|mesh|&mesh.surfaces).map(|surface|surface.texture.as_str()).filter(|path|!path.is_empty())
 }
+/// A prototype and what covers it as models, and its doors.
+type Covered=Result<([Option<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>)>;2],Vec<(Attachment,Mesh)>),String>;
 /// Turns prototypes into models for the renderer and remembers the textures already uploaded.
 struct Loader {root:PathBuf,textures:HashMap<String,TextureId>,fallback:TextureId,loaded:usize,missing:usize,warnings:BTreeSet<String>,
  /// What shows on surfaces that shine by their alpha, and on those that shine everywhere.
@@ -993,9 +998,13 @@ impl Loader {
   Ok((self.buffers(renderer,&mesh)?,Sway::of(mesh)))
  }
  /// A prototype that does not move, and apart from it what covers a house that can be entered and the doors of that.
- fn covered(&mut self,renderer:&mut WorldRenderer,prototype:&str,ahead:&mut Ahead)->Result<([Option<((Vec<ModelVertex>,Vec<u32>,Vec<Batch>),Option<Sway>)>;2],Vec<(Attachment,Mesh)>),String>{
+ fn covered(&mut self,renderer:&mut WorldRenderer,prototype:&str,ahead:&mut Ahead)->Covered{
   let (mesh,cover,doors)=ahead.take(prototype,&mut self.pictures).unwrap_or_else(||assets::load_covered(&self.root,prototype))?;
   Ok(([Some((self.buffers(renderer,&mesh)?,Sway::of(mesh))),cover.and_then(|cover|Some((self.buffers(renderer,&cover).ok()?,Sway::of(cover))))],doors))
+ }
+ /// All a map shows, by prototype in small letters.
+ fn everything(&mut self,renderer:&mut WorldRenderer,mut ahead:Ahead)->HashMap<String,Covered>{
+  std::mem::take(&mut ahead.wanted).into_iter().map(|prototype|(prototype.to_ascii_lowercase(),self.covered(renderer,&prototype,&mut ahead))).collect()
  }
  /// The parts of a thing that scripts switched off, by name. They switch many a thing by names its prototype has no part for.
  fn off(&mut self,thing:&Thing)->Vec<String>{
@@ -1173,7 +1182,7 @@ fn for_walkers(root:&Path,prototype:&str)->Vec<e4p_lights::Light>{
 }
 
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
-fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,ahead:&mut Ahead,map:&Map,grounds:&assets::Grounds,unseen:&HashSet<u64>)->Result<LoadReport,String>{
+fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap<String,Covered>,map:&Map,grounds:&assets::Grounds,unseen:&HashSet<u64>)->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
  let mut report=LoadReport{grid:Grid::new(map.half_extent()),feet:Footways::new(map.half_extent()),covers:Covers::default(),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
@@ -1193,7 +1202,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,ahead:&mut Ahead,
  for key in &order {
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
-  let ((buffers,sway),cover,doors)=match loader.covered(renderer,prototype,ahead){
+  let ((buffers,sway),cover,doors)=match built.remove(key).unwrap_or_else(||Err("not read".into())){
    Ok(([Some(model),cover],doors))=>(model,cover,doors),
    Ok(_)=>continue,
    Err(e)=>{report.failed.push((prototype.clone(),transforms.len(),e));continue;}
@@ -2329,15 +2338,20 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let floor=eft::parse(&fs::read(&floor_path)?)?;
  println!("Map {}: {}x{} grid, {} objects",map_path.display(),map.width,map.height,map.objects.len());
  let name=assets::map_name(map_path);
- let mut ahead=Ahead::new(&root,map.objects.iter().map(|object|object.prototype.as_str()));
+ let ahead=Ahead::new(&root,map.objects.iter().map(|object|object.prototype.as_str()));
  let event_loop=EventLoop::new()?;
  let fullscreen=(options.settings.fullscreen&&!options.background&&!options.serve).then_some(winit::window::Fullscreen::Borderless(None));
  let window=Arc::new(WindowBuilder::new().with_title(format!("openEM4 - {name}"))
   .with_inner_size(winit::dpi::LogicalSize::new(1600.0,900.0)).with_active(!options.background).with_visible(!options.serve&&options.held.is_none())
   .with_fullscreen(fullscreen.clone().filter(|_|options.held.is_none())).build(&event_loop)?);
- // The graphics card takes seconds to be ready, in which the scripts can begin.
- let shown=window.clone();
- let renderer=thread::spawn(move||pollster::block_on(WorldRenderer::new(shown)));
+ // The models go to the graphics card while the scripts begin.
+ let (shown,data)=(window.clone(),root.clone());
+ let models=thread::spawn(move||{
+  let mut renderer=pollster::block_on(WorldRenderer::new(shown))?;
+  let mut loader=Loader::new(&mut renderer,data)?;
+  let built=loader.everything(&mut renderer,ahead);
+  Ok::<_,String>((renderer,loader,built))
+ });
  // The mission sets the map up before anything is shown: what it hides is never drawn.
  let mut scripts=(options.scripts||options.join.is_some()||options.edit).then(||Scripts::load(&root,&map,&name));
  // Without a sound device the game runs silent.
@@ -2373,14 +2387,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // What went wrong in scripts or with what they asked for, so that each is said once.
  let mut reported:HashSet<String>=HashSet::new();
 
- let mut renderer=renderer.join().map_err(|_|"the graphics card cannot be used")??;
+ let (mut renderer,mut loader,built)=models.join().map_err(|_|"the graphics card cannot be used")??;
  let mut daylight=Daylight::load(&root,&map.light);
  let (vertices,indices)=terrain_mesh(&map);
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
   FloorTiles{tiles_x:floor.tiles_x,tiles_y:floor.tiles_y,tile_size:eft::TILE_SIZE,bc1:&floor.tiles})?;
  if let Some((width,height,pixels))=assets::resolve_game_ref(&root,&format!("Textures/Lightmaps/{}",lamps::BEAM)).and_then(|file|assets::decode_image(&file).ok()){renderer.set_beam(width,height,&pixels);}
  let catalog=scripts.as_ref().filter(|scripts|scripts.campaign).and_then(|_|assets::mission(&root,&assets::map_name(map_path))).map_or_else(||assets::units(&root),|mission|assets::mission_units(&root,mission.index));
- let mut loader=Loader::new(&mut renderer,root)?;
  // shortcut: a hose is a straight grey band on the ground; lay it around corners once it matters where it lies.
  let mut water=Vec::new();
  for (colour,half,lift) in [([150u8,150,140],4.0,[4.0,4.0])] {
@@ -2403,8 +2416,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  map.liquids=waters.iter().filter(|liquid|scripts.as_mut().is_none_or(|scripts|scripts.stage().flows(&liquid.name))).cloned().collect();
  let grounds=assets::Grounds::load(&loader.root);
- let report=load_objects(&mut renderer,&mut loader,&mut ahead,&map,&grounds,&unseen)?;
- drop(ahead);
+ let report=load_objects(&mut renderer,&mut loader,built,&map,&grounds,&unseen)?;
  println!("Loaded {} objects as {} models, {} textures ({} missing), in {:.1} s",
   report.objects,report.models,loader.loaded,loader.missing,started.elapsed().as_secs_f32());
  if !report.failed.is_empty(){
