@@ -82,7 +82,8 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
   all.extend(fields.iter().map(|(key,value)|(key.clone(),value.clone())));
   all
  }
- let look=|fields:&Fields|{
+ // What is written on a button is in its middle, unless the file wants it elsewhere.
+ let look=|fields:&Fields,middle:bool|{
   let has=|key:&str|fields.get(key).map_or("",String::as_str);
   let font=has("font").to_lowercase();
   // The size is the number in the name of the font, in points of a screen with 96 to the inch.
@@ -90,9 +91,10 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
   let written=has("text");
   Look{image:has("image").into(),tint:colour(has("imagecolor")).unwrap_or(Color32::WHITE),
    text:if let Some(text)=texts.get(&written.to_lowercase()){text.clone()}else if written.starts_with("ID_")||written.starts_with('('){String::new()}else{written.into()},
-   align:Align2([match has("texthalign"){"right"=>Align::Max,"center"=>Align::Center,_=>Align::Min},match has("textvalign"){"bottom"=>Align::Max,"center"=>Align::Center,_=>Align::Min}]),
+   align:Align2([match has("texthalign"){"right"=>Align::Max,"center"=>Align::Center,"" if middle=>Align::Center,_=>Align::Min},match has("textvalign"){"bottom"=>Align::Max,"center"=>Align::Center,"" if middle=>Align::Center,_=>Align::Min}]),
    size:points*96.0/72.0,bold:font.contains("bold"),colour:colour(has("textcolor")).or_else(||colour(has("color"))).unwrap_or(Color32::WHITE)}
  };
+ const STATES:[&str;6]=["normal","highlighted","pressed","true","false","disabled"];
  let mut styles=HashMap::new();
  learn(text,sheet,&mut styles,0);
  let mut stack:Vec<Item>=Vec::new();
@@ -102,14 +104,14 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
    let all=whole(&fields,&styles,0);
    let number=|key:&str|all.get(key).and_then(|value|value.parse::<f32>().ok()).unwrap_or(0.0);
    let tip=all.get("tooltip").and_then(|id|texts.get(&id.to_lowercase())).cloned().unwrap_or_default();
-   stack.push(Item{id:all.get("id").cloned().unwrap_or_default(),kind:name.clone(),at:vec2(number("x"),number("y")),size:vec2(number("width"),number("height")),look:look(&all),states:Vec::new(),tip,inside:Vec::new()});
+   stack.push(Item{id:all.get("id").cloned().unwrap_or_default(),kind:name.clone(),at:vec2(number("x"),number("y")),size:vec2(number("width"),number("height")),look:look(&all,STATES.contains(&name.as_str())),states:Vec::new(),tip,inside:Vec::new()});
    if opens{continue;}
   }
   // Whatever was left open inside ends with it.
   while let Some(item)=stack.pop() {
    let done=item.kind==name;
    let Some(parent)=stack.last_mut() else{return Some(item)};
-   if ["normal","highlighted","pressed","true","false","disabled"].contains(&item.kind.as_str()){parent.states.push((item.kind,item.look));}else{parent.inside.push(item);}
+   if STATES.contains(&item.kind.as_str()){parent.states.push((item.kind,item.look));}else{parent.inside.push(item);}
    if done{break;}
   }
  }
@@ -151,7 +153,7 @@ pub struct Skin{root:PathBuf,own:RefCell<HashMap<String,Option<Rc<Item>>>>,
  /// Where the windows of mods can be clicked. The map keeps the clicks between that, as some of them cover the whole screen.
  held:RefCell<Vec<Rect>>,
  /// All texts of game and mod, which their windows take theirs from.
- words:std::cell::OnceCell<HashMap<String,String>>,pictures:RefCell<HashMap<String,Option<Picture>>>,dialogs:HashMap<&'static str,Item>,
+ words:HashMap<String,String>,pictures:RefCell<HashMap<String,Option<Picture>>>,dialogs:HashMap<&'static str,Item>,
  /// The folder with the pictures of a vehicle or a person, by the prototype in small letters.
  faces:HashMap<String,PathBuf>,
  /// What lies in a vehicle, by its prototype: what the player reads and its picture.
@@ -177,8 +179,11 @@ impl Skin {
  pub fn load(root:&Path)->Skin{
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
   // A mod often brings only the texts it changes.
-  let texts:HashMap<String,String>=["base:","mod:"].into_iter().filter_map(|from|file(&format!("{from}Lang/de/gui.xml"))).flat_map(|text|scripts::strings(&text)).collect();
-  let dialogs=[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml")]
+  let texts:HashMap<String,String>=[assets::base_data(root),Some(root.to_path_buf())].into_iter().flatten()
+   .flat_map(|data|scripts::files(&data.join(assets::language(&data)),"xml")).filter_map(|file|assets::read_text(&file).ok())
+   .flat_map(|text|scripts::strings(&text)).map(|(key,text)|(key,text.replace("\\n","\n"))).collect();
+  let dialogs=[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),
+   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml")]
    .into_iter().filter_map(|(name,path)|{
     // Where a mod has one that cannot be read, that of the game does.
     let mut dialog=[FOLDER,"base:UI/Game/"].into_iter().find_map(|folder|read(&file(&format!("{folder}{path}"))?,&file,&texts))?;
@@ -239,10 +244,7 @@ impl Skin {
   let known=self.own.borrow().get(&dialog.file).cloned();
   let item=known.unwrap_or_else(||{
    let file=|name:&str|assets::resolve_game_ref(&self.root,name).and_then(|path|assets::read_text(&path).ok());
-   let texts=self.words.get_or_init(||[assets::base_data(&self.root),Some(self.root.clone())].into_iter().flatten()
-    .flat_map(|data|scripts::files(&data.join(assets::language(&data)),"xml")).filter_map(|file|assets::read_text(&file).ok())
-    .flat_map(|text|scripts::strings(&text)).map(|(key,text)|(key,text.replace("\\n","\n"))).collect());
-   let item=file(&dialog.file).and_then(|text|read(&text,&file,texts)).map(Rc::new);
+   let item=file(&dialog.file).and_then(|text|read(&text,&file,&self.words)).map(Rc::new);
    self.own.borrow_mut().insert(dialog.file.clone(),item.clone());
    item
   });

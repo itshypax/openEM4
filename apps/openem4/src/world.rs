@@ -2474,7 +2474,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // The player reads what the mission is about before it begins.
  let mut editor=options.edit.then(||Editor::new(&loader.root,map_path,&map,bytes));
  let mut fresh=!options.background&&!options.serve&&!options.edit&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
- let (mut paused,mut noted,mut awards)=(fresh,false,Vec::new());
+ let (mut paused,mut noted,mut awards,mut following)=(fresh,false,Vec::new(),None);
  // The films on textures of the map, each with its name and the second of the game this round of it began at.
  let mut reels:HashMap<String,(String,f64,f64,Option<Reel>)>=HashMap::new();
  // The film that has the window to itself. The one of the mission comes before its briefing.
@@ -3158,7 +3158,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if let Some(scripts)=&mut scripts{if std::mem::take(&mut scripts.stage().desk.close){hud.close();}}
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
      let view=hud::View{joined:joined.is_some(),open:host.as_ref().map(|host|(&addresses[..],host.port,host.names())),chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
-      countdown:mission.and_then(|stage|Some((stage.countdown()?,stage.alarm))),tally:mission.and_then(|stage|stage.tally()),outcome:outcome.as_ref(),awards:&awards,
+      countdown:mission.and_then(|stage|Some((stage.countdown()?,stage.alarm))),tally:mission.and_then(|stage|stage.tally()),outcome:outcome.as_ref(),next:following.is_some(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       faces:offers.iter().map(|(name,_)|faces.get(name).map_or((name.as_str(),None),|(title,picture)|(title.as_str(),picture.as_deref()))).collect(),
       chosen,hour:mission.map_or(crate::daylight::NOON,|stage|stage.hour()),victims:mission.map_or(0,|stage|stage.casualties()),
@@ -3204,6 +3204,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      actions.extend(called.take().into_iter().flat_map(|(i,crew,to)|std::iter::repeat_with(move ||hud::Action::Spawn(i,crew.clone(),Some(to)))).take(hud.many));
      if let Some(won)=outcome.as_ref().filter(|outcome|!noted&&outcome.won) {
       noted=true;
+      following=menu::next(&map_path);
       if let Some(scripts)=scripts.as_mut().filter(|_|assets::mission(&loader.root,&name).is_some_and(|mission|mission.last)){scripts.stage().cinema.push_back("base:Video/outro.mpg".into());}
       match menu::remember_won(&map_path,won.score.map_or(0,|score|score.percent())){Ok(new)=>awards=new,Err(error)=>eprintln!("the won mission is not remembered: {error}")}
      }
@@ -3237,6 +3238,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if new.fullscreen!=settings.fullscreen{window.set_fullscreen(new.fullscreen.then_some(winit::window::Fullscreen::Borderless(None)));}
         settings=new;
         if let Err(error)=settings.save(){problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
+       },
+       hud::Action::Again|hud::Action::Next=>{
+        let map=following.as_deref().filter(|_|matches!(action,hud::Action::Next)).unwrap_or(&map_path);
+        match menu::open(Some(map),None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
        },
        hud::Action::Menu=>match menu::open(None,None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
        hud::Action::Host(word)=>match Host::open(&map_path,coop::PORT,&word){Ok(open)=>host=Some(open),Err(error)=>problem=Some(format!("Das Spiel lässt sich nicht öffnen ({error})."))},

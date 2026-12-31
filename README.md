@@ -19,7 +19,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/80.svg" width="300" alt=""> | **82 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/90.svg" width="300" alt=""> | **89 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/70.svg" width="300" alt=""> | **70 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
@@ -36,7 +36,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Terrain, objects, bridges, lakes and rivers | Shadows and anti-aliasing |
+| Terrain, objects, bridges, lakes and rivers | Shadows and anti-aliasing, and a switch between the look of the original and a newer one |
 | Flames, smoke, explosions and water jets from the emitter files of the game, and air that shimmers over a fire | Smoke is not sorted by distance |
 | Rain, snow, fog, storm and lightning | The sun does not move across the sky |
 | Light by the hour, street lamps, neon signs and lit windows at night | The hour a map was saved with is not read |
@@ -92,7 +92,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Menu with campaign, maps, mods and training | |
-| Windows of the game, drawn from its own files or those of the mod: commands, crew, vehicle lists, overview map | The windows for the incidents, the pause and the result are openEM4's own |
+| Windows of the game, drawn from its own files or those of the mod: commands, crew, vehicle lists, overview map, result of a mission | The windows for the incidents and the pause are openEM4's own |
 | Game speed up to three times, and six groups of units | |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
 | Saved games with a name, and the last ten without one; the menu deletes them | |

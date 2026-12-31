@@ -1,7 +1,7 @@
 //! The windows drawn over the map: open incidents, the player's vehicles and the list to call new ones from.
 use std::path::PathBuf;
 use egui::{pos2,vec2,Align2,Color32,Rect,RichText};
-use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},funds::Funds,game::{Incident,SERVICES},manual::Manual,menu::{self,choose,Choice,Kept},scripts::{Desk,Outcome},settings::Settings,skin::{glow,Click,Show,Skin,HIGH}};
+use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},funds::Funds,game::{Incident,SERVICES},manual::Manual,menu::{self,choose,Choice,Kept},scripts::{Desk,Outcome,Score},settings::Settings,skin::{bold,glow,Click,Show,Skin,HIGH}};
 
 /// A vehicle of the world; `own` if it is one the player commands, the others are not listed.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8,pub own:bool}
@@ -24,6 +24,7 @@ const RED:Color32=Color32::from_rgb(235,120,100);
 const GREEN:Color32=Color32::from_rgb(110,200,120);
 
 /// What the windows show in one frame.
+#[derive(Default)]
 pub struct View<'a> {
  pub incidents:&'a [Incident],pub finished:u32,pub units:Vec<UnitRow<'a>>,pub selected:Option<usize>,
  /// The vehicles that can be called.
@@ -59,6 +60,8 @@ pub struct View<'a> {
  /// A count the mission shows, by its name in the scripts.
  pub tally:Option<(&'a str,i64)>,
  pub outcome:Option<&'a Outcome>,
+ /// Whether the campaign goes on after this mission.
+ pub next:bool,
  /// The awards the player got for this mission.
  pub awards:&'a [String],
  /// Whether the game waits, whether it has not begun yet, and title and text of the mission.
@@ -86,7 +89,10 @@ impl View<'_> {
 /// How high the picture of somebody who speaks is.
 const SPEAKER:f32=150.0;
 /// What the player asked for; the numbers index the lists of the `View`.
-pub enum Action {Skip,Pause,Menu,Host(String),Save(String),Load(PathBuf),Forget(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
+pub enum Action {Skip,Pause,Menu,
+ /// The same map from the beginning, or the mission after it.
+ Again,Next,
+ Host(String),Save(String),Load(PathBuf),Forget(PathBuf),Set(Settings),Select(usize),ShowUnit(usize),Home(usize),ShowIncident(usize),Look(Look),Alarm(usize),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
  /// The answer to the question of the mission.
@@ -201,6 +207,70 @@ fn pause(ctx:&egui::Context,skin:&Skin,view:&View,scale:f32,name:&mut String,act
   if settings.show(ui){actions.push(Action::Set(settings));}
  });
 }
+/// The parts of a score, by what the game calls them in its window.
+const PARTS:[(&str,fn(&Score)->f64);4]=[("Time",|score|score.time),("Budget",|score|score.budget),("PersonDmg",|score|score.persons),("PropertyDmg",|score|score.things)];
+/// How a mission ended, in the window of the game for it, which hangs down from the upper edge.
+fn verdict(ctx:&egui::Context,skin:&Skin,view:&View,scale:f32,actions:&mut Vec<Action>){
+ const FOLDER:&str="mod:UI/Game/MissionResult/";
+ let Some(Outcome{won,reason,score})=view.outcome else{return};
+ let name=if *won{"won"}else{"lost"};
+ let Some(back)=skin.dialog(name).and_then(|dialog|dialog.place("bmpBackground")) else{return};
+ let picture=|name:&str|skin.picture(ctx,&format!("{FOLDER}{name}.dds"));
+ // The window is as wide as what its picture has on it.
+ let wide=picture("background").map_or(back.width(),|picture|picture.used.width());
+ let corner=egui::pos2(ctx.screen_rect().center().x-(back.left()+wide/2.0)*scale,0.0);
+ let show=|path:&str|{
+  let id=path.rsplit('/').next().unwrap_or(path);
+  let part=PARTS.iter().find(|part|id.contains(part.0)).map(|part|part.1);
+  match (id,score) {
+   ("bmpBackground",_) if *won=>Show{pictures:[picture("background"),None,None],..Show::default()},
+   ("textReason",_)=>Show::text(reason.clone()),
+   ("textMedal",_)=>Show::text(view.awards.join(", ")),
+   ("btnRepeat",_)=>Show::hidden(view.joined),
+   ("btnNextMission",_)=>Show::hidden(!view.next||view.joined),
+   ("btnBack"|"btnContinue"|"messagetext",_)=>Show::hidden(true),
+   ("textTime",Some(score))=>Show::text(format!("{}:{:02}",score.seconds as u64/60,score.seconds as u64%60)),
+   ("textBudget",Some(score))=>Show::text(score.spent.to_string()),
+   ("textEfficiency",Some(score))=>Show::text(score.percent().to_string()),
+   (id,Some(score)) if id.ends_with("Eval")=>{
+    // shortcut: the thirds are a guess, no file says where a thumb turns; watch the game for it.
+    let thumb=part.map_or("bad",|part|["bad","medium","good"][((part(score)*3.0) as usize).min(2)]);
+    Show{pictures:[picture(thumb),None,None],..Show::default()}
+   },
+   (id,_)=>Show::hidden(id.ends_with("Scale")||id.ends_with("Eval")),
+  }
+ };
+ let clicks=skin.draw(ctx,name,"",corner,vec2(1024.0,back.height()),scale,&show,|ui,dialog|{
+  let place=|path:&str|dialog.place(path).map(|place|Rect::from_min_size(corner+place.min.to_vec2()*scale,place.size()*scale));
+  if let Some((score,picture))=score.as_ref().zip(picture("progress")) {
+   for (part,reached) in PARTS {
+    let Some(mut field)=place(&format!("bmp{part}Scale")) else{continue};
+    field.set_width(175.0*scale*reached(score).clamp(0.0,1.0) as f32);
+    picture.lay(ui.painter(),field,scale,Color32::WHITE);
+   }
+  }
+  if !won {
+   // The game has no such button here. It goes between the two it has.
+   if let Some((left,right))=place("btnMainMenu").zip(place("btnRepeat")).filter(|_|!view.joined) {
+    ui.allocate_ui_at_rect(Rect::from_min_max(left.right_top()+vec2(24.0,4.0)*scale,right.left_bottom()),|ui|load(ui,view.saved,actions));
+   }
+  }else if let Some(field)=place("boxMessageTicker") {
+   let words=ui.painter().layout_no_wrap(reason.clone(),bold(11.0*scale),Color32::WHITE);
+   let over=words.size().x-field.width();
+   // What is too long runs through.
+   let along=if over>0.0{field.width()-(ui.input(|input|input.time) as f32*60.0*scale)%(words.size().x+field.width())}else{-over/2.0};
+   ui.painter().with_clip_rect(field).galley(egui::pos2(field.left()+along,field.center().y-words.size().y/2.0),words,Color32::WHITE);
+  }
+ });
+ for click in clicks {
+  match click.path.rsplit('/').next() {
+   Some("btnMainMenu")=>actions.push(Action::Menu),
+   Some("btnRepeat")=>actions.push(Action::Again),
+   Some("btnNextMission")=>actions.push(Action::Next),
+   _=>{},
+  }
+ }
+}
 fn status_look(status:u8)->(Color32,&'static str){
  match status {
   2=>(Color32::from_rgb(70,170,90),"Einsatzbereit auf Wache"),
@@ -265,12 +335,13 @@ impl Hud {
    for (number,dialog) in view.desk.iter().flat_map(|desk|desk.dialogs.iter().enumerate()){self.skin.foreign(ctx,number,dialog,scale,&mut told);}
    actions.extend(told.into_iter().map(Action::Told));
   }
+  verdict(ctx,&self.skin,view,scale,&mut actions);
   if view.paused{pause(ctx,&self.skin,view,scale,&mut self.title,&mut actions);}
   actions
  }
  fn windows(&mut self,ctx:&egui::Context,view:&View,scale:f32)->Vec<Action>{
   let mut actions=Vec::new();
-  self.tasks(ctx,view,scale,&mut actions);
+  if view.outcome.is_none(){self.tasks(ctx,view,scale,&mut actions);}
   if let Some((chart,signs,look))=view.chart {
    let incidents=view.incidents.iter().map(|incident|[incident.at[0],incident.at[1]]);
    actions.extend(self.marks.draw(ctx,&self.skin,scale,chart,signs,incidents,look).map(Action::Look));
@@ -285,10 +356,10 @@ impl Hud {
   self.manual.draw(ctx);
   actions
  }
- /// The incidents, what the mission wants done and how it ended, below a button at the upper edge.
+ /// The incidents and what the mission wants done, below a button at the upper edge.
  fn tasks(&mut self,ctx:&egui::Context,view:&View,scale:f32,actions:&mut Vec<Action>){
   // A mission that explains the windows lets the player open this one, so there it begins closed.
-  let mut open=view.outcome.is_some()||self.tasks.unwrap_or(!view.teaches()&&!(view.incidents.is_empty()&&view.objectives.is_empty()));
+  let mut open=self.tasks.unwrap_or(!view.teaches()&&!(view.incidents.is_empty()&&view.objectives.is_empty()));
   let name=if view.objectives.is_empty(){format!("Einsätze: {}",view.incidents.len())}else{format!("Ziele: {} von {}",view.objectives.iter().filter(|objective|objective.1).count(),view.objectives.len())};
   let button=egui::Area::new(egui::Id::new("tasks")).anchor(Align2::CENTER_TOP,[0.0,4.0]).show(ctx,|ui|{
    let button=ui.add(egui::Button::new(RichText::new(name).strong()).selected(open)).on_hover_text(if open{"Zuklappen"}else{"Aufklappen"});
@@ -298,23 +369,6 @@ impl Hud {
   if button.clicked(){open=!open;self.tasks=Some(open);}
   if !open{return;}
   self.skin.window(ctx,"",(Align2::CENTER_TOP,vec2(0.0,button.rect.bottom()+2.0)),260.0,scale,|ui|egui::ScrollArea::vertical().max_height(ctx.screen_rect().height()*0.55).min_scrolled_height(ctx.screen_rect().height()*0.55).show(ui,|ui|{
-   if let Some(Outcome{won,reason,score})=view.outcome {
-    let (text,colour)=if *won{("Mission erfüllt",GREEN)}else{("Mission gescheitert",RED)};
-    ui.label(RichText::new(text).heading().color(colour));
-    if !reason.is_empty(){ui.label(reason);}
-    if let Some(score)=score {
-     let rate=|ui:&mut egui::Ui,name:&str,reached:f64|{ui.label(name);ui.add(egui::ProgressBar::new(reached as f32).desired_width(240.0).show_percentage());};
-     rate(ui,&format!("Benötigte Zeit: {}:{:02}",score.seconds as u64/60,score.seconds as u64%60),score.time);
-     rate(ui,&format!("Benötigtes Budget: {} Credits",score.spent),score.budget);
-     rate(ui,"Verhinderte Personenschäden",score.persons);
-     rate(ui,"Verhinderte Sachschäden",score.things);
-     ui.label(RichText::new(format!("Gesamteffizienz: {} %",score.percent())).strong());
-    }
-    for award in view.awards{ui.label(RichText::new(award).strong().color(Color32::from_rgb(235,200,90)));}
-    if !won{load(ui,view.saved,actions);}
-    if ui.button("Zum Hauptmenü").clicked(){actions.push(Action::Menu);}
-    ui.separator();
-   }
    if let Some((name,count))=view.tally{ui.label(format!("{}: {count}",if name.eq_ignore_ascii_case("Not in car"){"Verletzte außerhalb der Fahrzeuge"}else{name}));}
    for (text,done) in &view.objectives {
     let (mark,colour)=if *done{("☑",GREEN)}else{("☐",Color32::WHITE)};
@@ -655,7 +709,7 @@ mod tests {
   let incidents=[Incident{kind:"Verkehrsunfall",progress:0.4,needs:6,missing:4,..Default::default()}];
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let outcome=Outcome{won:false,reason:"Zu viele Opfer!".into(),score:None};
-  let view=View{joined:false,open:None,paused:false,fresh:false,saved:&[],settings:Settings{size:1.0,..Settings::default()},briefing:None,chart:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,person:None,commands:&[("Rescue".into(),true)],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some((75.0,Some([1.0,0.0,0.0]))),tally:Some(("Not in car",3)),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"],
+  let view=View{joined:false,next:false,open:None,paused:false,fresh:false,saved:&[],settings:Settings{size:1.0,..Settings::default()},briefing:None,chart:None,bars:0.0,incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3,own:true}],selected:Some(0),catalog:&catalog,funds:None,person:None,commands:&[("Rescue".into(),true)],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some((75.0,Some([1.0,0.0,0.0]))),tally:Some(("Not in car",3)),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"],
    chosen:Some(Chosen{prototype:"mod:lf.e4p".into(),life:1.0,riders:vec![Rider{id:7,name:"Feuerwehrmann".into(),prototype:"fire.e4p".into(),life:1.0}],patients:Vec::new()}),hour:43200.0,victims:1,speed:Some(1),groups:[false;6]};
   let mut hud=Hud::new(true);
   hud.skin=Skin::of(&[
@@ -697,5 +751,34 @@ mod tests {
   // The button of the service closes its list, and then there is nothing to call.
   assert!(click(30.0,bar+40.0,Primary).is_empty());
   assert!(click(20.0,20.0,Secondary).is_empty());
+ }
+ #[test] fn the_window_of_a_result_leads_on(){
+  let score=Score{efficiency:0.87,persons:1.0,things:0.5,time:0.1,budget:1.0,seconds:95.0,spent:400};
+  let outcome=|won:bool|Outcome{won,reason:"Gut".into(),score:won.then_some(score)};
+  let button=|id:&str,x:u32|format!(r#"<button id="{id}" x="{x}" y="412" width="90" height="29"/>"#);
+  let window=|buttons:String|format!(r#"<dialog><box id="content" x="179" width="1024" height="768">{buttons}<statictext id="textTime" width="80" height="20"/><staticbitmap id="bmpTimeEval"/></box><staticbitmap id="bmpBackground" x="170" width="610" height="512"/></dialog>"#);
+  let (won,lost)=(window(button("btnMainMenu",24)+&button("btnRepeat",143)+&button("btnNextMission",476)+&button("btnBack",476)),window(button("btnMainMenu",18)+&button("btnRepeat",470)));
+  let skin=Skin::of(&[("won",&won),("lost",&lost)]);
+  let ctx=egui::Context::default();
+  crate::skin::dress(&ctx);
+  let click=|won:bool,next:bool,joined:bool,x:f32|{
+   let outcome=outcome(won);
+   let view=View{next,joined,outcome:Some(&outcome),..View::default()};
+   let pos=pos2(x,420.0);
+   let press=|pressed|vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}];
+   let mut actions=Vec::new();
+   for events in [vec![egui::Event::PointerMoved(pos)],vec![],press(true),press(false)] {
+    let input=egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,vec2(610.0,HIGH))),events,..Default::default()};
+    let _=ctx.run(input,|ctx|verdict(ctx,&skin,&view,1.0,&mut actions));
+   }
+   actions
+  };
+  // The picture starts at 170, so what is at 24 in the box at 179 is at 33 of it.
+  assert!(matches!(click(true,true,false,40.0)[..],[Action::Menu]));
+  assert!(matches!(click(true,true,false,160.0)[..],[Action::Again]));
+  assert!(matches!(click(true,true,false,500.0)[..],[Action::Next]));
+  assert!(click(true,false,false,500.0).is_empty());
+  assert!(matches!(click(false,true,false,500.0)[..],[Action::Again]));
+  assert!(click(false,true,true,500.0).is_empty());
  }
 }

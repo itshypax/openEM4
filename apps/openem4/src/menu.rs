@@ -175,6 +175,13 @@ fn sources(game:&Path)->Vec<Source>{
  [source("Hauptspiel".into(),&game.join("Data")),own].into_iter().chain(mods).filter(|source|!source.missions.is_empty()||!source.maps.is_empty()).collect()
 }
 
+/// The mission of the campaign that follows on this one.
+pub fn next(map:&Path)->Option<PathBuf>{
+ let (root,map)=(assets::data_root(map).ok()?,fs::canonicalize(map).ok()?);
+ let mut missions=source(String::new(),&root).missions.into_iter().map(|mission|mission.map);
+ missions.find(|mission|fs::canonicalize(mission).is_ok_and(|mission|mission==map))?;
+ missions.next()
+}
 /// The arguments for a map or, without one, for the menu: those openEM4 was started with, less what belonged to the map before.
 fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:Option<&Path>)->Vec<String>{
  let mut out=Vec::new();
@@ -490,6 +497,8 @@ mod tests {
   let words=|words:&[&str]|words.iter().map(|word|word.to_string()).collect::<Vec<_>>();
   assert_eq!(found,vec![("Hauptspiel".into(),words(&["MISSION02","Kirche"]),words(&["Training","Freies Spiel","Freies Spiel Deluxe"])),("Stadt".into(),words(&["Kirche"]),words(&["Freies Spiel","Alt"]))]);
   assert_eq!(mark(&game.join("Mods/Stadt/Maps/M01.e4m")).as_deref(),Some("stadt/m01"));
+  let after=|map:&str|next(&game.join(map)).map(|map|map.file_stem().unwrap().to_string_lossy().into_owned());
+  assert_eq!(["Data/Maps/m02.e4m","Data/Maps/m01.e4m","Data/Maps/freeplay.e4m","Mods/Stadt/Maps/m01.e4m"].map(after),[Some("m01".into()),None,None,None]);
   fs::remove_dir_all(&game).unwrap();
  }
  #[test] fn awards_come_for_missions_that_went_well(){

@@ -430,6 +430,8 @@ In the eleventh mission an airliner comes down after 14 minutes; it brakes to a 
 
 The menu lists the missions of the campaign and the maps of the game and of each mod, and marks the missions that were won, with how well in percent and the awards earned. How well is reckoned by the table in the map of the mission, from the hurt and dead, what burnt down, the time and the money; that it goes straight from best to worst is a guess.
 
+A mission ends with the window of the game for it: a bar and a thumb for each part of the rating, new awards at the top, and buttons for the main menu, the same mission again and the next one. The thumb turns at a third and at two thirds, which is a guess. After a defeat the window gives the reason and also offers the saved games, which the original does not.
+
 First among the maps is "Training", the tutorial of the game: it says at the bottom what to do next, frames the button it means in yellow, lets you do only that, and opens the first mission when you are through or skip it.
 
 ### Overview map
