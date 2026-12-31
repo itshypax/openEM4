@@ -17,7 +17,7 @@ pub mod shared;
 mod signs;
 pub use crowd::{lane_of,Direct};
 pub use desk::{Desk,Dialog};
-use bodies::{Fall,Shape};
+use bodies::{Fall,Shape,Strike};
 use crowd::Source;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
@@ -925,6 +925,9 @@ pub struct Thing {
  rooted:bool,
  floats:bool,
  sinks:bool,
+ /// Whether nothing runs into it, not even what it falls through.
+ #[serde(default)]
+ ghost:bool,
  /// Who went into it to be decontaminated, and the seconds left.
  washing:Vec<(u64,f32)>,
  /// When the effect it shows started: when it came into the world or caught fire, or when a script started it.
@@ -943,7 +946,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,passable:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -4443,9 +4446,10 @@ impl Stage {
    },
    "SetSightAngle"=>{thing.sight=args.first().map(Value::float);Value::Void},
    "SetPlacementNone"=>{thing.free=true;Value::Void},
-   // shortcut: persons and vehicles stay where they are; let them fall once a scene shows it.
+   // shortcut: persons and vehicles stay where they are, though the script is told that they fall; let them once a scene shows it.
+   "EnablePhysicsSimulation"|"UnfreezePhysics" if matches!(thing.kind,PERSON|VEHICLE)=>{thing.fall.get_or_insert_with(Fall::default).held=true;Value::Void},
    "EnablePhysicsSimulation"|"UnfreezePhysics" if matches!(thing.kind,OBJECT|HOUSE|OPEN_HOUSE)=>{let fall=thing.fall.get_or_insert_with(Fall::default);fall.held=false;fall.wake();Value::Void},
-   "SetCollisionMode"=>{thing.sinks=THROUGH.iter().any(|mode|mode.1==flag);if let Some(fall)=&mut thing.fall{fall.wake();}Value::Void},
+   "SetCollisionMode"=>{thing.ghost=flag==THROUGH[0].1;thing.sinks=THROUGH.iter().any(|mode|mode.1==flag);if let Some(fall)=&mut thing.fall{fall.wake();}Value::Void},
    // shortcut: all that covers a house comes off together; the other two numbers may be for its walls and doors.
    "ShowCeiling"=>{thing.bare=!args.first().is_none_or(Value::truth);Value::Void},
    "DisablePhysicsSimulation"=>{thing.fall=None;Value::Void},
@@ -5022,6 +5026,8 @@ pub struct Scripts {
  /// Whether the map is one of a campaign, whose mission brings all that happens on it.
  pub campaign:bool,
  next:(f64,f64),
+ /// Where what may run into others was a step ago.
+ was:HashMap<u64,[f64;3]>,
  /// The traffic of the saved game that was taken up, for the window to bring back.
  pub on_road:Vec<saved::OnRoad>,
  /// What failed while scripts ran, each kind once.
@@ -5032,7 +5038,7 @@ impl Scripts {
  pub fn new(stage:Stage)->Scripts{
   // The mission is first asked how it stands once the world has run a while: before that nobody near a source is contaminated,
   // and mission 17 would praise the player for it.
-  Scripts{interp:Interp::new(stage),commands:HashMap::new(),mission:None,mission_object:None,outcome:None,campaign:false,next:(0.0,LOOKS.1),on_road:Vec::new(),problems:BTreeSet::new()}
+  Scripts{interp:Interp::new(stage),commands:HashMap::new(),mission:None,mission_object:None,outcome:None,campaign:false,next:(0.0,LOOKS.1),was:HashMap::new(),on_road:Vec::new(),problems:BTreeSet::new()}
  }
  /// Takes a script in and learns the commands it defines.
  pub fn add(&mut self,source:&str)->Result<Module,String>{Ok(self.install(&em4_script::parse(source).map_err(|e|e.to_string())?))}
@@ -5222,6 +5228,26 @@ impl Scripts {
  pub fn clicked(&mut self,number:usize,window:&str,part:&str,toggles:bool){
   if let Some(dialog)=self.stage().desk.dialogs.get_mut(number).filter(|_|toggles){dialog.switch(part,!dialog.on(part));}
   self.ask_mission("OnClickedElement",vec![Value::text(window),Value::text(part)]);
+ }
+ /// Tells the mission what runs into what: things that fall or are driven by it, with persons, vehicles and each other,
+ /// and for what falls also with the ground, which is no thing.
+ fn collide(&mut self,dt:f64){
+  let hears=|name:&str|self.mission_object.as_ref().is_some_and(|object|self.interp.has_method(object,name));
+  let (hits,moves)=(hears("OnCollision"),hears("OnCheckMoveCollision"));
+  if !hits&&!moves||dt<=0.0{return;}
+  let strikes=self.interp.host.strikes();
+  let speeds:HashMap<u64,[f64;3]>=strikes.iter().filter_map(|strike|{
+   let (now,was)=(self.interp.host.thing(strike.who)?.position,self.was.get(&strike.who)?);
+   Some((strike.who,std::array::from_fn(|i|(now[i]-was[i])/dt)))
+  }).collect();
+  for Strike{who,whom,driven} in strikes {
+   let Some(other)=whom else{if hits{self.ask_mission("OnCollision",vec![handle(who),Value::Int(0)]);}continue};
+   if driven&&moves&&self.interp.host.thing(other).is_some_and(|thing|matches!(thing.kind,PERSON|VEHICLE)){self.ask_mission("OnCheckMoveCollision",vec![handle(who),handle(other)]);}
+   // Whoever was told first may have taken one of them away or let it be passed through.
+   if hits&&[who,other].iter().all(|&id|self.interp.host.thing(id).is_some_and(Thing::solid)){self.ask_mission("OnCollision",vec![handle(who),handle(other)]);}
+   if let Some(&speed)=speeds.get(&who).filter(|_|driven){self.interp.host.shove(other,speed);}
+  }
+  self.was=self.interp.host.things.iter().filter(|thing|thing.strikes()).map(|thing|(thing.id,thing.position)).collect();
  }
  fn ask_mission(&mut self,name:&str,args:Vec<Value>)->Option<Value>{
   let result=match (self.mission_object.clone(),self.mission.clone()) {
@@ -5491,6 +5517,7 @@ impl Scripts {
   }
   self.interp.host.rinse(dt);
   self.interp.host.fall(f64::from(dt));
+  self.collide(f64::from(dt));
   for (id,flight) in self.interp.host.soar(){self.land(id,flight);}
   let now=self.interp.host.seconds;
   for thing in self.interp.host.things.iter_mut().filter(|thing|thing.dazed.is_some_and(|until|until<=now||thing.guard.is_some()||thing.hurt.is_some())) {
@@ -8372,6 +8399,31 @@ mod tests {
   scripts.stage().method(84,"SetCollisionMode",&[none]);
   for _ in 0..60{scripts.step(0.1);}
   assert_eq!(scripts.stage().thing(84).unwrap().position[2],-250.0-ABYSS);
+ }
+ #[test] fn a_mission_hears_what_runs_into_what(){
+  let mut scripts=Scripts::new(stage());
+  scripts.mission=Some(scripts.add("object M01 : MissionScript { int hits; int asked; int ground; M01() { hits = 0; asked = 0; ground = 0; }
+   void OnCollision(GameObject *a, GameObject *b) { if (!b) { ground++; return; } if (a->GetID() == 80 && b->GetID() == 81) { hits++; b->EnablePhysicsSimulation(); } if (b->GetID() == 83) b->SetPosition(9000, 0, 0); }
+   MoveCollCheck OnCheckMoveCollision(GameObject *a, Actor *b) { asked++; Person p(b); p.Kill(); p.SetCollisionMode(PHYSIC_COLLISION_NONE); return 0; }
+   int Hits() { return hits; } int Asked() { return asked; } int Ground() { return ground; } };").unwrap());
+  let stage=scripts.stage();
+  stage.ground=Some((65,65,vec![32512;65*65]));
+  for name in ["waggon.e4p","crate.e4p"]{stage.shapes.insert(name.into(),Shape::new([[-20.0,-20.0,0.0],[20.0,20.0,40.0]],RigidBody::default()));}
+  stage.add(Thing::new(80,"waggon","waggon.e4p",OBJECT,[-100.0,0.0,0.0]));
+  stage.add(Thing::new(81,"crate","crate.e4p",OBJECT,[0.0;3]));
+  stage.add(Thing::new(82,"p","p.e4p",PERSON,[-15.0,25.0,0.0]));
+  stage.add(Thing::new(84,"crate","crate.e4p",OBJECT,[0.0,300.0,0.0]));
+  let count=|scripts:&mut Scripts,name:&str|scripts.ask_mission(name,Vec::new()).unwrap().int();
+  // What only stands there strikes nothing.
+  scripts.step(0.1);
+  assert_eq!(["Hits","Asked","Ground"].map(|name|count(&mut scripts,name)),[0,0,0]);
+  scripts.stage().thing_mut(80).unwrap().actions.push_back(Action::Move{to:[500.0,0.0,0.0],going:true});
+  for x in [-90.0,-50.0,-30.0]{scripts.stage().thing_mut(80).unwrap().position[0]=x;scripts.step(0.1);}
+  assert_eq!(["Hits","Asked"].map(|name|count(&mut scripts,name)),[1,1]);
+  let stage=scripts.stage();
+  assert!(stage.thing(82).unwrap().dead&&stage.thing(81).unwrap().fall.as_ref().is_some_and(|fall|fall.speed[0]>100.0));
+  for _ in 0..20{scripts.step(0.1);}
+  assert!(count(&mut scripts,"Ground")>0&&scripts.stage().thing(84).unwrap().position==[0.0,300.0,0.0]);
  }
  #[test] fn civilians_back_off_from_heat_and_others_stay(){
   let mut scripts=danger();

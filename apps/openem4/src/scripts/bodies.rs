@@ -24,7 +24,10 @@ pub struct Fall {pub speed:[f64;3],spin:[f64;3],
  /// For how long it has lain still, whether a script holds it, and how well it grips the ground if a script said so.
  rests:f64,pub held:bool,pub grip:Option<f64>,
  /// How deep in the ground it was when it was let go, which does not throw it out.
- sunk:Option<f64>}
+ sunk:Option<f64>,
+ /// Whether it touched the ground or the water in its last step.
+ #[serde(skip)]
+ touches:bool}
 impl Fall {
  pub fn still(&self)->bool{self.held||self.rests>=RESTS}
  pub fn wake(&mut self){(self.rests,self.sunk)=(0.0,None);}
@@ -83,7 +86,52 @@ fn cross(a:[f64;3],b:[f64;3])->[f64;3]{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],
 fn plus(a:[f64;3],b:[f64;3],share:f64)->[f64;3]{std::array::from_fn(|i|a[i]+b[i]*share)}
 fn at_most(v:[f64;3],most:f64)->[f64;3]{let long=dot(v,v).sqrt();if long>most{v.map(|n|n*most/long)}else{v}}
 
+/// Something that ran into something else, or with `None` into the ground or the water. One that is `driven` follows a way a script gave it.
+pub(super) struct Strike {pub who:u64,pub whom:Option<u64>,pub driven:bool}
+/// How large a person is that something runs into, from the middle.
+const BODY:[f64;3]=[10.0,10.0,36.0];
+/// How far around what moves others are looked for that it may strike.
+const STRIKES:f64=900.0;
+type Solid=([f64;3],[f64;9],[f64;3]);
+/// Whether two boxes share some room. Each is its middle, how it is turned, and how far it reaches along its own axes.
+// shortcut: only the six directions of their sides are tried, so two that pass each other edge to edge count as one step too near; try the edges as well once that matters.
+fn meet(a:&Solid,b:&Solid)->bool{
+ let apart=plus(a.0,b.0,-1.0);
+ let axis=|solid:&Solid,i:usize|[solid.1[i],solid.1[3+i],solid.1[6+i]];
+ let reach=|solid:&Solid,way:[f64;3]|(0..3).map(|i|solid.2[i]*dot(axis(solid,i),way).abs()).sum::<f64>();
+ [a,b].iter().all(|solid|(0..3).all(|i|{let way=axis(solid,i);dot(apart,way).abs()<reach(a,way)+reach(b,way)}))
+}
+impl Thing {
+ /// Whether others can run into it.
+ pub(super) fn solid(&self)->bool{!self.gone&&!self.hidden&&!self.ghost&&!self.carried()&&!self.seated()&&matches!(self.kind,OBJECT|PERSON|VEHICLE|HOUSE|OPEN_HOUSE)}
+ fn driven(&self)->bool{self.kind==OBJECT&&matches!(self.actions.front(),Some(Action::Move{going:true,..}))}
+ /// Whether it runs into others: what falls, and what a script sends somewhere.
+ pub(super) fn strikes(&self)->bool{self.solid()&&(self.driven()||!self.rooted&&self.fall.as_ref().is_some_and(|fall|!fall.still()))}
+}
 impl Stage {
+ fn body(&mut self,id:u64)->Option<Solid>{
+  let (kind,at,turn,prototype)=self.thing(id).map(|thing|(thing.kind,thing.position,thing.rotation,thing.prototype.clone()))?;
+  if kind==PERSON{return Some((plus(at,[0.0,0.0,BODY[2]],1.0),turn,BODY));}
+  let shape=self.shape(&prototype);
+  (shape.round!=Round::Point).then(||(shape.centre(at,&turn),turn,shape.half))
+ }
+ /// What runs into what right now.
+ pub(super) fn strikes(&mut self)->Vec<Strike>{
+  let moving:Vec<(u64,[f64;3],bool,bool)>=self.things.iter().filter(|thing|thing.strikes()).map(|thing|(thing.id,thing.position,thing.driven(),thing.fall.as_ref().is_some_and(|fall|fall.touches))).collect();
+  let mut strikes=Vec::new();
+  for (n,&(who,at,driven,touches)) in moving.iter().enumerate() {
+   if touches{strikes.push(Strike{who,whom:None,driven});}
+   let Some(body)=self.body(who) else{continue};
+   let near:Vec<u64>=self.things.iter().filter(|thing|thing.id!=who&&thing.solid()&&distance(at,thing.position)<STRIKES&&!moving[..n].iter().any(|before|before.0==thing.id)).map(|thing|thing.id).collect();
+   strikes.extend(near.into_iter().filter(|&other|self.body(other).is_some_and(|other|meet(&body,&other))).map(|other|Strike{who,whom:Some(other),driven}));
+  }
+  strikes
+ }
+ /// Takes a thing along that is left to its weight and was run into by something so fast.
+ pub(super) fn shove(&mut self,id:u64,speed:[f64;3]){
+  let Some(fall)=self.thing_mut(id).filter(|thing|thing.kind==OBJECT&&!thing.rooted).and_then(|thing|thing.fall.as_mut()).filter(|fall|!fall.held) else{return};
+  if dot(fall.speed,speed)<dot(speed,speed){fall.speed=at_most(plus(speed,[0.0,0.0,dot(speed,speed).sqrt()],0.3),MOST.0);fall.wake();}
+ }
  /// The body of a prototype. One without a model, and one of the persons, is a point: it falls and does not turn.
  fn shape(&mut self,prototype:&str)->Shape{
   if let Some(shape)=self.shapes.get(prototype){return shape.clone();}
@@ -185,7 +233,8 @@ impl Stage {
   fall.speed[2]-=PHYSICS.1*dt;
   let touching:Vec<([f64;3],f64)>=arms(turn).into_iter().filter(|&arm|depth(centre,arm)-sunk>-TOUCH)
    .map(|arm|{let onto=fall.speed[2]+cross(fall.spin,arm)[2];(arm,if -onto>DULL{-onto*f64::from(shape.body.bounce)}else{0.0})}).collect();
-  if !touching.is_empty() {
+  fall.touches=!touching.is_empty();
+  if fall.touches {
    // Four corners of a box share its weight, and each may hold as much as the friction says.
    let grip=(4.0*fall.grip.unwrap_or(shape.body.friction.into())/(shape.mass()*PHYSICS.1/METRE)).clamp(0.05,1.2);
    let gives=|arm:[f64;3],way:[f64;3]|1.0+dot(cross(shape.turned(turn,cross(arm,way)),arm),way);
@@ -276,6 +325,15 @@ mod tests {
   stage.method(1,"SetPhysicsVelocity",&[200.0,0.0,0.0].map(Value::Float));
   let (first,second)=(rest(&mut stage,1).0,rest(&mut stage,2).0);
   assert!(second[0]>20.0&&second[0]-first[0]>19.0,"{first:?} {second:?}");
+ }
+ #[test] fn boxes_meet_as_they_are_turned(){
+  let (sin,cos)=std::f64::consts::FRAC_PI_4.sin_cos();
+  let turned=[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0];
+  let still=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
+  let long=|turn:[f64;9]|([0.0;3],turn,[100.0,5.0,5.0]);
+  let small=([60.0,60.0,0.0],still,[10.0;3]);
+  assert!(meet(&long(turned),&small)&&!meet(&long(still),&small));
+  assert!(!meet(&long(turned),&([60.0,60.0,30.0],still,[10.0;3])));
  }
  #[test] fn a_blast_throws_what_is_loose_and_nothing_else(){
   let mut stage=field(|_,_|32512);

@@ -77,7 +77,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Commands with their icons, targets, priorities and pointers, and windows of a mod's own that can be clicked and written in | Several of the windows were seen in pictures only, nobody has played with them |
 | Action lists, triggers, timers, objectives and briefings; things that show another model, such as a broken window | |
 | English texts where a mod has no German ones | |
-| Fleet, dispatch desks, alarm and radio status of AUBPlus | Things fall, tip over and roll, but do not pile up or call `OnCollision` |
+| Fleet, dispatch desks, alarm and radio status of AUBPlus | Things fall, tip over and roll, but do not pile up |
 
 ### Incidents
 
