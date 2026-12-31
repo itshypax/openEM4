@@ -41,6 +41,8 @@ pub struct Condition {
  pub burnt:u32,
  /// The places that burn, by the `ID` of the `FireChild` of its prototype.
  pub burning:Vec<u32>,
+ /// The lights of its prototype that are out, by their `id`.
+ pub dark:Vec<u32>,
  /// The name of the person trapped in this vehicle or under this object.
  pub traps:String,
  /// The name of the path that a person or a vehicle is on.
@@ -464,7 +466,9 @@ fn condition(bytes:&[u8],at:usize)->Option<Condition>{
  let ids=|at:usize|u32_at(bytes,at).filter(|&count|count<4096).map(|count|at+4+count as usize*4);
  let at=ids(at)?;
  let burnt=u32_at(bytes,at)?;
- let at=ids(at+4)?;
+ let after=ids(at+4)?;
+ let dark=(at+8..after).step_by(4).filter_map(|at|u32_at(bytes,at)).collect();
+ let at=after;
  let flags=u32_at(bytes,at+1)?;
  let count=u32_at(bytes,at+10)? as usize;
  if count>64{return None;}
@@ -491,7 +495,7 @@ fn condition(bytes:&[u8],at:usize)->Option<Condition>{
   },
   _=>{},
  }
- Some(Condition{flags,burnt,burning,traps,path,talk,person})
+ Some(Condition{flags,burnt,burning,dark,traps,path,talk,person})
 }
 
 pub(crate) const RECORD:u32=0x103;
@@ -926,13 +930,13 @@ mod tests {
  }
  #[test] fn the_condition_of_an_object_says_what_burns_and_who_is_trapped(){
   let put=|b:&mut Vec<u8>,values:&[u32]|for v in values{b.extend_from_slice(&v.to_le_bytes());};
-  // In it is one thing, it is unburnt, nothing is tied to it; two places, one of which burns.
+  // In it is one thing, it is unburnt, two of its lights are out; two places, one of which burns.
   let mut b=Vec::new();
-  put(&mut b,&[1,99,1,0]);b.push(0);put(&mut b,&[0x20,u32::MAX]);b.push(1);
+  put(&mut b,&[1,99,1,2,5,7]);b.push(0);put(&mut b,&[0x20,u32::MAX]);b.push(1);
   put(&mut b,&[2,0x1396]);b.extend([1,1]);put(&mut b,&[0x1397]);b.extend([0,1]);
   let head=b.clone();
   b.extend([0,1]);wide("Hurt",&mut b);put(&mut b,&[0x101]);
-  assert_eq!(condition(&b,0),Some(Condition{flags:0x20,burnt:1,burning:vec![0x1396],traps:"Hurt".into(),..Condition::default()}));
+  assert_eq!(condition(&b,0),Some(Condition{flags:0x20,burnt:1,burning:vec![0x1396],dark:vec![5,7],traps:"Hurt".into(),..Condition::default()}));
   let mut car=head.clone();
   car.extend([0,0]);wide("",&mut car);put(&mut car,&[VEHICLE_PART,0,0]);car.extend([0,1]);wide("Speedway",&mut car);wide("",&mut car);wide("driver",&mut car);
   let car=condition(&car,0).unwrap();

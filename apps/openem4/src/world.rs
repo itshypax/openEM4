@@ -1,6 +1,6 @@
 //! Opens a map as a world: terrain, floor texture and every placed object, with a game-style camera.
 //! On top of it runs the freeplay loop: the player calls vehicles and sends them to the incidents that turn up.
-use std::{collections::{BTreeSet,HashMap,HashSet,VecDeque},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},mpsc::{self,Receiver,Sender,TryRecvError},Arc,Mutex},thread,time::{Duration,Instant}};
+use std::{collections::{BTreeMap,BTreeSet,HashMap,HashSet,VecDeque},error::Error,fs,ops::Range,path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},mpsc::{self,Receiver,Sender,TryRecvError},Arc,Mutex},thread,time::{Duration,Instant}};
 use em4_formats::{e4m::{self,Area,BridgePoint,Halt,Liquid,Map,View},e4p_lights,eft,emitter::{self,Layer},e4p_assembly::{self,Attachment},v3o_mesh::{self,Frame,Mesh,Shine,Surface,Vertex}};
 use em4_render::{camera::{model_matrix,mul,transform_point,Mat4,OrbitCamera},world::{Air,Batch,CloudId,FloorTiles,ModelId,ModelVertex,Particle,Spot,TerrainVertex,TextureId,WorldRenderer}};
 use winit::{
@@ -1236,11 +1236,14 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
   // shortcut: a car the map has standing about is dark; give it lights once one is seen to have them on in the game.
   if !key.contains("/persons/")&&!key.contains("/vehicles/") {
    let lights=assets::resolve_game_ref(&loader.root,prototype).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_lights::parse(&bytes)).unwrap_or_default();
-   for kind in 0..STEPS.min(drawn.len()) {
-    let (vertices,indices,batches)=loader.windows(renderer,lamps::windows(&lights,kind));
+   let out=|i:usize,light:&e4p_lights::Light|map.objects[i].condition.dark.contains(&light.id);
+   let mut alike:BTreeMap<(usize,&[u32]),Vec<usize>>=BTreeMap::new();
+   for (n,&i) in placed.iter().enumerate(){alike.entry((n%STEPS,&map.objects[i].condition.dark)).or_default().push(n);}
+   for ((kind,dark),alike) in alike {
+    let (vertices,indices,batches)=loader.windows(renderer,lamps::windows(&lights,kind,dark));
     if indices.is_empty(){continue;}
-    let model=renderer.add_model(&vertices,&indices,batches,&drawn.iter().skip(kind).step_by(STEPS).copied().collect::<Vec<_>>());
-    report.shining.extend(placed.iter().skip(kind).step_by(STEPS).enumerate().map(|(slot,&i)|(map.objects[i].id as u64,(model,slot as u32))));
+    let model=renderer.add_model(&vertices,&indices,batches,&alike.iter().map(|&n|drawn[n]).collect::<Vec<_>>());
+    report.shining.extend(alike.iter().enumerate().map(|(slot,&n)|(map.objects[placed[n]].id as u64,(model,slot as u32))));
    }
    let walk=if lights.iter().any(|light|light.light_type==signals::GREEN){for_walkers(&loader.root,prototype)}else{Vec::new()};
    for shows in [signals::GREEN,signals::YELLOW,signals::RED] {
@@ -1260,13 +1263,13 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
    for light in lights.iter().filter(|light|light.corona&&[lamps::PLAIN,lamps::SPECIAL,signals::GREEN,signals::YELLOW,signals::RED].contains(&light.light_type)) {
     let Some(texture)=loader.corona(renderer,&light.corona_texture) else{continue};
     let model=renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&vec![NOWHERE;placed.len()]);
-    report.blinkers.extend(placed.iter().enumerate().map(|(slot,&i)|Blinker{thing:map.objects[i].id as u64,kind:light.light_type,by_day:light.visibility==lamps::ALWAYS,model,slot:slot as u32,
+    report.blinkers.extend(placed.iter().enumerate().filter(|(_,&i)|!out(i,light)).map(|(slot,&i)|Blinker{thing:map.objects[i].id as u64,kind:light.light_type,by_day:light.visibility==lamps::ALWAYS,model,slot:slot as u32,
      glow:Some((light.position,light.corona_size/2.0)),flash:[light.flash_frequency,light.flash_offset]}));
    }
    for light in lights.iter().filter(|light|light.radiates) {
     let picture=pictures.entry(light.lightmap.to_lowercase()).or_insert_with_key(|name|assets::resolve_game_ref(&loader.root,&format!("Textures/Lightmaps/{name}")).and_then(|file|assets::decode_image(&file).ok()));
     let Some((width,height,pixels))=picture else{continue};
-    for (_,&transform) in placed.iter().zip(&transforms).filter(|(i,_)|seen(i)){lamps.shine(light,transform,(*width,*height,pixels));}
+    for (_,&transform) in placed.iter().zip(&transforms).filter(|(i,_)|seen(i)&&!out(**i,light)){lamps.shine(light,transform,(*width,*height,pixels));}
    }
   }
   report.models+=1;report.objects+=placed.iter().filter(|i|seen(i)).count();

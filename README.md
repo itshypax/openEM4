@@ -64,7 +64,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Passers-by appear at spawn points, walk the paths of the map, stop at its waiting points, sit on benches, make way for each other and walk round parked vehicles | Where vehicles stand close together somebody still walks through one |
-| Ways round walls and through doors, also inside houses | Locked doors between rooms do not count |
+| Ways round walls and through doors, also inside houses | |
 | Work with the tool in hand, in the animations of the game | How tools lie in the hand was not compared |
 | Carrying the hurt on a stretcher, over the shoulder or by the hand | The stretcher is not seen going into the ambulance |
 | Arrests, questioning, stopping and sending off civilians | On a roof they walk straight and over the edge |

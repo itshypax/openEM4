@@ -25,9 +25,9 @@ pub fn night(seconds:f64)->f32{
 }
 
 /// What shines of a prototype itself: the outline, the colour, and whether by day too. Of the lights that are not on
-/// in every house each of the 4 `kinds` of house shows another half.
-pub fn windows(lights:&[Light],kind:usize)->impl Iterator<Item=(&[[f32;3]],u32,bool)>{
- lights.iter().enumerate().filter(move |(n,light)|light.light_type==PLAIN&&(light.visibility!=SOMETIMES||(n+kind)%4<2))
+/// in every house each of the 4 `kinds` of house shows another half. Those in `dark` are out.
+pub fn windows<'a>(lights:&'a [Light],kind:usize,dark:&'a [u32])->impl Iterator<Item=(&'a [[f32;3]],u32,bool)>{
+ lights.iter().enumerate().filter(move |(n,light)|light.light_type==PLAIN&&!dark.contains(&light.id)&&(light.visibility!=SOMETIMES||(n+kind)%4<2))
   .flat_map(|(_,light)|light.windows.iter().map(|(outline,colour)|(outline.as_slice(),*colour,light.visibility==ALWAYS)))
 }
 
@@ -144,8 +144,11 @@ mod tests {
  #[test]
  fn some_windows_are_dark(){
   let lights=[light(1),light(SOMETIMES),light(SOMETIMES),light(ALWAYS),light(SOMETIMES)];
-  let lit=|kind|windows(&lights,kind).map(|(_,_,always)|always).collect::<Vec<_>>();
+  let lit=|kind|windows(&lights,kind,&[]).map(|(_,_,always)|always).collect::<Vec<_>>();
   assert_eq!((lit(0).len(),lit(1).len(),lit(2).len(),lit(3).len()),(4,3,3,4));
   assert_eq!(lit(0).iter().filter(|always|**always).count(),1);
+  // A map that names a light has it out and leaves the others as they are.
+  let named:Vec<Light>=lights.into_iter().zip(1..).map(|(light,id)|Light{id,..light}).collect();
+  assert_eq!([&[][..],&[1],&[1,4],&[1,2,3,4,5]].map(|dark|windows(&named,0,dark).count()),[4,3,2,0]);
  }
 }

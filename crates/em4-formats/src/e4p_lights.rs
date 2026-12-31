@@ -2,6 +2,8 @@
 use serde::Serialize;
 #[derive(Debug,Clone,Default,Serialize)]
 pub struct Light {
+ /// What a map names it by.
+ pub id:u32,
  /// The outline of what it lights below it, if it `radiates`.
  pub points:Vec<[f32;3]>,pub position:[f32;3],pub has_offset:bool,
  pub corona_texture:String,pub flash_frequency:f32,pub flash_offset:f32,
@@ -77,7 +79,7 @@ pub fn parse(bytes:&[u8])->Vec<Light>{
      }}
     }
    }else if typ==1 {let v=u32_at(bytes,kend+4).unwrap_or(0);match key.as_str(){
-     "lighttype"=>light.light_type=v,"color"=>light.color=v,"corona"=>light.corona=v==1,
+     "id"=>light.id=v,"lighttype"=>light.light_type=v,"color"=>light.color=v,"corona"=>light.corona=v==1,
      "radiate"=>light.radiates=v==1,"lightvis"=>light.visibility=v,
      "litpolycolor"=>if outline.len()>2{light.windows.push((std::mem::take(&mut outline),v));},_=>{}
    }}else if typ==4 {
@@ -125,11 +127,11 @@ pub fn parse(bytes:&[u8])->Vec<Light>{
   outline(&mut b,9.0,4);key(&mut b,"polydata");b.extend(3u32.to_le_bytes());b.extend(1u32.to_le_bytes());
   outline(&mut b,5.0,4);number(&mut b,"litpolycolor",0xff969696);
   outline(&mut b,6.0,3);number(&mut b,"litpolycolor",0xff0000ff);
-  number(&mut b,"radiate",1);number(&mut b,"lightvis",2);
+  number(&mut b,"id",7);number(&mut b,"radiate",1);number(&mut b,"lightvis",2);
   key(&mut b,"offset");b.extend(4u32.to_le_bytes());key(&mut b,"0, 0, 0");
   b.extend([0u8;16]);
   let light=&parse(&b)[0];
-  assert_eq!((light.points.len(),light.points[0][2],light.radiates,light.visibility),(4,9.0,true,2));
+  assert_eq!((light.points.len(),light.points[0][2],light.radiates,light.visibility,light.id),(4,9.0,true,2,7));
   assert_eq!(light.windows.iter().map(|(outline,colour)|(outline.len(),outline[0][2],*colour)).collect::<Vec<_>>(),[(4,5.0,0xff969696),(3,6.0,0xff0000ff)]);
  }
  #[test] fn ignores_empty(){assert!(parse(b"not an E4P").is_empty());}

@@ -70,7 +70,7 @@ Fog takes on the colour the map gives it and grows with the distance. Rain and s
 
 The light follows the hour: every map names a picture with the colours of its day, so a morning is blue, an evening red and a night dark enough for blue lights to stand out. Missions start at the hour their map holds: mission 1 at 16:38, mission 5 at 22:15. The dawn of mission 6 breaks within three minutes, and the free play begins at the hour of its settings.
 
-In the look of the game the sun stands still and nothing throws a shadow. Parts bring parts of their own, such as the signals for pedestrians on a post. From 20 to 6 o'clock the lamps are on: they light the street, the cars and the people below them, neon signs shine on the wall behind them, and about half of the windows are lit.
+In the look of the game the sun stands still and nothing throws a shadow. Parts bring parts of their own, such as the signals for pedestrians on a post. From 20 to 6 o'clock the lamps are on: they light the street, the cars and the people below them, neon signs shine on the wall behind them, and about half of the windows are lit. A map can name lights that are out: the whole city in the power cut of mission 9, a few street lamps on six other maps.
 
 The lamps on road blocks, cranes, aircraft and landing pads glow or flash, some by day too, and a switch a mission wants used flashes red until somebody has. Cars the map has standing about stay dark.
 
@@ -204,7 +204,7 @@ The police always win such a fight.
 
 ### Doors and locks
 
-The doors of houses that can be entered open for whoever walks through them. Some houses are locked: your people stop at the door until a firefighter has broken it with his axe. Whoever is inside comes out as he likes, and the locked doors between rooms do not count yet.
+The doors of houses that can be entered open for whoever walks through them. Some houses are locked: your people stop at the door until a firefighter has broken it with his axe. Whoever is inside comes out as he likes. The axe command of the game also knows locked doors between rooms, but no door of the game or of the mods looked at is locked.
 
 ### Running from gangsters
 
