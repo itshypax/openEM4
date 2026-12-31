@@ -544,6 +544,10 @@ A map is saved in the folder `maps` next to the saved games, and never in the fo
 
 The terrain is raised, lowered, smoothed or levelled with a brush, whose size and strength can be set. What stood on the ground goes up and down with it.
 
+Any floor of the game or the mod can be laid under the map, or a picture of your own that is dropped on the window as PNG, TGA or JPG. Its sides have to be multiples of 512 pixels; 8192 by 8192 covers the whole map and takes half a second to convert, and a smaller one lies in the middle and is repeated. It is saved next to the map as a floor file of the game.
+
+Places that can burn without belonging to an object are set with how far they reach, their material and what they show. They catch fire from what burns near them or from a script. An object is set on fire from the start in its own panel.
+
 Areas, triggers and paths are shown as lines over the map: paths green with marks for their direction, triggers orange, water blue, and what bars the way red. A click chooses one, its points can be dragged, and a click on the chosen line sets another point. New ones are drawn point by point. For an area one picks the ground from `Specs/terrain.xml`, for a trigger whom it tells the mission of, and for a path its speed and which way it is followed. An area lies at its lowest point, as those of the game do.
 
 How far to the right of its line a path is followed can be set for one stretch or for all.
@@ -556,6 +560,6 @@ Lakes are drawn along their rim and rivers along their course, with how far they
 
 The weather at the start, the colour of the fog, the picture for the light through the day, the hour, the first view and the cameras scripts use can be changed too. The hour counts for missions, since the free play has its own in its settings.
 
-All maps of the game and the installed mods were written again with every area, trigger, path, spawn point, waiting point, stop, gate, camera and liquid rewritten, and came out as long as they had been. What differs are the last digits of some boxes, the boxes of areas without points and the number for the next new object. A stop and a lake were added to each of them and taken away again.
+All maps of the game and the installed mods were written again with every area, trigger, path, spawn point, waiting point, stop, gate, camera, liquid and fire rewritten, and came out as long as they had been. What differs are the last digits of some boxes, the boxes of areas without points and the number for the next new object. A stop, a lake and a fire were added to each of them and taken away again.
 
-The floor texture and the fires stay as they are. Neither are the places shown where deliverers get out, a third kind of stop in 8 maps. 35 of the maps have no sounds of the surroundings, and in those no waiting points can be set. A person that is the very last record of a map cannot be removed, since where it ends is not known. Clicks and keys were called from a test, not made with a mouse.
+The goals and the scoring of a mission stay as they are, and a map cannot be begun from nothing. The places are not shown where deliverers get out, a third kind of stop in 8 maps. 35 of the maps have no sounds of the surroundings, and in those no waiting points can be set. A person that is the very last record of a map cannot be removed, since where it ends is not known. Clicks and keys were called from a test, not made with a mouse.

@@ -391,7 +391,7 @@ impl Menu {
   if let Some(map)=likely.filter(|_|picked.is_none()){self.prepare(&map,None);}
   if let Some(map)=dropped {
    match fs::remove_file(&map) {
-    Ok(())=>{let _=fs::remove_file(map.with_extension("root"));},
+    Ok(())=>for beside in [map.with_extension("root"),assets::floor_beside(&map)]{let _=fs::remove_file(beside);},
     Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht löschen ({error}).")),
    }
    self.sources=self.game.as_deref().map(sources).unwrap_or_default();

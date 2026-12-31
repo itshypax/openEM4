@@ -1,7 +1,7 @@
 //! Changes what a map has besides its objects: the ground, its areas, triggers and paths, the weather and the first view.
 //! Every other byte stays, as in `e4m_write`.
 use std::{collections::HashSet,io};
-use crate::{e4m::{self,bad_map,f32_at,line_at,narrow_at,records,text_at,u32_at,Area,Course,Gate,Halt,Liquid,Medium,Path,Sky,SpawnPoint,Stop,Trigger,View,Waits,BRIDGE_POINT,GATE_LONG,HALT,LIQUID,RECORD},e4m_write::{floats,free_id,head,narrow,numbers,wide}};
+use crate::{e4m::{self,bad_map,f32_at,line_at,narrow_at,records,text_at,u32_at,Area,Course,Gate,Halt,Liquid,Medium,Path,Sky,SpawnPoint,Stop,Trigger,View,Waits,BRIDGE_POINT,FIRE,GATE_LONG,HALT,LIQUID,RECORD},e4p_assembly::{FireChild,FireEffect},e4m_write::{floats,free_id,head,narrow,numbers,wide}};
 
 const AREA:u32=64;
 const PATH:u32=256;
@@ -17,7 +17,7 @@ const WAITING_LONG:usize=53;
 const BRIDGE_LONG:usize=94;
 /// The lists behind the objects and the water in the order they stand in, each with its count in front. The two zeros
 /// are numbers of another use: the second is 12 in maps nobody has drawn on yet, else both are 0.
-const LISTS:[u32;9]=[LIQUID,AREA,PATH,128,0,0,TRIGGER,4096,SPAWN];
+const LISTS:[u32;9]=[LIQUID,AREA,PATH,FIRE,0,0,TRIGGER,4096,SPAWN];
 
 #[derive(Debug,Clone,PartialEq)]
 pub enum Shape {
@@ -33,6 +33,8 @@ pub enum Shape {
  Wait{waits:Waits,reach:f32,chance:f32,seconds:f32,spread:f32,radius:f32},
  /// The outline of a lake, or the course of a river with how far it reaches to each side. All points lie at the level of the water.
  Water{level:f32,half_width:Option<f32>,look:String},
+ /// One point: a place that can burn by itself. It is hottest up to `reach[0]` and warms what is nearer than `reach[1]`.
+ Fire{reach:[f32;2],material:String,effects:Vec<FireEffect>},
  /// Two points: where people wait for the bus or the taxi, and where it stands.
  Halt{taxi:bool},
  /// Two points: the place, and one the way they drive. Goes to `Drawing::gates`, for the map has these without an id.
@@ -49,6 +51,8 @@ pub struct Line {
  pub name:String,pub points:Vec<[f32;3]>,pub shape:Shape}
 #[derive(Debug,Clone,Default,PartialEq)]
 pub struct Drawing {
+ /// The file of the floor texture, as in `mod:Maps/m01.eft`.
+ pub floor:Option<String>,
  /// The heights of the whole map, as `Map` has them.
  pub heights:Option<Vec<u16>>,
  /// New ones, and those that take the place of what has the same id.
@@ -75,6 +79,8 @@ impl From<&Stop> for Line {fn from(stop:&Stop)->Self{Self{id:Some(stop.id),name:
  shape:Shape::Wait{waits:stop.waits,reach:stop.reach,chance:stop.chance,seconds:stop.seconds,spread:stop.spread,radius:stop.radius}}}}
 impl From<&Liquid> for Line {fn from(water:&Liquid)->Self{Self{id:Some(water.id),name:water.name.clone(),points:water.points.clone(),
  shape:Shape::Water{level:water.points.first().map_or(0.0,|p|p[2]),half_width:water.half_width,look:water.material.clone()}}}}
+impl From<&FireChild> for Line {fn from(fire:&FireChild)->Self{Self{id:Some(fire.id),name:fire.name.clone(),points:vec![fire.position],
+ shape:Shape::Fire{reach:fire.reach,material:fire.material.clone(),effects:fire.effects.clone()}}}}
 impl From<&Halt> for Line {fn from(halt:&Halt)->Self{Self{id:Some(halt.id),name:halt.name.clone(),points:vec![halt.kerb,halt.road],shape:Shape::Halt{taxi:halt.taxi}}}}
 impl From<&Gate> for Line {fn from(gate:&Gate)->Self{
  let shape=Shape::Gate{leaves:gate.leaves,medium:gate.medium,reach:gate.reach,kind:gate.kind};
@@ -108,11 +114,11 @@ impl Line {
   let Shape::Water{half_width,look,..}=&self.shape else{return None};
   Some(Liquid{name:self.name.clone(),id:self.id.unwrap_or(0),points:self.points.clone(),half_width:*half_width,material:look.clone()})
  }
- fn kind(&self)->u32{match self.shape{Shape::Area{..}=>AREA,Shape::Trigger{..}=>TRIGGER,Shape::Path{..}=>PATH,Shape::Spawn{..}=>SPAWN,Shape::Wait{..}=>WAITING,Shape::Water{..}=>LIQUID,Shape::Halt{..}=>HALT,Shape::Gate{..}=>0}}
+ fn kind(&self)->u32{match self.shape{Shape::Area{..}=>AREA,Shape::Trigger{..}=>TRIGGER,Shape::Path{..}=>PATH,Shape::Spawn{..}=>SPAWN,Shape::Wait{..}=>WAITING,Shape::Water{..}=>LIQUID,Shape::Fire{..}=>FIRE,Shape::Halt{..}=>HALT,Shape::Gate{..}=>0}}
  /// How many points it has at least.
- pub fn least(&self)->usize{match self.shape{Shape::Spawn{..}=>1,Shape::Water{half_width:Some(_),..}|Shape::Path{..}|Shape::Wait{..}|Shape::Halt{..}|Shape::Gate{..}=>2,_=>3}}
+ pub fn least(&self)->usize{match self.shape{Shape::Spawn{..}|Shape::Fire{..}=>1,Shape::Water{half_width:Some(_),..}|Shape::Path{..}|Shape::Wait{..}|Shape::Halt{..}|Shape::Gate{..}=>2,_=>3}}
  /// Whether its points can be more or fewer.
- pub fn grows(&self)->bool{!matches!(self.shape,Shape::Spawn{..}|Shape::Wait{..}|Shape::Halt{..}|Shape::Gate{..})}
+ pub fn grows(&self)->bool{!matches!(self.shape,Shape::Spawn{..}|Shape::Fire{..}|Shape::Wait{..}|Shape::Halt{..}|Shape::Gate{..})}
  /// Sets another point. The stretch it divides is followed as far to the right as before on both sides of it.
  pub fn insert(&mut self,at:usize,point:[f32;3]){
   if let Shape::Path{beside,..}=&mut self.shape{if let Some(&same)=beside.get(at.saturating_sub(1)).or(beside.last()){beside.insert(at.min(beside.len()),same);}}
@@ -239,6 +245,25 @@ impl Line {
     numbers(&[u32::from(*taxi)],&mut out);
     out.push(old.and_then(|old|old.last().copied()).unwrap_or(1));
    }
+   Shape::Fire{reach,material,effects}=>{
+    let at=self.points[0];
+    floats(&std::array::from_fn::<f32,6,_>(|i|if i<3{at[i]-reach[0]}else{at[i-3]+reach[0]}),&mut out);
+    numbers(&[0x104],&mut out);
+    floats(&at,&mut out);
+    floats(reach,&mut out);
+    narrow(material,&mut out);
+    // Effects can be tilted in ways that are not read, so those that stay are taken as they were.
+    if let Some(was)=old.and_then(|old|e4m::scan_fires(old).pop()).filter(|was|was.effects==*effects) {
+     out.extend(old?.get(body+24+4+was.material.len()+1..)?);
+    }else{
+     numbers(&[0],&mut out);
+     for large in [false,true] {
+      let shown:Vec<&FireEffect>=effects.iter().filter(|effect|effect.large==large).collect();
+      numbers(&[shown.len() as u32],&mut out);
+      for effect in shown{narrow(&effect.name,&mut out);floats(&effect.position,&mut out);floats(&[effect.turn,0.0,0.0],&mut out);}
+     }
+    }
+   }
    Shape::Water{half_width,look,..}=>{
     let at=old.map(|_|body+4);
     floats(&bounds,&mut out);
@@ -340,7 +365,7 @@ pub fn redraw(bytes:&[u8],drawing:&Drawing)->io::Result<Vec<u8>>{
   Ok(())
  };
  let mut free=free_id(bytes,next);
- for kind in [HALT,CAMERAS,WAITING,0,SPAWN,TRIGGER,PATH,AREA,LIQUID] {
+ for kind in [HALT,CAMERAS,WAITING,0,SPAWN,TRIGGER,FIRE,PATH,AREA,LIQUID] {
   if kind==CAMERAS{cameras(&mut out)?;continue;}
   if kind==0{weather(&mut out)?;gates(&mut out)?;continue;}
   if !drawing.lines.iter().any(|line|line.kind()==kind)&&(drawing.erased.is_empty()||!heads(bytes,from,kind).iter().any(|head|drawing.erased.contains(&head.0))){continue;}
@@ -364,6 +389,13 @@ pub fn redraw(bytes:&[u8],drawing:&Drawing)->io::Result<Vec<u8>>{
   let there=next+12..next+12+heights.len()*2;
   if u32_at(bytes,next+4).zip(u32_at(bytes,next+8)).is_none_or(|(w,h)|w as usize*h as usize!=heights.len()){return Err(bad_map("the ground has another size"));}
   out[there].copy_from_slice(&heights.iter().flat_map(|h|h.to_le_bytes()).collect::<Vec<_>>());
+ }
+ if let Some(floor)=&drawing.floor {
+  if floor.len()>255||!floor.bytes().all(|c|(32..127).contains(&c)){return Err(bad_map("the floor has a name that cannot be written"));}
+  let there=u32_at(bytes,next+4).zip(u32_at(bytes,next+8)).map(|(w,h)|next+12+w as usize*h as usize*2).ok_or_else(||bad_map("the ground has no size"))?;
+  let mut new=Vec::new();
+  narrow(floor,&mut new);
+  out.splice(there..there+5+u32_at(bytes,there).unwrap_or(0) as usize,new);
  }
  out[next..next+4].copy_from_slice(&free.to_le_bytes());
  Ok(out)
@@ -438,6 +470,14 @@ mod tests {
   let less=e4m::parse(&redraw(&full,&Drawing{lines:vec![from],erased:[stop.id.unwrap()].into(),..Drawing::default()}).unwrap()).unwrap();
   assert_eq!((less.stops.len(),less.spawn_points[0].prototypes.len(),less.spawn_points[0].taxi),(0,1,Some(true)));
  }
+ #[test] fn the_floor_is_exchanged_and_nothing_behind_it_moves(){
+  let old=e4m::parse(&bare()).unwrap();
+  let new=redraw(&bare(),&Drawing{floor:Some("mod:Maps/another floor.eft".into()),..Drawing::default()}).unwrap();
+  let map=e4m::parse(&new).unwrap();
+  assert_eq!((map.floor_texture.as_str(),map.objects.len(),map.hour,map.view),("mod:Maps/another floor.eft",old.objects.len(),old.hour,old.view));
+  assert_eq!(redraw(&new,&Drawing{floor:Some(old.floor_texture),..Drawing::default()}).unwrap(),redraw(&bare(),&Drawing::default()).unwrap());
+  assert!(redraw(&new,&Drawing{floor:Some("Maps/Süd.eft".into()),..Drawing::default()}).is_err());
+ }
  #[test] fn cameras_are_set_and_taken_away(){
   let eye=|z:f32|View{eye:[1.0,2.0,z],yaw:10.0,pitch:40.0};
   // One below the height 0 is found again as well.
@@ -448,6 +488,18 @@ mod tests {
   assert_eq!(redraw(&full,&Drawing{cameras:Some(cameras),..Drawing::default()}).unwrap(),full);
   assert!(e4m::parse(&redraw(&full,&Drawing{cameras:Some(Vec::new()),..Drawing::default()}).unwrap()).unwrap().cameras.is_empty());
   assert!(redraw(&full,&Drawing{cameras:Some(vec![(String::new(),eye(9.0))]),..Drawing::default()}).is_err());
+ }
+ #[test] fn fires_are_set_changed_and_taken_away(){
+  let flame=|large:bool,name:&str|FireEffect{large,name:name.into(),position:[1.0,2.0,3.0],turn:30.0};
+  let line=|material:&str,effects:Vec<FireEffect>|Line{id:None,name:"kaz1".into(),points:vec![[10.0,20.0,30.0]],shape:Shape::Fire{reach:[100.0,250.0],material:material.into(),effects}};
+  let full=redraw(&bare(),&Drawing{lines:vec![line("kazonka",Vec::new()),line("Oilm04",vec![flame(false,"small"),flame(true,"big")])],..Drawing::default()}).unwrap();
+  let map=e4m::parse(&full).unwrap();
+  assert_eq!(map.fires.iter().map(|fire|(fire.material.as_str(),fire.reach,fire.position,fire.effects.len())).collect::<Vec<_>>(),[("kazonka",[100.0,250.0],[10.0,20.0,30.0],0),("Oilm04",[100.0,250.0],[10.0,20.0,30.0],2)]);
+  let mut same:Vec<Line>=map.fires.iter().map(Line::from).collect();
+  assert_eq!(redraw(&full,&Drawing{lines:same.clone(),..Drawing::default()}).unwrap(),full);
+  same[1].shape=Shape::Fire{reach:[50.0,60.0],material:"Car".into(),effects:vec![flame(true,"smoke")]};
+  let less=e4m::parse(&redraw(&full,&Drawing{lines:vec![same.remove(1)],erased:[map.fires[0].id].into(),..Drawing::default()}).unwrap()).unwrap();
+  assert_eq!(less.fires,[FireChild{material:"Car".into(),reach:[50.0,60.0],effects:vec![flame(true,"smoke")],..map.fires[1].clone()}]);
  }
  #[test] fn water_is_drawn_changed_and_taken_away(){
   let water=|points:&[[f32;3]],half_width:Option<f32>,look:&str|Line{id:None,name:"wet".into(),points:points.to_vec(),shape:Shape::Water{level:-5.0,half_width,look:look.into()}};

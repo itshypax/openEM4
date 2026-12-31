@@ -23,16 +23,22 @@ pub struct Added {pub kind:u32,pub name:String,pub prototype:String,pub position
  /// Lowest and highest corner of what it covers in the world.
  pub bounds:[f32;6],
  /// `TerrainClass`, `Flags` and `Role` of its prototype, the animation it starts in, and the `ID` of each place where it burns.
- pub terrain:u32,pub flags:u32,pub role:u32,pub animation:String,pub fires:Vec<u32>}
+ pub terrain:u32,pub flags:u32,pub role:u32,pub animation:String,pub fires:Vec<u32>,
+ /// Those of these places that burn from the start.
+ pub burning:Vec<u32>}
 #[derive(Debug,Clone,Default,PartialEq)]
 pub struct Edit {pub moved:Vec<Moved>,pub gone:HashSet<u32>,pub added:Vec<Added>,
  /// Other names for objects that are there.
- pub named:HashMap<u32,String>}
+ pub named:HashMap<u32,String>,
+ /// The places of objects that burn from the start; all others of these objects do not.
+ pub burning:HashMap<u32,Vec<u32>>}
 
 /// Where the parts of a record are that change. All counted from the start of the file.
 struct Record {start:usize,id:u32,bounds:usize,position:usize,
  /// The three lists of ids that name other objects, and the house it stands in.
  lists:[usize;3],house:usize,
+ /// The count of the places where it can burn, each with its id and two bytes.
+ fires:usize,
  /// Where the record ends, as far as its kind says that itself.
  end:Option<usize>}
 
@@ -102,7 +108,7 @@ fn record(bytes:&[u8],start:usize)->Option<Record>{
   PERSON_PART=>None,
   _=>return None,
  };
- Some(Record{start,id,bounds,position,lists:[links,inside,tied],house,end})
+ Some(Record{start,id,bounds,position,lists:[links,inside,tied],house,fires:flags+10,end})
 }
 /// All objects of a map. They are found by their heads, since the end of a person is not understood for every role.
 fn records(bytes:&[u8],from:usize,count:usize)->Option<Vec<Record>>{
@@ -158,7 +164,7 @@ fn fresh(new:&Added,id:u32)->Vec<u8>{
  numbers(&[new.flags,NOBODY],&mut out);
  out.push(1);
  numbers(&[new.fires.len() as u32],&mut out);
- for &fire in &new.fires{numbers(&[fire],&mut out);out.extend([0,0]);}
+ for &fire in &new.fires{numbers(&[fire],&mut out);out.extend([u8::from(new.burning.contains(&fire));2]);}
  out.extend([0,0]);
  wide("",&mut out);
  match new.kind {
@@ -202,7 +208,7 @@ pub fn rewrite(bytes:&[u8],edit:&Edit)->io::Result<(Vec<u8>,Vec<u32>)>{
  let ([next,count,table],names,first)=head(bytes).ok_or_else(unread)?;
  let all=records(bytes,first,u32_at(bytes,count).ok_or_else(unread)? as usize).ok_or_else(unread)?;
  let known:HashSet<u32>=all.iter().map(|record|record.id).collect();
- if let Some(id)=edit.moved.iter().map(|moved|&moved.id).chain(&edit.gone).chain(edit.named.keys()).find(|id|!known.contains(id)){return Err(bad_map(&format!("the map has no object {id}")));}
+ if let Some(id)=edit.moved.iter().map(|moved|&moved.id).chain(&edit.gone).chain(edit.named.keys()).chain(edit.burning.keys()).find(|id|!known.contains(id)){return Err(bad_map(&format!("the map has no object {id}")));}
  let mut free=free_id(bytes,next);
 
  let mut out=bytes[..count].to_vec();
@@ -242,6 +248,12 @@ pub fn rewrite(bytes:&[u8],edit:&Edit)->io::Result<(Vec<u8>,Vec<u32>)>{
    from=list+4+listed*4;
   }
   out.extend(&bytes[from..end]);
+  if let Some(burning)=edit.burning.get(&record.id) {
+   for place in (0..u32_at(bytes,record.fires).unwrap_or(0) as usize).map(|i|record.fires+4+i*6) {
+    let there=out.len()-(end-place)+4;
+    out[there..there+2].fill(u8::from(u32_at(bytes,place).is_some_and(|id|burning.contains(&id))));
+   }
+  }
   if let Some(name)=edit.named.get(&record.id) {
    // Behind the kind twice, 0x103 and the id, up to the box.
    let mut new=Vec::new();
@@ -273,7 +285,7 @@ mod tests {
  use crate::e4m;
  const TURN:[f32;9]=[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0];
  fn new(kind:u32,role:u32)->Added{
-  Added{kind,name:format!("new{kind}"),prototype:format!("mod:Prototypes/Folder/Group/{kind}.e4p"),position:[1.0,2.0,3.0],rotation:TURN,bounds:[0.0,0.0,3.0,10.0,20.0,8.0],terrain:1,flags:6,role,animation:"idle".into(),fires:vec![3,4]}
+  Added{kind,name:format!("new{kind}"),prototype:format!("mod:Prototypes/Folder/Group/{kind}.e4p"),position:[1.0,2.0,3.0],rotation:TURN,bounds:[0.0,0.0,3.0,10.0,20.0,8.0],terrain:1,flags:6,role,animation:"idle".into(),fires:vec![3,4],burning:if kind==4{vec![4]}else{Vec::new()}}
  }
  #[test] fn objects_are_added_moved_and_taken_away_and_the_rest_stays(){
   // What the reader does not know, behind the objects.
@@ -283,13 +295,15 @@ mod tests {
   assert_eq!((ids,&full[full.len()-50..]),((1..8).collect::<Vec<u32>>(),&[7;50][..]));
   let read=e4m::parse(&full).unwrap();
   assert!(read.warnings.is_empty()&&read.objects.iter().map(|object|object.kind).eq([2,4,16,8,16,8192,2]));
+  assert!(read.objects.iter().all(|object|object.condition.burning==if object.kind==4{vec![4]}else{vec![]}));
   assert!(read.objects.iter().all(|object|object.condition.flags==6&&object.condition.burnt==1&&object.animation=="idle"&&object.house.is_none()));
   assert_eq!(rewrite(&full,&Edit::default()).unwrap().0,full);
 
-  let edit=Edit{moved:vec![Moved{id:4,position:[101.0,2.0,3.0],rotation:TURN}],gone:[3,7].into(),named:[(4,"a longer name".into()),(5,String::new())].into(),..Edit::default()};
+  let edit=Edit{moved:vec![Moved{id:4,position:[101.0,2.0,3.0],rotation:TURN}],gone:[3,7].into(),named:[(4,"a longer name".into()),(5,String::new())].into(),burning:[(2,vec![]),(4,vec![3])].into(),..Edit::default()};
   let (changed,_)=rewrite(&full,&edit).unwrap();
   let read=e4m::parse(&changed).unwrap();
   assert!(read.warnings.is_empty()&&read.objects.iter().map(|object|object.id).eq([1,2,4,5,6]));
+  assert_eq!(read.objects.iter().map(|object|object.condition.burning.clone()).collect::<Vec<_>>(),[vec![],vec![],vec![3],vec![],vec![]]);
   assert_eq!([&read.objects[2].name,&read.objects[3].name,&read.objects[4].name],["a longer name","","new8192"]);
   assert_eq!((read.objects[2].position,read.objects[2].bounds,&changed[changed.len()-50..]),([101.0,2.0,3.0],[100.0,0.0,3.0,110.0,20.0,8.0],&[7;50][..]));
   assert!(rewrite(&full,&Edit{gone:[99].into(),..Edit::default()}).is_err());

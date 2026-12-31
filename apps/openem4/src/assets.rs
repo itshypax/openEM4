@@ -19,6 +19,20 @@ fn origin(map:&Path)->Option<(PathBuf,PathBuf)>{
 }
 /// The map of the game or mod a map is or came from. The pictures that belong to it lie next to that one.
 pub fn home(map:&Path)->PathBuf{origin(map).map_or_else(||map.to_path_buf(),|origin|origin.1)}
+/// Where a map of the player keeps a floor of its own. The name has only letters the map can hold.
+pub fn floor_beside(map:&Path)->PathBuf{
+ let name:String=map.file_stem().unwrap_or_default().to_string_lossy().chars().map(|c|if c.is_ascii_alphanumeric()||" _-.".contains(c){c.to_string()}else{format!("{:x}",c as u32)}).collect();
+ map.with_file_name(format!("{name}_floor.eft"))
+}
+/// That file, if the map names it and it is there.
+pub fn own_floor(map:&Path,reference:&str)->Option<PathBuf>{
+ let file=floor_beside(map);
+ (origin(map).is_some()&&file.file_name()?.to_str()?==reference.rsplit(['/','\\']).next()?&&file.is_file()).then_some(file)
+}
+/// The file with the floor of a map.
+pub fn floor(root:&Path,map:&Path,reference:&str)->Option<PathBuf>{
+ own_floor(map,reference).or_else(||resolve_game_ref(root,reference)).or_else(||Some(home(map).with_extension("eft")).filter(|file|file.is_file()))
+}
 /// The name of a map its scripts go by.
 pub fn map_name(map:&Path)->String{home(map).file_stem().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default()}
 pub fn data_root(path:&Path)->Result<PathBuf,String>{

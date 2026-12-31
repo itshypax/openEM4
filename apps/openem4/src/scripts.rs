@@ -2331,6 +2331,18 @@ impl Stage {
   }
  }
  /// Puts a thing in the state the map has it in: burnt or burning, hurt or dead, trapped or trapping, in an animation.
+ /// The places where a thing can burn by their `ID`, and whether each does.
+ pub fn hearths(&mut self,id:u64)->Vec<(u32,bool)>{
+  let places=self.fire_places(id);
+  self.thing(id).map_or(Vec::new(),|thing|places.iter().zip(&thing.fires).map(|(place,fire)|(place.id,fire.0)).collect())
+ }
+ /// Has just these of its places burn.
+ pub fn set_alight(&mut self,id:u64,burning:&[u32]){
+  let (places,now)=(self.fire_places(id),self.seconds);
+  let Some(thing)=self.thing_mut(id) else{return};
+  for (fire,place) in thing.fires.iter_mut().zip(&places){*fire=if burning.contains(&place.id){(true,place.material.hottest)}else{(false,0.0)};}
+  thing.effect=Some(now);
+ }
  fn begin(&mut self,id:u64,animation:&str,state:&Condition){
   let places=if state.burning.is_empty(){Vec::new()}else{self.fire_places(id)};
   let now=self.seconds;

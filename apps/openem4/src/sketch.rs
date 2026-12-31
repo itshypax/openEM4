@@ -1,7 +1,7 @@
 //! What the editor changes besides the objects: the ground, the areas, triggers and paths, the weather and the first view.
 use std::{fs,ops::Range,path::Path};
 use egui::{Color32,Pos2,Stroke};
-use em4_formats::{e4m::{ground_z,Course,Gate,Liquid,Map,Medium,Sky,View,Waits,CELL,EVERYONE},e4m_draw::{Drawing,Line,Shape}};
+use em4_formats::{e4m::{ground_z,Course,Gate,Liquid,Map,Medium,Sky,View,Waits,CELL,EVERYONE},e4m_draw::{Drawing,Line,Shape},e4p_assembly::FireEffect};
 use em4_render::camera::{transform_point,Mat4};
 use crate::{assets,scripts::Stage,weather::Weather};
 
@@ -19,6 +19,11 @@ const BRIM:f32=4.0;
 /// The looks maps have for lakes and for rivers.
 const LAKES:[&str;11]=["Liquid0","Liquid1","Liquid2","Liquid3","Liquid4","Liquid5","Liquid6","Liquid7","Liquid8","Liquid9","Liquid10"];
 const RIVERS:[&str;4]=["River0","River2","River3","River4"];
+/// What a place that burns can show, as the small and as the large fire. The maps of the game have these pairs.
+const FLAMES:[(&str,&[(bool,&str)]);8]=[("nichts",&[]),("Flammen am Boden",&[(false,"burningfloor03a"),(true,"burningfloor03b")]),("brennender Gegenstand",&[(false,"burningobject03a"),(true,"burningobject03b")]),
+ ("brennende Reifen",&[(false,"burningtires01a"),(true,"burningtires01b")]),("brennendes Wrack",&[(false,"aircraftfire01b"),(true,"aircraftfire01b")]),("Rauch",&[(true,"tunnelsmoke01")]),
+ ("Explosion",&[(true,"explosionbig01")]),("Flammen, dann Explosion",&[(false,"burningfloor01b"),(true,"explosionbig01")])];
+fn flames(shown:&[(bool,&str)])->Vec<FireEffect>{shown.iter().map(|&(large,name)|FireEffect{large,name:name.into(),position:[0.0;3],turn:0.0}).collect()}
 /// The kinds of vehicles a gate can be for.
 const KINDS:[(u32,&str);29]=[(EVERYONE,"alle Fahrzeuge"),(1,"Kran"),(2,"Brückenleger"),(3,"FGr I"),(4,"ASF"),(5,"Dekon-P"),(6,"DLK"),(7,"RW"),(8,"TLF"),(9,"LF"),(10,"FLB"),(11,"LPF"),(12,"FMB"),(13,"TFMB"),(14,"SW"),(15,"MTW"),
  (16,"PHC"),(17,"STW"),(18,"WaWe"),(19,"Fluchtwagen"),(20,"ITW"),(21,"NEF"),(22,"RHC"),(23,"RHF"),(24,"RTW"),(100,"Bulldozer"),(101,"Transporter für Bulldozer"),(200,"GTF"),(300,"GTW")];
@@ -71,6 +76,7 @@ fn colour(line:&Line)->Color32{
   Shape::Wait{..}=>Color32::from_rgb(110,225,225),
   Shape::Halt{..}=>Color32::from_rgb(170,150,255),
   Shape::Water{..}=>Color32::from_rgb(70,130,255),
+  Shape::Fire{..}=>Color32::from_rgb(255,110,50),
   Shape::Gate{leaves:false,..}=>Color32::from_rgb(250,240,110),
   Shape::Gate{..}=>Color32::from_rgb(230,150,110),
   Shape::Trigger{..}=>Color32::from_rgb(255,190,60),
@@ -101,7 +107,7 @@ pub struct Sketch {
  cameras:Vec<(String,View)>,filmed:bool,
  /// The water as the picture has it.
  wet:Vec<Liquid>,
- grounds:Vec<String>,lights:Vec<String>,
+ grounds:Vec<String>,materials:Vec<String>,lights:Vec<String>,
  search:String,
  /// The persons and the vehicles that can appear, and the word that looks for one.
  pub cast:[Vec<(String,String)>;2],wanted:String,
@@ -123,12 +129,20 @@ fn lights(root:&Path)->Vec<String>{
  out.dedup_by_key(|name|name.to_lowercase());
  out
 }
+/// The names of the materials things can be of, as `Specs/materials.xml` has them.
+fn materials(root:&Path)->Vec<String>{
+ let text=assets::resolve_game_ref(root,"Specs/materials.xml").and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
+ let mut out:Vec<String>=text.split("<material ").skip(1).filter_map(|line|line.split_once("name=\"")?.1.split('"').next().map(str::to_string)).filter(|name|name.is_ascii()&&!name.is_empty()).collect();
+ out.sort_by_key(|name|name.to_lowercase());
+ out.dedup();
+ out
+}
 
 impl Sketch {
  pub fn new(root:&Path,map:&Map)->Self{
-  let lines=map.areas.iter().map(Line::from).chain(map.triggers.iter().map(Line::from)).chain(map.paths.iter().map(Line::from)).chain(map.spawn_points.iter().map(Line::from)).chain(map.stops.iter().map(Line::from)).chain(map.liquids.iter().map(Line::from)).chain(map.halts.iter().map(Line::from)).chain(map.gates.iter().map(Line::from)).map(|line|Drawn{line,gone:false,touched:false}).collect();
+  let lines=map.areas.iter().map(Line::from).chain(map.triggers.iter().map(Line::from)).chain(map.paths.iter().map(Line::from)).chain(map.spawn_points.iter().map(Line::from)).chain(map.stops.iter().map(Line::from)).chain(map.liquids.iter().map(Line::from)).chain(map.fires.iter().map(Line::from)).chain(map.halts.iter().map(Line::from)).chain(map.gates.iter().map(Line::from)).map(|line|Drawn{line,gone:false,touched:false}).collect();
   Self{lines,chosen:None,point:None,held:false,drawing:None,brush:Brush::Raise,radius:400.0,force:100.0,stroke:None,waiting:Vec::new(),shaped:false,sky:map.sky,light:map.light.clone(),weathered:false,relit:false,
-   view:map.view,viewed:false,hour:map.hour,timed:false,cameras:map.cameras.clone(),filmed:false,wet:map.liquids.clone(),grounds:grounds(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
+   view:map.view,viewed:false,hour:map.hour,timed:false,cameras:map.cameras.clone(),filmed:false,wet:map.liquids.clone(),grounds:grounds(root),materials:materials(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
  }
  /// The places of what is drawn go to where the ground is: each point of a path, and an area as a whole to its lowest one.
  fn settle(line:&mut Line,height:&impl Fn(f32,f32)->f32){
@@ -302,7 +316,7 @@ impl Sketch {
  pub fn relit(&mut self)->Option<&str>{std::mem::take(&mut self.relit).then_some(&*self.light)}
  pub fn drawing(&self,map:&Map)->Drawing{
   let gates=|gone:bool|self.lines.iter().filter(move |drawn|gone||!drawn.gone).filter(|drawn|matches!(drawn.line.shape,Shape::Gate{..}));
-  Drawing{gates:gates(true).any(|drawn|drawn.touched).then(||gates(false).filter_map(|drawn|drawn.line.gate()).collect::<Vec<Gate>>()),hour:self.hour.filter(|_|self.timed),
+  Drawing{floor:None,gates:gates(true).any(|drawn|drawn.touched).then(||gates(false).filter_map(|drawn|drawn.line.gate()).collect::<Vec<Gate>>()),hour:self.hour.filter(|_|self.timed),
    heights:self.shaped.then(||map.heights.clone()),lines:self.lines.iter().filter(|drawn|drawn.touched&&!drawn.gone&&drawn.whole()&&!matches!(drawn.line.shape,Shape::Gate{..})).map(|drawn|drawn.line.clone()).collect(),
    erased:self.lines.iter().filter(|drawn|drawn.gone).filter_map(|drawn|drawn.line.id).collect(),weather:self.weathered.then(||(self.sky,self.light.clone())),view:self.view.filter(|_|self.viewed),cameras:self.filmed.then(||self.cameras.clone())}
  }
@@ -331,9 +345,14 @@ impl Sketch {
      painter.text(ends[0]-egui::vec2(0.0,above as f32*13.0),egui::Align2::LEFT_BOTTOM,title(line),egui::FontId::proportional(12.0),stroke.color);}
    }
    // How far off a path may run for those on it to stop here, and where they begin.
-   if let Shape::Wait{reach,..}=line.shape {
+   let rims=match line.shape{Shape::Wait{reach,..}=>vec![reach],Shape::Fire{reach,..}=>reach.to_vec(),_=>Vec::new()};
+   for reach in rims {
     let rim=|n:usize|{let (s,c)=(n as f32*std::f32::consts::TAU/24.0).sin_cos();let [x,y,z]=line.points[0];[x+c*reach,y+s*reach,z]};
     for n in 0..24{if let Some(ends)=eye.stretch(rim(n),rim(n+1)){painter.line_segment(ends,stroke);}}
+   }
+   if let (Shape::Fire{..},false,Some(at))=(&line.shape,chosen,line.points.first().and_then(|&p|eye.spot(p)).filter(|at|screen.contains(*at))) {
+    painter.circle_filled(at,4.0,stroke.color);
+    if eye.look.eye[2]<4000.0{painter.text(at+egui::vec2(7.0,0.0),egui::Align2::LEFT_CENTER,&line.name,egui::FontId::proportional(12.0),stroke.color);}
    }
    if let (Shape::Spawn{path,..},Some(at))=(&line.shape,line.points.first().and_then(|&p|eye.spot(p)).filter(|at|screen.contains(*at))) {
     painter.rect_filled(egui::Rect::from_center_size(at,egui::vec2(9.0,9.0)),0.0,stroke.color);
@@ -364,13 +383,14 @@ impl Sketch {
   ui.horizontal_wrapped(|ui|for (label,shape) in [("Fläche",Shape::Area{terrain:"Freely accessible".into(),height:REACH}),("Auslöser",Shape::Trigger{by:4,only:String::new(),height:REACH}),("Weg",Shape::Path{course:Course::Forward,speed:6.0,beside:vec![100.0]}),
    ("Startpunkt",Shape::Spawn{vehicles:true,every:30.0,path:String::new(),cast:Vec::new(),taxi:None}),("Wartepunkt",Shape::Wait{waits:Waits::Anybody,reach:100.0,chance:1.0,seconds:5.0,spread:3.0,radius:100.0}),
    ("See",Shape::Water{level:0.0,half_width:None,look:LAKES[10].into()}),("Fluss",Shape::Water{level:0.0,half_width:Some(400.0),look:RIVERS[1].into()}),
-   ("Haltestelle",Shape::Halt{taxi:false}),("Einfahrt",Shape::Gate{leaves:false,medium:Medium::Land,reach:500.0,kind:EVERYONE}),("Ausfahrt",Shape::Gate{leaves:true,medium:Medium::Land,reach:500.0,kind:EVERYONE})] {
+   ("Brandstelle",Shape::Fire{reach:[100.0,250.0],material:"kazonka".into(),effects:flames(FLAMES[1].1)}),("Haltestelle",Shape::Halt{taxi:false}),("Einfahrt",Shape::Gate{leaves:false,medium:Medium::Land,reach:500.0,kind:EVERYONE}),("Ausfahrt",Shape::Gate{leaves:true,medium:Medium::Land,reach:500.0,kind:EVERYONE})] {
    let on=self.drawing.as_ref().is_some_and(|drawing|std::mem::discriminant(drawing)==std::mem::discriminant(&shape)&&!matches!((drawing,&shape),(Shape::Gate{leaves:a,..},Shape::Gate{leaves:b,..}) if a!=b)&&!matches!((drawing,&shape),(Shape::Water{half_width:a,..},Shape::Water{half_width:b,..}) if a!=b));
    if ui.selectable_label(on,label).clicked(){self.stop();self.chosen=None;self.drawing=(!on).then_some(shape);}
   });
   match &self.drawing {
    Some(Shape::Wait{..})=>{ui.label("Ein Klick setzt ihn. Ziehen, bevor man loslässt, bestimmt die Blickrichtung.");}
    Some(Shape::Spawn{..})=>{ui.label("Ein Klick setzt ihn.");}
+   Some(Shape::Fire{..})=>{ui.label("Ein Klick setzt sie.");ui.weak("Sie brennt, sobald ein Feuer sie erreicht oder ein Skript sie anzündet, und trägt es weiter. Was von Anfang an brennen soll, stellt man am Objekt ein.");}
    Some(Shape::Halt{..})=>{ui.label("Ein Klick setzt den Bordstein, an dem gewartet wird. Ziehen, bevor man loslässt, zeigt zur Straße.");}
    Some(Shape::Gate{leaves,..})=>{ui.label(if *leaves{"Ein Klick setzt sie. Ziehen, bevor man loslässt, bestimmt die Richtung nach draußen."}else{"Ein Klick setzt sie. Ziehen, bevor man loslässt, zeigt auf den Sammelpunkt."});}
    Some(Shape::Water{half_width,..})=>{ui.label(if half_width.is_some(){"Jeder Klick setzt einen Punkt seines Laufs, Esc beendet."}else{"Jeder Klick setzt einen Punkt am Ufer, Esc beendet."});ui.weak("Wasser steht nur, wo der Boden tiefer liegt. Eine Mulde gräbt man unter Gelände mit Senken.");}
@@ -379,10 +399,10 @@ impl Sketch {
   }
   ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Suchen").desired_width(f32::INFINITY));
   let word=self.search.to_lowercase();
-  egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (heading,kind) in [("Flächen",0),("Auslöser",1),("Wege",2),("Startpunkte",3),("Wartepunkte",4),("Wasser",7),("Haltestellen",5),("Ein- und Ausfahrten",6)] {
+  egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (heading,kind) in [("Flächen",0),("Auslöser",1),("Wege",2),("Startpunkte",3),("Wartepunkte",4),("Wasser",7),("Brandstellen",8),("Haltestellen",5),("Ein- und Ausfahrten",6)] {
    let found:Vec<usize>=(0..self.lines.len()).filter(|&i|{
     let drawn=&self.lines[i];
-    !drawn.gone&&kind==match drawn.line.shape{Shape::Area{..}=>0,Shape::Trigger{..}=>1,Shape::Path{..}=>2,Shape::Spawn{..}=>3,Shape::Wait{..}=>4,Shape::Halt{..}=>5,Shape::Gate{..}=>6,Shape::Water{..}=>7}&&title(&drawn.line).to_lowercase().contains(&word)
+    !drawn.gone&&kind==match drawn.line.shape{Shape::Area{..}=>0,Shape::Trigger{..}=>1,Shape::Path{..}=>2,Shape::Spawn{..}=>3,Shape::Wait{..}=>4,Shape::Halt{..}=>5,Shape::Gate{..}=>6,Shape::Water{..}=>7,Shape::Fire{..}=>8}&&title(&drawn.line).to_lowercase().contains(&word)
    }).collect();
    egui::CollapsingHeader::new(format!("{heading} ({})",found.len())).id_source(heading).open((!word.is_empty()).then_some(true)).show(ui,|ui|for i in found {
     let line=&self.lines[i].line;
@@ -401,7 +421,7 @@ impl Sketch {
   let mut turned=false;
   let stretch=self.point;
   let line=&mut self.lines[i].line;
-  ui.strong(match line.shape{Shape::Area{..}=>"Fläche",Shape::Trigger{..}=>"Auslöser",Shape::Path{..}=>"Weg",Shape::Spawn{..}=>"Startpunkt",Shape::Wait{..}=>"Wartepunkt",Shape::Water{half_width:Some(_),..}=>"Fluss",Shape::Water{..}=>"See",Shape::Halt{..}=>"Haltestelle",Shape::Gate{leaves:false,..}=>"Einfahrt",Shape::Gate{..}=>"Ausfahrt"});
+  ui.strong(match line.shape{Shape::Area{..}=>"Fläche",Shape::Trigger{..}=>"Auslöser",Shape::Path{..}=>"Weg",Shape::Spawn{..}=>"Startpunkt",Shape::Wait{..}=>"Wartepunkt",Shape::Water{half_width:Some(_),..}=>"Fluss",Shape::Water{..}=>"See",Shape::Fire{..}=>"Brandstelle",Shape::Halt{..}=>"Haltestelle",Shape::Gate{leaves:false,..}=>"Einfahrt",Shape::Gate{..}=>"Ausfahrt"});
   if !matches!(line.shape,Shape::Gate{..}){ui.horizontal(|ui|{ui.label("Name");ui.add(egui::TextEdit::singleline(&mut line.name).char_limit(60).desired_width(f32::INFINITY)).on_hover_text("Unter diesem Namen finden ihn Skripte.");});}
   let tall=|ui:&mut egui::Ui,height:&mut f32|{ui.add(egui::DragValue::new(height).prefix("Höhe ").speed(2.0).range(1.0..=20_000.0).max_decimals(0));};
   match &mut line.shape {
@@ -447,6 +467,20 @@ impl Sketch {
     ui.add(egui::TextEdit::singleline(&mut self.wanted).hint_text("Hinzufügen, etwa civilcar").desired_width(f32::INFINITY));
     let words:Vec<String>=self.wanted.to_lowercase().split_whitespace().map(str::to_string).collect();
     if !words.is_empty(){for (label,prototype) in self.cast[usize::from(*vehicles)].iter().filter(|ware|words.iter().all(|word|ware.0.to_lowercase().contains(word))).take(FINDS){if ui.selectable_label(false,label).clicked(){cast.push((prototype.clone(),1.0));}}}
+   }
+   Shape::Fire{reach,material,effects}=>{
+    let [inner,outer]=reach;
+    ui.add(egui::DragValue::new(inner).prefix("Kern ").speed(1.0).range(1.0..=5000.0).max_decimals(0)).on_hover_text("So weit ist es am heißesten, 40 sind ein Meter.");
+    ui.add(egui::DragValue::new(outer).prefix("Strahlung ").speed(1.0).range(*inner..=5000.0).max_decimals(0)).on_hover_text("Was näher ist, fängt nach einer Weile Feuer.");
+    ui.label("Material");
+    egui::ComboBox::from_id_source("material").width(260.0).selected_text(material.as_str()).show_ui(ui,|ui|for known in &self.materials{ui.selectable_value(material,known.clone(),known);})
+     .response.on_hover_text("Es bestimmt, wie leicht es Feuer fängt, wie heiß es wird und wie lange es brennt.");
+    ui.label("Zeigt");
+    let same=|shown:&[(bool,&str)]|effects.len()==shown.len()&&shown.iter().all(|&(large,name)|effects.iter().any(|effect|effect.large==large&&effect.name.eq_ignore_ascii_case(name)));
+    let now=FLAMES.iter().position(|(_,shown)|same(shown));
+    let mut next=now;
+    egui::ComboBox::from_id_source("flames").width(260.0).selected_text(now.map_or("eigene Effekte",|now|FLAMES[now].0)).show_ui(ui,|ui|for (n,(label,_)) in FLAMES.iter().enumerate(){ui.selectable_value(&mut next,Some(n),*label);});
+    if let Some(next)=next.filter(|_|next!=now){*effects=flames(FLAMES[next].1);}
    }
    Shape::Water{level,half_width,look}=>{
     turned|=ui.add(egui::DragValue::new(level).prefix("Wasserstand ").speed(1.0).max_decimals(1)).on_hover_text("40 sind ein Meter.").changed();
@@ -637,6 +671,15 @@ mod tests {
   sketch.press(between,Some([100.0,20.0,0.0]),&flat);
   sketch.release();
   assert_eq!(points(&sketch),[[50.0,20.0,0.0],[150.0,20.0,0.0]]);
+ }
+ #[test] fn a_new_fire_goes_to_the_map_where_it_was_set(){
+  let mut sketch=Sketch::new(Path::new("nowhere"),&field());
+  sketch.drawing=Some(Shape::Fire{reach:[100.0,250.0],material:"kazonka".into(),effects:flames(FLAMES[2].1)});
+  sketch.press([0.0;2],Some([100.0,20.0,0.0]),&|_,_|7.0);
+  sketch.release();
+  let lines=sketch.drawing(&field()).lines;
+  assert_eq!((lines.len(),&lines[0].points[..]),(1,&[[100.0,20.0,7.0]][..]));
+  assert!(matches!(&lines[0].shape,Shape::Fire{effects,..} if effects.len()==2&&effects[1].large));
  }
  #[test] fn cameras_go_to_the_map_once_one_changed_and_come_back(){
   let mut map=field();

@@ -498,7 +498,7 @@ pub(crate) const RECORD:u32=0x103;
 pub(crate) const VEHICLE_PART:u32=0x108;
 pub(crate) const PERSON_PART:u32=0x10c;
 const VIRTUAL:u32=64;
-const FIRE:u32=128;
+pub(crate) const FIRE:u32=128;
 const TRIGGER:u32=2048;
 pub(crate) const LIQUID:u32=32;
 const PATH:u32=256;
@@ -787,7 +787,7 @@ fn narrow_text(bytes:&[u8],at:usize)->Option<(String,usize)>{
  let end=at+4+u32_at(bytes,at)? as usize;
  (end-at<=260&&bytes.get(end)==Some(&0)).then(||(bytes[at+4..end].iter().map(|&b|b as char).collect(),end+1))
 }
-fn scan_fires(bytes:&[u8])->Vec<FireChild>{
+pub(crate) fn scan_fires(bytes:&[u8])->Vec<FireChild>{
  records(bytes,FIRE).into_iter().filter_map(|(name,id,_,body)|{
   let float=|at:usize|f32_at(bytes,at);
   let place=|at:usize|Some([float(at)?,float(at+4)?,float(at+8)?]);

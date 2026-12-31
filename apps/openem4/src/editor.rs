@@ -1,7 +1,7 @@
 //! Changes a map: places, moves, turns and removes its objects. Nothing of the game is written; the changed map goes to a folder
 //! of openEM4 and says which game or mod it belongs to.
-use std::{collections::{BTreeSet,HashMap,HashSet},fs,path::{Path,PathBuf}};
-use em4_formats::{e4m::{Map,View},e4m_draw,e4m_write::{self,Added,Edit,Moved},e4p_assembly};
+use std::{collections::{BTreeSet,HashMap,HashSet},fs,path::{Path,PathBuf},sync::Arc};
+use em4_formats::{e4m::{Map,View},e4m_draw,e4m_write::{self,Added,Edit,Moved},e4p_assembly,eft::{self,FloorTexture}};
 use crate::{assets,menu,sketch::{Eye,Sketch,Undo},scripts::{Stage,Thing,HOUSE,OBJECT,OPEN_HOUSE,PERSON,VEHICLE}};
 
 /// How far one press of a key or a button turns, and lifts.
@@ -16,7 +16,10 @@ const SHELVES:[(&str,&str,i64);5]=[("Objects","Objekte",OBJECT),("Houses","Häus
 
 /// What takes one change back.
 #[derive(Debug,PartialEq)]
-enum Step {Moved(u64,[f64;3],[f64;9]),Added(u64),Gone(u64),Named(u64,String),Drawn(Undo)}
+enum Step {Moved(u64,[f64;3],[f64;9]),Added(u64),Gone(u64),Named(u64,String),Drawn(Undo),Floor(Floor),Lit(u64,Vec<u32>)}
+/// The floor of the map: how the map names it, and the bytes of one the player brought.
+#[derive(Clone,Debug,PartialEq)]
+struct Floor {name:String,own:Option<Arc<Vec<u8>>>}
 /// What the left button works on.
 #[derive(Clone,Copy,PartialEq)]
 enum Tool {Objects,Ground,Lines,Setting}
@@ -35,6 +38,12 @@ pub struct Editor {
  pub chosen:Option<u64>,
  tool:Tool,
  pub sketch:Sketch,
+ floor:Floor,
+ floored:bool,
+ /// The floors that come with the game and the mod.
+ floors:Vec<String>,
+ /// A floor the picture does not have yet.
+ pub relaid:Option<FloorTexture>,
  /// What takes the drag back that is under way.
  dragged:Option<Undo>,
  /// Where on the ground the pointer is.
@@ -48,6 +57,8 @@ pub struct Editor {
  added:BTreeSet<u64>,
  gone:BTreeSet<u64>,
  named:BTreeSet<u64>,
+ /// What was set on fire or put out.
+ lit:BTreeSet<u64>,
  /// What the objects of the map covered as it was opened, and where they stood.
  boxes:HashMap<u64,([f32;6],[f64;3],[f64;9])>,
  /// The same for a prototype on its own, at the origin.
@@ -109,6 +120,20 @@ fn wares(root:&Path)->Vec<Ware>{
  out
 }
 
+/// The names of all floors in the folders with the maps, those of the mod first.
+fn floors(root:&Path)->Vec<String>{
+ let base=assets::base_data(root).filter(|base|base!=root);
+ let list=|folder:&Path,kind:&str|{
+  let mut names:Vec<String>=fs::read_dir(folder.join("Maps")).into_iter().flatten().flatten().map(|entry|entry.file_name().to_string_lossy().into_owned())
+   .filter(|name|name.is_ascii()&&name.to_lowercase().ends_with(".eft")).map(|name|format!("{kind}:Maps/{name}")).collect();
+  names.sort_by_key(|name|name.to_lowercase());
+  names
+ };
+ let mut out=list(root,"mod");
+ if let Some(base)=base{out.extend(list(&base,"base"));}
+ out
+}
+
 impl Editor {
  pub fn new(root:&Path,file:&Path,map:&Map,bytes:Vec<u8>)->Self{
   let own=menu::own_maps().is_some_and(|folder|file.starts_with(folder));
@@ -116,7 +141,8 @@ impl Editor {
   let wares=wares(root);
   let mut sketch=Sketch::new(root,map);
   sketch.cast=[PERSON,VEHICLE].map(|kind|wares.iter().filter(|ware|SHELVES[ware.shelf].2==kind).map(|ware|(ware.label.clone(),ware.prototype.clone())).collect());
-  Self{root:root.to_path_buf(),bytes,file:file.to_path_buf(),home:assets::home(file),chosen:None,tool:Tool::Objects,sketch,dragged:None,aim:None,placing:None,held:None,undo:Vec::new(),moved:BTreeSet::new(),added:BTreeSet::new(),gone:BTreeSet::new(),named:BTreeSet::new(),
+  let floor=Floor{name:map.floor_texture.clone(),own:assets::own_floor(file,&map.floor_texture).and_then(|file|fs::read(file).ok()).map(Arc::new)};
+  Self{floor,floored:false,floors:floors(root),relaid:None,root:root.to_path_buf(),bytes,file:file.to_path_buf(),home:assets::home(file),chosen:None,tool:Tool::Objects,sketch,dragged:None,aim:None,placing:None,held:None,undo:Vec::new(),moved:BTreeSet::new(),added:BTreeSet::new(),gone:BTreeSet::new(),named:BTreeSet::new(),lit:BTreeSet::new(),
    boxes:map.objects.iter().map(|object|(u64::from(object.id),(object.bounds,object.position.map(f64::from),object.rotation.map(f64::from)))).collect(),
    sizes:HashMap::new(),wares,search:String::new(),name:if own{name}else{format!("{name} bearbeitet")},said:String::new(),warned:None,saved:true}
  }
@@ -236,6 +262,42 @@ impl Editor {
  }
 
  pub fn drop_it(&mut self){if self.tool==Tool::Lines{self.sketch.stop();}else if self.placing.take().is_none(){self.chosen=None;}}
+ /// Lays another floor. If it cannot be read, the old one stays.
+ fn lay(&mut self,floor:Floor)->bool{
+  let read=match &floor.own {
+   Some(bytes)=>eft::parse(bytes),
+   None=>assets::floor(&self.root,&self.file,&floor.name).ok_or_else(||std::io::ErrorKind::NotFound.into()).and_then(fs::read).and_then(|bytes|eft::parse(&bytes)),
+  };
+  match read {
+   Ok(texture)=>{(self.relaid,self.floor,self.floored,self.saved)=(Some(texture),floor,true,false);true},
+   Err(error)=>{self.said=format!("Dieser Boden lässt sich nicht lesen ({error}).");false},
+  }
+ }
+ fn exchange(&mut self,floor:Floor){
+  let before=self.floor.clone();
+  if self.lay(floor){self.done(Step::Floor(before));}
+ }
+ /// Takes a floor or a picture of the player for the floor.
+ fn bring(&mut self,file:&Path){
+  let bytes=if file.extension().is_some_and(|kind|kind.eq_ignore_ascii_case("eft")){fs::read(file).map_err(|error|error.to_string())}else{
+   assets::decode_image(file).and_then(|(width,height,pixels)|eft::from_picture(width,height,&pixels)
+    .map_err(|_|format!("es hat {width} x {height} Bildpunkte, Breite und Höhe müssen aber Vielfache von {} und dürfen höchstens {} sein",eft::TILE_SIZE,eft::LARGEST)))
+  };
+  match bytes{Ok(bytes)=>self.exchange(Floor{name:String::new(),own:Some(Arc::new(bytes))}),Err(error)=>self.said=format!("Dieses Bild passt nicht als Boden: {error}.")}
+ }
+ fn ground(&mut self,ui:&mut egui::Ui){
+  ui.separator();
+  ui.strong("Boden");
+  let short=|name:&str|{
+   let file=name.rsplit(['/','\\']).next().unwrap_or(name).trim_end_matches(".eft").to_string();
+   if name.starts_with("base:"){format!("{file} (Grundspiel)")}else{file}
+  };
+  let mut name=self.floor.name.clone();
+  egui::ComboBox::from_id_source("floor").width(260.0).selected_text(if self.floor.own.is_some(){"Eigenes Bild".into()}else{short(&name)})
+   .show_ui(ui,|ui|for floor in &self.floors{ui.selectable_value(&mut name,floor.clone(),short(floor));});
+  if name!=self.floor.name{self.exchange(Floor{name,own:None});}
+  ui.weak("Ein eigenes Bild zieht man als PNG, TGA oder JPG auf das Fenster. Oben ist Norden, und 512 Bildpunkte sind 51 Meter. Breite und Höhe müssen Vielfache von 512 sein, 8192 mal 8192 bedeckt die ganze Karte. Ein kleineres liegt in der Mitte und wiederholt sich.");
+ }
  pub fn undo(&mut self,stage:&mut Stage){
   let Some(step)=self.undo.pop() else{return};
   self.saved=false;
@@ -244,28 +306,34 @@ impl Editor {
    Step::Moved(id,position,rotation)=>{stage.shift(id,position,rotation);id},
    Step::Added(id)=>{stage.take_away(id);self.added.remove(&id);self.chosen=None;return;},
    Step::Named(id,name)=>{stage.rename(id,name);id},
+   Step::Lit(id,burning)=>{stage.set_alight(id,&burning);id},
    Step::Gone(id)=>{stage.bring_back(id);self.gone.remove(&id);id},
+   Step::Floor(floor)=>{self.lay(floor);return;},
    Step::Drawn(_)=>return,
   });
  }
  /// What has changed about the map, as its file is told.
- fn edit(&mut self,stage:&Stage)->Edit{
+ fn edit(&mut self,stage:&mut Stage)->Edit{
+  let alight=|stage:&mut Stage,id:u64|stage.hearths(id).into_iter().filter(|place|place.1).map(|place|place.0).collect::<Vec<u32>>();
   let number=|id:&u64|u32::try_from(*id).ok();
   let mut edit=Edit{gone:self.gone.iter().filter(|id|self.boxes.contains_key(id)).filter_map(number).collect(),..Edit::default()};
   for (id,thing) in self.moved.iter().filter(|id|self.boxes.contains_key(id)).filter_map(|id|Some((number(id)?,stage.thing(*id)?))) {
    edit.moved.push(Moved{id,position:single(thing.position),rotation:thing.rotation.map(|v|v as f32)});
   }
   edit.named=self.named.iter().filter(|id|self.boxes.contains_key(id)).filter_map(|id|Some((number(id)?,stage.thing(*id)?.name.clone()))).collect();
-  for thing in self.added.clone().into_iter().filter_map(|id|stage.thing(id)) {
+  edit.burning=self.lit.iter().filter(|id|self.boxes.contains_key(id)&&!self.gone.contains(id)).filter_map(|id|Some((number(id)?,alight(stage,*id)))).collect();
+  for id in self.added.clone() {
+   let burning=alight(stage,id);
+   let Some(thing)=stage.thing(id) else{continue};
    let bytes=assets::resolve_game_ref(&self.root,&thing.prototype).and_then(|path|fs::read(path).ok()).unwrap_or_default();
    edit.added.push(Added{kind:thing.kind as u32,name:thing.name.clone(),prototype:thing.prototype.clone(),position:single(thing.position),rotation:thing.rotation.map(|v|v as f32),
     bounds:self.bounds(thing),terrain:e4p_assembly::terrain(&bytes).unwrap_or(0),flags:e4p_assembly::flags(&bytes),role:e4p_assembly::role(&bytes).unwrap_or(1),
-    animation:e4p_assembly::default_animation(&bytes).unwrap_or_else(||"none".into()),fires:e4p_assembly::fire_children(&bytes).into_iter().map(|fire|fire.id).collect()});
+    animation:e4p_assembly::default_animation(&bytes).unwrap_or_else(||"none".into()),fires:e4p_assembly::fire_children(&bytes).into_iter().map(|fire|fire.id).collect(),burning});
   }
   edit
  }
  /// Writes the map into the folder for the player's own, and which game or mod it belongs to next to it.
- fn save(&mut self,stage:&Stage,map:&Map,folder:&Path)->Result<(),String>{
+ fn save(&mut self,stage:&mut Stage,map:&Map,folder:&Path)->Result<(),String>{
   let name:String=self.name.trim().chars().map(|c|if c.is_control()||"<>:\"/\\|?*".contains(c){'_'}else{c}).collect();
   if name.trim_matches('.').is_empty(){return Err("Die Karte braucht einen Namen.".into());}
   let file=folder.join(format!("{name}.e4m"));
@@ -274,10 +342,15 @@ impl Editor {
    return Err(format!("Es gibt schon eine Karte \"{name}\". Noch einmal auf Speichern überschreibt sie."));
   }
   let edit=self.edit(stage);
-  let (map,_)=e4m_draw::redraw(&self.bytes,&self.sketch.drawing(map)).and_then(|bytes|e4m_write::rewrite(&bytes,&edit)).map_err(|error|format!("Die Karte lässt sich nicht schreiben ({error})."))?;
+  let mut drawing=self.sketch.drawing(map);
+  let beside=assets::floor_beside(&file);
+  if self.floor.own.is_some(){self.floor.name=format!("mod:Maps/{}",beside.file_name().unwrap_or_default().to_string_lossy());}
+  drawing.floor=(self.floored||self.floor.own.is_some()).then(||self.floor.name.clone());
+  let (map,_)=e4m_draw::redraw(&self.bytes,&drawing).and_then(|bytes|e4m_write::rewrite(&bytes,&edit)).map_err(|error|format!("Die Karte lässt sich nicht schreiben ({error})."))?;
   let write=||{
    fs::create_dir_all(folder)?;
    let new=folder.join("new.tmp");
+   if let Some(floor)=&self.floor.own{fs::write(&new,&**floor)?;fs::rename(&new,&beside)?;}
    fs::write(&new,map)?;
    fs::write(file.with_extension("root"),format!("{}\n{}\n",self.root.display(),self.home.display()))?;
    fs::rename(&new,&file)
@@ -286,7 +359,7 @@ impl Editor {
   (self.file,self.saved,self.warned)=(file,true,None);
   Ok(())
  }
- fn keep(&mut self,stage:&Stage,map:&Map)->bool{
+ fn keep(&mut self,stage:&mut Stage,map:&Map)->bool{
   let kept=menu::own_maps().ok_or_else(||"Es gibt keinen Ordner für eigene Karten.".to_string()).and_then(|folder|self.save(stage,map,&folder));
   let good=kept.is_ok();
   self.said=kept.map_or_else(|error|error,|()|"Gespeichert. Die Karte steht im Hauptmenü unter Eigene Karten.".into());
@@ -295,6 +368,7 @@ impl Editor {
  pub fn say(&mut self,what:String){self.said=what;}
  pub fn draw(&mut self,ctx:&egui::Context,stage:&mut Stage,map:&Map,eye:Eye)->Option<Act>{
   let mut act=None;
+  if let Some(file)=ctx.input(|input|input.raw.dropped_files.iter().find_map(|file|file.path.clone())){self.tool=Tool::Ground;self.bring(&file);}
   if self.tool==Tool::Lines{self.sketch.show(ctx,eye);}else{self.sketch.see(eye);}
   egui::SidePanel::right("editor").resizable(false).exact_width(340.0).show(ctx,|ui|{
    ui.add_space(8.0);
@@ -325,6 +399,7 @@ impl Editor {
    }
    self.undo.extend(drawn.into_iter().map(Step::Drawn));
    if std::mem::take(&mut self.sketch.changed){(self.saved,self.warned)=(false,None);self.said.clear();}
+   if self.tool==Tool::Ground{self.ground(ui);}
    if self.tool==Tool::Objects {
     self.about(ui,stage);
     ui.separator();
@@ -356,6 +431,16 @@ impl Editor {
   });
   let by=angle.to_radians()-rotation[3].atan2(rotation[0]);
   if place!=position||by.abs()>1e-6{self.put(stage,place,turned_by(&rotation,by));}
+  let hearths=stage.hearths(id);
+  if !hearths.is_empty() {
+   let mut burns=hearths.iter().any(|place|place.1);
+   if ui.checkbox(&mut burns,"Brennt am Anfang").changed() {
+    let pick=|all:bool|hearths.iter().filter(|place|all||place.1).map(|place|place.0).collect::<Vec<u32>>();
+    stage.set_alight(id,&if burns{pick(true)}else{Vec::new()});
+    self.lit.insert(id);
+    self.done(Step::Lit(id,pick(false)));
+   }
+  }
   ui.horizontal(|ui|{
    if ui.button("Kopieren").on_hover_text("Strg+D").clicked(){self.copy(stage);}
    if ui.button("Entfernen").on_hover_text("Entf").clicked(){self.remove(stage);}
@@ -409,10 +494,44 @@ mod tests {
   assert_eq!(enters(&bounds,[30.0,0.0,100.0],[0.0,0.0,-1.0]),None);
   assert_eq!(enters(&bounds,[-50.0,0.0,10.0],[2.0,0.0,0.0]),Some(20.0));
  }
+ #[test] fn a_picture_becomes_the_floor_of_a_kept_map_and_can_be_taken_back(){
+  let folder=std::env::temp_dir().join(format!("openem4-floor-{}",std::process::id()));
+  fs::create_dir_all(folder.join("Data/Maps")).unwrap();
+  let own=folder.join("own");
+  let bytes=e4m_write::empty();
+  let map=em4_formats::e4m::parse(&bytes).unwrap();
+  let picture=folder.join("street.png");
+  image::RgbImage::from_pixel(512,1024,image::Rgb([200,40,40])).save(&picture).unwrap();
+  fs::write(folder.join("Data/Maps/m01.eft"),eft::from_picture(512,512,&[90;512*512*4]).unwrap()).unwrap();
+  let mut editor=Editor::new(&folder.join("Data"),&folder.join("Data/Maps/süd.e4m"),&map,bytes);
+  assert_eq!(editor.floors,["mod:Maps/m01.eft"]);
+  let mut stage=Stage::default();
+  editor.exchange(Floor{name:"mod:Maps/m01.eft".into(),own:None});
+  let ctx=egui::Context::default();
+  let dropped=egui::RawInput{dropped_files:vec![egui::DroppedFile{path:Some(picture.clone()),..Default::default()}],..Default::default()};
+  let _=ctx.run(dropped,|ctx|{editor.draw(ctx,&mut stage,&map,Eye::default());});
+  assert_eq!(editor.relaid.as_ref().map(|floor|(floor.tiles_x,floor.tiles_y)),Some((1,2)));
+  editor.bring(&folder.join("missing.png"));
+  assert!(editor.floor.own.is_some()&&!editor.said.is_empty());
+  assert_eq!(editor.save(&mut stage,&map,&own),Ok(()));
+  let file=editor.file.clone();
+  let bytes=fs::read(&file).unwrap();
+  let kept=em4_formats::e4m::parse(&bytes).unwrap();
+  assert_eq!(kept.floor_texture,"mod:Maps/sfcd bearbeitet_floor.eft");
+  assert_eq!(assets::floor(&folder.join("Data"),&file,&kept.floor_texture),Some(assets::floor_beside(&file)));
+  // Opened again it still has its floor, also under another name.
+  let mut again=Editor::new(&folder.join("Data"),&file,&kept,bytes);
+  again.name="west".into();
+  assert_eq!(again.save(&mut stage,&kept,&own),Ok(()));
+  assert!(own.join("west_floor.eft").is_file());
+  editor.undo(&mut stage);
+  assert_eq!((editor.floor.name.as_str(),editor.floor.own.is_some(),editor.relaid.as_ref().map(|floor|floor.tiles_y)),("mod:Maps/m01.eft",false,Some(1)));
+  let _=fs::remove_dir_all(&folder);
+ }
  #[test] fn a_changed_map_is_kept_and_reads_as_it_was_shown(){
   let folder=std::env::temp_dir().join(format!("openem4-editor-{}",std::process::id()));
   let (bytes,ids)=e4m_write::rewrite(&em4_formats::e4m_write::empty(),&Edit{added:["lamp","bench"].map(|name|Added{kind:2,name:name.into(),prototype:format!("mod:Prototypes/Objects/Street/{name}.e4p"),
-   position:[10.0,20.0,3.0],rotation:UPRIGHT.map(|v|v as f32),bounds:[0.0,10.0,3.0,20.0,30.0,13.0],terrain:0,flags:0,role:0,animation:"none".into(),fires:Vec::new()}).to_vec(),..Edit::default()}).unwrap();
+   position:[10.0,20.0,3.0],rotation:UPRIGHT.map(|v|v as f32),bounds:[0.0,10.0,3.0,20.0,30.0,13.0],terrain:0,flags:0,role:0,animation:"none".into(),fires:Vec::new(),burning:Vec::new()}).to_vec(),..Edit::default()}).unwrap();
   let map=em4_formats::e4m::parse(&bytes).unwrap();
   let mut stage=Stage::default();
   for object in &map.objects{stage.add(Thing::new(object.id.into(),&object.name,&object.prototype,OBJECT,object.position.map(f64::from)));}
@@ -433,7 +552,7 @@ mod tests {
   editor.turn(&mut stage,TURN);
   editor.placing=None;
   editor.turn(&mut stage,TURN*6.0);
-  assert_eq!(editor.save(&stage,&map,&folder),Ok(()));
+  assert_eq!(editor.save(&mut stage,&map,&folder),Ok(()));
   let kept=em4_formats::e4m::parse(&fs::read(&editor.file).unwrap()).unwrap();
   let found:Vec<_>=kept.objects.iter().map(|object|(object.kind,object.position.map(|v|v.round()))).collect();
   assert_eq!(found,[(16,[-50.0,0.0,0.0]),(2,[110.0,20.0,3.0])]);

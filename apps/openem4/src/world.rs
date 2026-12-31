@@ -2403,9 +2403,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let bytes=fs::read(map_path)?;
  let mut map=e4m::parse(&bytes)?;
  for warning in &map.warnings{eprintln!("warning: {warning}");}
- let floor_path=assets::resolve_game_ref(&root,&map.floor_texture)
-  .or_else(||Some(assets::home(map_path).with_extension("eft")).filter(|p|p.is_file()))
-  .ok_or_else(||format!("floor texture not found: {}",map.floor_texture))?;
+ let floor_path=assets::floor(&root,map_path,&map.floor_texture).ok_or_else(||format!("floor texture not found: {}",map.floor_texture))?;
  let floor=eft::parse(&fs::read(&floor_path)?)?;
  println!("Map {}: {}x{} grid, {} objects",map_path.display(),map.width,map.height,map.objects.len());
  let name=assets::map_name(map_path);
@@ -3348,6 +3346,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        // The slope of a row depends on its neighbours.
        let rows=rows.start.saturating_sub(1)..(rows.end+1).min(map.height);
        renderer.reshape_terrain(rows.start*map.width,&terrain_rows(&map,rows));
+      }
+      if let Some(floor)=editor.relaid.take() {
+       let (vertices,indices)=terrain_mesh(&map);
+       if let Err(error)=renderer.set_terrain(&vertices,&indices,map.half_extent(),FloorTiles{side:floor.side,cells:&floor.cells,tile_size:eft::TILE_SIZE,bc1:&floor.tiles}){editor.say(error);}
       }
       if let Some(waters)=editor.sketch.wet() {
        // shortcut: the models of the water before stay in the memory of the card until the map is left; take them back once somebody edits for hours.
