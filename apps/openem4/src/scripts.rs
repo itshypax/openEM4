@@ -3,7 +3,7 @@
 //! which the world reads to follow them.
 use serde::{Deserialize,Serialize};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc,sync::Arc};
-use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Halt,Landing,Liquid,Map,Scoring,Stop,Talk,Trigger,View,Waits},e4p_assembly::{self,FireChild},emitter};
+use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Gate,Halt,Landing,Liquid,Map,Medium,Scoring,Stop,Talk,Trigger,View,Waits,EVERYONE},e4p_assembly::{self,FireChild},emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{funds::Funds,game::{word,Word},hud};
 use crate::{assets,daylight,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
@@ -351,7 +351,7 @@ const SPOUT:(f64,f64,f64,f64)=(350.0,400.0,1000.0,0.5);
 /// How a helicopter flies: how high above the ground and what it hovers over, how fast it goes at most, gains speed, gains
 /// height and turns, each in a second, and the seconds somebody is on its rope.
 // shortcut: guesses; measure them in the game.
-const FLIGHT:(f64,f64,f64,f64,f64,f32)=(500.0,600.0,200.0,150.0,1.2,8.0);
+pub const FLIGHT:(f64,f64,f64,f64,f64,f32)=(500.0,600.0,200.0,150.0,1.2,8.0);
 /// How far ahead a helicopter looks out for what is in its way, the room its rotor needs to each side of it and how far
 /// above it flies. Guesses too.
 const CLEARANCE:(f64,f64,f64)=(1500.0,150.0,150.0);
@@ -622,6 +622,12 @@ pub struct Score {pub efficiency:f64,pub persons:f64,pub things:f64,pub time:f64
 impl Score {pub fn percent(&self)->u32{(self.efficiency*100.0+1e-6) as u32}}
 /// How often it is looked at who is in a trigger, and how often the mission is asked whether it is over, in seconds.
 const LOOKS:(f64,f64)=(0.5,1.0);
+/// How close to where a part of a house belongs something of its kind has to stand to be that part.
+const SAME_PLACE:f64=20.0;
+/// A trigger called like this opens the gates of the same name while somebody is in it.
+const GATE:&str="gate_";
+/// How many seconds who starts behind such a gate waits for it to open. The gates of the free play take 1.3.
+const GATE_TIME:f32=1.8;
 /// How far apart the places of a vehicle are at which it is looked for in a trigger.
 const LOOK_ALONG:f64=20.0;
 
@@ -1196,6 +1202,9 @@ pub struct Stage {
  pub objectives:Vec<Objective>,
  counted:HashMap<String,i64>,
  asleep:BTreeSet<String>,
+ /// The gates that stand open for whoever is in the trigger of their name.
+ #[serde(default)]
+ ajar:BTreeSet<String>,
  /// The names of the waters that are not there and of the landing stages out of use, for now.
  dry:BTreeSet<String>,
  closed:BTreeSet<String>,
@@ -1224,6 +1233,8 @@ pub struct Stage {
  /// Where the map lets boats land.
  #[serde(skip)]
  landings:Vec<Landing>,
+ #[serde(skip)]
+ gates:Vec<Gate>,
  /// Where buses and taxis stop, and at which of these places one stands now.
  #[serde(skip)]
  halts:Vec<Halt>,
@@ -1994,6 +2005,19 @@ impl Stage {
   self.timers.retain_mut(|timer|timer.due>now||timer.every.is_some_and(|every|{timer.due=now+every;true}));
   up
  }
+ /// Opens the gates somebody came to, and shuts those nobody is at any more.
+ fn swing_gates(&mut self,now:BTreeSet<String>){
+  let before=std::mem::replace(&mut self.ajar,now);
+  let turned:Vec<(u64,bool)>=self.things().filter(|thing|thing.kind!=PERSON&&thing.kind!=VEHICLE).filter_map(|thing|{
+   let name=thing.name.get(..GATE.len()).filter(|start|start.eq_ignore_ascii_case(GATE)).map(|_|thing.name.to_lowercase())?;
+   let open=self.ajar.contains(&name);
+   (open!=before.contains(&name)).then_some((thing.id,open))
+  }).collect();
+  for (id,open) in turned {
+   if let Some(gate)=self.thing_mut(id){gate.animation=if open{"open"}else{"close"}.into();}
+   self.changes.push(Change::Child(id));
+  }
+ }
  /// Everybody in a trigger that is switched on, as the name of the trigger and the thing. All virtual objects are triggers.
  /// A vehicle is in one with its front already: the trams of AUBPlus would else pass their stops between two looks.
  /// Some of those areas begin just beside the rails, so its sides count as well.
@@ -2452,9 +2476,12 @@ impl Stage {
  }
  /// Makes objects of the parts of a thing that the game has as such, the roof of a house or its windows, under their own names.
  // shortcut: not for parts of parts, and for vehicles they stay in the model.
- fn divide(&mut self,id:u64){
-  let Some(prototype)=self.thing(id).filter(|whole|matches!(whole.kind,OBJECT|HOUSE|OPEN_HOUSE)).map(|whole|whole.prototype.clone()) else{return};
+ fn divide(&mut self,id:u64){self.divide_but(id,|_,_|false);}
+ /// The same without those that `there` says stand at their place already.
+ fn divide_but(&mut self,id:u64,there:impl Fn(&str,[f64;3])->bool){
+  let Some((prototype,at,turned))=self.thing(id).filter(|whole|matches!(whole.kind,OBJECT|HOUSE|OPEN_HOUSE)).map(|whole|(whole.prototype.clone(),whole.position,whole.rotation)) else{return};
   for (name,prototype,place,turn,cover) in self.prototype(&prototype).own.clone() {
+   if there(&prototype,world(at,&turned,place)){if let Some(whole)=self.thing_mut(id){whole.apart=true;}continue;}
    let mut part=Thing::new(self.next_id,&name,&prototype,OBJECT,[0.0;3]);
    (part.part,part.cover)=(Some((id,place,turn)),cover);
    self.changes.push(Change::Created(part.id));
@@ -2675,6 +2702,14 @@ impl Stage {
    self.push(id,NEW_LIST,Action::Move{to,going:false});
    self.answer(id,"MoveTo");
   }
+ }
+ /// Where called vehicles of a prototype come onto the map, or where they leave it: the nearest gate for their kind, else
+ /// the nearest for everyone.
+ pub fn gate(&mut self,prototype:&str,leaves:bool,near:[f64;2])->Option<Gate>{
+  let own=self.prototype(prototype).kind;
+  let medium=if HELICOPTERS.iter().any(|heli|heli.0==own){Medium::Air}else if BOATS.iter().any(|&boat|i64::from(boat)==own){Medium::Water}else{Medium::Land};
+  let far=|gate:&Gate|(f64::from(gate.position[0])-near[0]).hypot(f64::from(gate.position[1])-near[1]);
+  [own,EVERYONE.into()].into_iter().find_map(|kind|self.gates.iter().filter(|gate|(gate.leaves,gate.medium)==(leaves,medium)&&i64::from(gate.kind)==kind).min_by(|a,b|far(a).total_cmp(&far(b)))).cloned()
  }
  /// Whether a vehicle is a turntable ladder or a crane that does not stand as it drives.
  pub fn stands(&self,id:u64)->bool{self.thing(id).is_some_and(|thing|thing.ladder.is_some()||thing.boom.is_some())}
@@ -4690,9 +4725,11 @@ impl Stage {
    "GetObjectPath"=>thing.path.map_or(Value::Void,|(path,_)|Value::Native(Rc::from("Path"),path as u64)),
    "RemoveObjectPath"=>{thing.path=None;Value::Void},
    "PushActionDeleteOwner"=>{self.push(id,order,Action::Delete);Value::Void},
-   // shortcut: the base is where a script first put the thing, for a tow truck the edge of the map it came in at; take the map's way out once the player sends vehicles back.
+   // The base is off the map. Where that names no way out it is where the thing first was.
    "PushActionReturnToBase"=>{
-    let to=thing.home.unwrap_or(thing.position);
+    let (kind,prototype,at,home)=(thing.kind,thing.prototype.clone(),thing.position,thing.home);
+    let out=if kind==VEHICLE{self.gate(&prototype,true,[at[0],at[1]])}else{None};
+    let to=out.map(|gate|gate.position.map(f64::from)).or(home).unwrap_or(at);
     self.push(id,order,Action::Move{to,going:false});
     self.push(id,APPEND,Action::Delete);
     Value::Void
@@ -4996,7 +5033,7 @@ impl Scripts {
    stage.set_out(object.id.into(),&object.condition.path);
   }
   (stage.areas,stage.triggers,stage.liquids)=(map.areas.clone(),map.triggers.clone(),map.liquids.clone());
-  (stage.landings,stage.stops,stage.halts)=(map.landings.clone(),map.stops.clone(),map.halts.clone());
+  (stage.landings,stage.gates,stage.stops,stage.halts)=(map.landings.clone(),map.gates.clone(),map.stops.clone(),map.halts.clone());
   (stage.film.cameras,stage.film.view)=(map.cameras.clone(),map.view.unwrap_or_default());
   stage.weather=Weather::new(&map.sky);
   stage.scoring=map.scoring;
@@ -5010,7 +5047,13 @@ impl Scripts {
    stage.add(Thing::new(area.id as u64,&area.name,"",VIRTUAL,centre));
   }
   for fire in &map.fires{stage.add_fire(fire);}
-  for object in &map.objects{stage.divide(object.id as u64);}
+  // A map may have such parts as objects already, under names of their own: the four gates of the station in the free play.
+  let cell=|at:[f64;2]|at.map(|v|(v/SAME_PLACE).floor() as i64);
+  let mut standing:HashMap<[i64;2],Vec<&em4_formats::e4m::Placement>>=HashMap::new();
+  for object in &map.objects{standing.entry(cell([object.position[0].into(),object.position[1].into()])).or_default().push(object);}
+  let there=|prototype:&str,at:[f64;3]|(-1..=1).flat_map(|x|(-1..=1).map(move |y|[x,y])).filter_map(|by|{let [x,y]=cell([at[0],at[1]]);standing.get(&[x+by[0],y+by[1]])}).flatten()
+   .any(|object|distance(object.position.map(f64::from),at)<SAME_PLACE&&object.prototype.eq_ignore_ascii_case(prototype));
+  for object in &map.objects{stage.divide_but(object.id as u64,there);}
   let mut scripts=Scripts::new(stage);
   let bases=[assets::base_data(root).filter(|base|base!=root),Some(root.to_path_buf())];
   for base in bases.iter().flatten() {
@@ -5035,7 +5078,7 @@ impl Scripts {
     if mission.budget>0{scripts.interp.host.freeplay.funds=Some(Funds::mission(mission.budget));}
    }
   }
-  let (clock,pace)=daylight::start(root,map_name,scripts.campaign);
+  let (clock,pace)=daylight::start(root,map_name,scripts.campaign,map.hour);
   (scripts.interp.host.clock,scripts.interp.host.pace)=(Some(clock),pace);
   // No script of the free play puts music on, while the table has some under these two names.
   if !scripts.campaign{
@@ -5082,7 +5125,9 @@ impl Scripts {
   }
   if now>=self.next.0 {
    self.next.0=now+LOOKS.0;
-   for (trigger,who) in self.interp.host.triggered() {
+   let within=self.interp.host.triggered();
+   self.interp.host.swing_gates(within.iter().map(|(trigger,_)|trigger.to_lowercase()).filter(|trigger|trigger.starts_with(GATE)).collect());
+   for (trigger,who) in within {
     // The one before may have switched it off.
     if !self.interp.host.asleep.contains(&trigger.to_lowercase()){self.ask_mission("OnTrigger",vec![Value::text(&trigger),handle(who)]);}
    }
@@ -5213,7 +5258,9 @@ impl Scripts {
   })
  }
  /// Takes in a vehicle the player called, with its crew on its seats, and tells the mission that it is there.
- pub fn enlist(&mut self,unit:&assets::UnitSpec,position:[f64;3],rotation:[f64;9])->u64{
+ pub fn enlist(&mut self,unit:&assets::UnitSpec,position:[f64;3],rotation:[f64;9])->u64{self.send_in(unit,position,rotation,&[])}
+ /// The same for one that drives on to other places. Missions ask how many those are when they hear of it.
+ pub fn send_in(&mut self,unit:&assets::UnitSpec,position:[f64;3],rotation:[f64;9],way:&[[f64;3]])->u64{
   let stage=self.stage();
   let id=stage.next_id;
   let seats=stage.prototype(&unit.prototype);
@@ -5241,8 +5288,12 @@ impl Scripts {
    stage.add(riding);
    stage.haul(id,load);
   }
+  for &to in way{stage.push(id,APPEND,Action::Move{to,going:false});}
   self.ask_mission("OnSquadVehicleArrived",vec![handle(id)]);
   for person in self.interp.host.riders(id){self.ask_mission("OnSquadArrived",vec![handle(person)]);}
+  // Only now, since missions count what it has to do.
+  let stage=self.stage();
+  if stage.triggers.iter().any(|trigger|trigger.area.name.to_lowercase().starts_with(GATE)&&trigger.area.contains(position.map(|v|v as f32))){stage.push(id,INSERT,Action::Wait(GATE_TIME));}
   id
  }
  /// What a right click means to a thing, as in the game: of its commands that take a target, the one with the
@@ -7336,6 +7387,42 @@ mod tests {
   scripts.stage().method(70,"PushActionWaterOff",&[Value::Int(NEW_LIST)]);
   for _ in 0..2{scripts.step(0.1);}
   assert!(scripts.stage().jets().is_empty());
+ }
+ #[test] fn a_gate_is_open_while_somebody_is_in_the_trigger_of_its_name(){
+  let mut stage=stage();
+  let area=Area{name:"gate_Fir".into(),id:90,min:[0.0,0.0,-10.0],max:[500.0,500.0,10.0],terrain:String::new(),points:vec![[0.0,0.0,0.0],[500.0,0.0,0.0],[500.0,500.0,0.0],[0.0,500.0,0.0]]};
+  stage.triggers.push(Trigger{area,by:16,name:String::new()});
+  stage.prototypes.insert("rw.e4p".into(),Prototype{kind:5,..Default::default()});
+  for (id,name) in [(70,"gate_fir"),(71,"gate_pol")]{stage.add(Thing::new(id,name,"gate.e4p",OBJECT,[250.0,500.0,0.0]));}
+  let mut scripts=Scripts::new(stage);
+  let shown=|scripts:&mut Scripts|{scripts.step(0.6);[70,71].map(|id|scripts.stage().thing(id).unwrap().animation().to_string())};
+  assert_eq!(shown(&mut scripts),["",""]);
+  let unit=assets::UnitSpec{name:"RW".into(),prototype:"rw.e4p".into(),..Default::default()};
+  let id=scripts.send_in(&unit,[250.0,250.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],&[[250.0,900.0,0.0]]);
+  assert_eq!(shown(&mut scripts),["open",""]);
+  // It waits for the gate before it drives.
+  assert!(matches!(scripts.stage().thing(id).unwrap().actions.front(),Some(Action::Wait(_))));
+  scripts.stage().changes.clear();
+  shown(&mut scripts);
+  assert!(!scripts.stage().changes.contains(&Change::Child(70)));
+  scripts.stage().thing_mut(id).unwrap().position=[250.0,900.0,0.0];
+  assert_eq!(shown(&mut scripts),["close",""]);
+ }
+ #[test] fn called_vehicles_come_in_by_their_gate_and_go_home_by_another(){
+  let mut scripts=Scripts::new(Stage::default());
+  let gate=|leaves:bool,medium:Medium,x:f32,kind:u32|Gate{leaves,medium,position:[x,0.0,0.0],towards:[0.0,1.0,0.0],reach:1400.0,kind};
+  let stage=scripts.stage();
+  stage.gates=vec![gate(false,Medium::Land,0.0,EVERYONE),gate(false,Medium::Land,100.0,6),gate(false,Medium::Air,200.0,EVERYONE),gate(true,Medium::Land,300.0,EVERYONE),gate(true,Medium::Land,9000.0,EVERYONE)];
+  for (name,kind) in [("ladder.e4p",6),("car.e4p",15),("heli.e4p",16)]{stage.prototypes.insert(name.into(),Prototype{kind,..Default::default()});}
+  let mut x=|name:&str,leaves:bool,near:f64|stage.gate(name,leaves,[near,0.0]).map(|gate|gate.position[0]);
+  assert_eq!([x("ladder.e4p",false,0.0),x("car.e4p",false,150.0),x("heli.e4p",false,0.0),x("heli.e4p",true,0.0)],[Some(100.0),Some(0.0),Some(200.0),None]);
+  assert_eq!([x("ladder.e4p",true,0.0),x("ladder.e4p",true,8000.0)],[Some(300.0),Some(9000.0)]);
+  assert_eq!(gate(false,Medium::Land,5.0,6).gathers(),[5.0,1400.0]);
+  let unit=assets::UnitSpec{name:"DLK".into(),prototype:"ladder.e4p".into(),..Default::default()};
+  let id=scripts.send_in(&unit,[100.0,0.0,0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],&[[100.0,1400.0,0.0]]);
+  assert_eq!(scripts.stage().goal(id),Some([100.0,1400.0,0.0]));
+  scripts.stage().method(id,"PushActionReturnToBase",&[Value::Int(NEW_LIST)]);
+  assert_eq!(scripts.stage().goal(id),Some([300.0,0.0,0.0]));
  }
  #[test] fn a_boat_is_let_into_the_water_and_brings_people_ashore(){
   let mut stage=stage();

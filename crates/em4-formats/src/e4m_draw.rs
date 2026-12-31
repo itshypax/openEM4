@@ -1,14 +1,19 @@
 //! Changes what a map has besides its objects: the ground, its areas, triggers and paths, the weather and the first view.
 //! Every other byte stays, as in `e4m_write`.
 use std::{collections::HashSet,io};
-use crate::{e4m::{self,bad_map,line_at,narrow_at,records,text_at,u32_at,Area,Course,Path,Sky,Trigger,View,RECORD},e4m_write::{floats,free_id,head,narrow,numbers,wide}};
+use crate::{e4m::{self,bad_map,line_at,narrow_at,records,text_at,u32_at,Area,Course,Path,Sky,SpawnPoint,Stop,Trigger,View,Waits,RECORD},e4m_write::{floats,free_id,head,narrow,numbers,wide}};
 
 const AREA:u32=64;
 const PATH:u32=256;
 const TRIGGER:u32=2048;
+const SPAWN:u32=16384;
+const WAITING:u32=65536;
+const AMBIENCE:u32=0x20000;
+/// How long the record of a waiting point is behind its box.
+const WAITING_LONG:usize=53;
 /// The lists behind the objects and the water in the order they stand in, each with its count in front. The two zeros
 /// are numbers of another use: the second is 12 in maps nobody has drawn on yet, else both are 0.
-const LISTS:[u32;8]=[AREA,PATH,128,0,0,TRIGGER,4096,16384];
+const LISTS:[u32;8]=[AREA,PATH,128,0,0,TRIGGER,4096,SPAWN];
 
 #[derive(Debug,Clone,PartialEq)]
 pub enum Shape {
@@ -16,7 +21,12 @@ pub enum Shape {
  Area{terrain:String,height:f32},
  /// Whom it tells of, as `Trigger` has it, the name it may be bound to, and how high it reaches.
  Trigger{by:u32,only:String,height:f32},
- Path{course:Course,speed:f32},
+ /// How far to the right of each stretch it is followed, as `Path` has it.
+ Path{course:Course,speed:f32,beside:Vec<f32>},
+ /// One point. What appears there with how often each does, on which path, and every how many seconds.
+ Spawn{vehicles:bool,every:f32,path:String,cast:Vec<(String,f32)>,taxi:Option<bool>},
+ /// Two points: the place, and one in the direction they look.
+ Wait{waits:Waits,reach:f32,chance:f32,seconds:f32,spread:f32,radius:f32},
 }
 #[derive(Debug,Clone,PartialEq)]
 pub struct Line {
@@ -39,9 +49,26 @@ pub struct Drawing {
 fn above(area:&Area)->f32{area.max[2]-area.points.iter().map(|p|p[2]).fold(f32::MIN,f32::max).max(area.min[2])}
 impl From<&Area> for Line {fn from(area:&Area)->Self{Self{id:Some(area.id),name:area.name.clone(),points:area.points.clone(),shape:Shape::Area{terrain:area.terrain.clone(),height:above(area)}}}}
 impl From<&Trigger> for Line {fn from(t:&Trigger)->Self{Self{id:Some(t.area.id),name:t.area.name.clone(),points:t.area.points.clone(),shape:Shape::Trigger{by:t.by,only:t.name.clone(),height:above(&t.area)}}}}
-impl From<&Path> for Line {fn from(path:&Path)->Self{Self{id:Some(path.id),name:path.name.clone(),points:path.points.clone(),shape:Shape::Path{course:path.course,speed:path.speed}}}}
+impl From<&Path> for Line {fn from(path:&Path)->Self{Self{id:Some(path.id),name:path.name.clone(),points:path.points.clone(),shape:Shape::Path{course:path.course,speed:path.speed,beside:path.beside.clone()}}}}
+impl From<&SpawnPoint> for Line {fn from(point:&SpawnPoint)->Self{Self{id:Some(point.id),name:point.name.clone(),points:vec![point.position],
+ shape:Shape::Spawn{vehicles:point.vehicles,every:point.interval,path:point.path.clone(),cast:point.prototypes.iter().cloned().zip(point.chances.iter().copied()).collect(),taxi:point.taxi}}}}
+impl From<&Stop> for Line {fn from(stop:&Stop)->Self{Self{id:Some(stop.id),name:stop.name.clone(),points:vec![stop.position,std::array::from_fn(|i|stop.position[i]+stop.towards[i]*stop.reach)],
+ shape:Shape::Wait{waits:stop.waits,reach:stop.reach,chance:stop.chance,seconds:stop.seconds,spread:stop.spread,radius:stop.radius}}}}
 impl Line {
- fn kind(&self)->u32{match self.shape{Shape::Area{..}=>AREA,Shape::Trigger{..}=>TRIGGER,Shape::Path{..}=>PATH}}
+ fn kind(&self)->u32{match self.shape{Shape::Area{..}=>AREA,Shape::Trigger{..}=>TRIGGER,Shape::Path{..}=>PATH,Shape::Spawn{..}=>SPAWN,Shape::Wait{..}=>WAITING}}
+ /// How many points it has at least.
+ pub fn least(&self)->usize{match self.shape{Shape::Spawn{..}=>1,Shape::Path{..}|Shape::Wait{..}=>2,_=>3}}
+ /// Whether its points can be more or fewer.
+ pub fn grows(&self)->bool{!matches!(self.shape,Shape::Spawn{..}|Shape::Wait{..})}
+ /// Sets another point. The stretch it divides is followed as far to the right as before on both sides of it.
+ pub fn insert(&mut self,at:usize,point:[f32;3]){
+  if let Shape::Path{beside,..}=&mut self.shape{if let Some(&same)=beside.get(at.saturating_sub(1)).or(beside.last()){beside.insert(at.min(beside.len()),same);}}
+  self.points.insert(at,point);
+ }
+ pub fn remove(&mut self,at:usize){
+  if let Shape::Path{beside,..}=&mut self.shape{if !beside.is_empty(){beside.remove(at.min(beside.len()-1));}}
+  self.points.remove(at);
+ }
  /// Lowest and highest corner of its points.
  fn bounds(&self)->[f32;6]{
   let by=|i:usize,pick:fn(f32,f32)->f32|self.points.iter().map(|p|p[i]).reduce(pick).unwrap_or(0.0);
@@ -83,26 +110,53 @@ impl Line {
     wide(only,&mut out);
     line(true,255,at,&mut out);
    }
-   Shape::Path{course,speed}=>{
+   Shape::Path{course,speed,beside}=>{
     let at=old.map(|_|body+4);
     floats(&[0.0;6],&mut out);
     numbers(&[0x105],&mut out);
     line(*course==Course::Circle,160,at,&mut out);
     numbers(&[match course{Course::Forward=>0,Course::Backward=>1,Course::Circle=>2,Course::Returns=>3}],&mut out);
-    // How far to the right of each stretch it is followed; one that is new gets what the last one has.
-    let was=rest(at).and_then(|rest|Some((rest,line_at(old?,at?)?.0.len().checked_sub(1)?*4)));
-    let mut beside:Vec<u8>=was.and_then(|(rest,long)|old?.get(rest+4..rest+4+long)).unwrap_or_default().to_vec();
-    let last:[u8;4]=beside.last_chunk().copied().unwrap_or_else(||if *speed>3.0{100.0f32}else{30.0}.to_le_bytes());
-    beside.resize(self.points.len().saturating_sub(1)*4,0);
-    for new in beside.chunks_exact_mut(4).skip(was.map_or(0,|was|was.1/4)){new.copy_from_slice(&last);}
-    out.extend(beside);
+    let right=|i:usize|beside.get(i).or(beside.last()).copied().unwrap_or(if *speed>3.0{100.0}else{30.0});
+    let stretches=self.points.len().saturating_sub(1);
+    for i in 0..stretches{floats(&[right(i)],&mut out);}
     floats(&[*speed],&mut out);
     // The stretch from the end of a circle to its start stands behind the speed.
-    if *course==Course::Circle {
-     let closing=was.filter(|&(rest,_)|u32_at(old.unwrap_or_default(),rest)==Some(2)).and_then(|(rest,long)|old?.get(rest+8+long..rest+12+long));
-     out.extend(closing.unwrap_or(&last));
-    }
+    if *course==Course::Circle{floats(&[right(stretches)],&mut out);}
     out.push(old.and_then(|old|old.last().copied()).unwrap_or(1));
+   }
+   Shape::Spawn{vehicles,every,path,cast,taxi}=>{
+    floats(&[0.0;6],&mut out);
+    numbers(&[0x103,u32::from(*vehicles)],&mut out);
+    floats(&[*every],&mut out);
+    match old{Some(old)=>out.extend(old.get(body+12..body+18)?),None=>{floats(&[5.0],&mut out);out.extend([1,1]);}}
+    wide(path,&mut out);
+    out.extend([0;6]);
+    floats(&self.points[0],&mut out);
+    floats(&[100.0],&mut out);
+    numbers(&[cast.len() as u32],&mut out);
+    for (prototype,chance) in cast{wide(prototype,&mut out);floats(&[*chance],&mut out);}
+    // Their pace, and what they ride.
+    let was=old.and_then(|old|old.last_chunk::<8>());
+    match was{Some(was)=>out.extend(&was[..4]),None=>floats(&[if *vehicles{6.0}else{2.0}],&mut out)}
+    numbers(&[match taxi{Some(true)=>3,Some(false)=>4,None=>was.and_then(|was|u32_at(was,4)).filter(|ride|!matches!(ride,3|4)).unwrap_or(0)}],&mut out);
+   }
+   Shape::Wait{waits,reach,chance,seconds,spread,radius}=>{
+    let [at,ahead]=self.points[..].try_into().ok()?;
+    let long=reach.max(*radius);
+    floats(&at.map(|v|v-long),&mut out);
+    floats(&at.map(|v|v+long),&mut out);
+    numbers(&[0x104],&mut out);
+    let to:[f32;3]=std::array::from_fn(|i|ahead[i]-at[i]);
+    let far=to.iter().map(|v|v*v).sum::<f32>().sqrt();
+    let to=if far>0.0{to.map(|v|v/far)}else{[1.0,0.0,0.0]};
+    // A direction nobody changed keeps its last digits.
+    let was=old.and_then(|old|old.get(body+4..body+16)).filter(|was|(0..3).all(|i|(f32::from_bits(u32_at(was,i*4).unwrap_or(0))-to[i]).abs()<1e-3));
+    match was{Some(was)=>out.extend(was),None=>floats(&to,&mut out)}
+    floats(&at,&mut out);
+    floats(&[*reach],&mut out);
+    out.push(1);
+    numbers(&[Waits::ALL.iter().find(|known|known.0==*waits)?.1],&mut out);
+    floats(&[*chance,*seconds,*spread,*radius],&mut out);
    }
   }
   Some(out)
@@ -115,13 +169,20 @@ fn heads(bytes:&[u8],from:usize,kind:u32)->Vec<(u32,usize)>{
  if kind==0{return Vec::new();}
  records(&bytes[from..],kind).into_iter().map(|(name,id,_,body)|(id,from+body-42-name.encode_utf16().count()*2)).collect()
 }
-/// The records do not say how long they are. The end of a list follows from the next one that is not empty, or from the weather
-/// behind them all: between the two stand only the counts.
+/// The records do not say how long they are. The end of a list follows from the next one that is not empty, or from the time
+/// of day behind them all: between the two stand only the counts.
 fn list(bytes:&[u8],from:usize,kind:u32)->Option<List>{
+ // Waiting points stand far behind the others, ahead of the sounds of the surroundings.
+ if kind==WAITING {
+  let starts=heads(bytes,from,kind);
+  let end=match starts.last(){Some(last)=>text_at(bytes,last.1+12)?.1+26+WAITING_LONG,None=>heads(bytes,from,AMBIENCE).first()?.1-4};
+  let count=starts.first().map_or(end,|start|start.1).checked_sub(4)?;
+  return (u32_at(bytes,count)? as usize==starts.len()).then_some(List{count,starts,end});
+ }
  let slot=LISTS.iter().position(|&known|known==kind)?;
  let starts=heads(bytes,from,kind);
  let (next,counts)=LISTS[slot+1..].iter().enumerate().find_map(|(i,&kind)|Some((heads(bytes,from,kind).first()?.1-4,i)))
-  .or_else(||Some((from+e4m::sky_at(&bytes[from..])?-23,LISTS.len()-slot-1)))?;
+  .or_else(||Some((from+e4m::gates_at(&bytes[from..])?.0,LISTS.len()-slot-1)))?;
  let end=next.checked_sub(counts*4)?;
  let count=starts.first().map_or(end,|start|start.1).checked_sub(4)?;
  let good=u32_at(bytes,count)? as usize==starts.len()&&(end..next).step_by(4).zip(&LISTS[slot+1..]).all(|(at,&kind)|kind==0||u32_at(bytes,at)==Some(0))&&starts.last().is_none_or(|last|last.1<end);
@@ -137,7 +198,8 @@ pub fn redraw(bytes:&[u8],drawing:&Drawing)->io::Result<Vec<u8>>{
   floats(&[view.eye[0],view.eye[1],view.eye[2],view.yaw,view.pitch],&mut new);
   out[at..at+20].copy_from_slice(&new);
  }
- if let Some((sky,light))=&drawing.weather {
+ let weather=|out:&mut Vec<u8>|->io::Result<()>{
+  let Some((sky,light))=&drawing.weather else{return Ok(())};
   let at=from+e4m::sky_at(&bytes[from..]).ok_or_else(||bad_map("the map has no weather"))?;
   let mut new=Vec::new();
   floats(&[sky.rain,sky.fog,sky.storm,sky.snow,sky.flash],&mut new);
@@ -145,11 +207,13 @@ pub fn redraw(bytes:&[u8],drawing:&Drawing)->io::Result<Vec<u8>>{
   narrow(light,&mut new);
   let end=at+5+u32_at(bytes,at).unwrap_or(0) as usize;
   out.splice(at-23..end,new);
- }
+  Ok(())
+ };
  let mut free=free_id(bytes,next);
- for kind in [TRIGGER,PATH,AREA] {
-  if !drawing.lines.iter().any(|line|line.kind()==kind)&&drawing.erased.is_empty(){continue;}
-  let list=list(bytes,from,kind).ok_or_else(||bad_map("the areas and paths of this map could not be read"))?;
+ for kind in [WAITING,0,SPAWN,TRIGGER,PATH,AREA] {
+  if kind==0{weather(&mut out)?;continue;}
+  if !drawing.lines.iter().any(|line|line.kind()==kind)&&(drawing.erased.is_empty()||!heads(bytes,from,kind).iter().any(|head|drawing.erased.contains(&head.0))){continue;}
+  let list=list(bytes,from,kind).ok_or_else(||bad_map(if kind==WAITING{"this map has no place for waiting points"}else{"the areas and paths of this map could not be read"}))?;
   let mut new=Vec::new();
   let mut count=0u32;
   let unread=||bad_map("an area or a path of this map could not be read");
@@ -177,14 +241,23 @@ pub fn redraw(bytes:&[u8],drawing:&Drawing)->io::Result<Vec<u8>>{
 #[cfg(test)]
 mod tests {
  use super::*;
+ use crate::e4m::{Gate,Medium};
  /// A map with nothing on it but the lists, weather and a first view.
  fn bare()->Vec<u8>{
   let mut map=crate::e4m_write::empty();
   numbers(&[0;9],&mut map);
+  // It begins at half past seven, with one gate for bulldozers.
+  numbers(&[7,30,0,1,0x102,0,0],&mut map);
+  floats(&[5.0,6.0,7.0,1.0,0.0,0.0,1400.0],&mut map);
+  numbers(&[0],&mut map);
   floats(&[0.0,0.5,0.0,0.0,0.0],&mut map);
   map.extend([1,2,3]);
   narrow("Textures/a.tga",&mut map);
   map.extend([9;40]);
+  // No waiting points, and one sound of the surroundings.
+  numbers(&[0,1,RECORD,AMBIENCE,1],&mut map);
+  wide("birds",&mut map);
+  map.extend([0;40]);
   floats(&[10.0,20.0,900.0,90.0,45.0,0.0],&mut map);
   numbers(&[0,0],&mut map);
   narrow("Default",&mut map);
@@ -193,11 +266,12 @@ mod tests {
  #[test] fn areas_paths_and_the_ground_are_drawn_changed_and_erased(){
   let square=vec![[0.0,0.0,5.0],[100.0,0.0,5.0],[100.0,100.0,5.0]];
   let line=|name:&str,shape:Shape|Line{id:None,name:name.into(),points:square.clone(),shape};
-  let lines=vec![line("pond",Shape::Area{terrain:"Deep Water".into(),height:150.0}),line("lane",Shape::Path{course:Course::Forward,speed:6.0}),
+  let lines=vec![line("pond",Shape::Area{terrain:"Deep Water".into(),height:150.0}),line("lane",Shape::Path{course:Course::Forward,speed:6.0,beside:Vec::new()}),
    line("gate",Shape::Trigger{by:4,only:"mob".into(),height:200.0}),line("yard",Shape::Area{terrain:"Road".into(),height:10.0})];
   let full=redraw(&bare(),&Drawing{lines,..Drawing::default()}).unwrap();
   let map=e4m::parse(&full).unwrap();
   assert_eq!((map.areas.len(),map.paths.len(),map.triggers.len()),(2,1,1));
+  assert_eq!((map.hour,&map.gates[..]),(Some([7,30,0]),&[Gate{leaves:false,medium:Medium::Land,position:[5.0,6.0,7.0],towards:[1.0,0.0,0.0],reach:1400.0,kind:0}][..]));
   assert_eq!((map.areas[0].terrain.as_str(),map.areas[0].max,map.areas[0].points==square),("Deep Water",[100.0,100.0,155.0],true));
   assert_eq!((map.paths[0].speed,map.triggers[0].by,map.triggers[0].name.as_str()),(6.0,4,"mob"));
   assert_eq!(redraw(&full,&Drawing::default()).unwrap(),full);
@@ -207,12 +281,35 @@ mod tests {
   assert_eq!(redraw(&full,&Drawing{lines:same.clone(),..Drawing::default()}).unwrap(),full);
   let mut path=same[2].clone();
   path.points.push([0.0,100.0,5.0]);
-  path.shape=Shape::Path{course:Course::Circle,speed:2.0};
+  path.shape=Shape::Path{course:Course::Circle,speed:2.0,beside:vec![100.0,100.0,40.0]};
   let (sky,view)=(Sky{rain:1.0,fog_color:[7,8,9],..Sky::default()},View{eye:[1.0,2.0,300.0],yaw:10.0,pitch:50.0});
   let changed=redraw(&full,&Drawing{heights:Some(vec![32512,32528,32512,32512]),lines:vec![path],erased:[map.areas[0].id].into(),weather:Some((sky,"Textures/longer.tga".into())),view:Some(view)}).unwrap();
   let map=e4m::parse(&changed).unwrap();
   assert_eq!((map.areas.iter().map(|area|area.name.as_str()).collect::<Vec<_>>(),map.paths[0].points.len(),map.paths[0].course,map.paths[0].speed,map.triggers.len()),(vec!["yard"],4,Course::Circle,2.0,1));
-  assert_eq!(map.paths[0].beside,[100.0;4]);
+  assert_eq!(map.paths[0].beside,[100.0,100.0,40.0,40.0]);
   assert_eq!((map.heights[1],map.sky,map.light.as_str(),map.view),(32528,sky,"Textures/longer.tga",Some(view)));
+ }
+ #[test] fn spawn_and_waiting_points_are_set_changed_and_taken_away(){
+  let point=|shape:Shape,points:&[[f32;3]]|Line{id:None,name:"corner".into(),points:points.to_vec(),shape};
+  let spawn=Shape::Spawn{vehicles:true,every:14.0,path:"lane".into(),cast:vec![("mod:a.e4p".into(),1.0),("mod:b.e4p".into(),0.5)],taxi:None};
+  let wait=Shape::Wait{waits:Waits::Sitting,reach:50.0,chance:0.4,seconds:5.0,spread:3.0,radius:100.0};
+  let full=redraw(&bare(),&Drawing{lines:vec![point(spawn,&[[1.0,2.0,3.0]]),point(wait,&[[4.0,5.0,6.0],[4.0,9.0,6.0]])],..Drawing::default()}).unwrap();
+  let map=e4m::parse(&full).unwrap();
+  let (from,stop)=(&map.spawn_points[0],&map.stops[0]);
+  assert_eq!((from.interval,from.path.as_str(),from.position,&from.chances[..],from.prototypes[1].as_str()),(14.0,"lane",[1.0,2.0,3.0],&[1.0,0.5][..],"mod:b.e4p"));
+  assert_eq!((stop.waits,stop.towards,stop.position,stop.chance,stop.radius),(Waits::Sitting,[0.0,1.0,0.0],[4.0,5.0,6.0],0.4,100.0));
+  let (mut from,stop)=(Line::from(from),Line::from(stop));
+  assert_eq!(redraw(&full,&Drawing{lines:vec![from.clone(),stop.clone()],..Drawing::default()}).unwrap(),full);
+  if let Shape::Spawn{cast,taxi,..}=&mut from.shape{cast.pop();*taxi=Some(true);}
+  let less=e4m::parse(&redraw(&full,&Drawing{lines:vec![from],erased:[stop.id.unwrap()].into(),..Drawing::default()}).unwrap()).unwrap();
+  assert_eq!((less.stops.len(),less.spawn_points[0].prototypes.len(),less.spawn_points[0].taxi),(0,1,Some(true)));
+ }
+ #[test] fn a_point_more_or_less_leaves_the_other_stretches_where_they_were(){
+  let mut path=Line{id:None,name:String::new(),points:vec![[0.0;3];3],shape:Shape::Path{course:Course::Forward,speed:6.0,beside:vec![10.0,20.0]}};
+  let beside=|path:&Line|if let Shape::Path{beside,..}=&path.shape{beside.clone()}else{Vec::new()};
+  path.insert(1,[1.0;3]);
+  assert_eq!(beside(&path),[10.0,10.0,20.0]);
+  path.remove(1);
+  assert_eq!((beside(&path),path.points.len()),(vec![10.0,20.0],3));
  }
 }

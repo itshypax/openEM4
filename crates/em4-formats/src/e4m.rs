@@ -79,6 +79,10 @@ pub struct Map {
  pub spawn_points:Vec<SpawnPoint>,
  pub bridge_points:Vec<BridgePoint>,
  pub landings:Vec<Landing>,
+ /// Where called vehicles come onto the map and leave it.
+ pub gates:Vec<Gate>,
+ /// The time of day the map begins at, in hours, minutes and seconds.
+ pub hour:Option<[u32;3]>,
  pub stops:Vec<Stop>,
  pub halts:Vec<Halt>,
  /// The places where the map itself can burn, such as a puddle of oil. `position` is on the map, the rest is as on a prototype.
@@ -226,6 +230,8 @@ pub struct SpawnPoint {
  pub position:[f32;3],
  /// What can appear, one of these each time.
  pub prototypes:Vec<String>,
+ /// How often each of them does, compared with the others.
+ pub chances:Vec<f32>,
  /// Whether those who appear take a taxi, or the bus, where their path passes a stop.
  pub taxi:Option<bool>,
 }
@@ -251,13 +257,48 @@ pub struct Landing {
  /// How far from the middle one can click.
  pub radius:f32,
 }
-/// Who stops at a waiting point.
+/// What a gate is for.
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize)]
-pub enum Waits {Anybody,Gangsters,Sitting}
+pub enum Medium {Land,Water,Air}
+/// A place where called vehicles come onto the map, or where they leave it.
+#[derive(Debug,Clone,PartialEq,Serialize)]
+pub struct Gate {
+ pub leaves:bool,
+ pub medium:Medium,
+ pub position:[f32;3],
+ /// Which way one comes in or goes out, as a direction.
+ pub towards:[f32;3],
+ /// How far they drive in to where they gather. Where they leave it may be anything.
+ pub reach:f32,
+ /// The kind of vehicle it is for, as `task_type` has it, or `EVERYONE`.
+ pub kind:u32,
+}
+pub const EVERYONE:u32=500;
+impl Gate {
+ /// Where those who came in here gather.
+ pub fn gathers(&self)->[f32;2]{
+  let reach=if self.reach.is_finite(){self.reach.clamp(0.0,10_000.0)}else{0.0};
+  [self.position[0]+self.towards[0]*reach,self.position[1]+self.towards[1]*reach]
+ }
+}
+/// One of several by how often each is to come, for a random number. One without a chance of its own has 1.
+pub fn lot(chances:&[f32],count:usize,random:u32)->usize{
+ let chance=|i:usize|chances.get(i).copied().unwrap_or(1.0).max(0.0);
+ let mut left=(0..count).map(chance).sum::<f32>()*(random>>16) as f32/65536.0;
+ (0..count).find(|&i|{left-=chance(i);left<0.0}).unwrap_or(0)
+}
+/// Who stops at a waiting point. The last two are landing stages, for the truck with the boat and for the boat.
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize)]
+pub enum Waits {Anybody,Gangsters,Sitting,Truck,Boat}
+impl Waits {
+ /// With the numbers maps have for them.
+ pub const ALL:[(Self,u32);5]=[(Self::Anybody,0),(Self::Gangsters,5),(Self::Sitting,8),(Self::Truck,LANDINGS[0]),(Self::Boat,LANDINGS[1])];
+}
 /// A place where somebody on a path stops for a while.
 #[derive(Debug,Clone,PartialEq,Serialize)]
 pub struct Stop {
  pub name:String,
+ pub id:u32,
  pub waits:Waits,
  /// Where they look, as a direction.
  pub towards:[f32;3],
@@ -269,6 +310,8 @@ pub struct Stop {
  /// How long, and by how much that may differ.
  pub seconds:f32,
  pub spread:f32,
+ /// How far from the middle of a landing stage one can click.
+ pub radius:f32,
 }
 /// A place where buses or taxis stop for whoever waits there.
 #[derive(Debug,Clone,PartialEq,Serialize)]
@@ -338,13 +381,17 @@ pub fn parse(bytes:&[u8])->io::Result<Map>{
  let areas=scan_areas(&bytes[r.at.min(bytes.len())..]);
  let triggers=scan_triggers(&bytes[r.at.min(bytes.len())..]);
  let rest=&bytes[r.at.min(bytes.len())..];
- let (liquids,paths,spawn_points,bridge_points,landings,stops,halts,fires)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest),scan_landings(rest),scan_stops(rest),scan_halts(rest),scan_fires(rest));
+ let (liquids,paths,spawn_points,bridge_points,stops,halts,fires)=(scan_liquids(rest),scan_paths(rest),scan_spawn_points(rest),scan_bridge_points(rest),scan_stops(rest),scan_halts(rest),scan_fires(rest));
  let (view,cameras,talk)=scan_cameras(rest).map_or((None,Vec::new(),Talk::default()),|(view,cameras,[at,_])|(Some(view),cameras,talk(rest,at).unwrap_or_default()));
  if let Some(n)=declared_objects {
   if n as usize!=objects.len(){warnings.push(format!("header declares {n} objects, {} placements found",objects.len()));}
  }
+ let start=gates_at(rest);
+ let (hour,gates)=(start.and_then(|(at,_)|u32_at(rest,at).zip(u32_at(rest,at+4)).zip(u32_at(rest,at+8))).map(|((h,m),s)|[h,m,s]),start.map_or(Vec::new(),|(at,count)|scan_gates(rest,at+16,count)));
+ let landings=stops.iter().filter(|stop|matches!(stop.waits,Waits::Truck|Waits::Boat)&&stop.radius>0.0)
+  .map(|stop|Landing{name:stop.name.clone(),id:stop.id,truck:stop.waits==Waits::Truck,towards:stop.towards,position:stop.position,radius:stop.radius}).collect();
  let (sky,light)=scan_sky(rest).unwrap_or_default();
- Ok(Map{version,width,height,heights,floor_texture,outline,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,stops,halts,fires,view,cameras,talk,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
+ Ok(Map{version,width,height,heights,floor_texture,outline,declared_objects,objects,areas,triggers,liquids,paths,spawn_points,bridge_points,landings,gates,hour,stops,halts,fires,view,cameras,talk,sky,ambience:scan_ambience(rest),light,scoring:scan_scoring(rest),warnings})
 }
 
 /// Reads past the string terminator and the boundary polygons that precede the object count. Of the two the maps have, the first
@@ -599,16 +646,16 @@ fn scan_spawn_points(bytes:&[u8])->Vec<SpawnPoint>{
   let count=u32_at(bytes,at+24)? as usize;
   if count>1024||!interval.is_finite(){return None;}
   let mut at=at+28;
-  let mut prototypes=Vec::new();
+  let (mut prototypes,mut chances)=(Vec::new(),Vec::new());
   for _ in 0..count {
    let (prototype,end)=text_at(bytes,at)?;
    prototypes.push(prototype);
-   // Two bytes and a number, 1 wherever it was looked at, follow each.
+   chances.push(f32_at(bytes,end+2).filter(|v|v.is_finite())?);
    at=end+6;
   }
   // How fast they walk comes first.
   let taxi=match u32_at(bytes,at+4){Some(3)=>Some(true),Some(4)=>Some(false),_=>None};
-  Some(SpawnPoint{name,id,vehicles,interval,path,position,prototypes,taxi})
+  Some(SpawnPoint{name,id,vehicles,interval,path,position,prototypes,chances,taxi})
  }).collect()
 }
 fn scan_bridge_points(bytes:&[u8])->Vec<BridgePoint>{
@@ -620,23 +667,15 @@ fn scan_bridge_points(bytes:&[u8])->Vec<BridgePoint>{
   (half[0]>0.0&&half[1]>0.0).then_some(BridgePoint{id,half,position,rotation})
  }).collect()
 }
-fn scan_landings(bytes:&[u8])->Vec<Landing>{
- records(bytes,WAITING_POINT).into_iter().filter_map(|(name,id,_,body)|{
-  let kind=u32_at(bytes,body+33).filter(|kind|LANDINGS.contains(kind))?;
-  let mut at=[0f32;6];
-  for (i,v) in at.iter_mut().enumerate(){*v=f32_at(bytes,body+4+i*4).filter(|v|v.is_finite())?;}
-  let radius=f32_at(bytes,body+49).filter(|r|r.is_finite()&&*r>0.0)?;
-  Some(Landing{name,id,truck:kind==LANDINGS[0],towards:[at[0],at[1],at[2]],position:[at[3],at[4],at[5]],radius})
- }).collect()
-}
 fn scan_stops(bytes:&[u8])->Vec<Stop>{
- records(bytes,WAITING_POINT).into_iter().filter_map(|(name,_,_,body)|{
-  let waits=match u32_at(bytes,body+33)?{0=>Waits::Anybody,5=>Waits::Gangsters,8=>Waits::Sitting,_=>return None};
+ records(bytes,WAITING_POINT).into_iter().filter_map(|(name,id,_,body)|{
+  let kind=u32_at(bytes,body+33)?;
+  let waits=Waits::ALL.iter().find(|known|known.1==kind)?.0;
   let mut at=[0f32;7];
   for (i,v) in at.iter_mut().enumerate(){*v=f32_at(bytes,body+4+i*4).filter(|v|v.is_finite())?;}
-  let mut how=[0f32;3];
+  let mut how=[0f32;4];
   for (i,v) in how.iter_mut().enumerate(){*v=f32_at(bytes,body+37+i*4).filter(|v|v.is_finite()&&*v>=0.0)?;}
-  Some(Stop{name,waits,towards:[at[0],at[1],at[2]],position:[at[3],at[4],at[5]],reach:at[6],chance:how[0],seconds:how[1],spread:how[2]})
+  Some(Stop{name,id,waits,towards:[at[0],at[1],at[2]],position:[at[3],at[4],at[5]],reach:at[6],chance:how[0],seconds:how[1],spread:how[2],radius:how[3]})
  }).collect()
 }
 fn scan_halts(bytes:&[u8])->Vec<Halt>{
@@ -696,6 +735,26 @@ fn talk(bytes:&[u8],at:usize)->Option<Talk>{
 pub(crate) fn sky_at(bytes:&[u8])->Option<usize>{
  let end=bytes.windows(5).position(|w|w.eq_ignore_ascii_case(b".tga\0"))?+4;
  Some((4..256).map_while(|chars|end.checked_sub(chars+4).map(|at|(at,chars))).find(|&(at,chars)|u32_at(bytes,at)==Some(chars as u32))?.0)
+}
+const GATE_LONG:usize=44;
+/// Where the time of day stands that a map begins at, ahead of the gates and the weather, and how many gates there are.
+pub(crate) fn gates_at(bytes:&[u8])->Option<(usize,usize)>{
+ let end=sky_at(bytes)?.checked_sub(23)?;
+ // From the most on, since a last gate for vehicles of kind 0 looks like none at all.
+ (0..256usize).rev().find_map(|count|{
+  let at=end.checked_sub(count*GATE_LONG+16)?;
+  let good=u32_at(bytes,at+12)? as usize==count&&u32_at(bytes,at)?<24&&u32_at(bytes,at+4)?<60&&u32_at(bytes,at+8)?<60&&(0..count).all(|i|u32_at(bytes,at+16+i*GATE_LONG)==Some(0x102));
+  good.then_some((at,count))
+ })
+}
+fn scan_gates(bytes:&[u8],from:usize,count:usize)->Vec<Gate>{
+ (0..count).filter_map(|i|{
+  let at=from+i*GATE_LONG;
+  let mut v=[0f32;6];
+  for (i,v) in v.iter_mut().enumerate(){*v=f32_at(bytes,at+12+i*4).filter(|v|v.is_finite())?;}
+  let medium=*[Medium::Land,Medium::Water,Medium::Air].get(u32_at(bytes,at+8)? as usize)?;
+  Some(Gate{leaves:u32_at(bytes,at+4)?!=0,medium,position:[v[0],v[1],v[2]],towards:[v[3],v[4],v[5]],reach:f32_at(bytes,at+36)?,kind:u32_at(bytes,at+40)?})
+ }).collect()
 }
 fn scan_sky(bytes:&[u8])->Option<(Sky,String)>{
  let start=sky_at(bytes)?;
@@ -992,7 +1051,7 @@ mod tests {
   for prototype in ["mod:a.e4p","mod:bus.e4p"] {
    bytes.extend_from_slice(&(prototype.len() as u32).to_le_bytes());
    for c in prototype.encode_utf16(){bytes.extend_from_slice(&c.to_le_bytes());}
-   bytes.extend_from_slice(&[0,0]);bytes.extend_from_slice(&1.0f32.to_le_bytes());
+   bytes.extend_from_slice(&[0,0]);bytes.extend_from_slice(&if prototype=="mod:a.e4p"{1.0f32}else{0.5}.to_le_bytes());
   }
   bytes.extend_from_slice(&2.0f32.to_le_bytes());bytes.extend_from_slice(&4u32.to_le_bytes());
   for v in [RECORD,BRIDGE_POINT,7]{bytes.extend_from_slice(&v.to_le_bytes());}
@@ -1017,11 +1076,14 @@ mod tests {
   let map=parse(&bytes).unwrap();
   assert_eq!(map.halts,[Halt{name:"bus_town".into(),taxi:true,kerb:[1.0,2.0,3.0],road:[4.0,5.0,6.0]}]);
   assert_eq!(map.landings,[Landing{name:"pier".into(),id:9,truck:true,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],radius:350.0}]);
-  assert_eq!(map.stops,[Stop{name:"pier".into(),waits:Waits::Anybody,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],reach:308.0,chance:1.0,seconds:5.0,spread:3.0}]);
+  let stop=Stop{name:"pier".into(),id:8,waits:Waits::Anybody,towards:[0.0,-1.0,0.0],position:[10.0,20.0,30.0],reach:308.0,chance:1.0,seconds:5.0,spread:3.0,radius:350.0};
+  assert_eq!(map.stops,[stop.clone(),Stop{id:9,waits:Waits::Truck,..stop}]);
   assert_eq!(map.bridge_points,[BridgePoint{id:7,half:[300.0,82.0,100.0],position:[5.0,6.0,7.0],rotation:[0.0,-1.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]}]);
   assert_eq!(map.paths,[Path{name:"lane".into(),id:5,points:vec![[0.0,0.0,1.0],[50.0,0.0,1.0],[50.0,80.0,1.0]],course:Course::Backward,beside:vec![140.0,140.0],speed:6.0}]);
   assert_eq!(map.spawn_points,[SpawnPoint{name:"cars".into(),id:6,vehicles:true,interval:14.0,path:"lane".into(),position:[48.0,90.0,1.0],
-   prototypes:vec!["mod:a.e4p".into(),"mod:bus.e4p".into()],taxi:Some(false)}]);
+   prototypes:vec!["mod:a.e4p".into(),"mod:bus.e4p".into()],chances:vec![1.0,0.5],taxi:Some(false)}]);
+  let drawn=(0..3000u32).filter(|i|lot(&map.spawn_points[0].chances,2,i.wrapping_mul(1431655)<<4)==1).count();
+  assert!((900..1100).contains(&drawn),"{drawn}");
  }
  #[test] fn heights_and_grid_orientation(){
   let map=parse(&sample(0x123,&[])).unwrap();

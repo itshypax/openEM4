@@ -8,19 +8,19 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**83 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
+**84 %** of the way to 1.0, estimated by the work that is left, as of 31 December 2026. The [roadmap](docs/ROADMAP.md) has the milestones.
 
-<img src="docs/progress/80.svg" width="640" alt="">
+<img src="docs/progress/85.svg" width="640" alt="">
 
 | Area | Progress | |
 |---|---|--:|
-| [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
-| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **89 %** |
+| [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/90.svg" width="300" alt=""> | **91 %** |
+| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Persons](#persons) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **84 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **95 %** |
-| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/70.svg" width="300" alt=""> | **70 %** |
+| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/75.svg" width="300" alt=""> | **73 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through.
 - **Free play:** incidents happen by the lists of the game, on both maps.
@@ -39,7 +39,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Terrain, objects, bridges, lakes and rivers | Shadows and anti-aliasing, and a switch between the look of the original and a newer one |
 | Flames, smoke, explosions and water jets from the emitter files of the game, and air that shimmers over a fire | Smoke is not sorted by distance |
 | Rain, snow, fog, storm and lightning | The sun does not move across the sky |
-| Light by the hour, street lamps, neon signs and lit windows at night | The hour a map was saved with is not read |
+| Light by the hour, from the time of day each map begins at, with street lamps, neon signs and lit windows at night | |
 | Animated trees, flags, billboards, doors and gates | |
 | Shining paint and glass that mirrors the sky | How strong the original shines was not compared |
 | Houses that open when the squad goes in | |
@@ -48,12 +48,14 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
+| Called vehicles drive in where the map says, in the free play through the opening gate of their garage, and leave the map again when sent home | In AUBPlus, which takes that command away, they drive back to where they came in |
 | Vehicles find their way, back up to turn round, give way to each other and park | Cars of the traffic never go backwards |
 | Cars, ships, trams and trains follow the map, buses and taxis stop for those who wait, trams at their stops | How long a car waits at a blocked crossing before it drives on is a guess |
 | Traffic lights, level crossings, making way for blue lights | A train does no harm to a vehicle on the rails |
 | Turntable ladder, crane, bridge layer and bulldozer | |
 | Tow trucks, boats and helicopters, which climb over what is in their way | |
 | Doors, headlights, brake lights, indicators and light mast | |
+| Station gates and barriers of a map open for whoever drives up to them | |
 | Slower on soft ground, and as fast as a mod says: AUBPlus drives faster with its blue lights on | How fast the vehicles of the game itself drive is a guess |
 
 ### Persons
@@ -108,7 +110,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Calling, buying and selling vehicles for the money everybody shares | No budget or vehicles of one's own |
 | Finding a host again after the connection broke | It gives up after about three minutes |
 | A server that shows nothing itself and waits while nobody is there | The server still needs a graphics card |
-| Editor for what stands on a map, the terrain, areas, triggers and paths, the weather and the light, with undo | The floor texture, water, spawn points and stops cannot be changed |
+| Editor for what stands on a map, the terrain, areas, triggers and paths, who appears and waits where, the weather and the light, with undo | The floor texture, water, gates and the stops of buses cannot be changed |
 | Changed maps are saved apart from the game and played from the menu | Whether the original game opens them was not tried |
 
 A game is played together on the same map file. Whoever is in another network needs the port 24004 opened at the router of the host, or a VPN.
@@ -143,7 +145,7 @@ Files of the game and of mods are only read. Won missions, settings, saved games
 | Right click | Drive or walk there, or do what fits the target |
 | Ctrl and a number | Put what is selected in the group of that number |
 | Number | Select that group; without one, 1 to 3 send the selected vehicle to the incident of that number |
-| H | Send the selected vehicle home |
+| H | Send the selected vehicle back to its base |
 | Space | Show the selected vehicle |
 | Home | Show where the last called vehicle appeared |
 | F1 | Open and close the handbook |

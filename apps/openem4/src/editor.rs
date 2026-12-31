@@ -113,9 +113,12 @@ impl Editor {
  pub fn new(root:&Path,file:&Path,map:&Map,bytes:Vec<u8>)->Self{
   let own=menu::own_maps().is_some_and(|folder|file.starts_with(folder));
   let name=file.file_stem().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default();
-  Self{root:root.to_path_buf(),bytes,file:file.to_path_buf(),home:assets::home(file),chosen:None,tool:Tool::Objects,sketch:Sketch::new(root,map),dragged:None,aim:None,placing:None,held:None,undo:Vec::new(),moved:BTreeSet::new(),added:BTreeSet::new(),gone:BTreeSet::new(),named:BTreeSet::new(),
+  let wares=wares(root);
+  let mut sketch=Sketch::new(root,map);
+  sketch.cast=[PERSON,VEHICLE].map(|kind|wares.iter().filter(|ware|SHELVES[ware.shelf].2==kind).map(|ware|(ware.label.clone(),ware.prototype.clone())).collect());
+  Self{root:root.to_path_buf(),bytes,file:file.to_path_buf(),home:assets::home(file),chosen:None,tool:Tool::Objects,sketch,dragged:None,aim:None,placing:None,held:None,undo:Vec::new(),moved:BTreeSet::new(),added:BTreeSet::new(),gone:BTreeSet::new(),named:BTreeSet::new(),
    boxes:map.objects.iter().map(|object|(u64::from(object.id),(object.bounds,object.position.map(f64::from),object.rotation.map(f64::from)))).collect(),
-   sizes:HashMap::new(),wares:wares(root),search:String::new(),name:if own{name}else{format!("{name} bearbeitet")},said:String::new(),warned:None,saved:true}
+   sizes:HashMap::new(),wares,search:String::new(),name:if own{name}else{format!("{name} bearbeitet")},said:String::new(),warned:None,saved:true}
  }
  fn size(&mut self,prototype:&str)->[f32;6]{
   let root=&self.root;

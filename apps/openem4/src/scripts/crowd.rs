@@ -21,14 +21,14 @@ impl Direct {
 }
 /// A place where persons appear one after the other to walk a path.
 #[derive(Debug,Clone,Serialize,Deserialize)]
-pub(super) struct Source {name:String,prototypes:Vec<String>,path:usize,position:[f64;3],every:f64,due:f64,pick:u32,taxi:Option<bool>}
+pub(super) struct Source {name:String,prototypes:Vec<String>,#[serde(default)] chances:Vec<f32>,path:usize,position:[f64;3],every:f64,due:f64,pick:u32,taxi:Option<bool>}
 
 /// Those of the map for persons.
 // shortcut: the ones without a path, 25 named `firecheck` in dfreeplay, are left out; add them once it is known what calls people there.
 pub(super) fn sources(map:&Map)->Vec<Source>{
  map.spawn_points.iter().filter(|point|!point.vehicles&&!point.prototypes.is_empty()&&point.interval>0.0).filter_map(|point|{
   let path=map.paths.iter().position(|path|path.name.eq_ignore_ascii_case(&point.path)&&path.speed>0.0)?;
-  Some(Source{name:point.name.clone(),prototypes:point.prototypes.clone(),path,position:point.position.map(f64::from),every:point.interval.into(),due:0.0,pick:point.id,taxi:point.taxi})
+  Some(Source{name:point.name.clone(),prototypes:point.prototypes.clone(),chances:point.chances.clone(),path,position:point.position.map(f64::from),every:point.interval.into(),due:0.0,pick:point.id,taxi:point.taxi})
  }).collect()
 }
 /// The path of a vehicle of the map that spawn points send others down too, so that it is one car of the traffic.
@@ -54,7 +54,7 @@ impl Stage {
  pub(super) fn stops_on(&self,id:u64,path:usize)->Vec<([f64;3],Stop)>{
   let Some(role)=self.thing(id).filter(|thing|thing.kind==PERSON&&!thing.fleeing).map(|thing|thing.role) else{return Vec::new()};
   let points=&self.paths[path].1;
-  self.stops.iter().filter(|stop|!self.closed.contains(&stop.name.to_lowercase())&&match stop.waits{Waits::Gangsters=>role==GANGSTER_ROLE,_=>role==CIVILIAN}).filter_map(|stop|{
+  self.stops.iter().filter(|stop|!self.closed.contains(&stop.name.to_lowercase())&&match stop.waits{Waits::Gangsters=>role==GANGSTER_ROLE,Waits::Anybody|Waits::Sitting=>role==CIVILIAN,Waits::Truck|Waits::Boat=>false}).filter_map(|stop|{
    let at=stop.position.map(f64::from);
    if distance(nearest(points,at)?.1,at)>f64::from(stop.reach){return None;}
    Some((*points.iter().min_by(|a,b|distance(**a,at).total_cmp(&distance(**b,at)))?,stop.clone()))
@@ -93,7 +93,7 @@ impl Stage {
    if source.due>0.0{continue;}
    source.due+=source.every;
    source.pick=source.pick.wrapping_mul(1664525).wrapping_add(1013904223);
-   let prototype=source.prototypes[(source.pick>>16) as usize%source.prototypes.len()].clone();
+   let prototype=source.prototypes[e4m::lot(&source.chances,source.prototypes.len(),source.pick)].clone();
    let (name,position,path)=(source.name.clone(),source.position,source.path);
    if self.passers.values().filter(|from|**from==at).count()>=PASSERS{continue;}
    let id=self.next_id;
@@ -214,7 +214,7 @@ mod tests {
    let mut scripts=street(Course::Forward);
    let stage=scripts.stage();
    stage.thing_mut(2).unwrap().role=role;
-   stage.stops.push(Stop{name:"Bench".into(),waits,towards:[0.0,-1.0,0.0],position:[20.0,120.0,0.0],reach:100.0,chance,seconds:4.0,spread:0.0});
+   stage.stops.push(Stop{name:"Bench".into(),id:5,radius:100.0,waits,towards:[0.0,-1.0,0.0],position:[20.0,120.0,0.0],reach:100.0,chance,seconds:4.0,spread:0.0});
    let (mut ways,mut poses)=(Vec::new(),Vec::new());
    for _ in 0..100 {
     match walk(&mut scripts,2){Some(to)=>ways.push(to[0]),None=>poses.push(scripts.stage().thing(2).map_or("gone".into(),|walker|walker.animation().to_string()))}
@@ -279,7 +279,7 @@ mod tests {
  }
  #[test] fn passers_by_come_and_are_forgotten_once_they_are_gone(){
   let mut scripts=street(Course::Forward);
-  scripts.stage().sources.push(Source{name:"corner".into(),prototypes:vec!["civil".into()],path:0,position:[-300.0,50.0,0.0],every:10.0,due:0.0,pick:1,taxi:None});
+  scripts.stage().sources.push(Source{name:"corner".into(),prototypes:vec!["civil".into()],chances:Vec::new(),path:0,position:[-300.0,50.0,0.0],every:10.0,due:0.0,pick:1,taxi:None});
   scripts.step(0.1);
   let (&id,before)={let stage=scripts.stage();(stage.passers.keys().next().unwrap(),stage.things.len())};
   assert_eq!(scripts.stage().thing(id).unwrap().name,"corner");

@@ -1,7 +1,7 @@
 //! What the editor changes besides the objects: the ground, the areas, triggers and paths, the weather and the first view.
 use std::{fs,ops::Range,path::Path};
 use egui::{Color32,Pos2,Stroke};
-use em4_formats::{e4m::{ground_z,Course,Map,Sky,View,CELL},e4m_draw::{Drawing,Line,Shape}};
+use em4_formats::{e4m::{ground_z,Course,Map,Sky,View,Waits,CELL},e4m_draw::{Drawing,Line,Shape}};
 use em4_render::camera::{transform_point,Mat4};
 use crate::{assets,scripts::Stage,weather::Weather};
 
@@ -11,13 +11,15 @@ const NEAR:[f32;2]=[9.0,7.0];
 const STANDS:f64=3.0;
 /// How high a new area reaches, as most of the game do.
 const REACH:f32=512.0;
+/// How many finds the list of what may appear at a spawn point shows.
+const FINDS:usize=12;
 
 /// What takes one change back.
 #[derive(Debug,PartialEq)]
 pub enum Undo {Line(usize,Line,bool),Ground(Vec<(usize,u16)>,Vec<(u64,[f64;3])>),Weather(Sky,String),View(Option<View>)}
 struct Drawn {line:Line,gone:bool,touched:bool}
 impl Drawn {
- fn whole(&self)->bool{self.line.points.len()>=if matches!(self.line.shape,Shape::Path{..}){2}else{3}}
+ fn whole(&self)->bool{self.line.points.len()>=self.line.least()}
 }
 #[derive(Debug,Clone,Copy,PartialEq)]
 enum Brush {Raise,Lower,Smooth,Level}
@@ -44,12 +46,14 @@ fn beside(p:Pos2,[a,b]:[Pos2;2])->f32{
 /// Where the stretches of a line begin and end. Areas close.
 fn stretches(line:&Line)->impl Iterator<Item=(usize,usize)>{
  let count=line.points.len();
- let closed=!matches!(line.shape,Shape::Path{course,..} if course!=Course::Circle);
+ let closed=line.least()>2||matches!(line.shape,Shape::Path{course:Course::Circle,..});
  (0..count).map(move|i|(i,(i+1)%count)).take(if closed&&count>2{count}else{count.saturating_sub(1)})
 }
 fn colour(line:&Line)->Color32{
  match &line.shape {
   Shape::Path{..}=>Color32::from_rgb(120,220,110),
+  Shape::Spawn{..}=>Color32::from_rgb(235,120,220),
+  Shape::Wait{..}=>Color32::from_rgb(110,225,225),
   Shape::Trigger{..}=>Color32::from_rgb(255,190,60),
   Shape::Area{terrain,..} if terrain.contains("Water")=>Color32::from_rgb(90,160,255),
   Shape::Area{terrain,..} if terrain=="Barricade"||terrain.starts_with("No ")=>Color32::from_rgb(240,90,80),
@@ -76,6 +80,8 @@ pub struct Sketch {
  view:Option<View>,viewed:bool,
  grounds:Vec<String>,lights:Vec<String>,
  search:String,
+ /// The persons and the vehicles that can appear, and the word that looks for one.
+ pub cast:[Vec<(String,String)>;2],wanted:String,
  eye:Eye,
  /// Set by every change until the editor asks.
  pub changed:bool,
@@ -97,14 +103,22 @@ fn lights(root:&Path)->Vec<String>{
 
 impl Sketch {
  pub fn new(root:&Path,map:&Map)->Self{
-  let lines=map.areas.iter().map(Line::from).chain(map.triggers.iter().map(Line::from)).chain(map.paths.iter().map(Line::from)).map(|line|Drawn{line,gone:false,touched:false}).collect();
+  let lines=map.areas.iter().map(Line::from).chain(map.triggers.iter().map(Line::from)).chain(map.paths.iter().map(Line::from)).chain(map.spawn_points.iter().map(Line::from)).chain(map.stops.iter().map(Line::from)).map(|line|Drawn{line,gone:false,touched:false}).collect();
   Self{lines,chosen:None,point:None,held:false,drawing:None,brush:Brush::Raise,radius:400.0,force:100.0,stroke:None,waiting:Vec::new(),shaped:false,sky:map.sky,light:map.light.clone(),weathered:false,relit:false,
-   view:map.view,viewed:false,grounds:grounds(root),lights:lights(root),search:String::new(),eye:Eye::default(),changed:false}
+   view:map.view,viewed:false,grounds:grounds(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
  }
  /// The places of what is drawn go to where the ground is: each point of a path, and an area as a whole to its lowest one.
  fn settle(line:&mut Line,height:&impl Fn(f32,f32)->f32){
   for point in &mut line.points{point[2]=height(point[0],point[1]);}
-  if !matches!(line.shape,Shape::Path{..}) {
+  if let Shape::Wait{reach,..}=line.shape {
+   // The second point only says which way they look.
+   if let [at,ahead]=&mut line.points[..] {
+    let to=[ahead[0]-at[0],ahead[1]-at[1]];
+    let far=to[0].hypot(to[1]);
+    let to=if far>1.0{to.map(|v|v/far)}else{[0.0,1.0]};
+    *ahead=[at[0]+to[0]*reach,at[1]+to[1]*reach,at[2]];
+   }
+  }else if line.least()>2 {
    let low=line.points.iter().map(|p|p[2]).fold(f32::MAX,f32::min);
    for point in &mut line.points{point[2]=low;}
   }
@@ -121,9 +135,13 @@ impl Sketch {
    let undo=self.state(i);
    let drawn=&mut self.lines[i];
    drawn.gone=false;
-   drawn.line.points.push(ground);
+   if drawn.line.grows(){let end=drawn.line.points.len();drawn.line.insert(end,ground);}
+   else{drawn.line.points=vec![ground;drawn.line.least()];}
    Self::settle(&mut drawn.line,height);
+   let more=drawn.line.grows();
    (self.point,self.held)=(Some(drawn.line.points.len()-1),true);
+   // A place of its own is done with one click, and the pointer turns it until it lets go.
+   if !more{self.drawing=None;}
    return Some(undo);
   }
   if let Some(i)=self.chosen {
@@ -132,11 +150,11 @@ impl Sketch {
     (self.point,self.held)=(Some(point.1),true);
     return Some(self.state(i));
    }
-   let ahead=stretches(line).find(|&(a,b)|self.eye.stretch(line.points[a],line.points[b]).is_some_and(|s|beside(at,s)<NEAR[1])).map(|(a,_)|a+1);
+   let ahead=stretches(line).filter(|_|line.grows()).find(|&(a,b)|self.eye.stretch(line.points[a],line.points[b]).is_some_and(|s|beside(at,s)<NEAR[1])).map(|(a,_)|a+1);
    if let Some((ahead,ground))=ahead.zip(ground) {
     let undo=self.state(i);
     let drawn=&mut self.lines[i];
-    drawn.line.points.insert(ahead,ground);
+    drawn.line.insert(ahead,ground);
     drawn.touched=true;
     Self::settle(&mut drawn.line,height);
     (self.point,self.held)=(Some(ahead),true);
@@ -146,7 +164,8 @@ impl Sketch {
   self.point=None;
   self.chosen=self.lines.iter().enumerate().filter(|(_,drawn)|!drawn.gone).filter_map(|(i,drawn)|{
    let line=&drawn.line;
-   Some((stretches(line).filter_map(|(a,b)|self.eye.stretch(line.points[a],line.points[b])).map(|s|beside(at,s)).min_by(f32::total_cmp)?,i))
+   let near=stretches(line).filter_map(|(a,b)|self.eye.stretch(line.points[a],line.points[b])).map(|s|beside(at,s));
+   Some((near.chain(line.points.first().filter(|_|!line.grows()).and_then(|&p|self.eye.spot(p)).map(|p|p.distance(at))).min_by(f32::total_cmp)?,i))
   }).filter(|near|near.0<NEAR[1]).min_by(|a,b|a.0.total_cmp(&b.0)).map(|near|near.1);
   None
  }
@@ -154,7 +173,9 @@ impl Sketch {
   let (true,Some(i),Some(point))=(self.held,self.chosen,self.point) else{return};
   let drawn=&mut self.lines[i];
   let Some(there)=drawn.line.points.get_mut(point) else{return};
+  let by=[ground[0]-there[0],ground[1]-there[1]];
   *there=ground;
+  if point==0&&matches!(drawn.line.shape,Shape::Wait{..}){for i in 0..2{drawn.line.points[1][i]+=by[i];}}
   drawn.touched=true;
   Self::settle(&mut drawn.line,height);
  }
@@ -169,7 +190,7 @@ impl Sketch {
   let drawn=&mut self.lines[i];
   (drawn.touched,self.changed)=(true,true);
   match self.point.take().filter(|&point|point<drawn.line.points.len()) {
-   Some(point) if drawn.whole()&&drawn.line.points.len()>if matches!(drawn.line.shape,Shape::Path{..}){2}else{3}=>{drawn.line.points.remove(point);}
+   Some(point) if drawn.line.points.len()>drawn.line.least()=>drawn.line.remove(point),
    _=>{drawn.gone=true;self.chosen=None;}
   }
   Some(undo)
@@ -261,13 +282,25 @@ impl Sketch {
     let Some(ends)=eye.stretch(line.points[a],line.points[b]).filter(|ends|screen.intersects(egui::Rect::from_two_pos(ends[0],ends[1]))) else{continue};
     painter.line_segment(ends,stroke);
     // A mark on every stretch says which way a path goes.
-    if let Shape::Path{course,..}=line.shape {
-     let (from,to)=if course==Course::Backward{(ends[1],ends[0])}else{(ends[0],ends[1])};
+    if matches!(line.shape,Shape::Path{..}|Shape::Wait{..}) {
+     let (from,to)=if matches!(line.shape,Shape::Path{course:Course::Backward,..}){(ends[1],ends[0])}else{(ends[0],ends[1])};
      let ahead=(to-from).normalized();
      let middle=from+(to-from)*0.5;
      if from.distance(to)>24.0{for side in [1.0,-1.0]{painter.line_segment([middle,middle-ahead*8.0+egui::vec2(-ahead.y,ahead.x)*5.0*side],stroke);}}
     }
     if n==0&&!chosen&&!line.name.is_empty()&&eye.look.eye[2]<4000.0{painter.text(ends[0],egui::Align2::LEFT_BOTTOM,&line.name,egui::FontId::proportional(12.0),stroke.color);}
+   }
+   // How far off a path may run for those on it to stop here, and where they begin.
+   if let Shape::Wait{reach,..}=line.shape {
+    let rim=|n:usize|{let (s,c)=(n as f32*std::f32::consts::TAU/24.0).sin_cos();let [x,y,z]=line.points[0];[x+c*reach,y+s*reach,z]};
+    for n in 0..24{if let Some(ends)=eye.stretch(rim(n),rim(n+1)){painter.line_segment(ends,stroke);}}
+   }
+   if let (Shape::Spawn{path,..},Some(at))=(&line.shape,line.points.first().and_then(|&p|eye.spot(p)).filter(|at|screen.contains(*at))) {
+    painter.rect_filled(egui::Rect::from_center_size(at,egui::vec2(9.0,9.0)),0.0,stroke.color);
+    if !chosen&&eye.look.eye[2]<4000.0{painter.text(at+egui::vec2(7.0,0.0),egui::Align2::LEFT_CENTER,&line.name,egui::FontId::proportional(12.0),stroke.color);}
+    let start=self.lines.iter().filter(|other|!other.gone&&matches!(other.line.shape,Shape::Path{..})&&other.line.name.eq_ignore_ascii_case(path)).flat_map(|other|&other.line.points)
+     .min_by(|a,b|{let far=|p:&[f32;3]|(p[0]-line.points[0][0]).hypot(p[1]-line.points[0][1]);far(a).total_cmp(&far(b))});
+    if let Some(ends)=start.filter(|_|chosen).and_then(|&start|eye.stretch(line.points[0],start)){painter.line_segment(ends,stroke);}
    }
    if chosen{for (n,at) in line.points.iter().enumerate().filter_map(|(n,&p)|Some((n,eye.spot(p)?))){
     painter.circle(at,5.0,if self.point==Some(n){Color32::from_rgb(255,220,80)}else{Color32::WHITE},Stroke::new(1.5f32,Color32::BLACK));
@@ -288,17 +321,23 @@ impl Sketch {
   if let Some(i)=self.chosen{self.about(ui,i,undo);}else{ui.weak("Ein Klick auf eine Linie wählt sie aus. Punkte lassen sich ziehen, ein Klick auf die gewählte Linie setzt einen neuen.");}
   ui.separator();
   ui.strong("Neu zeichnen");
-  ui.horizontal(|ui|for (label,shape) in [("Fläche",Shape::Area{terrain:"Freely accessible".into(),height:REACH}),("Auslöser",Shape::Trigger{by:4,only:String::new(),height:REACH}),("Weg",Shape::Path{course:Course::Forward,speed:6.0})] {
+  ui.horizontal_wrapped(|ui|for (label,shape) in [("Fläche",Shape::Area{terrain:"Freely accessible".into(),height:REACH}),("Auslöser",Shape::Trigger{by:4,only:String::new(),height:REACH}),("Weg",Shape::Path{course:Course::Forward,speed:6.0,beside:vec![100.0]}),
+   ("Startpunkt",Shape::Spawn{vehicles:true,every:30.0,path:String::new(),cast:Vec::new(),taxi:None}),("Wartepunkt",Shape::Wait{waits:Waits::Anybody,reach:100.0,chance:1.0,seconds:5.0,spread:3.0,radius:100.0})] {
    let on=self.drawing.as_ref().is_some_and(|drawing|std::mem::discriminant(drawing)==std::mem::discriminant(&shape));
    if ui.selectable_label(on,label).clicked(){self.stop();self.chosen=None;self.drawing=(!on).then_some(shape);}
   });
-  if self.drawing.is_some(){ui.label("Jeder Klick setzt einen Punkt, Esc beendet.");}
+  match &self.drawing {
+   Some(Shape::Wait{..})=>{ui.label("Ein Klick setzt ihn. Ziehen, bevor man loslässt, bestimmt die Blickrichtung.");}
+   Some(Shape::Spawn{..})=>{ui.label("Ein Klick setzt ihn.");}
+   Some(_)=>{ui.label("Jeder Klick setzt einen Punkt, Esc beendet.");}
+   None=>{}
+  }
   ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Suchen").desired_width(f32::INFINITY));
   let word=self.search.to_lowercase();
-  egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (title,kind) in [("Flächen",0),("Auslöser",1),("Wege",2)] {
+  egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (title,kind) in [("Flächen",0),("Auslöser",1),("Wege",2),("Startpunkte",3),("Wartepunkte",4)] {
    let found:Vec<usize>=(0..self.lines.len()).filter(|&i|{
     let drawn=&self.lines[i];
-    !drawn.gone&&kind==match drawn.line.shape{Shape::Area{..}=>0,Shape::Trigger{..}=>1,Shape::Path{..}=>2}&&drawn.line.name.to_lowercase().contains(&word)
+    !drawn.gone&&kind==match drawn.line.shape{Shape::Area{..}=>0,Shape::Trigger{..}=>1,Shape::Path{..}=>2,Shape::Spawn{..}=>3,Shape::Wait{..}=>4}&&drawn.line.name.to_lowercase().contains(&word)
    }).collect();
    egui::CollapsingHeader::new(format!("{title} ({})",found.len())).id_source(title).open((!word.is_empty()).then_some(true)).show(ui,|ui|for i in found {
     let line=&self.lines[i].line;
@@ -312,8 +351,12 @@ impl Sketch {
  }
  fn about(&mut self,ui:&mut egui::Ui,i:usize,undo:&mut Vec<Undo>){
   let before=self.state(i);
+  let mut paths:Vec<String>=if matches!(self.lines[i].line.shape,Shape::Spawn{..}){self.lines.iter().filter(|drawn|!drawn.gone&&matches!(drawn.line.shape,Shape::Path{..})&&!drawn.line.name.is_empty()).map(|drawn|drawn.line.name.clone()).collect()}else{Vec::new()};
+  paths.sort_by_key(|name|name.to_lowercase());
+  let mut turned=false;
+  let stretch=self.point;
   let line=&mut self.lines[i].line;
-  ui.strong(match line.shape{Shape::Area{..}=>"Fläche",Shape::Trigger{..}=>"Auslöser",Shape::Path{..}=>"Weg"});
+  ui.strong(match line.shape{Shape::Area{..}=>"Fläche",Shape::Trigger{..}=>"Auslöser",Shape::Path{..}=>"Weg",Shape::Spawn{..}=>"Startpunkt",Shape::Wait{..}=>"Wartepunkt"});
   ui.horizontal(|ui|{ui.label("Name");ui.add(egui::TextEdit::singleline(&mut line.name).char_limit(60).desired_width(f32::INFINITY)).on_hover_text("Unter diesem Namen finden ihn Skripte.");});
   let tall=|ui:&mut egui::Ui,height:&mut f32|{ui.add(egui::DragValue::new(height).prefix("Höhe ").speed(2.0).range(1.0..=20_000.0).max_decimals(0));};
   match &mut line.shape {
@@ -330,11 +373,47 @@ impl Sketch {
     ui.add_enabled(*by&8!=0,egui::TextEdit::singleline(only).char_limit(60).desired_width(f32::INFINITY));
     tall(ui,height);
    }
-   Shape::Path{course,speed}=>{
+   Shape::Path{course,speed,beside}=>{
     for (way,label) in [(Course::Forward,"vom ersten Punkt zum letzten"),(Course::Backward,"vom letzten Punkt zum ersten"),(Course::Circle,"immer im Kreis"),(Course::Returns,"hin und zurück")]{ui.radio_value(course,way,label);}
     ui.add(egui::DragValue::new(speed).prefix("Tempo ").speed(0.1).range(0.0..=100.0).max_decimals(1)).on_hover_text("Im Spiel 6 auf Straßen und 2 für Fußgänger.");
+    // The chosen point stands for the stretch behind it, and without one all of them change.
+    let one=stretch.filter(|&n|n<beside.len());
+    if let Some(first)=beside.get(one.unwrap_or(0)).copied() {
+     let mut right=first;
+     let said=if one.is_some(){"Abstand rechts, diese Strecke "}else{"Abstand rechts, alle Strecken "};
+     if ui.add(egui::DragValue::new(&mut right).prefix(said).speed(1.0).range(-2000.0..=2000.0).max_decimals(0)).on_hover_text("So weit rechts von der Linie wird gefahren und gegangen, 40 sind ein Meter. Ein gewählter Punkt steht für die Strecke hinter ihm.").changed() {
+      match one{Some(n)=>beside[n]=right,None=>beside.fill(right)}
+     }
+    }
+   }
+   Shape::Spawn{vehicles,every,path,cast,taxi}=>{
+    ui.horizontal(|ui|for (kind,label) in [(true,"Fahrzeuge"),(false,"Personen")]{if ui.radio(*vehicles==kind,label).clicked()&&*vehicles!=kind{*vehicles=kind;cast.clear();}});
+    egui::ComboBox::from_id_source("lane").width(260.0).selected_text(if path.is_empty(){"kein Weg"}else{path.as_str()}).show_ui(ui,|ui|for name in &paths{ui.selectable_value(path,name.clone(),name);});
+    ui.add(egui::DragValue::new(every).prefix("alle ").suffix(" s").speed(0.5).range(0.5..=3600.0).max_decimals(1));
+    if !*vehicles{ui.horizontal(|ui|for (ride,label) in [(None,"zu Fuß"),(Some(false),"mit dem Bus"),(Some(true),"mit dem Taxi")]{ui.radio_value(taxi,ride,label);});}
+    ui.label("Wer erscheint, und wie oft im Verhältnis zu den anderen");
+    let mut out=None;
+    egui::ScrollArea::vertical().id_source("cast").max_height(160.0).show(ui,|ui|for (n,(prototype,chance)) in cast.iter_mut().enumerate(){ui.horizontal(|ui|{
+     if ui.small_button("Entfernen").clicked(){out=Some(n);}
+     ui.add(egui::DragValue::new(chance).speed(0.05).range(0.0..=100.0).max_decimals(2));
+     ui.label(prototype.rsplit('/').next().unwrap_or(prototype).trim_end_matches(".e4p"));
+    });});
+    if let Some(n)=out{cast.remove(n);}
+    ui.add(egui::TextEdit::singleline(&mut self.wanted).hint_text("Hinzufügen, etwa civilcar").desired_width(f32::INFINITY));
+    let words:Vec<String>=self.wanted.to_lowercase().split_whitespace().map(str::to_string).collect();
+    if !words.is_empty(){for (label,prototype) in self.cast[usize::from(*vehicles)].iter().filter(|ware|words.iter().all(|word|ware.0.to_lowercase().contains(word))).take(FINDS){if ui.selectable_label(false,label).clicked(){cast.push((prototype.clone(),1.0));}}}
+   }
+   Shape::Wait{waits,reach,chance,seconds,spread,radius}=>{
+    for (who,label) in [(Waits::Anybody,"Passanten bleiben stehen"),(Waits::Sitting,"Passanten setzen sich"),(Waits::Gangsters,"Verbrecher bleiben stehen"),(Waits::Truck,"Anleger für den Bootstransporter"),(Waits::Boat,"Anleger für das Boot")]{ui.radio_value(waits,who,label);}
+    if matches!(waits,Waits::Truck|Waits::Boat){ui.add(egui::DragValue::new(radius).prefix("Umkreis zum Anklicken ").speed(2.0).range(50.0..=2000.0).max_decimals(0));}
+    else {
+     turned|=ui.add(egui::DragValue::new(reach).prefix("Umkreis ").speed(1.0).range(10.0..=2000.0).max_decimals(0)).on_hover_text("Wer auf einem Weg so nah vorbeikommt, bleibt hier vielleicht stehen.").changed();
+     ui.add(egui::Slider::new(chance,0.0..=1.0).text("bleiben stehen").custom_formatter(|v,_|format!("{:.0} %",v*100.0)));
+     ui.horizontal(|ui|{ui.add(egui::DragValue::new(seconds).suffix(" s").speed(0.2).range(0.0..=600.0).max_decimals(1));ui.label("lang, mehr oder weniger um");ui.add(egui::DragValue::new(spread).suffix(" s").speed(0.2).range(0.0..=600.0).max_decimals(1));});
+    }
    }
   }
+  if turned{let flat=self.lines[i].line.points[0][2];Self::settle(&mut self.lines[i].line,&|_,_|flat);}
   if !self.idle(&before) {
    (self.lines[i].touched,self.changed)=(true,true);
    // A word typed or a number dragged is one change.
@@ -342,7 +421,7 @@ impl Sketch {
   }
   let mut gone=false;
   ui.horizontal(|ui|{
-   if self.point.is_some()&&ui.button("Punkt entfernen").on_hover_text("Entf").clicked(){undo.extend(self.remove());}
+   if self.point.is_some()&&self.lines[i].line.grows()&&ui.button("Punkt entfernen").on_hover_text("Entf").clicked(){undo.extend(self.remove());}
    if ui.button("Ganz entfernen").clicked(){self.point=None;gone=true;}
   });
   if gone{undo.push(self.state(i));(self.lines[i].gone,self.lines[i].touched,self.chosen,self.changed)=(true,true,None,true);}
@@ -432,5 +511,28 @@ mod tests {
   // The clicked corner of a triangle takes the whole of it along.
   click(&mut sketch,0.0,0.0);
   assert!(sketch.remove().is_some()&&sketch.drawing(&map).lines.is_empty()&&sketch.chosen.is_none());
+ }
+ #[test] fn a_waiting_point_is_turned_and_moved_as_one(){
+  let map=field();
+  let mut sketch=Sketch::new(Path::new("nowhere"),&map);
+  let camera=OrbitCamera{target:[0.0;3],yaw:0.0,pitch:1.5,distance:1000.0};
+  sketch.eye=Eye{view_proj:camera.view_proj(1.0),size:[800.0;2],look:View::default()};
+  let flat=|_:f32,_:f32|0.0;
+  let spot=|sketch:&Sketch,x:f32,y:f32|{let at=sketch.eye.spot([x,y,0.0]).unwrap();[at.x,at.y]};
+  let points=|sketch:&Sketch|sketch.drawing(&map).lines[0].points.clone();
+  sketch.drawing=Some(Shape::Wait{waits:Waits::Anybody,reach:100.0,chance:1.0,seconds:5.0,spread:3.0,radius:100.0});
+  let at=spot(&sketch,0.0,0.0);
+  sketch.press(at,Some([0.0;3]),&flat);
+  sketch.drag([30.0,0.0,0.0],&flat);
+  sketch.release();
+  assert_eq!((points(&sketch),sketch.drawing.is_some()),(vec![[0.0;3],[100.0,0.0,0.0]],false));
+  // Its middle takes the direction along, and a click between the two sets no third point.
+  sketch.press(at,Some([0.0;3]),&flat);
+  sketch.drag([50.0,20.0,0.0],&flat);
+  sketch.release();
+  let between=spot(&sketch,100.0,20.0);
+  sketch.press(between,Some([100.0,20.0,0.0]),&flat);
+  sketch.release();
+  assert_eq!(points(&sketch),[[50.0,20.0,0.0],[150.0,20.0,0.0]]);
  }
 }

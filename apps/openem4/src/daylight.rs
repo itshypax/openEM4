@@ -30,18 +30,12 @@ impl Daylight {
 }
 
 /// When the clock starts, in seconds after midnight, and how many times faster than a real one it runs.
-// shortcut: a map holds its hour somewhere (the editor shows one), but where is not known. A mission starts at the hour of the free play that leads to it, whose clock stands; read the hour from the map once its place is known.
-pub fn start(root:&Path,map:&str,campaign:bool)->(f64,f64){
+/// A mission begins at the hour of its map, or without one at that of the free play that leads to it.
+pub fn start(root:&Path,map:&str,campaign:bool,hour:Option<[u32;3]>)->(f64,f64){
  let read=|name:&str|assets::resolve_game_ref(root,name).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
- if !campaign{return free_play(&read("Specs/freeplayparameters.xml")).unwrap_or((NOON,0.0));}
- let hour=match map.to_ascii_lowercase().as_str() {
-  // The picture of the editor in its manual shows the first mission at this time.
-  "m01"=>Some(clock(8.0,15.0)),
-  // Its script counts the hours to 30, so the night lies ahead.
-  "m09"=>Some(clock(22.0,0.0)),
-  _=>mission(&read("Specs/campaign.xml"),&read("Specs/campaign_params.xml"),map),
- };
- (hour.unwrap_or(NOON),0.0)
+ let hour=hour.map(|[hours,minutes,seconds]|clock(hours.into(),minutes.into())+f64::from(seconds));
+ if !campaign{return free_play(&read("Specs/freeplayparameters.xml")).unwrap_or((hour.unwrap_or(NOON),0.0));}
+ (hour.or_else(||mission(&read("Specs/campaign.xml"),&read("Specs/campaign_params.xml"),map)).unwrap_or(NOON),0.0)
 }
 fn clock(hours:f64,minutes:f64)->f64{hours*3600.0+minutes*60.0}
 fn free_play(text:&str)->Option<(f64,f64)>{

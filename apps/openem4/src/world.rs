@@ -118,7 +118,7 @@ const OBSTACLE_BAND:(f32,f32)=(25.0,150.0);
 const TRUNK_TOP:f32=50.0;
 
 /// Gates and barriers, which the game opens for vehicles.
-// shortcut: told by name and always passable, so vehicles drive through the closed model; open them once doors can move.
+// shortcut: told by the name of the prototype and always passable, so vehicles drive through one that has no trigger to open it.
 fn opens(prototype:&str)->bool{
  let name=prototype.rsplit('/').next().unwrap_or(prototype);
  ["gate","schranke","barrier","tor_"].iter().any(|word|name.contains(word))
@@ -1348,18 +1348,30 @@ fn fill(quad:&Quad)->Vec<[f32;2]>{
 fn length(from:[f32;2],path:&[[f32;2]])->f32{
  path.iter().scan(from,|at,p|{let d=(p[0]-at[0]).hypot(p[1]-at[1]);*at=*p;Some(d)}).sum()
 }
+/// Where a vehicle in a garage comes out into the open: straight ahead, for all else about it is walls.
+fn out_of_garage(grid:&Grid,unit:&Unit)->Option<[f32;2]>{
+ const DEPTH:f32=1500.0;
+ let at=unit.place();
+ let near=grid.free_near(at,|_|true)?;
+ if (near[0]-at[0]).hypot(near[1]-at[1])<=nav::CELL*(nav::CLEARANCE+1) as f32{return None;}
+ let (s,c)=unit.heading.sin_cos();
+ (1..).map(|i|i as f32*nav::CELL/2.0).take_while(|&d|d<DEPTH).map(|d|[at[0]+c*d,at[1]+s*d]).find(|&p|grid.is_free(p))
+}
 /// The way to `goal` round the vehicles that stand. Where that is a long way round or there is none, the
 /// direct way: on it the vehicle waits behind them and in the end drives through.
 fn route(grid:&Grid,vehicles:&[Vehicle],traffic:&[&Unit],index:usize,goal:[f32;2])->Option<Vec<[f32;2]>>{
  let unit=&vehicles[index].unit;
- let direct=grid.path(unit.place(),goal)?;
+ let out=out_of_garage(grid,unit);
+ let from=out.unwrap_or(unit.place());
+ let whole=|way:Vec<[f32;2]>|out.into_iter().chain(way).collect();
+ let direct=grid.path(from,goal)?;
  let standing:Vec<&Unit>=vehicles.iter().enumerate().filter(|(i,v)|*i!=index&&!v.aloft).map(|(_,v)|&v.unit).chain(traffic.iter().copied()).filter(|other|other.speed<=STANDING_SPEED).collect();
- if standing.is_empty(){return Some(direct);}
+ if standing.is_empty(){return Some(whole(direct));}
  let mut around=grid.clone();
  for other in standing {for p in fill(&other.body(unit.side()+PASSING_GAP)){around.block(p);}}
- let detour=around.path(unit.place(),goal)
-  .filter(|detour|detour.last()==direct.last()&&length(unit.place(),detour)<=length(unit.place(),&direct)+MAX_DETOUR);
- Some(detour.unwrap_or(direct))
+ let detour=around.path(from,goal)
+  .filter(|detour|detour.last()==direct.last()&&length(from,detour)<=length(from,&direct)+MAX_DETOUR);
+ Some(whole(detour.unwrap_or(direct)))
 }
 /// Pulls the end of a route back along its last leg until the nose of the vehicle is clear of what the grid blocks.
 fn stop_short(grid:&Grid,route:&mut [[f32;2]],from:[f32;2],nose:f32){
@@ -1388,6 +1400,16 @@ fn order(grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:us
 /// Has the player's vehicle drive there, or the host if it is him who has the game.
 fn drive(joined:&mut Option<Joined>,grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:usize,to:[f32;2]){
  match (joined,vehicles[index].thing){(Some(joined),Some(who))=>joined.ask(&Wish::Drive{who,to}),(Some(_),None)=>{},(None,_)=>order(grid,incidents,vehicles,index,to)}
+}
+/// Sends a vehicle back to the base with the command of the game for it, or where there is none to where it came to first.
+fn go_home(joined:&mut Option<Joined>,scripts:&mut Option<Scripts>,grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:usize){
+ const GO_HOME:&str="GoHome";
+ let who=vehicles[index].thing.zip(scripts.as_mut()).and_then(|(id,scripts)|scripts.offers(id).iter().any(|offer|offer.0==GO_HOME).then_some((id,scripts)));
+ match (joined.as_mut(),who) {
+  (Some(joined),Some((id,_)))=>joined.ask(&Wish::Order{who:vec![id],command:GO_HOME.into()}),
+  (None,Some((id,scripts)))=>{scripts.order(id,GO_HOME);},
+  (_,None)=>{let home=vehicles[index].home;drive(joined,grid,incidents,vehicles,index,home);},
+ }
 }
 /// Holds every vehicle that has another one, a car of the traffic or somebody who walks in the lane ahead of it.
 fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[&Unit],walkers:&[[f32;3]],rails:&[Quad],dt:f32){
@@ -1424,9 +1446,9 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[&Unit],walkers:&[[f32;3
  }
 }
 /// Tells the scripts of a vehicle the player called, so that it has a crew and the commands of its prototype.
-fn enlist(scripts:&mut Option<Scripts>,vehicle:&mut Vehicle,unit:&assets::UnitSpec){
+fn enlist(scripts:&mut Option<Scripts>,vehicle:&mut Vehicle,unit:&assets::UnitSpec,way:&[[f64;3]]){
  let Some(scripts)=scripts else{return};
- vehicle.thing=Some(scripts.enlist(unit,vehicle.unit.position.map(f64::from),vehicle.unit.rotation().map(f64::from)));
+ vehicle.thing=Some(scripts.send_in(unit,vehicle.unit.position.map(f64::from),vehicle.unit.rotation().map(f64::from),way));
 }
 /// Puts a vehicle into the world: on free ground close to `near`, or with `exact` right there.
 fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,others:&[Vehicle],spec:&assets::UnitSpec,near:[f32;2],exact:bool)->Result<Vehicle,String>{
@@ -1505,6 +1527,8 @@ const LANE_CARS:usize=16;
 const PATH_SPEED:f32=40.0;
 /// Nothing appears while something is this close to the start of a lane.
 const START_GAP:f32=300.0;
+/// How many seconds a called vehicle waits for whoever stands in the gate.
+const GATE_WAIT:f32=10.0;
 
 /// The traffic one spawn point sends down its path.
 struct Lane {
@@ -1526,6 +1550,7 @@ struct Lane {
  /// Seconds until the next car is due.
  due:f32,
  prototypes:Vec<String>,
+ chances:Vec<f32>,
  /// The last of the numbers that pick a prototype.
  pick:u32,
 }
@@ -1580,7 +1605,7 @@ fn spawn_lanes(map:&Map)->Vec<Lane>{
   let behind=points.get(near+1).is_some_and(|next|(next[0]-points[near][0])*(start[0]-points[near][0])+(next[1]-points[near][1])*(start[1]-points[near][1])>0.0);
   let route=points.split_off(near+behind as usize);
   if route.is_empty(){return None;}
-  Some(Lane{name:s.name.clone(),path:path.id,start,route,line,heights,afloat:afloat(map,start),speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),pick:s.id})
+  Some(Lane{name:s.name.clone(),path:path.id,start,route,line,heights,afloat:afloat(map,start),speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),chances:s.chances.clone(),pick:s.id})
  }).collect()
 }
 /// The points of a line that are still ahead of somebody who is on it at a place, and how far off it that is.
@@ -1710,7 +1735,7 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   let mut car=cars.iter().position(|c|c.lane==index&&!c.vehicle.unit.moving());
   if car.is_none()&&cars.iter().filter(|c|c.lane==index).count()<LANE_CARS {
    let pick=lane.pick.wrapping_mul(1664525).wrapping_add(1013904223);
-   let prototype=&lane.prototypes[(pick>>16) as usize%lane.prototypes.len()];
+   let prototype=&lane.prototypes[e4m::lot(&lane.chances,lane.prototypes.len(),pick)];
    // The car comes as soon as its files are read.
    if !failed.contains(prototype)&&!loader.prepared(prototype){lane.due=0.0;continue;}
    lane.pick=pick;
@@ -2547,6 +2572,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // A vehicle called to a place on the map, and where the last one that was called came to stand.
  let mut called:Option<(usize,Vec<String>,[f32;2])>=None;
  let mut gathers:Option<[f32;2]>=None;
+ // Whom the player and his guests called and who has not come yet, with the seconds that is ago.
+ let mut coming:Vec<((hud::Action,Option<[f32;2]>),f32)>=Vec::new();
 
  let mut bridges:Vec<u32>=Vec::new();
  let (mut decks,mut turns):(Vec<(Quad,f32)>,Vec<usize>)=Default::default();
@@ -2566,7 +2593,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   });
   match named(true).or_else(||named(false)) {
    Some(unit)=>match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,unit,[camera.target[0],camera.target[1]],false){
-    Ok(mut vehicle)=>{enlist(&mut scripts,&mut vehicle,unit);vehicles.push(vehicle);},
+    Ok(mut vehicle)=>{enlist(&mut scripts,&mut vehicle,unit,&[]);vehicles.push(vehicle);},
     Err(e)=>eprintln!("--call {wanted}: {e}"),
    },
    None=>eprintln!("--call {wanted}: no vehicle of that name"),
@@ -2663,8 +2690,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      else if let (Some(unit),true)=(selected,pressed) {
       // The number keys alarm the selected vehicle to the incident of that number, H sends it home, space shows it.
       let incident=[KeyCode::Digit1,KeyCode::Digit2,KeyCode::Digit3].iter().position(|&key|key==code);
-      let to=incident.and_then(|n|incidents.get(n)).map(|incident:&game::Incident|incident.position).or_else(||(code==KeyCode::KeyH).then_some(vehicles[unit].home));
+      let to=incident.and_then(|n|incidents.get(n)).map(|incident:&game::Incident|incident.position);
       if let Some(to)=to{drive(&mut joined,&grid,&incidents,&mut vehicles,unit,to);}
+      else if code==KeyCode::KeyH{go_home(&mut joined,&mut scripts,&grid,&incidents,&mut vehicles,unit);}
       else if code==KeyCode::Space&&!shut(&mut scripts,"move"){camera.target=sight(&map,&grid,vehicles[unit].unit.place());}
      }
     },
@@ -3353,7 +3381,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       match menu::open(map.as_deref(),None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die nächste Mission lässt sich nicht öffnen ({error})."))}
      }
      let summons:Vec<_>=summons.into_iter().map(|(i,crew,near,to)|(hud::Action::Spawn(i,crew,to),Some(near))).collect();
-     for (action,by) in actions.into_iter().map(|action|(action,None)).chain(summons) {
+     let (calls,others):(Vec<_>,Vec<_>)=actions.into_iter().map(|action|(action,None)).chain(summons).partition(|(action,_)|joined.is_none()&&matches!(action,hud::Action::Spawn(..)));
+     coming.extend(calls.into_iter().map(|call|(call,0.0)));
+     // Those who are called come in one after the other, each once the one before it has left the gate.
+     let next=coming.iter_mut().position(|((action,by),waited)|{
+      *waited+=dt;
+      let hud::Action::Spawn(i,_,to)=action else{return true};
+      let near=to.or(*by).unwrap_or([camera.target[0],camera.target[1]]).map(f64::from);
+      let gate=scripts.as_mut().and_then(|scripts|scripts.stage().gate(&catalog[*i].prototype,false,near));
+      gate.is_none_or(|gate|*waited>GATE_WAIT||vehicles.iter().all(|v|{let at=v.unit.place();v.aloft!=(gate.medium==e4m::Medium::Air)||(at[0]-gate.position[0]).hypot(at[1]-gate.position[1])>v.unit.radius()+START_GAP}))
+     }).map(|next|coming.remove(next).0);
+     for (action,by) in others.into_iter().chain(next) {
       match action {
        hud::Action::Told(told)=>if let Some(scripts)=scripts.as_mut().filter(|_|joined.is_none()) {
         if let Some(words)=told.typed{if let Some(dialog)=scripts.stage().desk.dialogs.get_mut(told.number){dialog.write(&told.part,words);}}
@@ -3414,7 +3452,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         let clamped=[0,1].map(|i|look.at[i].clamp(bounds[0][i],bounds[1][i]));
         camera=OrbitCamera{target:sight(&map,&grid,clamped),distance:look.distance,yaw:look.yaw,pitch:look.pitch};
        },
-       hud::Action::Home(i)=>{let home=vehicles[i].home;drive(&mut joined,&grid,&incidents,&mut vehicles,i,home);},
+       hud::Action::Home(i)=>go_home(&mut joined,&mut scripts,&grid,&incidents,&mut vehicles,i),
        hud::Action::Alarm(i)=>if let Some(unit)=selected{drive(&mut joined,&grid,&incidents,&mut vehicles,unit,incidents[i].position);},
        hud::Action::Buy(i)|hud::Action::Sell(i) if joined.is_some()=>if let Some(joined)=&mut joined {
         joined.ask(&Wish::Trade{name:catalog[i].name.clone(),prototype:catalog[i].prototype.clone(),buy:matches!(action,hud::Action::Buy(_))});
@@ -3424,19 +3462,30 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::Spawn(i,crew,to) if joined.is_some()=>if let Some(joined)=&mut joined {
         joined.ask(&Wish::Call{name:catalog[i].name.clone(),prototype:catalog[i].prototype.clone(),crew,near:[camera.target[0],camera.target[1]],to});
        },
-       hud::Action::Spawn(i,crew,to)=>match scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_ref()).map_or(Ok(()),|funds|funds.sends(&catalog[i],&crew)).and_then(|()|spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],by.unwrap_or([camera.target[0],camera.target[1]]),false).map_err(|e|format!("{} lässt sich nicht rufen ({e}).",catalog[i].label))){
+       hud::Action::Spawn(i,crew,to)=>{
+        let near=by.unwrap_or([camera.target[0],camera.target[1]]);
+        let gate=scripts.as_mut().and_then(|scripts|scripts.stage().gate(&catalog[i].prototype,false,to.unwrap_or(near).map(f64::from)));
+        let there=gate.as_ref().map_or(near,|gate|[gate.position[0],gate.position[1]]);
+        match scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_ref()).map_or(Ok(()),|funds|funds.sends(&catalog[i],&crew)).and_then(|()|spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&catalog[i],there,gate.is_some()).map_err(|e|format!("{} lässt sich nicht rufen ({e}).",catalog[i].label))){
         Ok(mut vehicle)=>{
          let sent=crew.clone();
-         enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()});if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){scripts.stage().answer(id,"Spawn");if let Some(funds)=&mut scripts.stage().freeplay.funds{funds.sent(id,&catalog[i],&sent);}}if by.is_none(){(gathers,problem)=(Some(vehicle.unit.place()),None);}vehicles.push(vehicle);
-         let last=vehicles.len()-1;
-         // Choosing it is a lesson of its own in the training.
-         if by.is_none()&&!scripts.as_mut().is_some_and(|scripts|scripts.stage().desk.teaches){(selected,person)=(Some(last),None);also.clear();}
-         if let Some(to)=to {
-          let flies=vehicles[last].thing.filter(|&id|scripts.as_mut().is_some_and(|scripts|scripts.stage().flies(id).is_some()));
-          if let Some((scripts,id))=scripts.as_mut().zip(flies){scripts.stage().send(id,sight(&map,&grid,to).map(f64::from));}else{order(&grid,&incidents,&mut vehicles,last,to);}
+         let gathering=gate.as_ref().map_or(vehicle.unit.place(),|gate|gate.gathers());
+         if let Some(gate)=&gate {
+          vehicle.unit.heading=gate.towards[1].atan2(gate.towards[0]);
+          if gate.medium==e4m::Medium::Air{vehicle.unit.position[2]+=scripts::FLIGHT.0 as f32;}
+          vehicle.home=gathering;
+          vehicle.show(&mut renderer);
          }
+         let way:Vec<[f64;3]>=gate.map(|_|gathering).into_iter().chain(to).map(|to|sight(&map,&grid,to).map(f64::from)).collect();
+         enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()},&way);
+         if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){scripts.stage().answer(id,"Spawn");if let Some(funds)=&mut scripts.stage().freeplay.funds{funds.sent(id,&catalog[i],&sent);}}
+         if by.is_none(){(gathers,problem)=(Some(gathering),None);}
+         vehicles.push(vehicle);
+         // Choosing it is a lesson of its own in the training.
+         if by.is_none()&&!scripts.as_mut().is_some_and(|scripts|scripts.stage().desk.teaches){(selected,person)=(Some(vehicles.len()-1),None);also.clear();}
         },
         Err(e)=>match host.as_mut().filter(|_|by.is_some()){Some(host)=>host.say(&e),None=>problem=Some(e)},
+        }
        },
       }
      }
@@ -3499,6 +3548,19 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
 mod tests {
  use super::*;
  use em4_formats::v3o_mesh::{Surface,Triangle,Vertex};
+ #[test] fn a_vehicle_leaves_its_garage_by_the_door(){
+  let mut grid=Grid::new([4000.0;2]);
+  // The garage takes in 1000 units ahead and 500 to the sides, and is open to the front only.
+  for x in -50..50{for y in -25..=25{grid.block([x as f32*20.0,y as f32*20.0]);}}
+  let mut unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-100.0,-50.0,0.0],[100.0,50.0,100.0]));
+  let out=out_of_garage(&grid,&unit).unwrap();
+  assert!((950.0..1100.0).contains(&out[0])&&out[1]==0.0,"{out:?}");
+  // One that stands in the open, or only close to a wall, needs no such way.
+  unit.position=[2000.0,0.0,0.0];
+  assert_eq!(out_of_garage(&grid,&unit),None);
+  unit.position=[0.0,-450.0,0.0];
+  assert_eq!(out_of_garage(&grid,&unit),None);
+ }
  #[test] fn a_bus_stands_at_each_stop_once(){
   let halt=|x:f32,y:f32,taxi:bool|Halt{name:String::new(),taxi,kerb:[x,y-250.0,0.0],road:[x,y,0.0]};
   let halts=[halt(500.0,0.0,true),halt(1000.0,-150.0,false),halt(1500.0,300.0,false)];
@@ -3600,7 +3662,7 @@ mod tests {
   let heights=(0..side*side).map(|i|if (12..=20).contains(&(i%side)){32512-1600}else{32512}).collect();
   let place=BridgePoint{id:9,half:[340.0,82.0,100.0],position:[0.0;3],rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]};
   let map=Map{version:0x123,width:side,height:side,heights,floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),
-   liquids:vec![river],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:vec![place],landings:Vec::new(),stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
+   liquids:vec![river],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:vec![place],landings:Vec::new(),gates:Vec::new(),hour:None,stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let water=waterways(&map,&grid);
   block_slopes(&mut grid,&map);
@@ -3641,7 +3703,7 @@ mod tests {
  }
  #[test] fn terrain_covers_the_grid_with_upward_normals(){
   let map=Map{version:0x123,width:3,height:2,heights:vec![32512,32512,32512+1024,32512,32512,32512+1024],
-   floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
+   floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),gates:Vec::new(),hour:None,stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
   let (vertices,indices)=terrain_mesh(&map);
   assert_eq!((vertices.len(),indices.len()),(6,12));
   assert_eq!(vertices[0].pos,[-64.0,32.0,0.0]);
@@ -3652,7 +3714,7 @@ mod tests {
  }
  #[test] fn rays_find_the_ground_inside_the_map_only(){
   let map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],
-   floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
+   floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),gates:Vec::new(),hour:None,stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
   let ground=|x:f32,y:f32|map.ground_z(x,y);
   let hit=ground_hit(map.half_extent(),ground,[0.0,0.0,100.0],[0.3,0.4,-1.0]).unwrap();
   assert!((hit[0]-30.0).abs()<0.1&&(hit[1]-40.0).abs()<0.1&&hit[2].abs()<0.1);
@@ -3661,7 +3723,7 @@ mod tests {
  }
  #[test] fn a_bridge_deck_carries_vehicles_over_low_ground(){
   let map=Map{version:0x123,width:9,height:9,heights:vec![32512;81],
-   floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
+   floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:Vec::new(),paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),gates:Vec::new(),hour:None,stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let corner=|x:f32,y:f32|ModelVertex{pos:[x,y,50.0],normal:[0.0,0.0,1.0],uv:[0.0,0.0]};
   let deck=[corner(-100.0,-40.0),corner(100.0,-40.0),corner(100.0,40.0),corner(-100.0,40.0)];
@@ -3747,9 +3809,9 @@ mod tests {
  }
  #[test] fn a_lane_runs_from_its_spawn_point_down_the_path(){
   let path=e4m::Path{name:"Lane".into(),id:7,points:vec![[0.0,0.0,0.0],[1000.0,0.0,0.0],[1000.0,900.0,0.0]],course:e4m::Course::Backward,beside:Vec::new(),speed:6.0};
-  let spawn=|position:[f32;3],vehicles:bool|e4m::SpawnPoint{name:String::new(),id:1,vehicles,interval:14.0,path:"lane".into(),position,prototypes:vec!["a".into()],taxi:None};
+  let spawn=|position:[f32;3],vehicles:bool|e4m::SpawnPoint{name:String::new(),id:1,vehicles,interval:14.0,path:"lane".into(),position,prototypes:vec!["a".into()],chances:Vec::new(),taxi:None};
   let mut map=Map{version:0x123,width:3,height:3,heights:vec![32512;9],floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),
-   liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],bridge_points:Vec::new(),landings:Vec::new(),stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
+   liquids:Vec::new(),paths:vec![path],spawn_points:vec![spawn([1100.0,950.0,0.0],true),spawn([1000.0,400.0,0.0],true),spawn([0.0,0.0,0.0],false)],bridge_points:Vec::new(),landings:Vec::new(),gates:Vec::new(),hour:None,stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
   let lanes=spawn_lanes(&map);
   // The path is driven from its last point; a car that appears past a point does not turn back to it. Persons have lanes of their own.
   assert_eq!(lanes.len(),2);
@@ -3768,7 +3830,7 @@ mod tests {
   assert_eq!(lane.drives_at(&map,&grid,[60.0,0.0],0.0),200.0);
  }
  #[test] fn scripts_hear_of_a_car_while_it_drives_and_can_take_it_away(){
-  let lanes=[Lane{name:"CivilCar2".into(),path:1,start:[0.0;2],route:Vec::new(),line:Vec::new(),heights:Vec::new(),afloat:false,speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0}];
+  let lanes=[Lane{name:"CivilCar2".into(),path:1,start:[0.0;2],route:Vec::new(),line:Vec::new(),heights:Vec::new(),afloat:false,speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),chances:Vec::new(),pick:0}];
   let mut cars:Vec<Car>=[[0.0,0.0],[900.0,0.0]].into_iter().map(|at|{
    let mut vehicle=truck(at);
    vehicle.unit.send(vec![[at[0]+5000.0,at[1]]]);
@@ -3862,7 +3924,7 @@ mod tests {
   assert!(drive(&[line],0).0>3000.0);
  }
  #[test] fn cars_queue_and_give_way_where_paths_cross(){
-  let lane=|path:u32|Lane{name:String::new(),path,start:[0.0;2],route:Vec::new(),line:Vec::new(),heights:Vec::new(),afloat:false,speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),pick:0};
+  let lane=|path:u32|Lane{name:String::new(),path,start:[0.0;2],route:Vec::new(),line:Vec::new(),heights:Vec::new(),afloat:false,speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),chances:Vec::new(),pick:0};
   let lanes=[lane(1),lane(2)];
   let car=|at:[f32;2],heading:f32,lane:usize|{
    let mut vehicle=truck(at);
@@ -3967,7 +4029,7 @@ mod tests {
   let low=|i:usize|(4..13).contains(&(i%17))&&(4..13).contains(&(i/17));
   let lake=Liquid{name:"lake".into(),id:1,points:[[-400.0,-400.0],[400.0,-400.0],[400.0,400.0],[-400.0,400.0]].map(|p|[p[0],p[1],-4.0]).to_vec(),half_width:None,material:"Liquid2".into()};
   let mut map=Map{version:0x123,width:17,height:17,heights:(0..289).map(|i|if low(i){32512-256}else{32512}).collect(),
-   floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
+   floor_texture:String::new(),outline:Vec::new(),declared_objects:None,objects:Vec::new(),areas:Vec::new(),triggers:Vec::new(),liquids:vec![lake],paths:Vec::new(),spawn_points:Vec::new(),bridge_points:Vec::new(),landings:Vec::new(),gates:Vec::new(),hour:None,stops:Vec::new(),halts:Vec::new(),fires:Vec::new(),view:None,cameras:Vec::new(),talk:Default::default(),sky:Default::default(),ambience:Vec::new(),light:String::new(),scoring:None,warnings:Vec::new()};
   let mut grid=Grid::new(map.half_extent());
   let mut x=-300.0;
   while x<=300.0{grid.raise([x,0.0],0.0);x+=16.0;}

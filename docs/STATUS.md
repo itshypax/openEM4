@@ -66,9 +66,9 @@ Fog takes on the colour the map gives it and grows with the distance. Rain and s
 
 ### Light and time of day
 
-The light follows the hour: every map names a picture with the colours of its day, so a morning is blue, an evening red and a night dark enough for blue lights to stand out. Missions start at the hour the campaign gives them, the dawn of mission 6 breaks within three minutes and the free play begins at the hour of its settings.
+The light follows the hour: every map names a picture with the colours of its day, so a morning is blue, an evening red and a night dark enough for blue lights to stand out. Missions start at the hour their map holds: mission 1 at 16:38, mission 5 at 22:15. The dawn of mission 6 breaks within three minutes, and the free play begins at the hour of its settings.
 
-The hour a map itself was saved with is not read yet, and the sun does not move across the sky. Shadows and anti-aliasing are missing. Parts bring parts of their own, such as the signals for pedestrians on a post. From 20 to 6 o'clock the lamps are on: they light the street, the cars and the people below them, neon signs shine on the wall behind them, and about half of the windows are lit.
+The sun does not move across the sky. Shadows and anti-aliasing are missing. Parts bring parts of their own, such as the signals for pedestrians on a post. From 20 to 6 o'clock the lamps are on: they light the street, the cars and the people below them, neon signs shine on the wall behind them, and about half of the windows are lit.
 
 The lamps on road blocks, cranes, aircraft and landing pads glow or flash, some by day too, and a switch a mission wants used flashes red until somebody has. Cars the map has standing about stay dark.
 
@@ -77,6 +77,12 @@ The lamps on road blocks, cranes, aircraft and landing pads glow or flash, some 
 ### Calling and sending
 
 You call, select and send vehicles; they give way and park. The list names the vehicles as the texts of the game do.
+
+A called vehicle comes in at the gate the map has for its kind. In the free play these are the four garages of the station, which it leaves straight ahead through the door; missions have one gate at the edge of the map, and boats and helicopters have their own. It drives on to the gathering point the gate names, and from there to the place it was called to. Of several called at once each waits until the one before is out of the gate, ten seconds at most. Where a map has more than one gate for a kind, the one nearest to the goal is taken, which is a guess. A map without a gate lets vehicles appear near the camera as before.
+
+The gates of the station open for it and shut behind it. Any trigger of a map called `gate_…` does that for the gates and barriers of the same name while somebody is in it whom it asks for, which 67 of the 230 maps use, for barriers, station doors and a car wash. No manual says so; it follows from the names and from no script touching them. A vehicle that starts behind such a gate waits 1.8 seconds for it.
+
+`H` and the button for it run the game's command to go back to the base: the vehicle drives to the nearest exit and is gone from the map. AUBPlus takes that command away from its vehicles, so there they drive back to the gathering point.
 
 ### Boats
 
@@ -150,7 +156,7 @@ Traffic lights switch and the traffic waits at red, while your own vehicles driv
 
 ### Paths and spawn points
 
-Persons stand in their pose, and whoever the map puts on a path walks it at the speed it says: once to its end, round and round, or there and back. More of them appear at the spawn points. At a waiting point beside their path they stop as often and as long as the map says, in front of a bench they sit down on it, and some are for gangsters only. Nobody stops while fleeing. They make way for each other: two who meet each step aside by half, and who comes up behind somebody slower goes round. In a minute on the map `dfreeplay` one pair still came through each other instead of 52. How the original does it was not watched, and the squad, gangsters on the run and others off a path make no way. All of these are persons like any other, who can fall ill, flee, be selected and be arrested.
+Persons stand in their pose, and whoever the map puts on a path walks it at the speed it says: once to its end, round and round, or there and back. More of them appear at the spawn points, each of those named there as often as its weight says. At a waiting point beside their path they stop as often and as long as the map says, in front of a bench they sit down on it, and some are for gangsters only. Nobody stops while fleeing. They make way for each other: two who meet each step aside by half, and who comes up behind somebody slower goes round. In a minute on the map `dfreeplay` one pair still came through each other instead of 52. How the original does it was not watched, and the squad, gangsters on the run and others off a path make no way. All of these are persons like any other, who can fall ill, flee, be selected and be arrested.
 
 Whoever comes to a vehicle that stands across his way goes round it by the shorter side, if the ground there is free, and so does the squad. Traffic that waits is not walked round. How the original does it was not looked at.
 
@@ -538,8 +544,12 @@ The terrain is raised, lowered, smoothed or levelled with a brush, whose size an
 
 Areas, triggers and paths are shown as lines over the map: paths green with marks for their direction, triggers orange, water blue, and what bars the way red. A click chooses one, its points can be dragged, and a click on the chosen line sets another point. New ones are drawn point by point. For an area one picks the ground from `Specs/terrain.xml`, for a trigger whom it tells the mission of, and for a path its speed and which way it is followed. An area lies at its lowest point, as those of the game do.
 
+How far to the right of its line a path is followed can be set for one stretch or for all.
+
+Spawn points are pink squares. For each one picks persons or vehicles, the path they take, the seconds between two of them and who appears, with a weight for each. Waiting points are rings as wide as they reach, with a mark for the way people look there. One sets for them who stops, how likely that is and for how long. Landing stages for boats are waiting points too.
+
 The weather at the start, the colour of the fog, the picture for the light through the day and the first view can be changed too.
 
-All 230 maps of the game and the installed mods were written again with every area, trigger and path rewritten, and came out as they had been but for the last digits of some boxes and the boxes of areas without points.
+All 230 maps of the game and the installed mods were written again with every area, trigger, path, spawn point and waiting point rewritten, and came out as long as they had been. What differs are the last digits of some boxes and the boxes of areas without points.
 
-Floor texture, spawn points, stops, fires and water stay as they are. A person that is the very last record of a map cannot be removed, since where it ends is not known. Clicks and keys were called from a test, not made with a mouse.
+Floor texture, gates, the stops of buses and taxis, fires and water stay as they are. 35 of the maps have no sounds of the surroundings, and in those no waiting points can be set. A person that is the very last record of a map cannot be removed, since where it ends is not known. Clicks and keys were called from a test, not made with a mouse.
