@@ -8,11 +8,11 @@ The crate `em4-script` reads the scripts of the game and of mods into a tree and
 
     cargo run --release -p em4-script --bin em4-script-check -- "<game>/Data/Scripts" "<game>/Mods"
 
-lists every place it could not make sense of. Of the 4882 scripts of the base game and 42 installed mods it reads all; 425 places are passed over, nearly all of them mistakes that mods copy from each other. The game reads a statement only when it runs it, so scripts ship with lines that never could run, and the parser does the same: such a statement fails when it is reached, and the rest of the function is kept.
+lists every place it could not make sense of. Of the 5088 scripts of the base game and 42 installed mods 5087 are read; 366 places are passed over, nearly all of them mistakes that mods copy from each other. The game reads a statement only when it runs it, so scripts ship with lines that never could run, and the parser does the same: such a statement fails when it is reached, and the rest of the function is kept.
 
 AUBPlus has one in the branch for its rescue dogs, `if (list.GetNumObjects(); == 0)`, in a function every alarm goes through. A few slips that the game does accept are read as it reads them, among them `< =` for `<=`, a closing bracket too many after a condition, `Object` for `object` and `new` as the name of a variable.
 
-Scripts of AUBPlus start with a short binary header, which is skipped. The game's 24 `.pscript` files and some mods' scripts are packed and cannot be read.
+Scripts of AUBPlus start with a short binary header, which is skipped. Some mods pack their scripts the way the game packs its models, and they are unpacked when they are read. The `.pscript` files are copies the game makes of scripts it has read: each of the 163 in the game and 42 mods has its `.script` beside it, so they are left alone. Scripts a mod took from there begin with the path, the namespace and the length of the text, which are skipped. Four mods have 180 packed scripts. The one that is not read is the main script of Wegberg 8, whose data breaks off after 7 of 342 kB.
 
 ## Running scripts
 

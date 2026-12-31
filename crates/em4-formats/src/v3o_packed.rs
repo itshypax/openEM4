@@ -4,7 +4,7 @@
 //! reserved 8 bytes and zlib payload at offset 20.
 use std::io::{self, Read};
 use flate2::read::ZlibDecoder;
-const MAGIC:u32=0x1337C0D3;
+pub const MAGIC:u32=0x1337C0D3;
 const MAX_UNPACKED:usize=64*1024*1024;
 fn invalid(msg:&str)->io::Error { io::Error::new(io::ErrorKind::InvalidData,msg.to_string()) }
 pub fn unpack(bytes:&[u8])->io::Result<Vec<u8>> {

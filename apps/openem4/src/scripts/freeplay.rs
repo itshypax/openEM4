@@ -287,6 +287,7 @@ impl FreePlay {
   }
   play
  }
+ pub(super) fn haste(&self)->f64{self.haste.unwrap_or(1.0)}
  pub(super) fn hasten(&mut self,factor:f64){self.haste=Some(factor.max(0.0));}
  fn fact(&self,name:&str,usual:f64)->f64{self.facts.get(name).copied().unwrap_or(usual)}
  /// Reads how the hour changes how often events come.
@@ -368,7 +369,7 @@ impl Stage {
   let play=&mut self.freeplay;
   play.last+=dt;
   play.calm=if play.incidents.is_empty(){play.calm+dt}else{0.0};
-  let rates:Vec<f64>=play.rates.iter().map(|rate|if matches!(EVENTS[rate.0].2,Kind::Lightning){rate.1*lightning}else{rate.1*play.hourly(rate.0,hour)}*play.haste.unwrap_or(1.0)).collect();
+  let rates:Vec<f64>=play.rates.iter().map(|rate|if matches!(EVENTS[rate.0].2,Kind::Lightning){rate.1*lightning}else{rate.1*play.hourly(rate.0,hour)}*play.haste()).collect();
   let all:f64=rates.iter().sum();
   if all<=0.0||play.last<play.between||play.calm<play.idle&&play.random()>=all*dt/600.0{return;}
   // Some cannot happen: every crash was had, or nobody is about.

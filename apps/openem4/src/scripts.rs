@@ -3489,6 +3489,12 @@ impl Stage {
    "Camera::GetMinCamZ"=>Value::Float(150.0),
    "Camera::GetMaxCamZ"=>Value::Float(30_000.0),
    "Camera::SetMinCamZ"|"Camera::SetMaxCamZ"=>Value::Void,
+   "Game::GetGlobalEventFrequencyFactor"=>Value::Float(self.freeplay.haste()),
+   "Game::ExtinguishAllFires"=>{for fire in self.things.iter_mut().flat_map(|thing|&mut thing.fires){fire.0=false;}Value::Void},
+   "Game::HideObjects"=>{
+    if let Some(Value::List(all))=args.first(){for id in all.borrow().iter().filter_map(|thing|id_of(Some(thing))).collect::<Vec<_>>(){self.method(id,"Hide",&[]);}}
+    Value::Void
+   },
    "Game::SetGlobalEventFrequencyFactor"=>{self.freeplay.hasten(args.first().map_or(1.0,Value::float));Value::Void},
    "Camera::Rotate"=>{self.film.circle(args.get(3).map_or(0.0,Value::float));Value::Void},
    "Camera::StartCamShake"=>{self.film.shake(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float),self.seconds);Value::Void},
@@ -4937,7 +4943,7 @@ impl Scripts {
    scripts.interp.host.music=Music::load(root,name,0.0);
   }
   for file in commands.values().chain(&mission) {
-   let Some(source)=fs::read(file).ok().and_then(|bytes|em4_script::source(&bytes)) else{continue};
+   let Some(source)=assets::read(file).ok().and_then(|bytes|em4_script::source(&bytes)) else{continue};
    match scripts.add(&source) {
     Ok(module)=>if Some(file)==mission.as_ref(){scripts.mission=Some(module);},
     Err(error)=>{scripts.problems.insert(format!("{}: {error}",file.display()));},
@@ -6990,6 +6996,18 @@ mod tests {
   stage.thing_mut(77).unwrap().actions.clear();
   for _ in 0..10{stage.spread(1.0);}
   assert!(stage.thing(76).unwrap().burning());
+ }
+ #[test] fn a_script_can_put_out_every_fire_and_hide_a_list_of_things(){
+  let mut stage=stage();
+  for (id,name) in [(81,"ding1"),(82,"ding2"),(83,"shed")]{
+   let mut thing=Thing::new(id,name,"",OBJECT,[0.0;3]);
+   thing.fires=vec![(true,100.0)];
+   stage.add(thing);
+  }
+  stage.global("Game::ExtinguishAllFires",&[]);
+  let all=stage.global("Game::GetGameObjectsWithPrefix",&[Value::text("ding")]).unwrap();
+  stage.global("Game::HideObjects",&[all]);
+  assert_eq!([81,82,83].map(|id|{let thing=stage.thing(id).unwrap();(thing.burning(),thing.hidden)}),[(false,true),(false,true),(false,false)]);
  }
  #[test] fn a_fire_burns_out_and_leaves_what_is_burnt_and_an_explosion_can_be_refused(){
   let mut scripts=Scripts::new(stage());

@@ -84,8 +84,13 @@ pub fn resolve_texture(model_path:&Path,filename:&str)->Option<PathBuf>{
   // Many original house and object textures live in the flat basedata folder.
   .or_else(||lookup_in_root(&base_data(root.as_deref()?)?.join("basedata"),path.file_name()?.to_str()?))
 }
+/// A file as it was before it was packed. Mods pack textures and scripts the way the game packs its models.
+pub fn read(path:&Path)->std::io::Result<Vec<u8>>{
+ let bytes=fs::read(path)?;
+ if bytes.starts_with(&v3o_packed::MAGIC.to_le_bytes()){v3o_packed::unpack_resource(&bytes)}else{Ok(bytes)}
+}
 pub fn decode_image(path:&Path)->Result<(u32,u32,Vec<u8>),String>{
- let bytes=fs::read(path).map_err(|e|e.to_string())?;
+ let bytes=read(path).map_err(|e|e.to_string())?;
  if path.extension().is_some_and(|e|e.to_string_lossy().eq_ignore_ascii_case("dds")){
   em4_formats::dds::decode_dds(&bytes).map(|im|(im.width,im.height,im.pixels)).map_err(|e|e.to_string())
  }else{
@@ -251,7 +256,7 @@ impl Grounds {
 }
 /// Reads a text file of the game: UTF-16 with a byte order mark, or one byte per character.
 pub fn read_text(path:&Path)->std::io::Result<String>{
- let bytes=fs::read(path)?;
+ let bytes=read(path)?;
  Ok(match bytes.as_slice() {
   [0xff,0xfe,rest@..]=>String::from_utf16_lossy(&rest.chunks_exact(2).map(|c|u16::from_le_bytes([c[0],c[1]])).collect::<Vec<_>>()),
   [0xef,0xbb,0xbf,rest@..]=>String::from_utf8_lossy(rest).into_owned(),
@@ -681,6 +686,15 @@ mod tests {
   assert_eq!(chosen.sending(&chosen.crew),6075);
   assert_eq!(units(&base.join("Data")).into_iter().map(|unit|(unit.crew,unit.places)).collect::<Vec<_>>(),
    [(["doctor_m","medic","doctor_m"].map(|file|format!("mod:p/{file}.e4p")).to_vec(),[3,9]),(vec![],[0,0])]);
+  fs::remove_dir_all(base).unwrap();
+ }
+ #[test] fn packed_and_plain_files_read_the_same(){
+  let base=tree("packed");
+  // `Fire` as zlib stores it without making it smaller.
+  let mut packed=[v3o_packed::MAGIC,1,4,0,0].map(u32::to_le_bytes).concat();
+  packed.extend([0x78,0x01,0x01,4,0,0xfb,0xff]);
+  packed.extend(b"Fire");
+  for (name,bytes) in [("a.txt",packed.as_slice()),("b.txt",b"Fire")]{fs::write(base.join(name),bytes).unwrap();assert_eq!(read_text(&base.join(name)).unwrap(),"Fire");}
   fs::remove_dir_all(base).unwrap();
  }
  #[test] fn a_mod_without_german_texts_is_read_in_english(){

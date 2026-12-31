@@ -154,7 +154,7 @@ impl Parser {
   // `Helper h(1, 2);`. They are parameters if they are empty or start with a type and a name.
   let after=self.closing(self.at)+1-self.at;
   let params=self.sign_at(1,")")||self.word_at(1).is_some_and(|w|BUILT_IN.contains(&w))||self.type_length(1).is_some_and(|l|self.word_at(1+l).is_some());
-  if self.is("(")&&(class.is_some()||params||!self.sign_at(after,";")) {
+  if self.is("(")&&(class.is_some()||params||![";",","].iter().any(|s|self.sign_at(after,s))) {
    let function=self.function(Some(ty),name,line)?;
    items.push(Item::Function(function));
    return Ok(());
@@ -385,7 +385,8 @@ impl Parser {
     let condition=self.bracketed()?;
     return Ok(Stmt::While(condition,boxed(self.statement()?)));
    },
-   Some("do")=>{
+   // Mods also call variables `do` and `try`.
+   Some("do") if !self.sign_at(1,".")=>{
     self.at+=1;
     let body=boxed(self.statement()?);
     if !self.eat_word("while"){return self.fail("expected while");}
@@ -431,7 +432,7 @@ impl Parser {
    },
    Some("break")=>{self.at+=1;self.expect(";")?;return Ok(Stmt::Break);},
    Some("continue")=>{self.at+=1;self.expect(";")?;return Ok(Stmt::Continue);},
-   Some("try")=>{
+   Some("try") if self.sign_at(1,"{")=>{
     self.at+=1;
     let body=self.block()?;
     if !self.eat_word("catch"){return self.fail("expected catch");}
@@ -695,6 +696,9 @@ mod tests {
    if matches!(&f.body.as_ref().unwrap()[..],[Stmt::For(Some(start),..)] if matches!(&**start,Stmt::Variables(v) if v[0].init==Init::Value(Expr::Int(1))))));
   let items=parse("for (;;) { } if (a) { } Run() { }").unwrap().items;
   assert!(matches!(&items[..],[Item::Statement(Stmt::For(..)),Item::Statement(Stmt::If(..)),Item::Function(_)]));
+  assert!(matches!(&parse("Vector a(0, 0), b(1, 2);").unwrap().items[..],[Item::Variables(v)] if v.len()==2));
+  let odd=parse("void f() { int try = 0; try++; if (try) do.Go(); do { try--; } while (try); try { g(); } catch (int e) { } }").unwrap();
+  assert_eq!((odd.items.len(),odd.warnings.len()),(1,0),"{:?}",odd.warnings);
   let items=parse("Helper h(1, 2); List l(VT_A, VT_B); void f(Actor *a); int g(); int k() { }").unwrap().items;
   assert!(matches!(&items[..],[Item::Variables(h),Item::Variables(_),Item::Function(_),Item::Function(_),Item::Function(_)] if matches!(&h[0].init,Init::Call(a) if a.len()==2)));
  }
