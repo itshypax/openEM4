@@ -43,7 +43,7 @@ fn number(name:&str,prefix:&str)->Option<u32>{
  start.eq_ignore_ascii_case(prefix).then(||rest.split('_').next()?.parse().ok()).flatten()
 }
 /// The place `at` units along a line, which goes on straight at both of its ends, and the angle it has there.
-fn along(line:&[[f64;2]],mut at:f64)->([f64;2],f64){
+pub fn along(line:&[[f64;2]],mut at:f64)->([f64;2],f64){
  let last=line.len()-2;
  for i in 0..=last {
   let (a,b)=(line[i],line[i+1]);
@@ -69,7 +69,7 @@ fn onto(line:&[[f64;2]],place:[f64;2])->(f64,f64){
  }
  (best.1,best.2)
 }
-fn length(line:&[[f64;2]])->f64{line.windows(2).map(|p|(p[1][0]-p[0][0]).hypot(p[1][1]-p[0][1])).sum()}
+pub fn length(line:&[[f64;2]])->f64{line.windows(2).map(|p|(p[1][0]-p[0][0]).hypot(p[1][1]-p[0][1])).sum()}
 
 impl Rails {
  pub fn new(map:&Map)->Rails{

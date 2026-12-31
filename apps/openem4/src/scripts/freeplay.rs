@@ -259,6 +259,9 @@ pub struct FreePlay {
  pub finished:u32,
  /// Mods whose events do not happen here have no money to earn.
  pub funds:Option<Funds>,
+ /// Whether the map is one of the free play at all, also where no events are set.
+ #[serde(default)]
+ pub runs:bool,
  /// How often events come, as a share of what the file says.
  #[serde(default)]
  haste:Option<f64>,
@@ -324,6 +327,7 @@ impl Stage {
   self.play_events(FreePlay::read(&own));
   self.rails.cycle=[&own,&common].into_iter().find_map(|text|assets::attribute(text,0,"TrainCycle","value")?.trim().parse().ok());
   self.freeplay.funds=funds.filter(|_|!self.freeplay.rates.is_empty());
+  self.freeplay.runs=true;
   let seed=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|since|since.as_nanos() as u64);
   // Spread over all bits: two starts a moment apart would else begin alike.
   let seed=seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)|1;

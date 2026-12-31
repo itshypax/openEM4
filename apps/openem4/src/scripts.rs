@@ -87,7 +87,9 @@ struct Rules {
  exists:i64,
  restrictions:i64,equipment:Option<i64>,callers:Option<i64>,hose:i64,source:i64,
  /// Whether it fetches equipment, which the game keeps in a menu of its own, and whether a double click has it done to oneself.
- fetches:bool,twice:bool}
+ fetches:bool,twice:bool,
+ /// Whether it stays chosen after a click on a target, for the next one.
+ stays:bool}
 /// What a mission answers to have an action left out.
 const SKIP:i64=1;
 /// How far a thing is burnt down, as scripts compare it with `GetBurningStatus`.
@@ -382,6 +384,7 @@ const QUENCHERS:i64=HOSE|0x80;
 const ROADBLOCK:i64=0x400;
 /// Marks what a road block can be taken from.
 const HAS_ROADBLOCK:i64=0x200000;
+const HAS_CUSHION:i64=0x100000;
 /// A road block as it rolls out and once it lies, how long it is, how far ahead of whoever lays it it starts, and the
 /// seconds it takes, which are those of its animation.
 const BLOCKS:([&str;2],f64,f64,f64)=(["mod:Prototypes/Objects/Equipment/roadblock.e4p","mod:Prototypes/Objects/Equipment/roadblock02.e4p"],500.0,40.0,1.33);
@@ -572,6 +575,8 @@ pub enum Action {
  Finish(usize),
  /// Waits at this stop for a bus or a taxi, but no longer than this many seconds.
  Ride(usize,f32),
+ /// Turns this thing about the vertical by so many degrees, in this many seconds.
+ Rotate{target:u64,by:f64,left:f32},
 }
 
 /// A place for a bridge and how far it is done.
@@ -617,6 +622,8 @@ pub struct Score {pub efficiency:f64,pub persons:f64,pub things:f64,pub time:f64
 impl Score {pub fn percent(&self)->u32{(self.efficiency*100.0+1e-6) as u32}}
 /// How often it is looked at who is in a trigger, and how often the mission is asked whether it is over, in seconds.
 const LOOKS:(f64,f64)=(0.5,1.0);
+/// How far apart the places of a vehicle are at which it is looked for in a trigger.
+const LOOK_ALONG:f64=20.0;
 
 /// The types of vehicles by the names scripts use. The numbers are those in the `TaskType` field of the
 /// base game's prototypes; each name is matched to the prototype whose file is called like its ending.
@@ -915,6 +922,9 @@ impl Thing {
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
  pub fn line(&self)->Option<usize>{match self.actions.back(){Some(&Action::Finish(path))=>Some(path),_=>None}}
+ /// Whether it is a tram or a train, which keeps to the line it is on.
+ // shortcut: told by the names of prototypes, as nothing in them says it; look for wheels once a mod calls its trams otherwise.
+ pub fn on_rails(&self)->bool{runs_on_rails(&self.prototype)}
  /// The places it goes through one after the other from now on.
  pub fn way(&self)->Vec<[f32;2]>{self.actions.iter().map_while(|action|match action{Action::Move{to,..}=>Some([to[0] as f32,to[1] as f32]),_=>None}).collect()}
  /// Whether it only passes the place it is heading for.
@@ -1240,6 +1250,10 @@ fn script_of(root:&Path,map:&str)->(Option<PathBuf>,bool){
 /// The picture of a command.
 fn icon_file(root:&Path,name:&str)->Option<PathBuf>{assets::resolve_game_ref(root,&format!("UI/Game/Icons/Commands/{name}_normal.dds"))}
 fn file_stem(prototype:&str)->&str{prototype.rsplit(['/','\\',':']).next().unwrap_or(prototype)}
+pub fn runs_on_rails(prototype:&str)->bool{
+ let name=prototype.to_lowercase();
+ ["tram","train"].iter().any(|word|name.contains(word))||name.contains("bahn")&&!name.contains("autobahn")
+}
 fn truth(yes:bool)->Value{Value::Int(yes as i64)}
 fn handle(id:u64)->Value{Value::Native(Rc::from("Thing"),id)}
 /// Whether an area is under water, where only boats go.
@@ -1960,16 +1974,28 @@ impl Stage {
   up
  }
  /// Everybody in a trigger that is switched on, as the name of the trigger and the thing. All virtual objects are triggers.
- // shortcut: persons, vehicles and what follows a path are looked at, by their middle.
- fn triggered(&self)->Vec<(String,u64)>{
-  let awake:Vec<&Trigger>=self.triggers.iter().filter(|trigger|trigger.by!=0&&!self.asleep.contains(&trigger.area.name.to_lowercase())).collect();
-  self.things().filter(|thing|(matches!(thing.kind,PERSON|VEHICLE)||thing.path.is_some())&&!thing.hidden&&!thing.seated()).flat_map(|thing|{
-   let squad=self.side(thing)==SQUAD;
+ /// A vehicle is in one with its front already: the trams of AUBPlus would else pass their stops between two looks.
+ /// Some of those areas begin just beside the rails, so its sides count as well.
+ // shortcut: persons, vehicles and what follows a path are looked at, and of vehicles their middle and both sides at some places from end to end.
+ fn triggered(&mut self)->Vec<(String,u64)>{
+  let models:Vec<String>=if self.triggers.iter().any(|trigger|trigger.by&(2|16)!=0){self.things().filter(|thing|thing.kind==VEHICLE&&matches!(thing.actions.front(),Some(Action::Move{..}))&&!self.extents.contains_key(&thing.prototype)).map(|thing|thing.prototype.clone()).collect()}else{Vec::new()};
+  for model in models{self.extent(&model);}
+  let this=&*self;
+  let awake:Vec<&Trigger>=this.triggers.iter().filter(|trigger|trigger.by!=0&&!this.asleep.contains(&trigger.area.name.to_lowercase())).collect();
+  this.things().filter(|thing|(matches!(thing.kind,PERSON|VEHICLE)||thing.path.is_some())&&!thing.hidden&&!thing.seated()).flat_map(|thing|{
+   let squad=this.side(thing)==SQUAD;
    let bits=match thing.kind{VEHICLE=>2|if squad{16}else{0},PERSON=>4|if squad{32}else{0},_=>1};
    awake.iter().filter(move |trigger|trigger.by&bits!=0&&(trigger.by&8==0||thing.begins(&trigger.name))&&{
     // Some begin a little above the ground, those of the tutorial by one unit: a thing reaches up into them.
-    let [x,y,z]=thing.position.map(|v|v as f32);
-    trigger.area.contains([x,y,if z<trigger.area.min[2]{(z+TALL).min(trigger.area.min[2])}else{z}])
+    let within=|at:[f64;3]|{let [x,y,z]=at.map(|v|v as f32);trigger.area.contains([x,y,if z<trigger.area.min[2]{(z+TALL).min(trigger.area.min[2])}else{z}])};
+    let long=if thing.kind==VEHICLE{this.extents.get(&thing.prototype).copied().flatten()}else{None};
+    within(thing.position)||long.is_some_and(|[rear,right,front,left]|{
+     let (low,high)=(trigger.area.min,trigger.area.max);
+     let reach=front.max(-rear)+left.max(-right);
+     let near=(0..2).all(|i|thing.position[i]>f64::from(low[i])-reach&&thing.position[i]<f64::from(high[i])+reach);
+     let steps=((front-rear)/LOOK_ALONG).ceil().max(1.0) as usize;
+     near&&(0..=steps).any(|step|[0.0,right,left].iter().any(|&side|within(world(thing.position,&thing.rotation,[(rear+(front-rear)*step as f64/steps as f64) as f32,side as f32,0.0]))))
+    })
    })
     .map(|trigger|(trigger.area.name.clone(),thing.id))
   }).collect()
@@ -1990,6 +2016,10 @@ impl Stage {
    "GetStartPosition"=>points.first().map_or(Value::Void,|&point|Value::vector(point)),
    "GetNumPoints"=>Value::Int(points.len() as i64),
    "GetPoint"=>usize::try_from(args.first()?.int()).ok().and_then(|i|points.get(i)).map_or(Value::Void,|&point|Value::vector(point)),
+   "GetNearestPointIndex"=>{
+    let at=args.first()?.as_vector()?;
+    Value::Int((0..points.len()).min_by(|&a,&b|distance(points[a],at).total_cmp(&distance(points[b],at))).map_or(-1,|index|index as i64))
+   },
    "GetNearestPoint"=>nearest(points,args.first()?.as_vector()?).map_or(Value::Void,|(_,spot)|Value::vector(spot)),
    _=>return None,
   })
@@ -3399,6 +3429,9 @@ impl Stage {
   let text=|i:usize|args.get(i).map(Value::to_text).unwrap_or_default();
   Some(match name {
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
+   // Mods call it while the map loads and play on, so it ends nothing the player sees.
+   "Process::Kill"=>Value::Void,
+   "Game::ShowHelpText"=>{self.tell(text(0));Value::Void},
    "Game::ShowHelpTextWindow"|"Mission::PlayComment"|"Lang::PlayComment"=>{self.comment(&text(0));self.tell(text(0));Value::Void},
    "Mission::PlayHint"|"Lang::PlayHint"=>{
     self.say(&text(0));
@@ -3495,7 +3528,7 @@ impl Stage {
    // The camera goes as near and as far as it does, which is more than any mod asks for.
    "Camera::GetMinCamZ"=>Value::Float(150.0),
    "Camera::GetMaxCamZ"=>Value::Float(30_000.0),
-   "Camera::SetMinCamZ"|"Camera::SetMaxCamZ"=>Value::Void,
+   "Camera::SetMinCamZ"|"Camera::SetMaxCamZ"|"Camera::SetMinCamPitch"|"Camera::SetMaxCamPitch"=>Value::Void,
    "Game::GetGlobalEventFrequencyFactor"=>Value::Float(self.freeplay.haste()),
    "Game::ExtinguishAllFires"=>{for fire in self.things.iter_mut().flat_map(|thing|&mut thing.fires){fire.0=false;}Value::Void},
    "Game::HideObjects"=>{
@@ -3523,11 +3556,17 @@ impl Stage {
    "Game::ActivateTrigger"=>{self.asleep.remove(&text(0).to_lowercase());Value::Void},
    "Game::IsInTrigger"=>truth(args.get(1).and_then(Value::as_vector).is_some_and(|at|self.trips(&text(0),at))),
    "Game::GetNumInjuredPersonNotOnTransport"=>Value::Int(self.things().filter(|thing|thing.kind==PERSON&&!thing.hidden&&thing.role!=ANIMAL&&thing.hurt.is_some()&&!thing.dead&&thing.carrier.is_none()&&!thing.seated()).count() as i64),
-   "Game::IsSquadInTrigger"|"Game::IsCivilianInTrigger"=>{
+   "Game::IsSquadInTrigger"|"Game::IsCivilianInTrigger"|"Game::IsCivilianInVirtualObject"=>{
     let (role,kinds)=(if name=="Game::IsSquadInTrigger"{SQUAD}else{CIVILIAN},args.get(1).map_or(PERSON|VEHICLE,Value::int));
     truth(self.things().any(|thing|thing.kind&kinds!=0&&!thing.hidden&&!thing.seated()&&self.side(thing)==role&&self.trips(&text(0),thing.position)))
    },
+   "Game::IsBurningObjectInVirtualObject"=>truth(self.things().any(|thing|!thing.hidden&&self.ablaze(thing).any(|at|self.trips(&text(0),at)))),
    "Game::IsMultiplayer"=>Value::Int(0),
+   "Game::IsFreeplay"=>truth(self.freeplay.runs),
+   "Game::IsMission"|"Game::IsCampaign"=>truth(!self.freeplay.runs),
+   // shortcut: without a budget nothing is saved up; give missions one once a script counts on it.
+   "Mission::GetMoneyLeft"=>Value::Int(self.freeplay.funds.as_ref().map_or(0,|funds|funds.budget)),
+   "Mission::SetMoney"=>{if let Some(funds)=&mut self.freeplay.funds{funds.budget=args.first().map_or(0,Value::int);}Value::Void},
    // Without places for hours, minutes and seconds it tells how long the game has run.
    "Game::GetTime" if args.is_empty()=>Value::Float(self.seconds),
    "Game::GetTime"=>{let now=self.hour().floor();self.handed=Some([now/3600.0,now/60.0%60.0,now%60.0].map(|part|Value::Float(part.floor())).to_vec());Value::Void},
@@ -3539,6 +3578,8 @@ impl Stage {
     let (name,loud)=(text(0),args.get(1).map_or(0.0,Value::float).clamp(0.0,1.0));
     for (_,strength) in self.ambience.iter_mut().filter(|(sound,_)|sound.name.eq_ignore_ascii_case(&name)){*strength=loud;}
     Value::Void},
+   "Game::GetTimeSpeed"=>Value::Float(self.pace),
+   "Game::GetGameSpeed"=>Value::Float(self.film.pace()),
    "Game::SetTimeSpeed"=>{self.pace=args.first().map_or(0.0,Value::float);Value::Void},
    // shortcut: the ground is the floor, as nothing stands on a bridge or a platform yet; tell them apart once things do.
    "Game::GetFloorHeight"|"Game::GetGroundHeight"=>Value::Float(self.floor_height(args.first().map_or(0.0,Value::float),args.get(1).map_or(0.0,Value::float)).unwrap_or(0.0)),
@@ -3653,7 +3694,12 @@ impl Stage {
    "Game::ExistsFreeLandingStage"=>{let truck=args.first().is_some_and(Value::truth);truth(self.stages().any(|landing|landing.truck==truck))},
    "Game::ExistsEmptyFGRR_TRL"=>truth(self.empty_one(BULLDOZER_TRUCK)),
    "Game::ExistsCarWithEnclosedPerson"=>truth(self.things().filter(|thing|thing.kind==VEHICLE&&!thing.traps.is_empty()).any(|thing|self.trapped(thing.id).is_some())),
-   "Game::FindFreePosition"=>{
+   "Game::ExistsInstalledJumppad"|"Game::ExistsInstalledRoadblock"=>{
+    let what=if name=="Game::ExistsInstalledJumppad"{HAS_CUSHION}else{HAS_ROADBLOCK};
+    let all:Vec<u64>=self.things().filter(|thing|thing.kind==OBJECT&&!thing.hidden).map(|thing|thing.id).collect();
+    truth(all.into_iter().any(|id|self.marked(id,what)))
+   },
+   "Game::FindFreePosition"|"Game::FindAvailablePosition"=>{
     let spot=id_of(args.first()).zip(args.get(1).and_then(Value::as_vector)).and_then(|(person,at)|self.free_spot(person,at,args.get(2).map_or(0.0,Value::float)));
     if let (Some(Value::List(out)),Some(spot))=(args.get(1),spot){for (slot,number) in out.borrow_mut().iter_mut().zip(spot){*slot=Value::Float(number);}}
     Value::Int(spot.is_some() as i64)
@@ -4358,9 +4404,9 @@ impl Stage {
    "IsParking"=>truth(thing.parking&&thing.path.is_none()),
    // shortcut: a crane needs no time to put out its feet; have it do so once vehicles play such an animation.
    "IsReady"=>truth(true),
-   "SetFlag"|"ClearFlag" if flag==HIDDEN=>{thing.hidden=name=="SetFlag";change=Some(Change::Hidden(id));Value::Void},
+   "SetFlag"|"ClearFlag"|"SetFlags"|"ClearFlags" if flag==HIDDEN=>{thing.hidden=name.starts_with("Set");change=Some(Change::Hidden(id));Value::Void},
    "IsFlagSet" if flag==HIDDEN=>truth(thing.hidden),
-   "SetFlag"|"ClearFlag"=>{thing.flags.insert(flag,name=="SetFlag");Value::Void},
+   "SetFlag"|"ClearFlag"|"SetFlags"|"ClearFlags"=>{thing.flags.insert(flag,name.starts_with("Set"));Value::Void},
    "IsFlagSet"=>truth(thing.flags.get(&flag)==Some(&true)),
    "Select"=>{if !self.selected.contains(&id){self.selected.push(id);}Value::Void},
    "Deselect"=>{self.selected.retain(|&other|other!=id);Value::Void},
@@ -4595,6 +4641,8 @@ impl Stage {
    "RemoveEnclosedPerson"=>{thing.traps.clear();Value::Void},
    // shortcut: one player owns everything, give things their player once there is multiplayer.
    "GetPlayerMP"=>Value::Int(0),
+   "SetPlayerMP"=>Value::Void,
+   "IsDecontaminating"=>truth(!thing.washing.is_empty()),
    "PushActionEnterCar"|"PushActionLeaveCar"=>{
     if let Some(vehicle)=id_of(args.get(1)){self.push(id,order,Action::Board(vehicle,name=="PushActionEnterCar"));}
     Value::Void
@@ -4624,6 +4672,11 @@ impl Stage {
     Value::Void
    },
    "PushActionShowHide"=>{self.push(id,order,Action::Hide(args.get(1).is_some_and(Value::truth)));Value::Void},
+   // The angle in the middle turns doors and persons about the vertical; scripts leave the other two at 0.
+   "PushActionRotateTarget"=>{
+    if let Some(target)=other_arg{self.push(id,order,Action::Rotate{target,by:args.get(3).map_or(0.0,Value::float),left:args.get(5).map_or(0.0,Value::float) as f32});}
+    Value::Void
+   },
    "PushActionTurnTo"=>{if let Some(to)=goal{self.push(id,order,Action::Turn(to,other_arg.unwrap_or(0)));}Value::Void},
    // shortcut: nobody is talked round and nothing is learnt but what the mission makes of it; the seconds are guesses.
    "PushActionUse"|"PushActionNegotiate"|"PushActionAskPerson"|"PushActionScoutHouse"|"PushActionCheckVictim"|"PushActionRepair"=>{
@@ -4715,13 +4768,14 @@ impl Host for Stage {
    Some(object @ Value::Object(_)) if name=="SetPriority"=>{
     self.priorities.retain(|(set,_)|!same(set,object));
     self.priorities.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
-   Some(object @ Value::Object(_)) if ["SetGroupID","SetDoubleClickable","SetRestrictions","SetRestrictions2","SetPossibleEquipment","SetPossibleCallers","SetNeedsConnectedHose","SetNeedsCarWithFlagSet","SetPossibleExists"].contains(&name)=>{
+   Some(object @ Value::Object(_)) if ["SetGroupID","SetDoubleClickable","SetRestrictions","SetRestrictions2","SetPossibleEquipment","SetPossibleCallers","SetNeedsConnectedHose","SetNeedsCarWithFlagSet","SetPossibleExists","SetKeepAsCurrentCommand"].contains(&name)=>{
     let what=args.first().map_or(0,Value::int);
     let at=self.rules.iter().position(|(set,_)|same(set,object)).unwrap_or_else(||{self.rules.push((object.clone(),Rules::default()));self.rules.len()-1});
     let rules=&mut self.rules[at].1;
     match name {
      "SetGroupID"=>rules.fetches=what==GEAR_GROUP,
      "SetDoubleClickable"=>rules.twice|=what!=0,
+     "SetKeepAsCurrentCommand"=>rules.stays=what!=0,
      "SetRestrictions2"=>rules.twice|=what==HYDRANT_OR_SELF,
      "SetRestrictions"=>rules.restrictions=what,
      "SetPossibleExists"=>rules.exists=what,
@@ -4750,6 +4804,8 @@ impl Host for Stage {
     self.desk.dialogs.push(desk::Dialog::default());
     Some(Value::Native(Rc::from("Dialog"),self.desk.dialogs.len() as u64-1))
    },
+   // Lists of names, which a script declares before it knows which one it takes.
+   "VehicleType"|"TargetPoint"|"MoveResult"|"ActorType"|"InjuryReason"=>Some(args.first().cloned().unwrap_or(Value::Int(0))),
    // All of these are the same thing seen as what it is, as in `Vehicle v(Caller);`.
    "PathList"=>Some(Value::List(Rc::new(self.paths.iter().enumerate().filter(|(_,path)|args.first().is_some_and(|name|path.0.eq_ignore_ascii_case(&name.to_text())))
     .map(|(i,_)|Value::Native(Rc::from("Path"),i as u64)).collect::<Vec<_>>().into()))),
@@ -4913,7 +4969,8 @@ impl Scripts {
   stage.rails=Rails::new(map);
   stage.ambience=map.ambience.iter().map(|sound|(sound.clone(),1.0)).collect();
   stage.spans=map.bridge_points.iter().map(|place|Span{place:place.clone(),by:None,side:1.0,laid:0.0,pieces:0}).collect();
-  for area in &map.areas {
+  // A script asks who is in a trigger by its name too, as AUBPlus does before a tram halts at its stop.
+  for area in map.areas.iter().chain(map.triggers.iter().map(|trigger|&trigger.area)) {
    let centre=std::array::from_fn(|i|f64::from(area.min[i]+area.max[i])/2.0);
    stage.add(Thing::new(area.id as u64,&area.name,"",VIRTUAL,centre));
   }
@@ -5066,6 +5123,8 @@ impl Scripts {
   shown
  }
  /// What the player reads of a command: the game has a name for most of its own.
+ /// Whether a command stays chosen once it has got a target.
+ pub fn stays(&self,command:&str)->bool{self.commands.get(&command.to_lowercase()).is_some_and(|command|command.rules.stays)}
  pub fn title(&mut self,command:&str)->String{self.stage().strings.get(&command.to_lowercase()).cloned().unwrap_or_else(||command.to_string())}
  /// Whether any command of a thing, or the one named, takes this target.
  pub fn wants(&mut self,id:u64,command:Option<&str>,target:u64)->bool{
@@ -5629,6 +5688,18 @@ impl Scripts {
       thing.actions.pop_front();
       stage.face(id,to);
       if target!=0{self.tell_with(id,[0.0,0.0,0.0,target as f64],"EActionTurnTo");}
+     },
+     Some(&mut Action::Rotate{target,ref mut by,ref mut left})=>{
+      let turn=if *left>passed{*by*f64::from(passed / *left)}else{*by};
+      (*by,*left)=(*by-turn,*left-passed);
+      let done=*left<=0.0;
+      if done{thing.actions.pop_front();}
+      if let Some(turned)=stage.thing_mut(target) {
+       let ((sin,cos),was)=(turn.to_radians().sin_cos(),turned.rotation);
+       for i in 0..3{(turned.rotation[i],turned.rotation[i+3])=(cos*was[i]-sin*was[i+3],sin*was[i]+cos*was[i+3]);}
+       stage.changes.push(Change::Moved(target));
+      }
+      if !done{break;}
      },
      Some(&mut Action::Work{name,target,ref mut left})=>{
       *left-=passed;
@@ -7103,6 +7174,17 @@ mod tests {
   assert_eq!(scripts.outcome,Some(Outcome{won:false,reason:"Zu viele!".into(),score:None}));
   assert_eq!(scripts.problems.len(),0,"{:?}",scripts.problems);
  }
+ #[test] fn a_long_vehicle_is_in_a_trigger_with_its_front_and_its_side(){
+  let mut stage=stage();
+  let area=Area{name:"station21".into(),id:90,min:[0.0,0.0,-10.0],max:[40.0,200.0,10.0],terrain:String::new(),points:vec![[0.0,0.0,0.0],[40.0,0.0,0.0],[40.0,200.0,0.0],[0.0,200.0,0.0]]};
+  stage.triggers.push(Trigger{area,by:2,name:String::new()});
+  stage.extents.insert("tram.e4p".into(),Some([-500.0,-50.0,500.0,50.0]));
+  // The second runs beside the area and only its side is in it, the others are too far to the side or behind.
+  for (id,at) in [(80,[-480.0,100.0,0.0]),(81,[-300.0,-10.0,0.0]),(82,[-300.0,-60.0,0.0]),(83,[-520.0,100.0,0.0])]{stage.add(Thing::new(id,"tram_2","tram.e4p",VEHICLE,at));}
+  let mut inside:Vec<u64>=stage.triggered().into_iter().map(|(_,who)|who).collect();
+  inside.sort();
+  assert_eq!(inside,[80,81]);
+ }
  #[test] fn what_a_mission_adds_to_the_hurt_holds_until_it_is_asked_again(){
   let mut stage=stage();
   for (id,x) in [(80,0.0),(81,50.0)]{stage.add(Thing::new(id,"man","",PERSON,[x,0.0,0.0]));stage.method(id,"Injure",&[]);}
@@ -7630,6 +7712,29 @@ mod tests {
   assert_eq!(at(1),([0.0,-900.0,900.0],90.0,true));
   assert_eq!(at(3),([0.0,0.0,1000.0],0.0,false));
   assert!(!scripts.stage().film.steers()&&scripts.problems.is_empty(),"{:?}",scripts.problems);
+ }
+ #[test] fn a_fire_alarm_hears_the_fire_in_its_area_and_a_door_swings(){
+  let mut stage=stage();
+  let place=Place{material:Material{hottest:200.0,..Material::default()},..Place::default()};
+  stage.prototypes.insert("shed.e4p".into(),Prototype{fires:vec![place],..Prototype::default()});
+  for (id,at) in [(41,[100.0,100.0,0.0]),(42,[900.0,100.0,0.0])]{stage.add(Thing::new(id,"shed","shed.e4p",OBJECT,at));}
+  let area=Area{name:"BMA_1".into(),id:90,terrain:String::new(),min:[0.0,0.0,-10.0],max:[200.0,200.0,100.0],points:vec![[0.0,0.0,0.0],[200.0,0.0,0.0],[200.0,200.0,0.0],[0.0,200.0,0.0]]};
+  stage.triggers.push(Trigger{area,by:0,name:String::new()});
+  let rings=|stage:&mut Stage|stage.global("Game::IsBurningObjectInVirtualObject",&[Value::text("bma_1")]).unwrap().truth();
+  stage.method(42,"Burn",&[]);
+  assert!(!rings(&mut stage));
+  stage.method(41,"Burn",&[]);
+  assert!(rings(&mut stage));
+  assert!(!stage.global("Game::IsFreeplay",&[]).unwrap().truth()&&stage.global("Game::IsMission",&[]).unwrap().truth());
+  stage.method(41,"PushActionRotateTarget",&[Value::Int(NEW_LIST),handle(41),Value::Int(0),Value::Int(90),Value::Int(0),Value::Float(1.0)]);
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Quench : CommandScript { Quench() { SetKeepAsCurrentCommand(true); } }; object Go : CommandScript { Go() {} };").unwrap();
+  assert!(scripts.stays("quench")&&!scripts.stays("Go"));
+  let ahead=|scripts:&mut Scripts|{let turn=scripts.stage().thing(41).unwrap().rotation;turn[3].atan2(turn[0]).to_degrees().round()};
+  scripts.step(0.5);
+  assert_eq!(ahead(&mut scripts),45.0);
+  for _ in 0..4{scripts.step(0.5);}
+  assert_eq!((ahead(&mut scripts),scripts.stage().thing(41).unwrap().actions.len()),(90.0,0));
  }
  #[test] fn the_cannon_of_a_ladder_fights_a_fire_in_the_open(){
   let mut stage=stage();

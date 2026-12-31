@@ -1,11 +1,17 @@
 //! Vehicles the player can select and send to a point on the ground.
 use std::f32::consts::{PI,TAU};
+use crate::rails;
 
 /// About 40 km/h at roughly 40 world units per metre.
 pub const MAX_SPEED:f32=450.0;
 const ACCELERATION:f32=300.0;
 const BRAKING:f32=700.0;
 const TURN_RATE:f32=1.5;
+/// How far out the bogies of a tram are, as a share of the way from its middle to its ends, and how many corners behind it it keeps.
+const BOGIES:f64=0.6;
+const TAIL:usize=12;
+/// How many seconds before a tram the others keep off its rails.
+const COMES:f32=2.5;
 const ARRIVAL_RADIUS:f32=40.0;
 /// Corners of a route count as reached from this far away, which rounds them off.
 const PASSING_RADIUS:f32=90.0;
@@ -126,6 +132,8 @@ pub struct Unit {
  route:Vec<[f32;2]>,
  /// How many of the next corners only lead round a vehicle.
  detour:usize,
+ /// The rails a tram keeps to: the line it runs on, with some of what is behind it, and how far along that its middle is.
+ rails:Option<(Vec<[f64;2]>,f64)>,
  /// Model-space bounding box, for picking.
  pub bounds:([f32;3],[f32;3]),
  placed_rotation:[f32;9],
@@ -150,13 +158,22 @@ pub fn hinge_rotation(attached:&[f32;9],[x,y,z]:[f32;3],angle:f32)->[f32;9]{
  std::array::from_fn(|i|(0..3).map(|k|attached[i/3*3+k]*turn[k*3+i%3]).sum())
 }
 
+/// The ground along a way for so far to its left and right, leg by leg.
+fn strips(way:&[[f32;2]],side:f32)->Vec<Quad>{
+ way.windows(2).map(|leg|{
+  let (dx,dy)=(leg[1][0]-leg[0][0],leg[1][1]-leg[0][1]);
+  let length=dx.hypot(dy).max(1.0);
+  let (x,y)=(-dy/length*side,dx/length*side);
+  [[leg[0][0]-x,leg[0][1]-y],[leg[1][0]-x,leg[1][1]-y],[leg[1][0]+x,leg[1][1]+y],[leg[0][0]+x,leg[0][1]+y]]
+ }).collect()
+}
 fn wrap(angle:f32)->f32{(angle+PI).rem_euclid(TAU)-PI}
 
 impl Unit {
  /// `rotation` is row-major as in the map file, `ground_z` the terrain height below `position`.
  pub fn new(position:[f32;3],rotation:[f32;9],ground_z:f32,bounds:([f32;3],[f32;3]))->Self{
   let heading=rotation[3].atan2(rotation[0]);
-  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,pace:1.0,hold:false,circle:0.0,penned:false,backing:None,aside:0.0,shifted:0.0,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),detour:0,bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
+  Unit{position,heading,speed:0.0,top_speed:MAX_SPEED,pace:1.0,hold:false,circle:0.0,penned:false,backing:None,aside:0.0,shifted:0.0,braking:false,turning:0.0,steer:0.0,rolled:0.0,route:Vec::new(),rails:None,detour:0,bounds,placed_rotation:rotation,placed_heading:heading,lift:position[2]-ground_z}
  }
  /// The placed orientation turned about the vertical axis to the current heading.
  pub fn rotation(&self)->[f32;9]{
@@ -208,12 +225,13 @@ impl Unit {
   if rails.is_empty()||!self.moving(){return false;}
   let (body,side)=(self.body(0.0),self.side());
   let way=self.ahead(self.bounds.1[0]+GATE+self.speed*self.speed/BRAKING);
-  rails.iter().any(|crossing|!overlap(&body,crossing)&&way.windows(2).any(|leg|{
-   let (dx,dy)=(leg[1][0]-leg[0][0],leg[1][1]-leg[0][1]);
-   let length=dx.hypot(dy).max(1.0);
-   let (x,y)=(-dy/length*side,dx/length*side);
-   overlap(&[[leg[0][0]-x,leg[0][1]-y],[leg[1][0]-x,leg[1][1]-y],[leg[1][0]+x,leg[1][1]+y],[leg[0][0]+x,leg[0][1]+y]],crossing)
-  }))
+  let strips=strips(&way,side);
+  rails.iter().any(|crossing|!overlap(&body,crossing)&&strips.iter().any(|strip|overlap(strip,crossing)))
+ }
+ /// The rails a tram on its way is about to come over, which nobody drives onto before it.
+ pub fn track(&self)->Vec<Quad>{
+  if !self.on_rails()||!self.moving()||self.speed<1.0{return Vec::new();}
+  strips(&self.ahead(self.bounds.1[0]+self.speed*COMES),self.side())
  }
  /// How far `p` is from the ground the unit covers once it has arrived, 0 inside that.
  pub fn clearance(&self,p:[f32;2])->f32{
@@ -229,7 +247,59 @@ impl Unit {
   (self.bounds.0[0]-along).max(along-self.bounds.1[0]).max(0.0).hypot((across.abs()-self.side()).max(0.0))
  }
  /// Sends the unit along these corner points, the goal last. An empty list stops it.
- pub fn send(&mut self,mut corners:Vec<[f32;2]>){corners.reverse();(self.route,self.detour)=(corners,0);}
+ pub fn send(&mut self,mut corners:Vec<[f32;2]>){if !corners.is_empty(){self.rails=None;}corners.reverse();(self.route,self.detour)=(corners,0);}
+ /// Sends a tram along these corners, on rails from here to the last of them.
+ pub fn send_on_rails(&mut self,corners:Vec<[f32;2]>){
+  let here=self.place().map(f64::from);
+  let mut line=Vec::new();
+  if let Some((old,at))=self.rails.take() {
+   let (there,mut along)=(rails::along(&old,at).0,0.0);
+   // What lies behind it keeps its rear on the rails when it goes on in a bend. One that was put elsewhere begins anew.
+   if (there[0]-here[0]).hypot(there[1]-here[1])<PASSING_RADIUS.into() {
+    for (i,&corner) in old.iter().enumerate() {
+     if i>0{along+=rails::length(&old[i-1..=i]);}
+     if along<at-1.0{line.push(corner);}
+    }
+    if line.len()>TAIL{line.drain(..line.len()-TAIL);}
+    line.push(there);
+   }
+  }
+  if line.is_empty(){line.push(here);}
+  let at=rails::length(&line);
+  // Of two corners in the same place the way between them would have no direction.
+  if corners.first().map(|corner|corner.map(f64::from))==line.last().copied(){line.pop();}
+  line.extend(corners.iter().map(|corner|corner.map(f64::from)));
+  self.send(corners);
+  self.rails=(line.len()>1).then_some((line,at));
+ }
+ pub fn on_rails(&self)->bool{self.rails.is_some()}
+ /// Sends it along the line of a lane or a path, which a tram does not leave.
+ pub fn set_off(&mut self,line:Vec<[f32;2]>,rails:bool){if rails{self.send_on_rails(line);}else{self.send(line);}}
+ /// Lets a tram run on for one step. Without anywhere to go it rolls until it stands.
+ fn roll(&mut self,dt:f32,ground:impl Fn(f32,f32)->f32)->bool{
+  let Some((line,at))=&mut self.rails else{return false};
+  if self.route.is_empty()&&self.speed<=0.0{self.braking=false;return false;}
+  let left=(rails::length(line)-*at).max(0.0) as f32;
+  let wanted=if self.hold||self.route.is_empty(){0.0}else{self.top_speed.min((2.0*BRAKING*left).sqrt()+20.0)};
+  self.braking=wanted+1.0<self.speed;
+  self.speed=(self.speed.max(0.0)+(wanted-self.speed.max(0.0)).clamp(-BRAKING*dt,ACCELERATION*dt)).max(0.0);
+  *at+=f64::from(self.speed*dt);
+  self.rolled+=self.speed*dt;
+  while !self.route.is_empty()&&rails::length(&line[..=line.len()-self.route.len()])<=*at+1.0{self.route.pop();}
+  // Its two bogies are on the line, and the body lies between them.
+  let [rear,front]=[self.bounds.0[0],self.bounds.1[0]].map(|end|f64::from(end)*BOGIES);
+  let [a,b]=[rear,front].map(|bogie|rails::along(line,*at+bogie).0);
+  let (dx,dy)=(b[0]-a[0],b[1]-a[1]);
+  let long=dx.hypot(dy);
+  if long>1.0 {
+   self.heading=dy.atan2(dx) as f32;
+   let share=-rear/(front-rear);
+   (self.position[0],self.position[1])=((a[0]+dx*share) as f32,(a[1]+dy*share) as f32);
+  }
+  (self.steer,self.turning,self.backing,self.shifted)=(0.0,0.0,None,0.0);
+  self.position[2]=ground(self.position[0],self.position[1])+self.lift;
+  true
+ }
  /// Puts it where somebody else has it drive or walk to, for a frame.
  pub fn shown(&mut self,position:[f32;3],heading:f32,speed:f32,goal:Option<[f32;2]>,dt:f32){
   let turn=wrap(heading-self.heading);
@@ -306,6 +376,7 @@ impl Unit {
  }
  /// Drives along the route; returns whether the unit moved.
  pub fn step(&mut self,dt:f32,ground:impl Fn(f32,f32)->f32)->bool{
+  if self.rails.is_some(){return self.roll(dt,ground);}
   let ahead=|p:[f32;2],at:&[f32;3]|(p[0]-at[0],p[1]-at[1]);
   if self.moving() {
    // shortcut: it slides over, in a queue even while it stands; have it steer there.
@@ -384,6 +455,29 @@ impl Unit {
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn a_tram_keeps_to_its_rails_and_rolls_out_at_a_stop(){
+  let mut tram=Unit::new([0.0;3],IDENTITY,0.0,([-500.0,-50.0,0.0],[500.0,50.0,150.0]));
+  tram.set_off(vec![[2000.0,0.0],[2000.0,2000.0]],true);
+  let off=|p:[f32;2]|p[1].abs().min((p[0]-2000.0).abs());
+  let mut bend=0.0f32;
+  for _ in 0..120 {tram.step(1.0/60.0,|_,_|0.0);}
+  // Who comes to the rails before it waits, who is on them already or behind it drives on.
+  let crossing=|x:f32,y:f32|{let mut car=Unit::new([x,y,0.0],IDENTITY,0.0,BOX);car.heading=PI/2.0;car.send(vec![[x,3000.0]]);car.at_gate(&tram.track())};
+  let nose=tram.place()[0]+500.0;
+  assert!(crossing(nose+300.0,-400.0)&&!crossing(nose+300.0,0.0)&&!crossing(nose-1200.0,-400.0)&&!crossing(nose+300.0,-1500.0));
+  for _ in 0..120 {tram.step(1.0/60.0,|_,_|0.0);bend=bend.max(off(tram.place()));}
+  assert!(tram.speed>MAX_SPEED-1.0);
+  // Told to stop, it comes to rest within its braking distance and stays on the line.
+  let before=tram.rolled;
+  tram.route.clear();
+  for _ in 0..120 {tram.step(1.0/60.0,|_,_|0.0);}
+  assert!(tram.speed==0.0&&(50.0..200.0).contains(&(tram.rolled-before)),"{} {}",tram.speed,tram.rolled-before);
+  tram.set_off(vec![[2000.0,0.0],[2000.0,2000.0]],true);
+  for _ in 0..900 {tram.step(1.0/60.0,|_,_|0.0);bend=bend.max(off(tram.place()));}
+  // In the bend its middle cuts the corner between the bogies, no further.
+  assert!(!tram.moving()&&(tram.place()[1]-2000.0).abs()<60.0,"{:?}",tram.place());
+  assert!((tram.heading-PI/2.0).abs()<0.01&&(100.0..155.0).contains(&bend),"{} {bend}",tram.heading);
+ }
  const IDENTITY:[f32;9]=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
  const BOX:([f32;3],[f32;3])=([-150.0,-60.0,0.0],[150.0,60.0,120.0]);
  #[test] fn somebody_walks_round_what_is_parked_on_his_way(){

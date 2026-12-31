@@ -122,7 +122,11 @@ Helicopters fly straight to where a right click sends them, land there or hover.
 
 ### Trams and trains
 
-The trams and trains of AUBPlus run their lines from one end of the map to the other, without stopping.
+The trams and trains of AUBPlus run their lines from one end of the map to the other. They stay on their rails: both bogies are on the line and the body lies between them, so in a bend its middle cuts the corner a little. At a stop the script of the mod halts the tram, opens its doors for some ten seconds and sends it on. A vehicle is in a trigger with its front and its sides already, not only with its middle, since the areas of some stops begin just beside the rails.
+
+Everybody else keeps off the rails for the last two and a half seconds before a tram comes, a guess. Who stands on them already is waited for, but not for more than four seconds.
+
+What runs on rails is told by the name of its prototype (`tram`, `train`, `bahn`), as nothing in the prototype says so.
 
 ### Doors
 

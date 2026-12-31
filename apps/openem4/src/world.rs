@@ -1400,7 +1400,7 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[&Unit],walkers:&[[f32;3
   vehicles[i].wait=if blocked{waited+dt}else{0.0};
   // Those on one line of the map stay behind each other, as the trucks of a convoy do however long the first one stands.
   let queued=vehicles[i].line.is_some()&&ahead.iter().any(|&j|vehicles[j].line==vehicles[i].line);
-  let gate=!vehicles[i].aloft&&!vehicles[i].boat&&vehicles[i].unit.at_gate(rails);
+  let gate=!vehicles[i].aloft&&!vehicles[i].boat&&!vehicles[i].unit.on_rails()&&vehicles[i].unit.at_gate(rails);
   if vehicles[i].unit.slow() {
    let person=|p:&[f32;3]|[[-1.0,-1.0],[1.0,-1.0],[1.0,1.0],[-1.0,1.0]].map(|[x,y]:[f32;2]|[p[0]+x*PERSON_BOUNDS.1[0],p[1]+y*PERSON_BOUNDS.1[0]]);
    let (unit,ground)=(&vehicles[i].unit,grid.under(vehicles[i].boat));
@@ -1412,7 +1412,7 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[&Unit],walkers:&[[f32;3
   // What is ahead does not keep it from going backwards.
   vehicles[i].unit.hold=blocked&&vehicles[i].unit.backing.is_none()&&(queued||vehicles[i].wait<PATIENCE)||gate;
   // Of two vehicles on their way that hold each other up only the later one goes round, or both would swerve to the same side.
-  let turn_out=!queued&&(jam||ahead.iter().any(|&j|j<i||!vehicles[j].unit.moving()));
+  let turn_out=!queued&&!vehicles[i].unit.on_rails()&&(jam||ahead.iter().any(|&j|j<i||!vehicles[j].unit.moving()));
   // Again and again, since what stands in the way may only just have come to a stop.
   if turn_out&&(waited/DETOUR_AFTER).floor()<(vehicles[i].wait/DETOUR_AFTER).floor() {
    let way=vehicles[i].unit.destination().and_then(|goal|route(grid.under(vehicles[i].boat),vehicles,traffic,i,goal));
@@ -1668,7 +1668,7 @@ fn make_way(grid:&Grid,unit:&Unit,way:&[[f32;2]],half:f32)->Option<f32>{
 /// Runs the traffic for a frame: sends cars down the lanes, stops those with something ahead and takes
 /// those that reached the end of their path off the road.
 #[allow(clippy::too_many_arguments)]
-fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],cars:&mut Vec<Car>,units:&[Quad],persons:&[[f32;3]],closed:&[Quad],calls:&[(Vec<[f32;2]>,f32)],told:&[Option<scripts::Direct>],failed:&mut HashSet<String>,dt:f32){
+fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,lanes:&mut [Lane],cars:&mut Vec<Car>,units:&[Quad],persons:&[[f32;3]],closed:&[Quad],tracks:&[Quad],calls:&[(Vec<[f32;2]>,f32)],told:&[Option<scripts::Direct>],failed:&mut HashSet<String>,dt:f32){
  let ground=|x:f32,y:f32|float_z(map,grid,x,y);
  for (index,lane) in lanes.iter_mut().enumerate() {
   lane.due-=dt;
@@ -1693,11 +1693,12 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   }
   let Some(car)=car else{continue};
   cars[car].rounds.last=None;
+  let rails=scripts::runs_on_rails(&cars[car].prototype);
   let (unit,first)=(&mut cars[car].vehicle.unit,lane.route[0]);
   unit.position=[lane.start[0],lane.start[1],ground(lane.start[0],lane.start[1])];
   unit.heading=(first[1]-lane.start[1]).atan2(first[0]-lane.start[0]);
   (unit.speed,unit.top_speed,unit.aside,unit.shifted)=(0.0,lane.speed,0.0,0.0);
-  unit.send(lane.route.clone());
+  unit.set_off(lane.route.clone(),rails);
  }
  let held=held_up(cars,lanes,units);
  for (index,(car,(queued,crossed))) in cars.iter_mut().zip(held).enumerate() {
@@ -1709,7 +1710,7 @@ fn drive_traffic(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&G
   let crossed=crossed||persons.iter().any(|&person|v.unit.meets(person));
   v.wait=if crossed{v.wait+dt}else{0.0};
   car.rounds.step(&v.unit,&map.halts,dt);
-  v.unit.hold=told==Some(scripts::Direct::StopCars)||car.rounds.at().is_some()||queued||crossed&&v.wait<PATIENCE||stopped(&v.unit,closed);
+  v.unit.hold=told==Some(scripts::Direct::StopCars)||car.rounds.at().is_some()||queued||crossed&&v.wait<PATIENCE||stopped(&v.unit,closed)||!v.unit.on_rails()&&v.unit.at_gate(tracks);
   let yielding=calls.iter().find_map(|(way,half)|make_way(grid,&v.unit,way,*half));
   v.unit.aside=yielding.unwrap_or(car.rounds.aside);
   v.unit.hold|=yielding.is_some()&&(v.unit.aside-v.unit.shifted).abs()<1.0;
@@ -2676,6 +2677,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          false
         })) {
          let (p,other,ordered,command)=(goal.at,goal.other,sight.ordered(),armed.take());
+         // Water goes on to the next fire without another click on the button. A click on the bare ground ends that.
+         armed=command.clone().filter(|command|(other.is_some()||!goal.vehicles.is_empty())&&scripts.as_ref().is_some_and(|scripts|scripts.stays(command)));
          // The others that are selected get the same order.
          let everyone:Vec<u64>=also.iter().copied().chain(ordered.map(|(id,_)|id)).collect();
          match (&mut joined,&mut scripts) {
@@ -2873,8 +2876,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         match (vehicles.iter().position(|v|v.thing==Some(id)),figures.iter_mut().find(|f|f.thing==id),goal) {
          (Some(i),_,Some(to))=>{
           // The lines of a map are drawn to be driven as they are.
-          let line=scripts.stage().thing(id).filter(|thing|thing.line().is_some()).map(Thing::way);
-          if let Some(line)=line{vehicles[i].unit.send(line);}else{order(&grid,&incidents,&mut vehicles,i,to);}
+          let line=scripts.stage().thing(id).filter(|thing|thing.line().is_some()).map(|thing|(thing.way(),thing.on_rails()));
+          if let Some((line,rails))=line{vehicles[i].unit.set_off(line,rails);}else{order(&grid,&incidents,&mut vehicles,i,to);}
           vehicles[i].sent=true;
          },
          (Some(i),_,None)=>vehicles[i].unit.send(Vec::new()),
@@ -3045,7 +3048,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       open=entered;
      }
      let on_road:Vec<&Unit>=cars.iter().filter(|c|c.vehicle.unit.moving()).map(|c|&c.vehicle.unit).collect();
-     let rails=scripts.as_mut().map(|scripts|scripts.stage().shut_crossings()).unwrap_or_default();
+     let tracks:Vec<Quad>=vehicles.iter().map(|v|&v.unit).chain(on_road.iter().copied()).flat_map(Unit::track).collect();
+     let rails:Vec<Quad>=scripts.as_mut().map(|scripts|scripts.stage().shut_crossings()).unwrap_or_default().into_iter().chain(tracks.iter().copied()).collect();
      // Only those who walk, as they are out of the way soon: who stands or lies there is often whom it was sent to.
      let walkers:Vec<[f32;3]>=figures.iter().filter(|f|f.unit.moving()).map(|f|f.unit.position).collect();
      if joined.is_none(){give_way(&grid,&mut vehicles,&on_road,&walkers,&rails,dt);}
@@ -3070,7 +3074,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        Ok(mut vehicle)=>{
         let unit=&mut vehicle.unit;
         (unit.position,unit.heading,unit.top_speed)=(*at,*heading,lanes[*lane].speed);
-        unit.send(rest_of(&lanes[*lane].line,place).map(|(route,_)|route.to_vec()).unwrap_or_default());
+        unit.set_off(rest_of(&lanes[*lane].line,place).map(|(route,_)|route.to_vec()).unwrap_or_default(),scripts::runs_on_rails(prototype));
         cars.push(Car{vehicle,lane:*lane,prototype:prototype.clone(),rounds:Rounds::of(&loader.root,prototype),thing:None});
        },
        Err(error)=>{eprintln!("traffic {prototype}: {error}");reported.insert(prototype.clone());},
@@ -3088,7 +3092,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        Ok(mut vehicle)=>{
         let unit=&mut vehicle.unit;
         (unit.position,unit.heading,unit.top_speed)=([at[0],at[1],float_z(&map,&grid,at[0],at[1])],turn,lanes[*lane].speed);
-        unit.send(rest_of(&lanes[*lane].line,at).map(|(route,_)|route.to_vec()).unwrap_or_default());
+        unit.set_off(rest_of(&lanes[*lane].line,at).map(|(route,_)|route.to_vec()).unwrap_or_default(),scripts::runs_on_rails(prototype));
         lift(&mut covers,*id,&mut grid,&mut feet,&map);
         renderer.set_instance(model,instance,NOWHERE);
         placed.remove(id);
@@ -3100,7 +3104,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      });
      // shortcut: how long the cars of the game wait for somebody was not seen, and nobody waits for the cars; let persons look before they cross once they are seen to walk into them.
      let persons:Vec<[f32;3]>=scripts.as_mut().map(|scripts|scripts.stage().things().filter(|thing|thing.kind==scripts::PERSON&&thing.visible()&&!thing.seated()).map(|thing|thing.position.map(|v|v as f32)).collect()).unwrap_or_default();
-     drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&persons,&closed,&calls,&told,&mut reported,dt);
+     drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&persons,&closed,&tracks,&calls,&told,&mut reported,dt);
      if let Some(scripts)=&mut scripts {
       scripts.stage().boarding=cars.iter().filter(|car|car.vehicle.unit.moving()&&car.vehicle.unit.speed<1.0).filter_map(|car|car.rounds.at()).collect();
       for car in report_traffic(scripts.stage(),&lanes,&mut cars){cars[car].vehicle.unit.send(Vec::new());cars[car].vehicle.remove(&mut renderer);}
