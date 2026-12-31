@@ -1,6 +1,6 @@
 //! Locating and loading game assets below `Data/` or `Mods/<name>/`. Never writes.
 use std::{collections::{HashMap,HashSet},fs,path::{Path,PathBuf}};
-use em4_formats::{e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Frame,Mesh,Shine,Vertex},v3o_packed};
+use em4_formats::{dds,e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Frame,Mesh,Shine,Vertex},v3o_packed};
 
 fn is_mod_root(root:&Path)->bool{
  root.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods"))
@@ -89,15 +89,55 @@ pub fn read(path:&Path)->std::io::Result<Vec<u8>>{
  let bytes=fs::read(path)?;
  if bytes.starts_with(&v3o_packed::MAGIC.to_le_bytes()){v3o_packed::unpack_resource(&bytes)}else{Ok(bytes)}
 }
-pub fn decode_image(path:&Path)->Result<(u32,u32,Vec<u8>),String>{
+/// A picture for the renderer. Blocks are kept as they are, which takes a quarter of the memory of pixels or less.
+#[derive(Debug,Clone,PartialEq)]
+pub enum Picture {
+ Pixels(u32,u32,Vec<u8>),
+ /// With whether a surface that wears it is drawn blended, and whether it can be seen through nowhere.
+ Blocks(dds::Blocks,bool,bool),
+}
+/// From how many pixels on a picture is packed that is not. Mods bring hundreds of PNG files, which took 8 GB of a graphics card.
+const LARGE:usize=1<<20;
+pub fn picture(path:&Path)->Result<Picture,String>{
  let bytes=read(path).map_err(|e|e.to_string())?;
+ let (width,height,pixels)=decode(path,&bytes)?;
+ let (blended,opaque)=(em4_render::world::blended(&pixels),pixels.chunks_exact(4).all(|pixel|pixel[3]==255));
+ let packs=pixels.len()/4>=LARGE&&width%4==0&&height%4==0;
+ Ok(match dds::blocks(&bytes) {
+  Some(blocks)=>Picture::Blocks(blocks,blended,opaque),
+  None if packs=>Picture::Blocks(pack(width,height,pixels,opaque),blended,opaque),
+  None=>Picture::Pixels(width,height,pixels),
+ })
+}
+/// Packs a picture in all of its sizes. The simplest way to find the colours of a block is a hundred times faster than the best one.
+fn pack(width:u32,height:u32,pixels:Vec<u8>,opaque:bool)->dds::Blocks{
+ let (kind,format)=if opaque{(1,texpresso::Format::Bc1)}else{(3,texpresso::Format::Bc3)};
+ let how=texpresso::Params{algorithm:texpresso::Algorithm::RangeFit,weigh_colour_by_alpha:true,..Default::default()};
+ let mut levels=Vec::new();
+ let mut level=(width,height,pixels);
+ loop {
+  let (w,h)=(level.0 as usize,level.1 as usize);
+  let mut blocks=vec![0;format.compressed_size(w,h)];
+  // In strips of whole blocks, one for each core.
+  let rows=h.div_ceil(4).div_ceil(std::thread::available_parallelism().map_or(1,usize::from))*4;
+  std::thread::scope(|scope|for (strip,out) in level.2.chunks(rows*w*4).zip(blocks.chunks_mut(format.compressed_size(w,rows))) {
+   let mut work=move||format.compress(strip,w,strip.len()/(w*4),how,out);
+   if h>rows{scope.spawn(work);}else{work();}
+  });
+  levels.push(blocks);
+  if w.max(h)==1{return dds::Blocks{width,height,kind,levels};}
+  level=em4_render::world::half_image(level.0,level.1,&level.2);
+ }
+}
+pub fn decode_image(path:&Path)->Result<(u32,u32,Vec<u8>),String>{decode(path,&read(path).map_err(|e|e.to_string())?)}
+fn decode(path:&Path,bytes:&[u8])->Result<(u32,u32,Vec<u8>),String>{
  if path.extension().is_some_and(|e|e.to_string_lossy().eq_ignore_ascii_case("dds")){
-  em4_formats::dds::decode_dds(&bytes).map(|im|(im.width,im.height,im.pixels)).map_err(|e|e.to_string())
+  dds::decode_dds(bytes).map(|im|(im.width,im.height,im.pixels)).map_err(|e|e.to_string())
  }else{
   // TGA has no signature to guess from, so the extension decides first.
   let decoded=match image::ImageFormat::from_path(path){
-   Ok(format)=>image::load_from_memory_with_format(&bytes,format).or_else(|_|image::load_from_memory(&bytes)),
-   Err(_)=>image::load_from_memory(&bytes),
+   Ok(format)=>image::load_from_memory_with_format(bytes,format).or_else(|_|image::load_from_memory(bytes)),
+   Err(_)=>image::load_from_memory(bytes),
   };
   decoded.map(|im|{let rgba=im.to_rgba8();(rgba.width(),rgba.height(),rgba.into_raw())}).map_err(|e|e.to_string())
  }
@@ -687,6 +727,20 @@ mod tests {
   assert_eq!(units(&base.join("Data")).into_iter().map(|unit|(unit.crew,unit.places)).collect::<Vec<_>>(),
    [(["doctor_m","medic","doctor_m"].map(|file|format!("mod:p/{file}.e4p")).to_vec(),[3,9]),(vec![],[0,0])]);
   fs::remove_dir_all(base).unwrap();
+ }
+ #[test] fn a_packed_picture_looks_like_the_one_it_was_made_of(){
+  let pixels:Vec<u8>=(0..16*8).flat_map(|at|[(at%16*16) as u8,90,(at/16*2) as u8,255]).collect();
+  for (kind,opaque) in [(1,true),(3,false)] {
+   let blocks=pack(16,8,pixels.clone(),opaque);
+   assert_eq!((blocks.kind,blocks.levels.len()),(kind,5));
+   // Read back by the decoder of the game's own pictures.
+   let mut file=vec![0;128];
+   for (at,bytes) in [(0,*b"DDS "),(4,124u32.to_le_bytes()),(12,8u32.to_le_bytes()),(16,16u32.to_le_bytes()),(76,32u32.to_le_bytes()),(80,4u32.to_le_bytes()),(84,if opaque{*b"DXT1"}else{*b"DXT5"})]{file[at..at+4].copy_from_slice(&bytes);}
+   file.extend(&blocks.levels[0]);
+   let back=dds::decode_dds(&file).unwrap().pixels;
+   let off=back.iter().zip(&pixels).map(|(a,b)|a.abs_diff(*b)).max().unwrap();
+   assert!(off<40,"{off}");
+  }
  }
  #[test] fn packed_and_plain_files_read_the_same(){
   let base=tree("packed");

@@ -803,8 +803,7 @@ fn ring_matrix(place:Option<([f32;3],f32)>)->Mat4{
 
 /// What a prototype is made of: its body and the parts that come apart from it.
 type Parts=(Mesh,Vec<(Attachment,Mesh)>);
-/// A decoded picture: its width, height and pixels.
-type Picture=Result<(u32,u32,Vec<u8>),String>;
+type Picture=Result<assets::Picture,String>;
 /// What the textures of a surface go by. The same file can be the glass of one prototype and the shine of another.
 fn texture_key(surface:&Surface)->String{
  if surface.shine==Shine::None{surface.texture.clone()}else{format!("{}|{:?}|{}",surface.texture,surface.shine,surface.see_through)}
@@ -824,7 +823,7 @@ impl Workshop {
     let parts=assets::load_parts(&root,&prototype);
     let mut pictures=HashMap::new();
     for surface in parts.iter().flat_map(|(body,parts)|[body].into_iter().chain(parts.iter().map(|(_,part)|part))).flat_map(|mesh|&mesh.surfaces) {
-     if !surface.texture.is_empty()&&known.insert(texture_key(surface)){pictures.entry(surface.texture.clone()).or_insert_with(||assets::decode_image(Path::new(&surface.texture)));}
+     if !surface.texture.is_empty()&&known.insert(texture_key(surface)){pictures.entry(surface.texture.clone()).or_insert_with(||assets::picture(Path::new(&surface.texture)));}
     }
     if outbox.send((prototype,Prepared{parts,pictures})).is_err(){break;}
    }
@@ -991,14 +990,19 @@ impl Loader {
     Some(&id)=>id,
     None=>{
      let loaded=if path.is_empty(){None}else{
-      self.pictures.remove(path).unwrap_or_else(||assets::decode_image(Path::new(path))).and_then(|(w,h,mut pixels)|match shine {
-        Shine::None=>renderer.add_texture(w,h,&pixels),
-        Shine::Alpha=>renderer.add_shiny_texture(w,h,&pixels,self.skies[0],false),
-        Shine::Full=>{
-         if !see_through{for pixel in pixels.chunks_exact_mut(4){pixel[3]=255;}}
-         renderer.add_shiny_texture(w,h,&pixels,self.skies[1],see_through)
+      // What shines all over must not be seen through, whatever its picture says.
+      let whole=shine==Shine::Full&&!see_through;
+      self.pictures.remove(path).unwrap_or_else(||assets::picture(Path::new(path))).and_then(|picture|match picture {
+        assets::Picture::Blocks(_,_,false) if whole=>assets::decode_image(Path::new(path)).map(|(w,h,pixels)|assets::Picture::Pixels(w,h,pixels)),
+        picture=>Ok(picture),
+       }).and_then(|picture|match picture {
+        assets::Picture::Blocks(blocks,blended,_)=>renderer.add_block_texture(blocks.width,blocks.height,blocks.kind,&blocks.levels,blended),
+        assets::Picture::Pixels(w,h,mut pixels)=>{
+         if whole{for pixel in pixels.chunks_exact_mut(4){pixel[3]=255;}}
+         renderer.add_texture(w,h,&pixels)
         }
        })
+       .inspect(|&id|match shine {Shine::None=>{},Shine::Alpha=>renderer.make_shiny(id,self.skies[0],false),Shine::Full=>renderer.make_shiny(id,self.skies[1],see_through)})
        .map_err(|e|self.warnings.insert(format!("texture unreadable: {path}: {e}"))).ok()};
      if loaded.is_some(){self.loaded+=1;}else{self.missing+=1;}
      let id=loaded.unwrap_or(self.fallback);
@@ -3904,7 +3908,7 @@ mod tests {
   assert!(!workshop.ready("mod:car.e4p",||HashSet::from([old.clone()])));
   let car=wait(&mut workshop,"mod:car.e4p");
   assert_eq!(car.parts.unwrap().0.vertices.len(),3);
-  assert_eq!(car.pictures.iter().map(|(path,picture)|(path.ends_with("new.png"),picture.clone().unwrap())).collect::<Vec<_>>(),[(true,(1,1,vec![9;4]))]);
+  assert_eq!(car.pictures.iter().map(|(path,picture)|(path.ends_with("new.png"),picture.clone().unwrap())).collect::<Vec<_>>(),[(true,assets::Picture::Pixels(1,1,vec![9;4]))]);
   // What was handed out is ordered anew, its pictures are known by then. A broken one is ready as well.
   assert!(wait(&mut workshop,"mod:car.e4p").pictures.is_empty());
   assert!(wait(&mut workshop,"mod:none.e4p").parts.is_err());

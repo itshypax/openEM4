@@ -108,6 +108,8 @@ impl Uploads {
  }
 }
 
+/// How many bytes of textures may wait to be sent off.
+const WAITING:usize=256<<20;
 pub struct WorldRenderer {
  gpu:crate::Gpu,depth:wgpu::TextureView,
  /// A copy of the picture for what bends it, if the window can be copied from.
@@ -126,6 +128,8 @@ pub struct WorldRenderer {
  /// The lights that move about, those that count most first.
  pub spots:Vec<Spot>,
  textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,terrain:Option<Terrain>,
+ /// Bytes of textures that were handed over and not sent off yet.
+ waiting:usize,
  uploads:Uploads,
 }
 
@@ -162,7 +166,10 @@ fn sampler_entry(binding:u32)->wgpu::BindGroupLayoutEntry{
   ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)}
 }
 /// Halves an RGBA image with a 2x2 box filter.
-fn half_image(w:u32,h:u32,pixels:&[u8])->(u32,u32,Vec<u8>){
+/// Whether a picture has soft alpha, for which its surfaces are drawn blended.
+pub fn blended(pixels:&[u8])->bool{pixels.chunks_exact(4).any(|p|(24..=231).contains(&p[3]))}
+/// A picture at half its size.
+pub fn half_image(w:u32,h:u32,pixels:&[u8])->(u32,u32,Vec<u8>){
  let (nw,nh)=((w/2).max(1),(h/2).max(1));
  let mut out=Vec::with_capacity((nw*nh*4) as usize);
  let row=|y:u32|&pixels[(y.min(h-1)*w*4) as usize..][..(w*4) as usize];
@@ -247,7 +254,7 @@ impl WorldRenderer {
   let fall=pipeline("rain and snow",&texture_layout,"vs_fall","fs_fall",&[],wgpu::BlendState::ALPHA_BLENDING,false);
   let (depth,behind)=(depth_view(device,&gpu.config),behind(device,&gpu.config));
   Ok(Self{gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   solid,shiny,water,glass,blended,pane,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),terrain_pipeline,smoke,fire,haze,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None,uploads:Uploads::default()})
+   solid,shiny,water,glass,blended,pane,glow,lamp,night:0.0,flow:0.0,spots:Vec::new(),waiting:0,terrain_pipeline,smoke,fire,haze,fall,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None,uploads:Uploads::default()})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -300,7 +307,6 @@ impl WorldRenderer {
   let (device,queue)=(&self.gpu.device,&self.gpu.queue);
   let limit=device.limits().max_texture_dimension_2d;
   if width>limit||height>limit{return Err(format!("texture {width}x{height} exceeds the GPU limit {limit}"));}
-  let blended=pixels.chunks_exact(4).any(|p|(24..=231).contains(&p[3]));
   let mips=32-width.max(height).leading_zeros();
   let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("model texture"),
    size:wgpu::Extent3d{width,height,depth_or_array_layers:1},mip_level_count:mips,sample_count:1,
@@ -313,12 +319,37 @@ impl WorldRenderer {
     wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1});
    (w,h,level)=half_image(w,h,&level);
   }
+  Ok(self.keep(texture,blended(pixels),pixels.len()))
+ }
+ /// Uploads a picture made of blocks, BC1, BC2 or BC3 as `kind` says, with all of its sizes.
+ pub fn add_block_texture(&mut self,width:u32,height:u32,kind:u8,levels:&[Vec<u8>],blended:bool)->Result<TextureId,String>{
+  let (device,queue)=(&self.gpu.device,&self.gpu.queue);
+  let limit=device.limits().max_texture_dimension_2d;
+  if width>limit||height>limit{return Err(format!("texture {width}x{height} exceeds the GPU limit {limit}"));}
+  let (format,size)=match kind {1=>(wgpu::TextureFormat::Bc1RgbaUnormSrgb,8),2=>(wgpu::TextureFormat::Bc2RgbaUnormSrgb,16),_=>(wgpu::TextureFormat::Bc3RgbaUnormSrgb,16)};
+  let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("model texture"),
+   size:wgpu::Extent3d{width,height,depth_or_array_layers:1},mip_level_count:levels.len() as u32,sample_count:1,
+   dimension:wgpu::TextureDimension::D2,format,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+  for (mip,level) in levels.iter().enumerate() {
+   let [across,down]=[width,height].map(|side|(side>>mip).max(1).div_ceil(4));
+   queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:mip as u32,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+    level,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(across*size),rows_per_image:Some(down)},
+    wgpu::Extent3d{width:across*4,height:down*4,depth_or_array_layers:1});
+  }
+  Ok(self.keep(texture,blended,levels.iter().map(Vec::len).sum()))
+ }
+ /// Takes in a texture for which `bytes` were handed over.
+ fn keep(&mut self,texture:wgpu::Texture,blended:bool,bytes:usize)->TextureId{
+  let (device,queue)=(&self.gpu.device,&self.gpu.queue);
+  // wgpu keeps a copy of all that is handed over until something is submitted, which a map only does once it is loaded.
+  self.waiting+=bytes;
+  if self.waiting>=WAITING{self.waiting=0;queue.submit([]);device.poll(wgpu::Maintain::Wait);}
   let view=texture.create_view(&Default::default());
   let bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("model texture"),layout:&self.texture_layout,entries:&[
    wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
    wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&self.sampler)}]});
   self.textures.push(Texture{view,bind,surface:if blended{Surface::Blended}else{Surface::Solid}});
-  Ok(TextureId(self.textures.len()-1))
+  TextureId(self.textures.len()-1)
  }
  /// Puts another picture in place of a texture that does not shine, on everything that wears it.
  pub fn replace_texture(&mut self,id:TextureId,width:u32,height:u32,pixels:&[u8])->Result<(),String>{
@@ -326,22 +357,21 @@ impl WorldRenderer {
   self.textures.swap_remove(id.0);
   Ok(())
  }
- /// Uploads a texture whose alpha says how much of `sky`, the picture of a mirror ball, shows on its surfaces.
+ /// Has the alpha of a texture say how much of `sky`, the picture of a mirror ball, shows on its surfaces.
  /// With `glass` the sky shows everywhere and the alpha says how much one sees of the surface.
- pub fn add_shiny_texture(&mut self,width:u32,height:u32,pixels:&[u8],sky:TextureId,glass:bool)->Result<TextureId,String>{
-  let id=self.add_texture(width,height,pixels)?;
+ pub fn make_shiny(&mut self,id:TextureId,sky:TextureId,glass:bool){
   let bind=self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("shiny texture"),layout:&self.shiny_layout,entries:&[
    wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&self.textures[id.0].view)},
    wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&self.sampler)},
    wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&self.textures[sky.0].view)}]});
   let texture=&mut self.textures[id.0];
   (texture.bind,texture.surface)=(bind,if glass{Surface::Glass}else{Surface::Shiny});
-  Ok(id)
  }
  /// Uploads the picture of a water, whose alpha says how much it covers its ground. The normals of its surfaces do not
  /// say where they face, which is up, but how far the picture moves in a second.
  pub fn add_water_texture(&mut self,width:u32,height:u32,pixels:&[u8],sky:TextureId)->Result<TextureId,String>{
-  let id=self.add_shiny_texture(width,height,pixels,sky,false)?;
+  let id=self.add_texture(width,height,pixels)?;
+  self.make_shiny(id,sky,false);
   self.textures[id.0].surface=Surface::Water;
   Ok(id)
  }

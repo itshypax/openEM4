@@ -22,6 +22,26 @@ fn colors(block:&[u8], allow_transparent:bool)->[[u8;4];4] {
  }
  p
 }
+/// The blocks of a picture as a graphics card reads them: 1, 2 or 3 for BC1 to BC3, and every size from the whole down to one pixel.
+#[derive(Debug,Clone,PartialEq)]
+pub struct Blocks { pub width:u32,pub height:u32,pub kind:u8,pub levels:Vec<Vec<u8>> }
+/// `None` for a picture that is not made of blocks or does not bring all of its sizes.
+pub fn blocks(bytes:&[u8])->Option<Blocks> {
+ if bytes.len()<128||!bytes.starts_with(b"DDS ")||le32(&bytes[80..84])&4==0 {return None;}
+ let (height,width,brought)=(le32(&bytes[12..16]),le32(&bytes[16..20]),le32(&bytes[28..32]));
+ let (kind,size)=match &bytes[84..88] {b"DXT1"=>(1,8usize),b"DXT3"=>(2,16),b"DXT5"=>(3,16),_=>return None};
+ let count=32-width.max(height).leading_zeros();
+ if width==0||height==0||width%4!=0||height%4!=0||width>16384||height>16384||brought<count {return None;}
+ let mut at=128;
+ let mut levels=Vec::new();
+ for level in 0..count {
+  let blocks=|side:u32|(side>>level).max(1).div_ceil(4) as usize;
+  let length=blocks(width)*blocks(height)*size;
+  levels.push(bytes.get(at..at+length)?.to_vec());
+  at+=length;
+ }
+ Some(Blocks{width,height,kind,levels})
+}
 pub fn decode_dds(bytes:&[u8])->io::Result<RgbaImage> {
  if bytes.len()<128 || &bytes[..4]!=b"DDS " || le32(&bytes[4..8])!=124 || le32(&bytes[76..80])!=32 {
   return Err(bad("invalid DDS header"));
@@ -93,6 +113,16 @@ fn uncompressed(bytes:&[u8],width:u32,height:u32,has_alpha:bool)->io::Result<Rgb
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn blocks_come_in_every_size_or_not_at_all() {
+  let mut b=fixture(b"DXT1",48);
+  b[12..16].copy_from_slice(&8u32.to_le_bytes());b[80..84].copy_from_slice(&4u32.to_le_bytes());
+  // 4 x 8, 2 x 4, 1 x 2 and 1 x 1.
+  b[28..32].copy_from_slice(&4u32.to_le_bytes());
+  let all=blocks(&b).unwrap();
+  assert_eq!((all.width,all.height,all.kind,all.levels.iter().map(Vec::len).collect::<Vec<_>>()),(4,8,1,vec![16,8,8,8]));
+  b[28..32].copy_from_slice(&1u32.to_le_bytes());
+  assert_eq!(blocks(&b),None);
+ }
  #[test] fn uncompressed_bgr_and_bgra() {
   for (bits,flags,alpha) in [(24u32,0x40u32,255u8),(32,0x41,7)] {
    let mut b=fixture(&[0;4],16*bits as usize/8);

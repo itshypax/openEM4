@@ -38,6 +38,8 @@ The drum of a concrete mixer turns and crews shift about while they stand; those
 
 ### Shine and transparency
 
+DDS files go to the graphics card packed as they are, with the smaller sizes they bring. PNG, TGA and JPEG files of a megapixel or more are packed while a map loads. The free map of BFERF, which has 844 PNG files, takes 2.7 GB of the graphics card that way and 8.4 GB without it; AUBPlus takes 2.1 GB, the free map of the game half a gigabyte.
+
 The alpha of a texture says how much one sees of a surface, unless the prototype has `AlphaReflection` 1: there it says how much the place shines, and the surface is drawn solid with the sky on it: `alpha_spec.dds`, a picture of a mirror ball with clouds and the sun, looked up by where the view is thrown back to. Which picture belongs to the field is taken from its name. With `Reflection` 1, which many vehicles have, the sky of `reflection_spec.dds` shows everywhere, on glass and puddles too, which stay as clear as their alpha says. Nearly all of these vehicles have doors without the field; a door takes the shine of its vehicle. How strong the original shines has not been compared.
 
 ### Houses that can be entered
@@ -182,7 +184,7 @@ Civilians with nothing to do run from a gangster who shows a weapon and stop onc
 
 ### What runs
 
-All 4882 scripts parse and run; a mod's mission sets up its map and fleet and gets its `Update` with every frame.
+All scripts but one with damaged data parse and run; a mod's mission sets up its map and fleet and gets its `Update` with every frame.
 
 ### Commands
 
