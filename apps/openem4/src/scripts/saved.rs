@@ -23,7 +23,7 @@ impl Stage {
  /// Takes over what the stage before had read from files, or was told by the constructors of scripts.
  pub(super) fn keep_read(&mut self,before:&mut Stage){
   macro_rules! stays{($($field:ident)*)=>{$(std::mem::swap(&mut self.$field,&mut before.$field);)*}}
-  stays!(strings labels named icons pointers tops rules priorities targets root prototypes lengths materials extents lows floors ground triggers liquids landings gates stops halts lines paths courses besides);
+  stays!(strings labels named icons pointers tops rules priorities targets root prototypes lengths materials extents shapes floors ground triggers liquids landings gates stops halts lines paths courses besides);
  }
 }
 impl Scripts {

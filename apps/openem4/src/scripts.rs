@@ -3,10 +3,11 @@
 //! which the world reads to follow them.
 use serde::{Deserialize,Serialize};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,path::{Path,PathBuf},rc::Rc,sync::Arc};
-use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Gate,Halt,Landing,Liquid,Map,Medium,Scoring,Stop,Talk,Trigger,View,Waits,EVERYONE},e4p_assembly::{self,FireChild},emitter};
+use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Gate,Halt,Landing,Liquid,Map,Medium,Scoring,Stop,Talk,Trigger,View,Waits,EVERYONE},e4p_assembly::{self,FireChild,RigidBody},emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{funds::Funds,game::{word,Word},hud};
 use crate::{assets,daylight,goals,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
+mod bodies;
 mod crowd;
 mod desk;
 mod exists;
@@ -16,6 +17,7 @@ pub mod shared;
 mod signs;
 pub use crowd::{lane_of,Direct};
 pub use desk::{Desk,Dialog};
+use bodies::{Fall,Shape};
 use crowd::Source;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
@@ -916,8 +918,11 @@ pub struct Thing {
  /// Whether vehicles drive through it.
  #[serde(default)]
  pub passable:bool,
- /// How fast it falls while it is left to its weight, whether water carries it, and whether the ground does not.
- falling:Option<f64>,
+ /// How it moves while it is left to its weight, whether a script fixed it, whether water carries it, and whether the ground does not.
+ #[serde(default)]
+ fall:Option<Fall>,
+ #[serde(default)]
+ rooted:bool,
  floats:bool,
  sinks:bool,
  /// Who went into it to be decontaminated, and the seconds left.
@@ -938,7 +943,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,passable:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),falling:None,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,passable:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -1149,9 +1154,9 @@ pub struct Stage {
  /// The ground vehicles of a prototype cover, as far as somebody asked: the least and the greatest x and y.
  #[serde(skip)]
  extents:HashMap<String,Option<[f64;4]>>,
- /// How far below its origin the model of each prototype begins that has fallen, see `assets::heights`.
+ /// The bodies of the prototypes of which something has fallen.
  #[serde(skip)]
- lows:HashMap<String,f64>,
+ shapes:HashMap<String,Shape>,
  /// How high above its origin the model of each prototype ends that hung on a crane.
  #[serde(skip)]
  tops:HashMap<String,f64>,
@@ -1341,6 +1346,8 @@ struct Prototype {ladder:Option<Ladder>,
  explosion:Option<String>,
  /// What a person of it withstands, by the number of the reason for an injury.
  resistance:Vec<f32>,
+ /// What its objects weigh and how they slide and bounce.
+ body:Option<RigidBody>,
  /// What persons and vehicles of it are made of: the heat a person bears unharmed, the blast of a vehicle.
  made:Material,
  /// Where its doors that lead outside sit on it, and its floor: what a house that can be entered has.
@@ -1433,7 +1440,7 @@ fn read_prototype(root:Option<&Path>,materials:&HashMap<String,Material>,path:&s
  let floor=root.filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
  let [siren,gender,voice]=e4p_assembly::sounds(&bytes).map(i64::from);
  Prototype{ladder,siren:voices::siren(siren),voice:voices::folder(gender,voice),gender,name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
-  passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,explosion:e4p_assembly::explosion(&bytes),resistance:e4p_assembly::resistances(&bytes),made,doors,cushion,hinged,floor}
+  passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,explosion:e4p_assembly::explosion(&bytes),resistance:e4p_assembly::resistances(&bytes),body:e4p_assembly::body(&bytes),made,doors,cushion,hinged,floor}
 }
 fn material(materials:&HashMap<String,Material>,name:&str)->Material{materials.get(&name.to_lowercase()).copied().unwrap_or_default()}
 /// A place that can burn and what it shows then.
@@ -1987,27 +1994,6 @@ impl Stage {
    self.push(id,NEW_LIST,Action::Shoot{target,left:0.0,chases:0});
   }
  }
- /// Lets things fall whose physics a script switched on, to the ground or, what is buoyant, onto the water.
- // shortcut: they fall straight down by their origin and neither turn nor push each other; simulate bodies once a scene depends on it.
- fn fall(&mut self,dt:f64){
-  let falling:Vec<(u64,[f64;3],String,bool,bool)>=self.things.iter().filter(|t|t.falling.is_some()&&!t.gone).map(|t|(t.id,t.position,t.prototype.clone(),t.floats,t.sinks)).collect();
-  for (id,at,prototype,floats,sinks) in falling {
-   let ground=self.floor_height(at[0],at[1]).unwrap_or(at[2]);
-   // The parts of a house have their origin on its floor, however high up they are.
-   let low=match self.lows.get(&prototype) {
-    Some(&low)=>low,
-    None=>{let low=self.root.as_ref().and_then(|root|assets::heights(root,&prototype)).map_or(0.0,|(low,_)|low);self.lows.insert(prototype,low);low},
-   };
-   // shortcut: it comes down upright and nothing on its way stops it, so a heap is as high as its highest piece; that takes real physics.
-   let rest=if sinks{ground-low-ABYSS}else if floats{self.water_level(at).map_or(ground-low,|level|level.max(ground-low))}else{ground-low};
-   let Some(thing)=self.thing_mut(id) else{continue};
-   let speed=thing.falling.unwrap_or(0.0)+PHYSICS.1*dt;
-   thing.position[2]=(at[2]-speed*dt).max(rest.min(at[2]));
-   // It stays left to its weight: once the ground no longer holds it, it goes on.
-   thing.falling=if thing.position[2]>rest{Some(speed)}else if sinks{None}else{Some(0.0)};
-   if thing.position!=at{self.changes.push(Change::Moved(id));}
-  }
- }
  /// The animations a diver swims on the spot and on in, if he is in the water and not on a bridge over it.
  pub fn swims(&self,id:u64)->Option<(&'static str,&'static str)>{
   let diver=self.thing(id).filter(|thing|self.dives(id)&&!thing.free&&thing.house.is_none()&&self.is_water(thing.position))?;
@@ -2401,7 +2387,6 @@ impl Stage {
  }
  /// A thing blows up: nothing is left of it but its wreck, and the blast hits those around it. Says who fell.
  // shortcut: the window shows no wreck of a vehicle; give vehicles their burnt model once one of them blows up in view.
- // shortcut: the blast moves and breaks no things; let it once their physics are there.
  fn explode(&mut self,id:u64)->Vec<u64>{
   let mut places=self.fire_places(id);
   let now=Some(self.seconds);
@@ -2415,6 +2400,7 @@ impl Stage {
   let Some(place)=places.iter().max_by(|a,b|(a.material.explodes,a.material.force).partial_cmp(&(b.material.explodes,b.material.force)).unwrap_or(std::cmp::Ordering::Equal)) else{return Vec::new()};
   let (centre,Material{force,radius,..})=(world(position,&rotation,place.at),place.material);
   self.play(format!("{BOOM}{}.wav",id%6+1),Some(centre),false);
+  self.throw(id,centre,force,radius);
   let room=self.room(id,centre);
   let hit:Vec<(u64,f64)>=self.standing().filter(|person|room.is_none_or(|room|room==person.house)).map(|person|(person.id,distance(centre,person.position))).filter(|&(_,far)|far<radius).collect();
   hit.into_iter().filter(|&(id,far)|self.harm(id,BLAST,force*(-FALLOFF*far/radius).exp(),1.0)).map(|(id,_)|id).collect()
@@ -4377,6 +4363,21 @@ impl Stage {
    }
    return Some(truth(user.is_some()));
   }
+  if name=="ApplyForce" {
+   if let (Some(place),Some(force))=(args.get(1).and_then(Value::as_vector),args.get(2).and_then(Value::as_vector)){self.push_at(id,place,force);}
+   return Some(Value::Void);
+  }
+  if name=="GetPhysicsMass"{return self.mass(id).map(Value::Float);}
+  if name=="IsPhysicsObjectFloating" {
+   let thing=self.thing(id)?;
+   return Some(truth(thing.fall.is_some()&&self.water_level(thing.position).is_some_and(|level|thing.position[2]<=level+1.0)));
+  }
+  if name=="GetPhysicsLinearVelocity"||name=="GetPhysicsPosition" {
+   let thing=self.thing(id)?;
+   let given=if name=="GetPhysicsPosition"{thing.position}else{thing.fall.as_ref().map_or([0.0;3],|fall|fall.speed)};
+   if let Some(Value::List(out))=args.last(){for (slot,number) in out.borrow_mut().iter_mut().zip(given){*slot=Value::Float(number);}}
+   return Some(Value::Void);
+  }
   if name=="GetNumUsedConnectors"{return Some(Value::Int(self.things().filter(|t|t.hose==Some(id)).count() as i64));}
   let now=self.seconds;
   let used=name=="GetFirehoseID"&&self.thing(id)?.hydrant()&&self.things().any(|t|t.hose==Some(id));
@@ -4391,8 +4392,8 @@ impl Stage {
    "GetPrototypeFileName"=>Value::text(&thing.prototype),
    "GetType"|"GetObjectType"=>Value::Int(thing.kind),
    "GetPosition"=>Value::vector(thing.position),
-   "SetPosition"=>{
-    if let Some(position)=args.first().and_then(Value::as_vector){thing.position=position;thing.home.get_or_insert(position);change=Some(Change::Moved(id));}
+   "SetPosition"|"SetPhysicsPosition"=>{
+    if let Some(position)=args.first().and_then(Value::as_vector){thing.position=position;thing.home.get_or_insert(position);if let Some(fall)=&mut thing.fall{fall.wake();}change=Some(Change::Moved(id));}
     Value::Void
    },
    "SetRotation"=>{
@@ -4443,12 +4444,22 @@ impl Stage {
    "SetSightAngle"=>{thing.sight=args.first().map(Value::float);Value::Void},
    "SetPlacementNone"=>{thing.free=true;Value::Void},
    // shortcut: persons and vehicles stay where they are; let them fall once a scene shows it.
-   "EnablePhysicsSimulation"|"UnfreezePhysics" if matches!(thing.kind,OBJECT|HOUSE|OPEN_HOUSE)=>{thing.falling.get_or_insert(0.0);Value::Void},
-   "SetCollisionMode"=>{thing.sinks=THROUGH.iter().any(|mode|mode.1==flag);Value::Void},
+   "EnablePhysicsSimulation"|"UnfreezePhysics" if matches!(thing.kind,OBJECT|HOUSE|OPEN_HOUSE)=>{let fall=thing.fall.get_or_insert_with(Fall::default);fall.held=false;fall.wake();Value::Void},
+   "SetCollisionMode"=>{thing.sinks=THROUGH.iter().any(|mode|mode.1==flag);if let Some(fall)=&mut thing.fall{fall.wake();}Value::Void},
    // shortcut: all that covers a house comes off together; the other two numbers may be for its walls and doors.
    "ShowCeiling"=>{thing.bare=!args.first().is_none_or(Value::truth);Value::Void},
-   "DisablePhysicsSimulation"|"FreezePhysics"=>{thing.falling=None;Value::Void},
-   "SetFloatage"=>{thing.floats=args.first().is_some_and(|much|much.float()>1.0);Value::Void},
+   "DisablePhysicsSimulation"=>{thing.fall=None;Value::Void},
+   "FreezePhysics"=>{if let Some(fall)=&mut thing.fall{*fall=Fall::default();fall.held=true;}Value::Void},
+   "SetPhysicsStatic"=>{thing.rooted=args.first().is_none_or(Value::truth);Value::Void},
+   "SetPhysicsFriction"=>{if let Some(fall)=&mut thing.fall{fall.grip=args.first().map(Value::float);}Value::Void},
+   "SetPhysicsVelocity"=>{
+    let speed:[f64;3]=args.first().and_then(Value::as_vector).unwrap_or_else(||std::array::from_fn(|i|args.get(i).map_or(0.0,Value::float)));
+    if let Some(fall)=thing.fall.as_mut().filter(|_|speed.iter().all(|n|n.is_finite())){fall.wake();fall.speed=speed;}
+    Value::Void
+   },
+   "IsPhysicsSimulationEnabled"=>truth(thing.fall.is_some()),
+   "IsPhysicsFreezed"=>truth(thing.fall.as_ref().is_none_or(Fall::still)),
+   "SetFloatage"=>{thing.floats=args.first().is_some_and(|much|much.float()>1.0);if let Some(fall)=&mut thing.fall{fall.wake();}Value::Void},
    "PushIgnoreEnergy"=>{thing.spared+=1;Value::Void},
    "PopIgnoreEnergy"=>{thing.spared=thing.spared.saturating_sub(1);Value::Void},
    "IsWaiting"=>truth(matches!(thing.actions.front(),Some(Action::Wait(_)))),
@@ -8349,7 +8360,7 @@ mod tests {
   let stage=scripts.stage();
   assert_eq!([81,82,83].map(|id|stage.thing(id).unwrap().position[2]),[-100.0,-50.0,-200.0]);
   // The wall of an upper storey comes down by the height it begins at, stays where it is while frozen, and then goes through the ground.
-  stage.lows.insert("wall.e4p".into(),150.0);
+  stage.shapes.insert("wall.e4p".into(),Shape::new([[-20.0,-20.0,150.0],[20.0,20.0,250.0]],RigidBody::default()));
   stage.add(Thing::new(84,"wall","wall.e4p",OBJECT,[20.0,20.0,-100.0]));
   for call in ["EnablePhysicsSimulation","FreezePhysics"]{stage.method(84,call,&[]);}
   scripts.step(0.1);

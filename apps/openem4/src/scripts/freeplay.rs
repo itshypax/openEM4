@@ -619,7 +619,7 @@ impl Stage {
      if now<culprit.next&&!safe{return Some(true);}
      let place=self.cushion_place(house)?;
      let person=self.thing_mut(who)?;
-     (person.position,person.house,person.falling)=([place[0],place[1],at[2]],None,Some(0.0));
+     (person.position,person.house,person.fall)=([place[0],place[1],at[2]],None,Some(Fall::default()));
      self.changes.push(Change::Moved(who));
      return Some(true);
     }
@@ -753,7 +753,7 @@ impl Stage {
  }
  /// Somebody no longer wants to die.
  fn calmed(&mut self,who:u64){
-  if let Some(person)=self.thing_mut(who){(person.behaviour,person.falling)=(0,None);person.actions.clear();person.path=None;}
+  if let Some(person)=self.thing_mut(who){(person.behaviour,person.fall)=(0,None);person.actions.clear();person.path=None;}
   self.freeplay.litter.push((self.seconds+LITTER,vec![who]));
   self.tell("Die Person ist in Sicherheit.".into());
  }

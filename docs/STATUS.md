@@ -246,7 +246,9 @@ A thing can burn at the places its prototype names, each as hot as `materials.xm
 
 ### Physics
 
-After `StartPhysicsEvent` the mission hears back in `OnPhysicsEvent`, counted in thirtieths of a second as a comment in mission 8 has it, and an object whose physics a script switches on falls straight down to the ground or, with `SetFloatage`, onto the water; it does not tumble or push anything.
+After `StartPhysicsEvent` the mission hears back in `OnPhysicsEvent`, counted in thirtieths of a second as a comment in mission 8 has it, and an object whose physics a script switches on is left to its weight. It falls to the ground or, with `SetFloatage`, onto the water, tips over, slides or rolls, and comes to rest, which `IsPhysicsFreezed` tells. Its prototype says what it weighs, how it grips and bounces, and whether it is a box, a ball or a cylinder; its size is that of its model. `ApplyForce` pushes it at a place of the world, and `SetPhysicsVelocity`, `SetPhysicsFriction`, `SetPhysicsStatic`, `GetPhysicsMass`, `GetPhysicsLinearVelocity` and the calls for its position work too.
+
+A force counts as newtons that last a thirtieth of a second. That is concluded from the forces and masses in missions 1, 2, 17 and 20 and was not measured in the game. Bodies touch the ground and the water. Things that are loose from the start, 56 kinds such as pylons, barrels, bicycles and crates, also push each other aside, as if they were balls. Nothing lands on a roof or piles up, persons and vehicles are not thrown, and `OnCollision` is not called.
 
 ### Paths and hoses
 
@@ -370,7 +372,7 @@ Heat hurts whoever stands in it, vehicles and a carrier's shoulder excepted. The
 
 An explosion hits everybody within the radius its material names, hardest in the middle. Whoever falls drops the hose and the person he carries, takes no more orders and waits for a paramedic, and the mission hears of it. How fast health goes is a guess that mission 9 narrows down, where bystanders have to outlast the drive to a burning bank, and how steeply a blast falls off is another. The walls of a house keep a blast and a contamination from who is on the other side, unless the house itself is their source; that is a guess too, and an open door changes nothing. Heat goes through walls.
 
-A blast moves and breaks no things yet, a vehicle that blows up shows the explosion its prototype names but keeps its looks, and the smoke of a wreck that is out is not shown.
+A blast throws the loose things around it, but breaks neither walls nor windows. A vehicle that blows up shows the explosion its prototype names but keeps its looks, and the smoke of a wreck that is out is not shown.
 
 ### Crashes
 

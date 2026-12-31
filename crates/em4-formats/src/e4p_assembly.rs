@@ -160,6 +160,17 @@ pub fn flies(bytes:&[u8])->bool{number(bytes,"AnimalRole").is_some_and(|role|(7.
 pub fn seats(bytes:&[u8])->(u32,u32){(number(bytes,"NumPassengers").unwrap_or(0),number(bytes,"NumTransports").unwrap_or(0))}
 /// A name as it stands in the file in front of its value.
 fn key(name:&str)->Vec<u8>{(name.len() as u32).to_le_bytes().into_iter().chain(name.encode_utf16().flat_map(u16::to_le_bytes)).collect()}
+/// What a prototype weighs, in kilograms, how it slides, bounces and rolls, what shape it has for that (1 a box, 2 a
+/// ball, 3 and 4 a cylinder), and whether its objects can be knocked about from the start.
+#[derive(Debug,Clone,Copy,Default,PartialEq)]
+pub struct RigidBody {pub class:u32,pub mass:f32,pub friction:f32,pub bounce:f32,pub roll:f32,pub movable:bool}
+pub fn body(bytes:&[u8])->Option<RigidBody>{
+ let find=|from:usize,name:&str|{let key=key(name);bytes[from..].windows(key.len()).position(|window|window==key).map(|hit|from+hit+key.len())};
+ let start=find(0,"RigidBody")?;
+ let float=|name:&str|find(start,name).and_then(|end|value_float(bytes,end)).unwrap_or(0.0);
+ let whole=|name:&str|find(start,name).and_then(|end|value_int(bytes,end)).unwrap_or(0);
+ Some(RigidBody{class:whole("class"),mass:float("mass"),friction:float("friction"),bounce:float("bounce"),roll:float("rollfrict"),movable:whole("Enabled")==1})
+}
 /// Where the doors of a house that can be entered sit on it, those that lead outside (`Entrance` 1).
 pub fn entrances(bytes:&[u8])->Vec<[f32;3]>{
  let find=|from:usize,name:&str|{let key=key(name);bytes.get(from..)?.windows(key.len()).position(|window|window==key).map(|hit|from+hit+key.len())};
@@ -371,6 +382,14 @@ mod tests{
  fn floatfield(key:&str,val:f32,b:&mut Vec<u8>){
   b.extend_from_slice(&(key.len() as u32).to_le_bytes());for c in key.encode_utf16(){b.extend_from_slice(&c.to_le_bytes());}
   b.extend_from_slice(&2u32.to_le_bytes());b.extend_from_slice(&val.to_le_bytes());
+ }
+ #[test]fn a_body_is_read_behind_its_name(){
+  let mut b=Vec::new();
+  floatfield("mass",3.0,&mut b);b.extend(key("RigidBody"));b.extend([1,0,0,0,1,0,0,0]);b.extend(key("Geom"));b.extend([0,0,0,0,14,0,0,0]);
+  for (name,value) in [("class",3u32),("Enabled",1)]{b.extend(key(name));b.extend(1u32.to_le_bytes());b.extend(value.to_le_bytes());}
+  for (name,value) in [("mass",10.0),("friction",30.0),("bounce",0.2),("rollfrict",0.25)]{floatfield(name,value,&mut b);}
+  assert_eq!(body(&b),Some(RigidBody{class:3,mass:10.0,friction:30.0,bounce:0.2,roll:0.25,movable:true}));
+  assert_eq!(body(b"nothing"),None);
  }
  #[test]fn the_type_of_a_vehicle_is_its_task_type(){
   let mut b=Vec::new();strfield("ModelName","mod:Models/a.V3O",&mut b);

@@ -17,7 +17,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **88 %** |
-| [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **85 %** |
+| [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **95 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
@@ -77,7 +77,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Commands with their icons, targets, priorities and pointers, and windows of a mod's own that can be clicked and written in | Several of the windows were seen in pictures only, nobody has played with them |
 | Action lists, triggers, timers, objectives and briefings; things that show another model, such as a broken window | |
 | English texts where a mod has no German ones | |
-| Fleet, dispatch desks, alarm and radio status of AUBPlus | Physics is falling and floating only, nothing tumbles |
+| Fleet, dispatch desks, alarm and radio status of AUBPlus | Things fall, tip over and roll, but do not pile up or call `OnCollision` |
 
 ### Incidents
 
@@ -85,7 +85,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 |---|---|
 | Fires that spread by the materials of the game; extinguisher, hose, hydrant, foam and cannon | How fast a fire spreads is a guess |
 | Treatment, triage, stretcher and the drive to hospital | How fast health goes is a guess |
-| Trapped people, crashes, trees and derailed trams | A blast moves and breaks no things |
+| Trapped people, crashes, trees and derailed trams | A blast throws loose things but breaks no walls or windows |
 | Hazardous materials with suits and decontamination; walls of houses keep them and a blast out | Open doors and windows let nothing through |
 | Gangsters, marksmen, riots, road blocks and water cannon | Vehicles that blow up keep their looks |
 | Scenes, budget, rating and awards of the campaign | |
