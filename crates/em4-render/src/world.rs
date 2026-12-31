@@ -102,7 +102,23 @@ struct Model {
 /// What a particle does to what is behind it.
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub enum Air {Covers,Adds,Bends}
-struct Cloud {texture:TextureId,air:Air,particles:wgpu::Buffer,room:u32,count:u32}
+struct Cloud {texture:TextureId,air:Air,particles:Vec<Particle>,room:u32}
+/// How thick the slices of the air are, in units, that are drawn from the farthest to the nearest.
+const SLICE:f32=60.0;
+/// By how much flames count as nearer, or a fire would vanish in the smoke it makes itself. Smoke farther in front still covers them.
+const AHEAD:f32=240.0;
+/// The order in which particles are drawn: from far to near, but in one slice those with the same picture together. Then come those
+/// that bend what is behind them. Gives the particles and which of them belong to which cloud.
+fn sorted(clouds:&[Cloud],eye:[f32;3],ahead:[f32;3])->(Vec<Particle>,Vec<(usize,Range<u32>)>){
+ let away=|p:&Particle|(0..3).map(|i|(p.transform[3][i]-eye[i])*ahead[i]).sum::<f32>();
+ let mut order:Vec<(bool,i32,usize,f32,&Particle)>=clouds.iter().enumerate().flat_map(|(n,cloud)|cloud.particles.iter().map(move |p|{let away=away(p)-if cloud.air==Air::Adds{AHEAD}else{0.0};(cloud.air==Air::Bends,if cloud.air==Air::Bends{0}else{-(away/SLICE) as i32},n,-away,p)})).collect();
+ order.sort_by(|a,b|(a.0,a.1,a.2).cmp(&(b.0,b.1,b.2)).then(a.3.total_cmp(&b.3)));
+ let mut runs:Vec<(usize,Range<u32>)>=Vec::new();
+ for (at,&(_,_,cloud,..)) in order.iter().enumerate() {
+  match runs.last_mut(){Some((last,range)) if *last==cloud=>range.end+=1,_=>runs.push((cloud,at as u32..at as u32+1))}
+ }
+ (order.into_iter().map(|one|*one.4).collect(),runs)
+}
 struct Pipelines {solid:wgpu::RenderPipeline,shiny:wgpu::RenderPipeline,water:wgpu::RenderPipeline,glass:[wgpu::RenderPipeline;2],blended:[wgpu::RenderPipeline;2],pane:wgpu::RenderPipeline,glow:wgpu::RenderPipeline,lamp:wgpu::RenderPipeline,terrain:wgpu::RenderPipeline,
  smoke:wgpu::RenderPipeline,fire:wgpu::RenderPipeline,haze:wgpu::RenderPipeline,fall:wgpu::RenderPipeline}
 /// The picture with more than one sample a pixel, and what draws the shadows: of whole surfaces, of those with holes, plain and shiny, and of the ground.
@@ -124,7 +140,7 @@ const SHADOW:wgpu::TextureFormat=wgpu::TextureFormat::Depth16Unorm;
 /// its own, and with hundreds of them a picture the memory of the process grew by megabytes a second.
 #[derive(Default)]
 struct Uploads {bytes:Vec<u8>,targets:Vec<(Target,u64,std::ops::Range<usize>)>,buffer:Option<wgpu::Buffer>}
-enum Target {Vertices(usize),Instances(usize),Particles(usize)}
+enum Target {Vertices(usize),Instances(usize),Particles}
 impl Uploads {
  fn add(&mut self,target:Target,offset:u64,bytes:&[u8]){
   let from=self.bytes.len();
@@ -159,7 +175,10 @@ pub struct WorldRenderer {
  pub flow:f32,
  /// The lights that move about, those that count most first.
  pub spots:Vec<Spot>,
- textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,terrain:Option<Terrain>,
+ textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,
+ /// All particles in the order they are drawn, and which cloud each run of them is from.
+ air:Option<wgpu::Buffer>,runs:Vec<(usize,Range<u32>)>,
+ terrain:Option<Terrain>,
  /// Bytes of textures that were handed over and not sent off yet.
  waiting:usize,
  /// The buffer that takes the next models, how full it is, and what of that has yet to be sent.
@@ -324,7 +343,7 @@ impl WorldRenderer {
   let (depth,behind)=(screen_view(device,&gpu.config,DEPTH,1),behind(device,&gpu.config));
   let pipes=pipelines(device,gpu.config.format,[&camera_layout,&texture_layout,&shiny_layout,&floor_layout],1).0;
   Ok(Self{pipes,modern:None,shadow,sun:(SUN,0.0),ground:0.0,gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   night:0.0,flow:0.0,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),terrain:None,uploads:Uploads::default()})
+   night:0.0,flow:0.0,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),air:None,runs:Vec::new(),terrain:None,uploads:Uploads::default()})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -550,17 +569,25 @@ impl WorldRenderer {
 
  /// Room for particles that share one picture.
  pub fn add_cloud(&mut self,texture:TextureId,air:Air,room:u32)->CloudId{
-  let particles=self.gpu.device.create_buffer(&wgpu::BufferDescriptor{label:Some("particles"),size:u64::from(room.max(1))*std::mem::size_of::<Particle>() as u64,
-   usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-  self.clouds.push(Cloud{texture,air,particles,room,count:0});
+  self.clouds.push(Cloud{texture,air,particles:Vec::new(),room});
   CloudId(self.clouds.len()-1)
  }
  /// The particles a cloud shows from now on; those it has no room for are left out.
  pub fn set_cloud(&mut self,cloud:CloudId,particles:&[Particle]){
   let c=&mut self.clouds[cloud.0];
-  let shown=&particles[..particles.len().min(c.room as usize)];
-  c.count=shown.len() as u32;
-  if !shown.is_empty(){self.uploads.add(Target::Particles(cloud.0),0,bytemuck::cast_slice(shown));}
+  c.particles.clear();
+  c.particles.extend(&particles[..particles.len().min(c.room as usize)]);
+ }
+ fn sort_air(&mut self,eye:[f32;3],ahead:[f32;3]){
+  let (particles,runs)=sorted(&self.clouds,eye,ahead);
+  self.runs=runs;
+  if particles.is_empty(){return;}
+  let bytes:&[u8]=bytemuck::cast_slice(&particles);
+  if self.air.as_ref().is_none_or(|buffer|buffer.size()<bytes.len() as u64) {
+   self.air=Some(self.gpu.device.create_buffer(&wgpu::BufferDescriptor{label:Some("particles"),size:(bytes.len() as u64).next_power_of_two(),
+    usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false}));
+  }
+  self.uploads.add(Target::Particles,0,bytes);
  }
  /// The commands that bring everything to where it belongs since the last picture.
  fn copies(&mut self)->wgpu::CommandBuffer{
@@ -575,7 +602,7 @@ impl WorldRenderer {
    };
    self.gpu.queue.write_buffer(&buffer,0,&up.bytes);
    for (target,offset,range) in up.targets.drain(..) {
-    let (to,from)=match target{Target::Vertices(i)=>{let span=&self.models[i].vertices;(&*span.buffer,span.range.start)},Target::Instances(i)=>{let span=&self.models[i].instances;(&*span.buffer,span.range.start)},Target::Particles(i)=>(&self.clouds[i].particles,0)};
+    let Some((to,from))=(match target{Target::Vertices(i)=>{let span=&self.models[i].vertices;Some((&*span.buffer,span.range.start))},Target::Instances(i)=>{let span=&self.models[i].instances;Some((&*span.buffer,span.range.start))},Target::Particles=>self.air.as_ref().map(|air|(air,0))}) else{continue};
     encoder.copy_buffer_to_buffer(&buffer,range.start as u64,to,from+offset,range.len() as u64);
    }
    up.bytes.clear();
@@ -618,6 +645,7 @@ impl WorldRenderer {
  }
  /// Draws the world, then lets `overlay` add its own passes on top of the same frame, such as a user interface.
  pub fn render(&mut self,view_proj:Mat4,eye:[f32;3],ahead:[f32;3],overlay:impl FnOnce(&wgpu::Device,&wgpu::Queue,&mut wgpu::CommandEncoder,&wgpu::TextureView))->Result<(),wgpu::SurfaceError>{
+  self.sort_air(eye,ahead);
   let copies=self.copies();
   let frame=match self.gpu.surface.get_current_texture() {
    Ok(frame)=>frame,
@@ -641,7 +669,7 @@ impl WorldRenderer {
   let clear:[f64;3]=std::array::from_fn(|i|f64::from(sky[i]+(color[i]-sky[i])*(1.0-(-w.fog*8.0).exp())));
   let mut encoder=self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("world frame")});
   if let Some(modern)=self.modern.as_ref().filter(|_|hard>0.0){self.cast(&mut encoder,modern,shadow);}
-  let hot:Vec<&Cloud>=self.clouds.iter().filter(|c|c.air==Air::Bends&&c.count>0).collect();
+  let (hot,air):(Vec<_>,Vec<_>)=self.runs.iter().map(|(cloud,range)|(&self.clouds[*cloud],range.clone())).partition(|(cloud,_)|cloud.air==Air::Bends);
   // With more samples a pixel the picture is drawn elsewhere, and each pass ends with bringing it to the window.
   let (picture,window)=self.modern.as_ref().map_or((&view,None),|modern|(&modern.picture,Some(&view)));
   let store=if window.is_none()||self.behind.is_some()&&!hot.is_empty(){wgpu::StoreOp::Store}else{wgpu::StoreOp::Discard};
@@ -678,13 +706,12 @@ impl WorldRenderer {
      }
     }
    }
-   // shortcut: the clouds are drawn one after the other, so smoke of one kind covers that of another; sort them together once that shows.
-   for (pipeline,air) in [(&self.pipes.smoke,Air::Covers),(&self.pipes.fire,Air::Adds)] {
-    pass.set_pipeline(pipeline);
-    for c in self.clouds.iter().filter(|c|c.air==air&&c.count>0) {
+   if let Some(buffer)=self.air.as_ref().filter(|_|!air.is_empty()) {
+    pass.set_vertex_buffer(0,buffer.slice(..));
+    for (c,range) in air {
+     pass.set_pipeline(if c.air==Air::Covers{&self.pipes.smoke}else{&self.pipes.fire});
      pass.set_bind_group(1,&self.textures[c.texture.0].bind,&[]);
-     pass.set_vertex_buffer(0,c.particles.slice(..));
-     pass.draw(0..6,0..c.count);
+     pass.draw(0..6,range);
     }
    }
    if let Some(texture)=self.textures.first().filter(|_|drops+flakes>0) {
@@ -696,7 +723,7 @@ impl WorldRenderer {
   if let Some(behind)=self.behind.as_ref().filter(|_|!hot.is_empty()) {
    encoder.copy_texture_to_texture(frame.texture.as_image_copy(),behind.as_image_copy(),behind.size());
    let copy=behind.create_view(&Default::default());
-   let binds:Vec<_>=hot.iter().map(|c|self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("hot air"),layout:&self.shiny_layout,entries:&[
+   let binds:Vec<_>=hot.iter().map(|(c,_)|self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("hot air"),layout:&self.shiny_layout,entries:&[
     wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&self.textures[c.texture.0].view)},
     wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&self.sampler)},
     wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&copy)}]})).collect();
@@ -707,10 +734,10 @@ impl WorldRenderer {
     timestamp_writes:None,occlusion_query_set:None});
    pass.set_pipeline(&self.pipes.haze);
    pass.set_bind_group(0,&self.camera_bind,&[]);
-   for (c,bind) in hot.iter().zip(&binds) {
+   if let Some(buffer)=&self.air{pass.set_vertex_buffer(0,buffer.slice(..));}
+   for ((_,range),bind) in hot.iter().zip(&binds) {
     pass.set_bind_group(1,bind,&[]);
-    pass.set_vertex_buffer(0,c.particles.slice(..));
-    pass.draw(0..6,0..c.count);
+    pass.draw(0..6,range.clone());
    }
   }
   overlay(&self.gpu.device,&self.gpu.queue,&mut encoder,&view);
@@ -733,6 +760,14 @@ mod tests {
   assert_eq!([at(10.0,20.0),at(6.0,20.0),at(11.0,22.0)],[[0.0,0.0],[1.0,0.0],[0.0,1.0]]);
   assert_eq!((u[3],colour[3]),(5.0+CLEARANCE,2.0));
   assert!(Spot{across:[-8.0,0.0],..spot}.numbers().is_none());
+ }
+ #[test] fn particles_come_from_far_to_near_and_hot_air_last(){
+  let at=|x:f32|{let mut transform=[[0.0;4];4];transform[3]=[x,0.0,0.0,1.0];Particle{transform,tint:[0.0;4]}};
+  let cloud=|air:Air,places:&[f32]|Cloud{texture:TextureId(0),air,particles:places.iter().map(|&x|at(x)).collect(),room:9};
+  let clouds=[cloud(Air::Bends,&[900.0]),cloud(Air::Covers,&[100.0,500.0,510.0]),cloud(Air::Adds,&[300.0+AHEAD,505.0+AHEAD,310.0])];
+  let (particles,runs)=sorted(&clouds,[0.0;3],[1.0,0.0,0.0]);
+  assert_eq!(particles.iter().map(|p|p.transform[3][0]).collect::<Vec<_>>(),[510.0,500.0,505.0+AHEAD,300.0+AHEAD,100.0,310.0,900.0]);
+  assert_eq!(runs,[(1,0..2),(2,2..4),(1,4..5),(2,5..6),(0,6..7)]);
  }
  #[test] fn half_image_averages_and_handles_odd_sizes(){
   let (w,h,p)=half_image(2,2,&[0,0,0,255, 100,0,0,255, 0,200,0,255, 100,200,0,255]);

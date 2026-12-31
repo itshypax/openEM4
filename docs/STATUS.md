@@ -56,7 +56,7 @@ A house that can be entered is drawn in two parts, its floor with the furniture,
 
 ### Limits of the effects
 
-Particles are there for fire, for the water of a hose or an extinguisher, for objects of particles and for what scripts start. A fire counts as burning since the game began, so the puff of smoke it starts with does not show, and a layer that goes on is in full swing at once, whatever its delay says; smoke is not sorted by distance.
+Particles are there for fire, for the water of a hose or an extinguisher, for objects of particles and for what scripts start. A fire counts as burning since the game began, so the puff of smoke it starts with does not show, and a layer that goes on is in full swing at once, whatever its delay says. Particles are drawn from far to near. Flames count as six metres nearer than they are, or a fire would vanish in its own smoke; that distance is a guess.
 
 Particles turn at the speed the files give them, taken as radians a second. Layers with `haze` bend what is behind them: their picture is only an alpha, and where that changes the picture behind is shifted, by an amount that is a guess because no file names one. Where a window cannot be copied from, that layer is left out.
 
