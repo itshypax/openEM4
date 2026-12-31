@@ -1,7 +1,7 @@
 //! Changes what a map has besides its objects: the ground, its areas, triggers and paths, the weather and the first view.
 //! Every other byte stays, as in `e4m_write`.
 use std::{collections::HashSet,io};
-use crate::{e4m::{self,bad_map,f32_at,line_at,narrow_at,records,text_at,u32_at,Area,Course,Gate,Halt,Medium,Path,Sky,SpawnPoint,Stop,Trigger,View,Waits,BRIDGE_POINT,GATE_LONG,HALT,RECORD},e4m_write::{floats,free_id,head,narrow,numbers,wide}};
+use crate::{e4m::{self,bad_map,f32_at,line_at,narrow_at,records,text_at,u32_at,Area,Course,Gate,Halt,Liquid,Medium,Path,Sky,SpawnPoint,Stop,Trigger,View,Waits,BRIDGE_POINT,GATE_LONG,HALT,LIQUID,RECORD},e4m_write::{floats,free_id,head,narrow,numbers,wide}};
 
 const AREA:u32=64;
 const PATH:u32=256;
@@ -9,13 +9,15 @@ const TRIGGER:u32=2048;
 const SPAWN:u32=16384;
 const WAITING:u32=65536;
 const AMBIENCE:u32=0x20000;
+/// Stands in for the cameras, which have no kind of their own.
+const CAMERAS:u32=u32::MAX;
 /// How long the record of a waiting point is behind its box.
 const WAITING_LONG:usize=53;
 /// The same for a bridge point.
 const BRIDGE_LONG:usize=94;
 /// The lists behind the objects and the water in the order they stand in, each with its count in front. The two zeros
 /// are numbers of another use: the second is 12 in maps nobody has drawn on yet, else both are 0.
-const LISTS:[u32;8]=[AREA,PATH,128,0,0,TRIGGER,4096,SPAWN];
+const LISTS:[u32;9]=[LIQUID,AREA,PATH,128,0,0,TRIGGER,4096,SPAWN];
 
 #[derive(Debug,Clone,PartialEq)]
 pub enum Shape {
@@ -29,6 +31,8 @@ pub enum Shape {
  Spawn{vehicles:bool,every:f32,path:String,cast:Vec<(String,f32)>,taxi:Option<bool>},
  /// Two points: the place, and one in the direction they look.
  Wait{waits:Waits,reach:f32,chance:f32,seconds:f32,spread:f32,radius:f32},
+ /// The outline of a lake, or the course of a river with how far it reaches to each side. All points lie at the level of the water.
+ Water{level:f32,half_width:Option<f32>,look:String},
  /// Two points: where people wait for the bus or the taxi, and where it stands.
  Halt{taxi:bool},
  /// Two points: the place, and one the way they drive. Goes to `Drawing::gates`, for the map has these without an id.
@@ -56,6 +60,8 @@ pub struct Drawing {
  /// With the picture that says how light it is at each hour.
  pub weather:Option<(Sky,String)>,
  pub view:Option<View>,
+ /// All cameras of the map, in place of those it has. Their names are of ASCII and not empty.
+ pub cameras:Option<Vec<(String,View)>>,
 }
 
 /// How far the box reaches above the highest point.
@@ -67,6 +73,8 @@ impl From<&SpawnPoint> for Line {fn from(point:&SpawnPoint)->Self{Self{id:Some(p
  shape:Shape::Spawn{vehicles:point.vehicles,every:point.interval,path:point.path.clone(),cast:point.prototypes.iter().cloned().zip(point.chances.iter().copied()).collect(),taxi:point.taxi}}}}
 impl From<&Stop> for Line {fn from(stop:&Stop)->Self{Self{id:Some(stop.id),name:stop.name.clone(),points:vec![stop.position,std::array::from_fn(|i|stop.position[i]+stop.towards[i]*stop.reach)],
  shape:Shape::Wait{waits:stop.waits,reach:stop.reach,chance:stop.chance,seconds:stop.seconds,spread:stop.spread,radius:stop.radius}}}}
+impl From<&Liquid> for Line {fn from(water:&Liquid)->Self{Self{id:Some(water.id),name:water.name.clone(),points:water.points.clone(),
+ shape:Shape::Water{level:water.points.first().map_or(0.0,|p|p[2]),half_width:water.half_width,look:water.material.clone()}}}}
 impl From<&Halt> for Line {fn from(halt:&Halt)->Self{Self{id:Some(halt.id),name:halt.name.clone(),points:vec![halt.kerb,halt.road],shape:Shape::Halt{taxi:halt.taxi}}}}
 impl From<&Gate> for Line {fn from(gate:&Gate)->Self{
  let shape=Shape::Gate{leaves:gate.leaves,medium:gate.medium,reach:gate.reach,kind:gate.kind};
@@ -96,9 +104,13 @@ impl Line {
   let (Shape::Gate{leaves,medium,reach,kind},&[position,to])=(&self.shape,&self.points[..]) else{return None};
   Some(Gate{leaves:*leaves,medium:*medium,position,towards:towards(position,to),reach:*reach,kind:*kind})
  }
- fn kind(&self)->u32{match self.shape{Shape::Area{..}=>AREA,Shape::Trigger{..}=>TRIGGER,Shape::Path{..}=>PATH,Shape::Spawn{..}=>SPAWN,Shape::Wait{..}=>WAITING,Shape::Halt{..}=>HALT,Shape::Gate{..}=>0}}
+ pub fn liquid(&self)->Option<Liquid>{
+  let Shape::Water{half_width,look,..}=&self.shape else{return None};
+  Some(Liquid{name:self.name.clone(),id:self.id.unwrap_or(0),points:self.points.clone(),half_width:*half_width,material:look.clone()})
+ }
+ fn kind(&self)->u32{match self.shape{Shape::Area{..}=>AREA,Shape::Trigger{..}=>TRIGGER,Shape::Path{..}=>PATH,Shape::Spawn{..}=>SPAWN,Shape::Wait{..}=>WAITING,Shape::Water{..}=>LIQUID,Shape::Halt{..}=>HALT,Shape::Gate{..}=>0}}
  /// How many points it has at least.
- pub fn least(&self)->usize{match self.shape{Shape::Spawn{..}=>1,Shape::Path{..}|Shape::Wait{..}|Shape::Halt{..}|Shape::Gate{..}=>2,_=>3}}
+ pub fn least(&self)->usize{match self.shape{Shape::Spawn{..}=>1,Shape::Water{half_width:Some(_),..}|Shape::Path{..}|Shape::Wait{..}|Shape::Halt{..}|Shape::Gate{..}=>2,_=>3}}
  /// Whether its points can be more or fewer.
  pub fn grows(&self)->bool{!matches!(self.shape,Shape::Spawn{..}|Shape::Wait{..}|Shape::Halt{..}|Shape::Gate{..})}
  /// Sets another point. The stretch it divides is followed as far to the right as before on both sides of it.
@@ -227,6 +239,18 @@ impl Line {
     numbers(&[u32::from(*taxi)],&mut out);
     out.push(old.and_then(|old|old.last().copied()).unwrap_or(1));
    }
+   Shape::Water{half_width,look,..}=>{
+    let at=old.map(|_|body+4);
+    floats(&bounds,&mut out);
+    numbers(&[0x105],&mut out);
+    line(half_width.is_none(),255,at,&mut out);
+    // Of a lake the first number is 150 in most maps, and the second 50. What they say is not known.
+    let (first,second)=match rest(at){Some(rest)=>(f32_at(old?,rest)?,f32_at(old?,rest+4)?),None=>(150.0,50.0)};
+    floats(&[half_width.unwrap_or(first),second],&mut out);
+    numbers(&[u32::from(half_width.is_some())],&mut out);
+    narrow(look,&mut out);
+    out.extend(old.and_then(|old|old.last_chunk::<6>()).unwrap_or(&[1,200,0,0,0,1]));
+   }
    Shape::Gate{..}=>return None,
   }
   Some(out)
@@ -273,7 +297,7 @@ pub fn redraw(bytes:&[u8],drawing:&Drawing)->io::Result<Vec<u8>>{
  let mut out=bytes.to_vec();
  // From the back to the front, so that what is still to come stays where it is.
  if let Some(view)=drawing.view {
-  let at=from+e4m::view_place(&bytes[from..]).ok_or_else(||bad_map("the map has no first view"))?;
+  let at=from+e4m::view_place(&bytes[from..]).ok_or_else(||bad_map("the map has no first view"))?[0];
   let mut new=Vec::new();
   floats(&[view.eye[0],view.eye[1],view.eye[2],view.yaw,view.pitch],&mut new);
   out[at..at+20].copy_from_slice(&new);
@@ -305,8 +329,19 @@ pub fn redraw(bytes:&[u8],drawing:&Drawing)->io::Result<Vec<u8>>{
   if let Some(hour)=drawing.hour{out[at..at+12].copy_from_slice(&hour.iter().flat_map(|part|part.to_le_bytes()).collect::<Vec<_>>());}
   Ok(())
  };
+ let cameras=|out:&mut Vec<u8>|->io::Result<()>{
+  let Some(cameras)=&drawing.cameras else{return Ok(())};
+  let [view,end]=e4m::view_place(&bytes[from..]).ok_or_else(||bad_map("the map has no first view"))?;
+  if cameras.len()>64||cameras.iter().any(|(name,_)|name.is_empty()||name.len()>64||!name.bytes().all(|c|(32..127).contains(&c))){return Err(bad_map("a camera has a name that cannot be written"));}
+  let mut new=Vec::new();
+  numbers(&[cameras.len() as u32],&mut new);
+  for (name,view) in cameras{narrow(name,&mut new);floats(&[view.eye[0],view.eye[1],view.eye[2],view.yaw,view.pitch,0.0],&mut new);}
+  out.splice(from+view+24..from+end,new);
+  Ok(())
+ };
  let mut free=free_id(bytes,next);
- for kind in [HALT,WAITING,0,SPAWN,TRIGGER,PATH,AREA] {
+ for kind in [HALT,CAMERAS,WAITING,0,SPAWN,TRIGGER,PATH,AREA,LIQUID] {
+  if kind==CAMERAS{cameras(&mut out)?;continue;}
   if kind==0{weather(&mut out)?;gates(&mut out)?;continue;}
   if !drawing.lines.iter().any(|line|line.kind()==kind)&&(drawing.erased.is_empty()||!heads(bytes,from,kind).iter().any(|head|drawing.erased.contains(&head.0))){continue;}
   let list=list(bytes,from,kind).ok_or_else(||bad_map(if matches!(kind,WAITING|HALT){"this map has no place for waiting points and halts"}else{"the areas and paths of this map could not be read"}))?;
@@ -402,6 +437,32 @@ mod tests {
   if let Shape::Spawn{cast,taxi,..}=&mut from.shape{cast.pop();*taxi=Some(true);}
   let less=e4m::parse(&redraw(&full,&Drawing{lines:vec![from],erased:[stop.id.unwrap()].into(),..Drawing::default()}).unwrap()).unwrap();
   assert_eq!((less.stops.len(),less.spawn_points[0].prototypes.len(),less.spawn_points[0].taxi),(0,1,Some(true)));
+ }
+ #[test] fn cameras_are_set_and_taken_away(){
+  let eye=|z:f32|View{eye:[1.0,2.0,z],yaw:10.0,pitch:40.0};
+  // One below the height 0 is found again as well.
+  let cameras=vec![("cs1".to_string(),eye(-90.0)),("film".to_string(),eye(900.0))];
+  let full=redraw(&bare(),&Drawing{cameras:Some(cameras.clone()),view:Some(eye(-20.0)),..Drawing::default()}).unwrap();
+  let map=e4m::parse(&full).unwrap();
+  assert_eq!((&map.cameras,map.view,map.talk.default.as_str()),(&cameras,Some(eye(-20.0)),"Default"));
+  assert_eq!(redraw(&full,&Drawing{cameras:Some(cameras),..Drawing::default()}).unwrap(),full);
+  assert!(e4m::parse(&redraw(&full,&Drawing{cameras:Some(Vec::new()),..Drawing::default()}).unwrap()).unwrap().cameras.is_empty());
+  assert!(redraw(&full,&Drawing{cameras:Some(vec![(String::new(),eye(9.0))]),..Drawing::default()}).is_err());
+ }
+ #[test] fn water_is_drawn_changed_and_taken_away(){
+  let water=|points:&[[f32;3]],half_width:Option<f32>,look:&str|Line{id:None,name:"wet".into(),points:points.to_vec(),shape:Shape::Water{level:-5.0,half_width,look:look.into()}};
+  let lake=water(&[[0.0,0.0,-5.0],[90.0,0.0,-5.0],[90.0,90.0,-5.0]],None,"Liquid10");
+  let river=water(&[[0.0,0.0,-5.0],[900.0,0.0,-5.0]],Some(300.0),"River2");
+  let full=redraw(&bare(),&Drawing{lines:vec![lake,river],..Drawing::default()}).unwrap();
+  let map=e4m::parse(&full).unwrap();
+  assert_eq!(map.liquids.iter().map(|water|(water.points.len(),water.half_width,water.material.as_str())).collect::<Vec<_>>(),[(3,None,"Liquid10"),(2,Some(300.0),"River2")]);
+  let same:Vec<Line>=map.liquids.iter().map(Line::from).collect();
+  assert_eq!(redraw(&full,&Drawing{lines:same.clone(),..Drawing::default()}).unwrap(),full);
+  let mut wide=same[1].clone();
+  wide.points.push([900.0,900.0,-5.0]);
+  wide.shape=Shape::Water{level:-5.0,half_width:Some(80.0),look:"River4".into()};
+  let less=e4m::parse(&redraw(&full,&Drawing{lines:vec![wide],erased:[map.liquids[0].id].into(),..Drawing::default()}).unwrap()).unwrap();
+  assert_eq!((less.liquids.len(),less.liquids[0].points.len(),less.liquids[0].half_width,less.liquids[0].material.as_str()),(1,3,Some(80.0),"River4"));
  }
  #[test] fn halts_gates_and_the_hour_are_set_changed_and_taken_away(){
   let halt=Line{id:None,name:"bus".into(),points:vec![[10.0,20.0,3.0],[260.0,20.0,3.0]],shape:Shape::Halt{taxi:false}};

@@ -1,7 +1,7 @@
 //! Changes a map: places, moves, turns and removes its objects. Nothing of the game is written; the changed map goes to a folder
 //! of openEM4 and says which game or mod it belongs to.
 use std::{collections::{BTreeSet,HashMap,HashSet},fs,path::{Path,PathBuf}};
-use em4_formats::{e4m::Map,e4m_draw,e4m_write::{self,Added,Edit,Moved},e4p_assembly};
+use em4_formats::{e4m::{Map,View},e4m_draw,e4m_write::{self,Added,Edit,Moved},e4p_assembly};
 use crate::{assets,menu,sketch::{Eye,Sketch,Undo},scripts::{Stage,Thing,HOUSE,OBJECT,OPEN_HOUSE,PERSON,VEHICLE}};
 
 /// How far one press of a key or a button turns, and lifts.
@@ -23,7 +23,7 @@ enum Tool {Objects,Ground,Lines,Setting}
 /// A prototype one can place.
 #[derive(Clone,Debug,PartialEq)]
 struct Ware {shelf:usize,label:String,prototype:String}
-pub enum Act {Menu,Try(PathBuf),Look([f32;3])}
+pub enum Act {Menu,Try(PathBuf),Look([f32;3]),See(View)}
 
 pub struct Editor {
  root:PathBuf,
@@ -321,7 +321,7 @@ impl Editor {
     Tool::Objects=>{},
     Tool::Ground=>self.sketch.tools(ui),
     Tool::Lines=>if let Some(at)=self.sketch.list(ui,&mut drawn){act=Some(Act::Look(at));},
-    Tool::Setting=>self.sketch.setting(ui,stage,&mut drawn),
+    Tool::Setting=>if let Some(view)=self.sketch.setting(ui,stage,&mut drawn){act=Some(Act::See(view));},
    }
    self.undo.extend(drawn.into_iter().map(Step::Drawn));
    if std::mem::take(&mut self.sketch.changed){(self.saved,self.warned)=(false,None);self.said.clear();}

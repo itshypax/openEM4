@@ -1,7 +1,7 @@
 //! What the editor changes besides the objects: the ground, the areas, triggers and paths, the weather and the first view.
 use std::{fs,ops::Range,path::Path};
 use egui::{Color32,Pos2,Stroke};
-use em4_formats::{e4m::{ground_z,Course,Gate,Map,Medium,Sky,View,Waits,CELL,EVERYONE},e4m_draw::{Drawing,Line,Shape}};
+use em4_formats::{e4m::{ground_z,Course,Gate,Liquid,Map,Medium,Sky,View,Waits,CELL,EVERYONE},e4m_draw::{Drawing,Line,Shape}};
 use em4_render::camera::{transform_point,Mat4};
 use crate::{assets,scripts::Stage,weather::Weather};
 
@@ -14,6 +14,11 @@ const REACH:f32=512.0;
 /// How many finds the list of what may appear at a spawn point shows.
 const FINDS:usize=12;
 
+/// How far below the lowest point of its rim new water stands.
+const BRIM:f32=4.0;
+/// The looks maps have for lakes and for rivers.
+const LAKES:[&str;11]=["Liquid0","Liquid1","Liquid2","Liquid3","Liquid4","Liquid5","Liquid6","Liquid7","Liquid8","Liquid9","Liquid10"];
+const RIVERS:[&str;4]=["River0","River2","River3","River4"];
 /// The kinds of vehicles a gate can be for.
 const KINDS:[(u32,&str);29]=[(EVERYONE,"alle Fahrzeuge"),(1,"Kran"),(2,"Brückenleger"),(3,"FGr I"),(4,"ASF"),(5,"Dekon-P"),(6,"DLK"),(7,"RW"),(8,"TLF"),(9,"LF"),(10,"FLB"),(11,"LPF"),(12,"FMB"),(13,"TFMB"),(14,"SW"),(15,"MTW"),
  (16,"PHC"),(17,"STW"),(18,"WaWe"),(19,"Fluchtwagen"),(20,"ITW"),(21,"NEF"),(22,"RHC"),(23,"RHF"),(24,"RTW"),(100,"Bulldozer"),(101,"Transporter für Bulldozer"),(200,"GTF"),(300,"GTW")];
@@ -26,7 +31,7 @@ fn title(line:&Line)->String{
 
 /// What takes one change back.
 #[derive(Debug,PartialEq)]
-pub enum Undo {Line(usize,Line,bool),Ground(Vec<(usize,u16)>,Vec<(u64,[f64;3])>),Weather(Sky,String),View(Option<View>),Hour(Option<[u32;3]>)}
+pub enum Undo {Line(usize,Line,bool),Ground(Vec<(usize,u16)>,Vec<(u64,[f64;3])>),Weather(Sky,String),View(Option<View>),Hour(Option<[u32;3]>),Cameras(Vec<(String,View)>)}
 struct Drawn {line:Line,gone:bool,touched:bool}
 impl Drawn {
  fn whole(&self)->bool{self.line.points.len()>=self.line.least()}
@@ -65,6 +70,7 @@ fn colour(line:&Line)->Color32{
   Shape::Spawn{..}=>Color32::from_rgb(235,120,220),
   Shape::Wait{..}=>Color32::from_rgb(110,225,225),
   Shape::Halt{..}=>Color32::from_rgb(170,150,255),
+  Shape::Water{..}=>Color32::from_rgb(70,130,255),
   Shape::Gate{leaves:false,..}=>Color32::from_rgb(250,240,110),
   Shape::Gate{..}=>Color32::from_rgb(230,150,110),
   Shape::Trigger{..}=>Color32::from_rgb(255,190,60),
@@ -92,6 +98,9 @@ pub struct Sketch {
  relit:bool,
  view:Option<View>,viewed:bool,
  hour:Option<[u32;3]>,timed:bool,
+ cameras:Vec<(String,View)>,filmed:bool,
+ /// The water as the picture has it.
+ wet:Vec<Liquid>,
  grounds:Vec<String>,lights:Vec<String>,
  search:String,
  /// The persons and the vehicles that can appear, and the word that looks for one.
@@ -117,12 +126,13 @@ fn lights(root:&Path)->Vec<String>{
 
 impl Sketch {
  pub fn new(root:&Path,map:&Map)->Self{
-  let lines=map.areas.iter().map(Line::from).chain(map.triggers.iter().map(Line::from)).chain(map.paths.iter().map(Line::from)).chain(map.spawn_points.iter().map(Line::from)).chain(map.stops.iter().map(Line::from)).chain(map.halts.iter().map(Line::from)).chain(map.gates.iter().map(Line::from)).map(|line|Drawn{line,gone:false,touched:false}).collect();
+  let lines=map.areas.iter().map(Line::from).chain(map.triggers.iter().map(Line::from)).chain(map.paths.iter().map(Line::from)).chain(map.spawn_points.iter().map(Line::from)).chain(map.stops.iter().map(Line::from)).chain(map.liquids.iter().map(Line::from)).chain(map.halts.iter().map(Line::from)).chain(map.gates.iter().map(Line::from)).map(|line|Drawn{line,gone:false,touched:false}).collect();
   Self{lines,chosen:None,point:None,held:false,drawing:None,brush:Brush::Raise,radius:400.0,force:100.0,stroke:None,waiting:Vec::new(),shaped:false,sky:map.sky,light:map.light.clone(),weathered:false,relit:false,
-   view:map.view,viewed:false,hour:map.hour,timed:false,grounds:grounds(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
+   view:map.view,viewed:false,hour:map.hour,timed:false,cameras:map.cameras.clone(),filmed:false,wet:map.liquids.clone(),grounds:grounds(root),lights:lights(root),search:String::new(),cast:Default::default(),wanted:String::new(),eye:Eye::default(),changed:false}
  }
  /// The places of what is drawn go to where the ground is: each point of a path, and an area as a whole to its lowest one.
  fn settle(line:&mut Line,height:&impl Fn(f32,f32)->f32){
+  if let Shape::Water{level,..}=line.shape{for point in &mut line.points{point[2]=level;}return;}
   for point in &mut line.points{point[2]=height(point[0],point[1]);}
   if let Some(reach)=line.ahead() {
    // The second point only says which way they look.
@@ -151,6 +161,7 @@ impl Sketch {
    drawn.gone=false;
    if drawn.line.grows(){let end=drawn.line.points.len();drawn.line.insert(end,ground);}
    else{drawn.line.points=vec![ground;drawn.line.least()];}
+   if let Shape::Water{level,..}=&mut drawn.line.shape{*level=drawn.line.points.iter().map(|p|height(p[0],p[1])).fold(f32::MAX,f32::min)-BRIM;}
    Self::settle(&mut drawn.line,height);
    let more=drawn.line.grows();
    (self.point,self.held)=(Some(drawn.line.points.len()-1),true);
@@ -226,6 +237,7 @@ impl Sketch {
    Undo::Ground(heights,moved)=>{self.waiting.extend(heights);for (id,at) in moved{if let Some(rotation)=stage.thing(id).map(|thing|thing.rotation){stage.shift(id,at,rotation);}}}
    Undo::Weather(sky,light)=>{self.relit|=light!=self.light;(self.sky,self.light)=(sky,light);stage.weather=Weather::new(&self.sky);}
    Undo::View(view)=>self.view=view,
+   Undo::Cameras(cameras)=>self.cameras=cameras,
    Undo::Hour(hour)=>{self.hour=hour;self.dial(stage);}
   }
  }
@@ -280,13 +292,19 @@ impl Sketch {
   Some(Undo::Ground(changed,moved.into_iter().map(|(id,at,..)|(id,at)).collect()))
  }
  pub fn ring(&self,aim:Option<[f32;3]>)->Option<([f32;3],f32)>{aim.map(|at|(at,self.radius))}
+ /// The water of the map, if it is another one since the last call. While a point is dragged it stays as it was.
+ pub fn wet(&mut self)->Option<Vec<Liquid>>{
+  if self.held{return None;}
+  let now:Vec<Liquid>=self.lines.iter().filter(|drawn|!drawn.gone&&drawn.whole()).filter_map(|drawn|drawn.line.liquid()).collect();
+  (now!=self.wet).then(||{self.wet.clone_from(&now);now})
+ }
  /// The picture for the light, if it is another one since the last call.
  pub fn relit(&mut self)->Option<&str>{std::mem::take(&mut self.relit).then_some(&*self.light)}
  pub fn drawing(&self,map:&Map)->Drawing{
   let gates=|gone:bool|self.lines.iter().filter(move |drawn|gone||!drawn.gone).filter(|drawn|matches!(drawn.line.shape,Shape::Gate{..}));
   Drawing{gates:gates(true).any(|drawn|drawn.touched).then(||gates(false).filter_map(|drawn|drawn.line.gate()).collect::<Vec<Gate>>()),hour:self.hour.filter(|_|self.timed),
    heights:self.shaped.then(||map.heights.clone()),lines:self.lines.iter().filter(|drawn|drawn.touched&&!drawn.gone&&drawn.whole()&&!matches!(drawn.line.shape,Shape::Gate{..})).map(|drawn|drawn.line.clone()).collect(),
-   erased:self.lines.iter().filter(|drawn|drawn.gone).filter_map(|drawn|drawn.line.id).collect(),weather:self.weathered.then(||(self.sky,self.light.clone())),view:self.view.filter(|_|self.viewed)}
+   erased:self.lines.iter().filter(|drawn|drawn.gone).filter_map(|drawn|drawn.line.id).collect(),weather:self.weathered.then(||(self.sky,self.light.clone())),view:self.view.filter(|_|self.viewed),cameras:self.filmed.then(||self.cameras.clone())}
  }
  /// Shows all lines over the map.
  pub fn show(&mut self,ctx:&egui::Context,eye:Eye){
@@ -345,8 +363,9 @@ impl Sketch {
   ui.strong("Neu zeichnen");
   ui.horizontal_wrapped(|ui|for (label,shape) in [("Fläche",Shape::Area{terrain:"Freely accessible".into(),height:REACH}),("Auslöser",Shape::Trigger{by:4,only:String::new(),height:REACH}),("Weg",Shape::Path{course:Course::Forward,speed:6.0,beside:vec![100.0]}),
    ("Startpunkt",Shape::Spawn{vehicles:true,every:30.0,path:String::new(),cast:Vec::new(),taxi:None}),("Wartepunkt",Shape::Wait{waits:Waits::Anybody,reach:100.0,chance:1.0,seconds:5.0,spread:3.0,radius:100.0}),
+   ("See",Shape::Water{level:0.0,half_width:None,look:LAKES[10].into()}),("Fluss",Shape::Water{level:0.0,half_width:Some(400.0),look:RIVERS[1].into()}),
    ("Haltestelle",Shape::Halt{taxi:false}),("Einfahrt",Shape::Gate{leaves:false,medium:Medium::Land,reach:500.0,kind:EVERYONE}),("Ausfahrt",Shape::Gate{leaves:true,medium:Medium::Land,reach:500.0,kind:EVERYONE})] {
-   let on=self.drawing.as_ref().is_some_and(|drawing|std::mem::discriminant(drawing)==std::mem::discriminant(&shape)&&!matches!((drawing,&shape),(Shape::Gate{leaves:a,..},Shape::Gate{leaves:b,..}) if a!=b));
+   let on=self.drawing.as_ref().is_some_and(|drawing|std::mem::discriminant(drawing)==std::mem::discriminant(&shape)&&!matches!((drawing,&shape),(Shape::Gate{leaves:a,..},Shape::Gate{leaves:b,..}) if a!=b)&&!matches!((drawing,&shape),(Shape::Water{half_width:a,..},Shape::Water{half_width:b,..}) if a!=b));
    if ui.selectable_label(on,label).clicked(){self.stop();self.chosen=None;self.drawing=(!on).then_some(shape);}
   });
   match &self.drawing {
@@ -354,15 +373,16 @@ impl Sketch {
    Some(Shape::Spawn{..})=>{ui.label("Ein Klick setzt ihn.");}
    Some(Shape::Halt{..})=>{ui.label("Ein Klick setzt den Bordstein, an dem gewartet wird. Ziehen, bevor man loslässt, zeigt zur Straße.");}
    Some(Shape::Gate{leaves,..})=>{ui.label(if *leaves{"Ein Klick setzt sie. Ziehen, bevor man loslässt, bestimmt die Richtung nach draußen."}else{"Ein Klick setzt sie. Ziehen, bevor man loslässt, zeigt auf den Sammelpunkt."});}
+   Some(Shape::Water{half_width,..})=>{ui.label(if half_width.is_some(){"Jeder Klick setzt einen Punkt seines Laufs, Esc beendet."}else{"Jeder Klick setzt einen Punkt am Ufer, Esc beendet."});ui.weak("Wasser steht nur, wo der Boden tiefer liegt. Eine Mulde gräbt man unter Gelände mit Senken.");}
    Some(_)=>{ui.label("Jeder Klick setzt einen Punkt, Esc beendet.");}
    None=>{}
   }
   ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Suchen").desired_width(f32::INFINITY));
   let word=self.search.to_lowercase();
-  egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (heading,kind) in [("Flächen",0),("Auslöser",1),("Wege",2),("Startpunkte",3),("Wartepunkte",4),("Haltestellen",5),("Ein- und Ausfahrten",6)] {
+  egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|for (heading,kind) in [("Flächen",0),("Auslöser",1),("Wege",2),("Startpunkte",3),("Wartepunkte",4),("Wasser",7),("Haltestellen",5),("Ein- und Ausfahrten",6)] {
    let found:Vec<usize>=(0..self.lines.len()).filter(|&i|{
     let drawn=&self.lines[i];
-    !drawn.gone&&kind==match drawn.line.shape{Shape::Area{..}=>0,Shape::Trigger{..}=>1,Shape::Path{..}=>2,Shape::Spawn{..}=>3,Shape::Wait{..}=>4,Shape::Halt{..}=>5,Shape::Gate{..}=>6}&&title(&drawn.line).to_lowercase().contains(&word)
+    !drawn.gone&&kind==match drawn.line.shape{Shape::Area{..}=>0,Shape::Trigger{..}=>1,Shape::Path{..}=>2,Shape::Spawn{..}=>3,Shape::Wait{..}=>4,Shape::Halt{..}=>5,Shape::Gate{..}=>6,Shape::Water{..}=>7}&&title(&drawn.line).to_lowercase().contains(&word)
    }).collect();
    egui::CollapsingHeader::new(format!("{heading} ({})",found.len())).id_source(heading).open((!word.is_empty()).then_some(true)).show(ui,|ui|for i in found {
     let line=&self.lines[i].line;
@@ -381,7 +401,7 @@ impl Sketch {
   let mut turned=false;
   let stretch=self.point;
   let line=&mut self.lines[i].line;
-  ui.strong(match line.shape{Shape::Area{..}=>"Fläche",Shape::Trigger{..}=>"Auslöser",Shape::Path{..}=>"Weg",Shape::Spawn{..}=>"Startpunkt",Shape::Wait{..}=>"Wartepunkt",Shape::Halt{..}=>"Haltestelle",Shape::Gate{leaves:false,..}=>"Einfahrt",Shape::Gate{..}=>"Ausfahrt"});
+  ui.strong(match line.shape{Shape::Area{..}=>"Fläche",Shape::Trigger{..}=>"Auslöser",Shape::Path{..}=>"Weg",Shape::Spawn{..}=>"Startpunkt",Shape::Wait{..}=>"Wartepunkt",Shape::Water{half_width:Some(_),..}=>"Fluss",Shape::Water{..}=>"See",Shape::Halt{..}=>"Haltestelle",Shape::Gate{leaves:false,..}=>"Einfahrt",Shape::Gate{..}=>"Ausfahrt"});
   if !matches!(line.shape,Shape::Gate{..}){ui.horizontal(|ui|{ui.label("Name");ui.add(egui::TextEdit::singleline(&mut line.name).char_limit(60).desired_width(f32::INFINITY)).on_hover_text("Unter diesem Namen finden ihn Skripte.");});}
   let tall=|ui:&mut egui::Ui,height:&mut f32|{ui.add(egui::DragValue::new(height).prefix("Höhe ").speed(2.0).range(1.0..=20_000.0).max_decimals(0));};
   match &mut line.shape {
@@ -428,6 +448,12 @@ impl Sketch {
     let words:Vec<String>=self.wanted.to_lowercase().split_whitespace().map(str::to_string).collect();
     if !words.is_empty(){for (label,prototype) in self.cast[usize::from(*vehicles)].iter().filter(|ware|words.iter().all(|word|ware.0.to_lowercase().contains(word))).take(FINDS){if ui.selectable_label(false,label).clicked(){cast.push((prototype.clone(),1.0));}}}
    }
+   Shape::Water{level,half_width,look}=>{
+    turned|=ui.add(egui::DragValue::new(level).prefix("Wasserstand ").speed(1.0).max_decimals(1)).on_hover_text("40 sind ein Meter.").changed();
+    if let Some(reach)=half_width{ui.add(egui::DragValue::new(reach).prefix("zu jeder Seite ").speed(4.0).range(20.0..=10_000.0).max_decimals(0)).on_hover_text("So weit reicht das Wasser vom Lauf nach links und nach rechts.");}
+    let looks=if half_width.is_some(){&RIVERS[..]}else{&LAKES};
+    egui::ComboBox::from_id_source("look").width(260.0).selected_text(look.as_str()).show_ui(ui,|ui|for known in looks{ui.selectable_value(look,known.to_string(),*known);});
+   }
    Shape::Halt{taxi}=>{
     ui.horizontal(|ui|for (kind,label) in [(false,"für Busse"),(true,"für Taxis")]{ui.radio_value(taxi,kind,label);});
     ui.weak("Der erste Punkt ist der Bordstein, der zweite der Platz des Fahrzeugs.");
@@ -464,8 +490,9 @@ impl Sketch {
  }
  /// Shows the map in the light of the hour it begins at.
  fn dial(&self,stage:&mut Stage){if let Some([hour,minute,second])=self.hour{stage.set_hour(f64::from(hour*3600+minute*60+second));}}
- /// The weather, the light, the hour and where the camera begins.
- pub fn setting(&mut self,ui:&mut egui::Ui,stage:&mut Stage,undo:&mut Vec<Undo>){
+ /// The weather, the light, the hour, where the camera begins and the cameras of the scripts. Gives what is to be seen now.
+ pub fn setting(&mut self,ui:&mut egui::Ui,stage:&mut Stage,undo:&mut Vec<Undo>)->Option<View>{
+  let mut look=None;
   let before=(self.sky,self.light.clone());
   ui.strong("Wetter am Anfang");
   for (value,label) in [(&mut self.sky.rain,"Regen"),(&mut self.sky.fog,"Nebel"),(&mut self.sky.storm,"Sturm"),(&mut self.sky.snow,"Schnee"),(&mut self.sky.flash,"Blitze")]{ui.add(egui::Slider::new(value,0.0..=1.0).text(label).custom_formatter(|v,_|format!("{:.0} %",v*100.0)));}
@@ -497,6 +524,32 @@ impl Sketch {
    undo.push(Undo::View(self.view));
    (self.view,self.viewed,self.changed)=(Some(self.eye.look),true,true);
   }
+  ui.add_space(6.0);
+  ui.strong("Kameras");
+  let before=self.cameras.clone();
+  let (mut gone,mut set)=(None,false);
+  egui::ScrollArea::vertical().id_source("cameras").max_height(240.0).show(ui,|ui|for (i,(name,view)) in self.cameras.iter_mut().enumerate() {
+   ui.horizontal(|ui|{
+    // Scripts find it by its name, which has only letters the map can hold and at least one of them.
+    let was=name.clone();
+    if ui.add(egui::TextEdit::singleline(name).char_limit(40).desired_width(110.0)).changed()&&(name.is_empty()||!name.bytes().all(|c|c.is_ascii_graphic())){*name=was;}
+    if ui.small_button("Ansehen").clicked(){look=Some(*view);}
+    if ui.small_button("So wie jetzt").clicked(){(*view,set)=(self.eye.look,true);}
+    if ui.small_button("Entfernen").clicked(){(gone,set)=(Some(i),true);}
+   });
+  });
+  if let Some(i)=gone{self.cameras.remove(i);}
+  if self.cameras.len()<64&&ui.button("Neue Kamera").on_hover_text("Mit dem Bild, das gerade zu sehen ist. Skripte fahren sie unter ihrem Namen an.").clicked() {
+   let name=(1..).map(|n|format!("cs{n}")).find(|name|!self.cameras.iter().any(|camera|camera.0.eq_ignore_ascii_case(name))).unwrap_or_default();
+   self.cameras.push((name,self.eye.look));
+   set=true;
+  }
+  if self.cameras!=before {
+   (self.filmed,self.changed)=(true,true);
+   // Only the letters of a name typed one after the other are one change.
+   if set||!matches!(undo.last(),Some(Undo::Cameras(_))){undo.push(Undo::Cameras(before));}
+  }
+  look
  }
  pub fn see(&mut self,eye:Eye){self.eye=eye;}
 }
@@ -584,6 +637,39 @@ mod tests {
   sketch.press(between,Some([100.0,20.0,0.0]),&flat);
   sketch.release();
   assert_eq!(points(&sketch),[[50.0,20.0,0.0],[150.0,20.0,0.0]]);
+ }
+ #[test] fn cameras_go_to_the_map_once_one_changed_and_come_back(){
+  let mut map=field();
+  let view=View{eye:[1.0,2.0,900.0],yaw:0.0,pitch:45.0};
+  map.cameras=vec![("cs1".into(),view)];
+  let mut sketch=Sketch::new(Path::new("nowhere"),&map);
+  sketch.eye.look=View{eye:[5.0,6.0,700.0],..view};
+  let (ctx,mut stage,mut undo)=(egui::Context::default(),Stage::default(),Vec::new());
+  let _=ctx.run(egui::RawInput::default(),|ctx|{egui::CentralPanel::default().show(ctx,|ui|{assert!(sketch.setting(ui,&mut stage,&mut undo).is_none());});});
+  assert!(undo.is_empty()&&sketch.drawing(&map).cameras.is_none());
+  (sketch.cameras,sketch.filmed)=(Vec::new(),true);
+  assert_eq!(sketch.drawing(&map).cameras,Some(Vec::new()));
+  sketch.undo(&mut stage,Undo::Cameras(map.cameras.clone()));
+  assert_eq!(sketch.drawing(&map).cameras,Some(map.cameras.clone()));
+ }
+ #[test] fn new_water_stands_below_its_rim_and_shows_once_let_go(){
+  let mut map=field();
+  map.liquids=vec![Liquid{name:"sea".into(),id:9,points:vec![[0.0,0.0,-30.0],[90.0,0.0,-30.0],[90.0,90.0,-30.0]],half_width:None,material:"Liquid1".into()}];
+  let mut sketch=Sketch::new(Path::new("nowhere"),&map);
+  assert!(sketch.wet().is_none());
+  let slope=|x:f32,_:f32|x/10.0;
+  sketch.drawing=Some(Shape::Water{level:0.0,half_width:None,look:"Liquid10".into()});
+  for (x,y) in [(100.0,0.0),(200.0,0.0),(200.0,200.0)]{sketch.press([0.0;2],Some([x,y,0.0]),&slope);assert!(sketch.wet().is_none());sketch.release();}
+  let now=sketch.wet().unwrap();
+  assert_eq!((now.len(),&now[1].points[..]),(2,&[[100.0,0.0,6.0],[200.0,0.0,6.0],[200.0,200.0,6.0]][..]));
+  assert!(sketch.wet().is_none());
+  // The sea keeps its level, whatever the ground does under the point that is moved.
+  sketch.stop();
+  let sea=sketch.lines.iter().position(|drawn|drawn.line.name=="sea").unwrap();
+  (sketch.chosen,sketch.point,sketch.held)=(Some(sea),Some(0),true);
+  sketch.drag([-500.0,0.0,-50.0],&slope);
+  sketch.release();
+  assert_eq!(sketch.wet().unwrap()[0].points[0],[-500.0,0.0,-30.0]);
  }
  #[test] fn gates_go_to_the_map_all_together_and_only_once_one_changed(){
   let mut map=field();

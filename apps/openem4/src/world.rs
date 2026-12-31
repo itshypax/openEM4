@@ -336,6 +336,16 @@ fn water_mesh(liquid:&Liquid)->(Vec<ModelVertex>,Vec<u32>){
  (vertices,indices)
 }
 
+/// The water of a map as models under the names of the liquids. What does not flow yet lies out of sight.
+fn pour(renderer:&mut WorldRenderer,loader:&mut Loader,waters:&[Liquid],flows:impl Fn(&str)->bool)->Vec<(String,ModelId)>{
+ waters.iter().filter_map(|liquid|{
+  let (vertices,indices)=water_mesh(liquid);
+  if indices.is_empty(){return None;}
+  let texture=loader.water(renderer,&liquid.material);
+  Some((liquid.name.clone(),renderer.add_model(&vertices,&indices,vec![Batch{indices:0..indices.len() as u32,texture}],&[if flows(&liquid.name){SHEET}else{NOWHERE}])))
+ }).collect()
+}
+
 /// A wheel of a vehicle: its own model, placed in the vehicle as the prototype says.
 struct Wheel {model:ModelId,position:[f32;3],rotation:[f32;9],radius:f32,steering:bool}
 
@@ -2474,15 +2484,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let ropes=renderer.add_model(&quad(),&[0,1,2,0,2,3],vec![Batch{indices:0..6,texture}],&[NOWHERE;ROPES]);
  // From here on the map has only the waters that are there.
  let waters=std::mem::take(&mut map.liquids);
- let mut sheets=Vec::new();
- for liquid in &waters {
-  let (vertices,indices)=water_mesh(liquid);
-  if indices.is_empty(){continue;}
-  let texture=loader.water(&mut renderer,&liquid.material);
-  let flows=scripts.as_mut().is_none_or(|scripts|scripts.stage().flows(&liquid.name));
-  sheets.push((liquid.name.clone(),renderer.add_model(&vertices,&indices,vec![Batch{indices:0..indices.len() as u32,texture}],&[if flows{SHEET}else{NOWHERE}])));
- }
  map.liquids=waters.iter().filter(|liquid|scripts.as_mut().is_none_or(|scripts|scripts.stage().flows(&liquid.name))).cloned().collect();
+ let mut sheets=pour(&mut renderer,&mut loader,&waters,|name|map.liquids.iter().any(|liquid|liquid.name==name));
  let grounds=assets::Grounds::load(&loader.root);
  let report=load_objects(&mut renderer,&mut loader,built,&map,&grounds,&unseen)?;
  println!("Loaded {} objects as {} models, {} textures ({} missing), in {:.1} s",
@@ -3346,6 +3349,12 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let rows=rows.start.saturating_sub(1)..(rows.end+1).min(map.height);
        renderer.reshape_terrain(rows.start*map.width,&terrain_rows(&map,rows));
       }
+      if let Some(waters)=editor.sketch.wet() {
+       // shortcut: the models of the water before stay in the memory of the card until the map is left; take them back once somebody edits for hours.
+       for (_,sheet) in sheets.drain(..){renderer.set_instance(sheet,0,NOWHERE);}
+       sheets=pour(&mut renderer,&mut loader,&waters,|_|true);
+       map.liquids=waters;
+      }
       if let Some(light)=editor.sketch.relit(){daylight=Daylight::load(&loader.root,light);}
       let (wide,high)=renderer.size();
       let scale=overlay.context.pixels_per_point();
@@ -3354,6 +3363,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let next=match act {
        Some(Act::Menu)=>Some(menu::open(None,None)),
        Some(Act::Try(map))=>Some(menu::open(Some(&map),None)),
+       Some(Act::See(view))=>{camera=orbit(&map,&grid,&view);None},
        Some(Act::Look(at))=>{camera.target=sight(&map,&grid,[at[0],at[1]]);None},
        None=>None,
       };

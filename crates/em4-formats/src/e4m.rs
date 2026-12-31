@@ -500,7 +500,7 @@ pub(crate) const PERSON_PART:u32=0x10c;
 const VIRTUAL:u32=64;
 const FIRE:u32=128;
 const TRIGGER:u32=2048;
-const LIQUID:u32=32;
+pub(crate) const LIQUID:u32=32;
 const PATH:u32=256;
 const AMBIENCE:u32=0x20000;
 const SPAWN_POINT:u32=16384;
@@ -693,7 +693,7 @@ fn view_at(bytes:&[u8],at:usize)->Option<View>{
  let mut v=[0f32;6];
  for (i,v) in v.iter_mut().enumerate(){*v=f32_at(bytes,at+i*4).filter(|v|v.is_finite())?;}
  let [x,y,z,yaw,pitch,roll]=v;
- (x.abs()<20_000.0&&y.abs()<20_000.0&&z>0.0&&z<40_000.0&&yaw.abs()<=360.0&&pitch>0.0&&pitch<=90.0&&roll.abs()<1.0).then_some(View{eye:[x,y,z],yaw,pitch})
+ (x.abs()<40_000.0&&y.abs()<40_000.0&&z.abs()<40_000.0&&yaw.abs()<=360.0&&(1.0..=90.0).contains(&pitch)&&roll.abs()<1.0).then_some(View{eye:[x,y,z],yaw,pitch})
 }
 /// The start view and the cameras after it. The block has no mark of its own: a view, a count, that many names each with
 /// a view, and the number of groups of texts with the name of the first one. One place in a map is like that, near its end.
@@ -710,8 +710,8 @@ fn scan_cameras(bytes:&[u8])->Option<(View,Vec<(String,View)>,[usize;2])>{
   name(next+4).map(|_|(view,cameras,[next,at-24]))
  })
 }
-/// Where the start view stands.
-pub(crate) fn view_place(bytes:&[u8])->Option<usize>{scan_cameras(bytes).map(|(..,[_,at])|at)}
+/// Where the start view stands, and where the cameras behind it end.
+pub(crate) fn view_place(bytes:&[u8])->Option<[usize;2]>{scan_cameras(bytes).map(|(..,[end,at])|[at,end])}
 /// A name of one byte for a character with its length in front and a zero behind, and where it ends.
 pub(crate) fn narrow_at(bytes:&[u8],at:usize)->Option<(String,usize)>{
  let end=at+4+u32_at(bytes,at).filter(|&n|n<=64)? as usize;
