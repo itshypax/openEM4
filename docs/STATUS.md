@@ -307,7 +307,11 @@ A move of the camera only takes its time.
 
 ### Where incidents come from
 
-In the free play of the game things go wrong by themselves, as described below. In AUBPlus the mod's own call manager does that: the shift starts, calls come in, and when an alarmed vehicle arrives the mod sets up the scene, for an oil spill a vehicle, the oil and a witness.
+In the free play of the game things go wrong by themselves, as described below. Its files weigh what is open: 15 for a burning house, 8 for a burning object or somebody hurt, and so on. No new incident comes while the sum is above the limit for the level of difficulty.
+
+The challenge works with the same sum. Each minute brings up to 500 points, fewer the nearer the sum is to the limit. The limit grows with time, so more goes wrong at once, and when the sum is 550 above it the challenge is lost. Then the windows of the game show the points, ask for a name and list the ten best on this computer. A challenge cannot be saved. That the file counts 30 ticks a second is a guess. With nobody helping, 3 of 10 runs of 20 minutes were lost, two of them to a fire that ran along fences and hedges.
+
+In AUBPlus the mod's own call manager does that: the shift starts, calls come in, and when an alarmed vehicle arrives the mod sets up the scene, for an oil spill a vehicle, the oil and a witness.
 
 ### Oil spill
 
@@ -521,7 +525,9 @@ The control display hangs at the top edge, and its handle or Tab pulls it down. 
 
 A text a script puts up with `ShowHelpTextWindow` stands above the bar for about eight seconds, which is a guess too, or until the script takes it away. The rating of a mission is still a window of openEM4 in the frame of the game.
 
-While the list of vehicles is open the game waits, as the manual says, but not in the training and not while others play along. In the original it also goes on at the highest difficulty of the campaign; openEM4 has no choice of difficulty.
+While the list of vehicles is open the game waits, as the manual says, but not in the training and not while others play along. At the highest level of difficulty it goes on.
+
+The settings have three levels of difficulty, as in the manual. On the easy one a mission has half as much money again, the free play has fewer incidents at once, and the camera can still look around while the game is paused. On the middle one the camera stands still then. The hard one covers the map during a pause, gives no tips and brings more incidents. By how much the money grows is a guess, the manual only says that it is more.
 
 ### City between the missions
 

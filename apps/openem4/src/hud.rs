@@ -1,7 +1,7 @@
 //! The windows drawn over the map: what is selected and its commands, the vehicles that can be called and the menu of a game that waits.
 use std::path::PathBuf;
 use egui::{pos2,vec2,Align2,Color32,Rect};
-use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},control::Control,funds::Funds,game::Incident,manual::Manual,menu::{self,choose,Choice,Device,Kept},scripts::{Desk,Outcome,Score},settings::Settings,skin::{bold,Click,Show,Skin,HIGH}};
+use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},control::Control,funds::Funds,game::Incident,manual::Manual,menu::{self,choose,Choice,Device,Kept},scripts::{Desk,Outcome,Score},ranking::{Rank,Ranks},settings::{Level,Settings},skin::{bold,Click,Show,Skin,HIGH}};
 
 /// A vehicle of the world.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8}
@@ -77,6 +77,8 @@ pub struct View<'a> {
  /// A count the mission shows, by its name in the scripts.
  pub tally:Option<(&'a str,i64)>,
  pub outcome:Option<&'a Outcome>,
+ /// The points and the seconds of a challenge.
+ pub challenge:Option<(i64,f64)>,
  /// Whether the campaign goes on after this mission.
  pub next:bool,
  /// The awards the player got for this mission.
@@ -133,6 +135,9 @@ fn load(ui:&mut egui::Ui,skin:&Skin,saved:&[Kept],actions:&mut Vec<Action>){
  actions.extend(choose(ui,skin,saved).map(|choice|match choice{Choice::Load(file)=>Action::Load(file),Choice::Delete(file)=>Action::Forget(file)}));
 }
 /// A page of the menu that shows while the game waits: the first one or what one of its buttons leads to.
+/// The windows at the end of a challenge: what came of it, the name for the list of the best, and the list with the new row.
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum Stand{Told,Named,Ranked(Option<usize>)}
 #[derive(Clone,Copy,Debug,PartialEq)]
 enum Sheet{Front,Others,Settings,Saves}
 /// The buttons of the first page that do something here, with the page they lead to, its title and what the menu says about them.
@@ -163,14 +168,17 @@ pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec
  folded:[bool;2],
  /// The film of the supervisor the player closed.
  closed:Option<egui::TextureId>,
- /// What the next saved game is to be called.
+ /// The best results of the challenge here, and which of its last windows shows.
+ pub ranks:Ranks,
+ stand:Stand,
+ /// What the next saved game is to be called, or who made it to the best.
  title:String,
  pub skin:Skin,
  pub manual:Manual}
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{
-  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),title:String::new(),skin:Skin::default(),manual:Manual::default()}
+  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),skin:Skin::default(),manual:Manual::default()}
  }
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
@@ -216,11 +224,11 @@ fn crew(unit:&UnitSpec,counts:&[usize])->Vec<String>{
  unit.choices.iter().zip(counts).flat_map(|((_,prototype,_),&count)|std::iter::repeat(prototype.clone()).take(count)).collect()
 }
 /// A game that waits, as the game shows it: a click goes on.
-fn pause(ctx:&egui::Context,skin:&Skin,scale:f32,actions:&mut Vec<Action>){
+fn pause(ctx:&egui::Context,skin:&Skin,level:Level,scale:f32,actions:&mut Vec<Action>){
  egui::Area::new(egui::Id::new("pause")).order(egui::Order::Foreground).fixed_pos(egui::Pos2::ZERO).show(ctx,|ui|{
   let whole=ctx.screen_rect();
   if ui.allocate_rect(whole,egui::Sense::click()).clicked(){actions.push(Action::Pause);}
-  ui.painter().rect_filled(whole,0.0,Color32::from_black_alpha(160));
+  ui.painter().rect_filled(whole,0.0,Color32::from_black_alpha(match level{Level::Easy=>60,Level::Medium=>160,Level::Hard=>255}));
   for (id,other,down,size) in [("id_pause","Pause",-5.0,24.0),("id_clicktocontinue","Klicken, um fortzufahren",25.0,13.0)] {
    ui.painter().text(whole.center()+vec2(0.0,down)*scale,Align2::CENTER_CENTER,skin.word(id,other),bold(size*scale),Color32::WHITE);
   }
@@ -334,6 +342,7 @@ impl Hud {
   if let Some((picture,shape))=view.cinema{return if cinema(ctx,picture,shape){vec![Action::Skip]}else{Vec::new()};}
   if !view.paused||view.fresh{self.sheet=None;}
   if let Some(sheet)=self.sheet{return self.device(ctx,view,sheet);}
+  if let Some((result,outcome))=view.challenge.zip(view.outcome){return self.ranked(ctx,result,&outcome.reason,scale);}
   // A scene has the picture to itself, but for what is said in it.
   let windows=view.outcome.is_some()||view.bars<=0.0&&!view.shut("windows");
   let mut actions=if windows{self.windows(ctx,view,scale)}else{
@@ -378,18 +387,67 @@ impl Hud {
   }
   self.listed=windows&&self.calling;
   verdict(ctx,&self.skin,view,scale,&mut actions);
-  if view.paused&&!view.fresh{pause(ctx,&self.skin,scale,&mut actions);}
+  if view.paused&&!view.fresh{pause(ctx,&self.skin,view.settings.level,scale,&mut actions);}
+  actions
+ }
+ /// What came of a challenge, in the windows of the game for it.
+ fn ranked(&mut self,ctx:&egui::Context,(points,seconds):(i64,f64),reason:&str,scale:f32)->Vec<Action>{
+  let mut actions=Vec::new();
+  ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.screen_rect(),0.0,Color32::from_black_alpha(120));
+  let corner=ctx.screen_rect().center()-vec2(512.0,384.0)*scale;
+  let time=|seconds:u32|format!("{}:{:02}",seconds/60,seconds%60);
+  let (skin,stand)=(&self.skin,self.stand);
+  let show=|path:&str|{
+   let (row,id)=path.rsplit_once('/').unwrap_or(("",path));
+   let row=row.rsplit('/').next().and_then(|row|row.strip_prefix("player")?.parse::<usize>().ok());
+   let text=match id {
+    "gray"|"bmpModalDialogBG"|"btnLobby"=>return Show::hidden(true),
+    "btnContinue" if stand!=Stand::Told=>return Show::hidden(true),
+    "textInfo"=>["%d".to_string(),"%d".into(),"%02d".into()].into_iter().zip([points.to_string(),(seconds as u64/60).to_string(),format!("{:02}",seconds as u64%60)])
+     .fold(skin.word("id_challenge_info","%d Punkte in %d:%02d Minuten.").to_string(),|text,(gap,value)|text.replacen(&gap,&value,1)),
+    "textReason"=>reason.into(),
+    "textTitle"=>if stand==Stand::Told{skin.word("id_freeplay_mission_finished","Ende des Einsatzes!")}else{skin.word("id_singleplayer_ranking_challenge","Herausforderung")}.into(),
+    _=>{
+     let Some(row)=row else{return Show::default()};
+     let Some(rank)=self.ranks.best.get(row) else{return Show::hidden(true)};
+     let text=match id{"textName"=>rank.name.clone(),"textScore"=>rank.points.to_string(),"textTime"=>time(rank.seconds),"textDate"=>rank.day.clone(),_=>return Show::default()};
+     return Show{tint:(stand==Stand::Ranked(Some(row))).then_some(Color32::GREEN),..Show::text(text)};
+    },
+   };
+   Show::text(text)
+  };
+  let name=match stand{Stand::Told=>"finished",Stand::Named=>"named",Stand::Ranked(_)=>"ranks"};
+  let (title,mut entered)=(&mut self.title,false);
+  let clicks=skin.draw(ctx,name,"",corner,vec2(1024.0,HIGH),scale,&show,|ui,dialog|{
+   let Some(field)=dialog.place("editName").filter(|_|stand==Stand::Named) else{return};
+   let field=Rect::from_min_size(corner+field.min.to_vec2()*scale,field.size()*scale);
+   let edit=ui.put(field,egui::TextEdit::singleline(title).frame(false).font(bold(11.0*scale)).text_color(Color32::WHITE).char_limit(30));
+   if ui.memory(|memory|memory.focused().is_none())&&!edit.lost_focus(){edit.request_focus();}
+   entered=edit.lost_focus()&&ui.input(|input|input.key_pressed(egui::Key::Enter));
+  });
+  let clicked=clicks.first().and_then(|click|click.path.rsplit('/').next());
+  match clicked {
+   Some("btnContinue")=>self.stand=if self.ranks.place(points).is_some(){Stand::Named}else{Stand::Ranked(None)},
+   Some("btnCancel")=>self.stand=Stand::Ranked(None),
+   Some("btnMainMenu")=>actions.push(Action::Menu),
+   _ if (clicked==Some("btnOk")||entered)&&!self.title.trim().is_empty()=>{
+    let (year,month,day)=crate::scripts::freeplay::today();
+    let rank=Rank{name:self.title.trim().into(),points,seconds:seconds as u32,day:format!("{day:02}.{month:02}.{year}")};
+    self.stand=Stand::Ranked(self.ranks.enter(rank).unwrap_or_else(|error|{eprintln!("the result is not kept: {error}");None}));
+   },
+   _=>{},
+  }
   actions
  }
  /// The menu of the game while that waits.
  fn device(&mut self,ctx:&egui::Context,view:&View,sheet:Sheet)->Vec<Action>{
   let mut actions=Vec::new();
-  ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.screen_rect(),0.0,Color32::from_black_alpha(120));
+  ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.screen_rect(),0.0,Color32::from_black_alpha(if view.settings.level==Level::Hard{255}else{120}));
   let (device,skin)=(Device::new(ctx,sheet!=Sheet::Front),&self.skin);
   if sheet==Sheet::Front {
    let title=view.briefing.map_or("",|briefing|briefing.0);
    let say=|on:Option<&str>|SHEETS.iter().find(|known|on==Some(known.0)).map_or_else(||format!("{title}\n\nDas Spiel wartet.").trim().to_string(),|known|known.2.into());
-   let show=|path:&str|Show{off:path=="credits"||path=="savegames"&&view.joined,..Show::default()};
+   let show=|path:&str|Show{off:path=="credits"||path=="savegames"&&(view.joined||view.challenge.is_some()),..Show::default()};
    if let Some(clicked)=device.front(ctx,skin,&show,&say) {
     match SHEETS.iter().find(|known|known.0==clicked) {
      Some((_,Some((sheet,_)),_))=>self.sheet=Some(*sheet),
@@ -844,6 +902,29 @@ mod tests {
   drawn(1,vec![press(false)]);
   assert!(!drawn(1,Vec::new()));
   assert!(drawn(2,Vec::new()));
+ }
+ #[test] fn a_challenge_ends_with_the_list_of_the_best(){
+  let window=|buttons:&[(&str,u32)],more:&str|format!(r#"<dialog><box id="." x="300" y="200" width="400" height="300">{}{more}</box></dialog>"#,buttons.iter().map(|(id,x)|format!(r#"<button id="{id}" x="{x}" y="10" width="90" height="30"/>"#)).collect::<String>());
+  let (finished,named,ranks)=(window(&[("btnContinue",0)],""),window(&[("btnOk",0),("btnCancel",200)],r#"<textedit id="editName" x="0" y="100" width="200" height="20"/>"#),window(&[("btnMainMenu",0),("btnLobby",0)],""));
+  let ctx=egui::Context::default();
+  crate::skin::dress(&ctx);
+  let outcome=Outcome{won:false,reason:"Zu viel".into(),score:None};
+  let mut hud=Hud::new(false);
+  hud.skin=Skin::of(&[("finished",&finished),("named",&named),("ranks",&ranks)]);
+  let mut click=|points:i64,x:f32,typed:Option<&str>|{
+   let view=View{challenge:Some((points,61.0)),outcome:Some(&outcome),settings:Settings{size:1.0,..Settings::default()},..View::default()};
+   let pos=pos2(x,220.0);
+   let press=|pressed|vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}];
+   let mut actions=Vec::new();
+   for events in [vec![],typed.map(|typed|egui::Event::Text(typed.into())).into_iter().collect(),vec![egui::Event::PointerMoved(pos)],vec![],press(true),press(false)] {
+    let input=egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,vec2(1024.0,HIGH))),events,..Default::default()};
+    let _=ctx.run(input,|ctx|actions.extend(hud.draw(ctx,&view)));
+   }
+   (hud.stand,hud.ranks.best.iter().map(|rank|(rank.name.clone(),rank.points)).collect::<Vec<_>>(),actions.iter().any(|action|matches!(action,Action::Menu)))
+  };
+  assert_eq!(click(700,340.0,None),(Stand::Named,Vec::new(),false));
+  assert_eq!(click(700,340.0,Some("Josy")),(Stand::Ranked(Some(0)),vec![("Josy".into(),700)],false));
+  assert!(click(700,340.0,None).2);
  }
  #[test] fn the_window_of_a_result_leads_on(){
   let score=Score{efficiency:0.87,persons:1.0,things:0.5,time:0.1,budget:1.0,seconds:95.0,spent:400};

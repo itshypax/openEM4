@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,daylight::{self,Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},settings::Settings,signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit,HEADROOM},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
+use crate::{assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,daylight::{self,Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},ranking::Ranks,settings::{Level,Settings},signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit,HEADROOM},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -37,6 +37,8 @@ pub struct Options {
  pub held:Option<u16>,
  /// Opens the window without taking the keyboard from the window in use, for tests that run beside other work.
  pub background:bool,
+ /// Plays a map of the free play as the challenge.
+ pub challenge:bool,
  /// Lets others join from the start, on this port, and with `serve` shows nothing of the game here.
  pub host:Option<u16>,
  pub serve:bool,
@@ -2424,6 +2426,7 @@ fn resume(paused:&mut bool,fresh:&mut bool,scripts:&mut Option<Scripts>){
 /// Saves the game and gives what the player is told about it.
 fn keep(map:&Path,name:&str,scripts:&Option<Scripts>,vehicles:&[Vehicle],cars:&[Car],saved:&mut Vec<menu::Kept>)->String{
  let Some(scripts)=scripts else{return "Ohne Skripte gibt es nichts zu speichern.".into()};
+ if scripts.challenged(){return "In der Herausforderung gibt es keine Spielstände.".into();}
  if scripts.outcome.is_some(){return "Der Einsatz ist vorbei und lässt sich nicht mehr speichern.".into();}
  // Those that drive for an action of theirs have their goal with it.
  let driving=vehicles.iter().filter(|v|!v.sent).filter_map(|v|{let to=v.unit.destination()?;Some((v.thing?,[to[0],to[1],v.unit.position[2]].map(f64::from)))}).collect();
@@ -2458,7 +2461,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
   Ok::<_,String>((renderer,loader,built))
  });
  // The mission sets the map up before anything is shown: what it hides is never drawn.
- let mut scripts=(options.scripts||options.join.is_some()||options.edit).then(||Scripts::load(&root,&map,map_path));
+ let mut scripts=(options.scripts||options.join.is_some()||options.edit).then(||Scripts::load_for(&root,&map,map_path,options.challenge));
  // Without a sound device the game runs silent.
  let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().filter(|_|!options.serve&&!options.edit).map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.settings.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.settings.music}});
  let mut unseen=HashSet::new();
@@ -2485,7 +2488,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut host=options.host.filter(|_|joined.is_none()).map(|port|Host::open(map_path,port,&options.word)).transpose()?;
  if let Some(host)=&host{println!("others can join on port {}",host.port);}
  if let Some(scripts)=&mut scripts {
-  if !taken_up&&!options.edit{scripts.start();}
+  if !taken_up&&!options.edit {
+   if options.settings.level==Level::Easy{scripts.ease();}
+   scripts.start();
+  }
   unseen=scripts.stage().things().filter(|thing|thing.hidden).map(|thing|thing.id).collect();
   println!("{} commands of scripts, the mission hides {} objects",scripts.commands(),unseen.len());
  }
@@ -2571,6 +2577,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
 
  let mut overlay=Overlay::new(&window,renderer.device(),renderer.format());
  let mut hud=Hud::new(options.call.is_empty()&&scripts.is_none());
+ hud.ranks=Ranks::of(map_path);
  (hud.manual,hud.skin)=(crate::manual::Manual::load(&loader.root),crate::skin::Skin::load(&loader.root));
  let (mut incidents,mut finished)=(Vec::new(),0);
  let mut vehicles:Vec<Vehicle>=Vec::new();
@@ -2659,6 +2666,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let (mut rotating,mut cursor)=(false,(0.0f64,0.0f64));
  // The pointer moves the picture at its edges while the window has the keys and the pointer is in it.
  let (mut focused,mut within)=(window.has_focus(),false);
+ // Where the camera stood when the game was paused.
+ let mut still=None;
  let (mut started,mut last_frame,mut fps_since,mut frames)=(Instant::now(),Instant::now(),Instant::now(),0u32);
  // The player reads what the mission is about before it begins.
  let mut editor=options.edit.then(||Editor::new(&loader.root,map_path,&map,bytes));
@@ -2748,7 +2757,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      // The keys the game has for it.
      if pressed&&code==KeyCode::F5&&joined.is_none(){messages.push((keep(&map_path,&chapter.map(menu::chapter).unwrap_or_default(),&scripts,&vehicles,&cars,&mut saved),0.0));}
-     if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9&&joined.is_none()){match menu::take_up(&map_path,&last.file,host.as_ref()){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
+     if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9&&joined.is_none()&&!scripts.as_ref().is_some_and(Scripts::challenged)){match menu::take_up(&map_path,&last.file,host.as_ref()){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let digit=DIGITS.iter().position(|&key|key==code).filter(|_|pressed);
      if let Some((key,scripts))=digit.zip(scripts.as_mut()).filter(|_|held.contains(&KeyCode::ControlLeft)||held.contains(&KeyCode::ControlRight)) {
@@ -2853,7 +2862,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      for sway in &mut loader.sways{sway.blow(&mut renderer,view_proj,dt);}
      let down=|keys:&[KeyCode]|keys.iter().any(|k|held.contains(k)) as i32 as f32;
      let (wide,high)=renderer.size();
-     let edge=if focused&&within&&!paused{[cursor.0,f64::from(wide)-1.0-cursor.0,cursor.1,f64::from(high)-1.0-cursor.1].map(|far|(far<EDGE) as i32 as f32)}else{[0.0;4]};
+     let roams=!paused||settings.level==Level::Easy;
+     let edge=if focused&&within&&roams{[cursor.0,f64::from(wide)-1.0-cursor.0,cursor.1,f64::from(high)-1.0-cursor.1].map(|far|(far<EDGE) as i32 as f32)}else{[0.0;4]};
      let steers=[!shut(&mut scripts,"move"),!shut(&mut scripts,"turn"),!shut(&mut scripts,"zoom")].map(|free|free as i32 as f32);
      let ahead=(down(&[KeyCode::KeyW,KeyCode::ArrowUp]).max(edge[2])-down(&[KeyCode::KeyS,KeyCode::ArrowDown]).max(edge[3]))*steers[0];
      let side=(down(&[KeyCode::KeyD,KeyCode::ArrowRight]).max(edge[1])-down(&[KeyCode::KeyA,KeyCode::ArrowLeft]).max(edge[0]))*steers[0];
@@ -2864,6 +2874,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let x=(camera.target[0]+(forward[0]*ahead+right[0]*side)*speed).clamp(bounds[0][0],bounds[1][0]);
      let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(bounds[0][1],bounds[1][1]);
      camera.target=sight(&map,&grid,[x,y]);
+     if roams||editor.is_some(){still=None;}else{camera=*still.get_or_insert(camera);}
      if theatre.as_mut().is_some_and(|theatre|!theatre.follow()){theatre=None;}
      // What a script has the player read stops the game, after the film before it.
      if !options.background&&!options.serve&&scripts.as_mut().is_some_and(|scripts|std::mem::take(&mut scripts.stage().recap)){(paused,fresh)=(true,true);}
@@ -2876,7 +2887,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      // With others in the game nobody decides for them how fast it runs.
      let alone=joined.is_none()&&host.as_ref().is_none_or(|host|host.names().is_empty());
      // The training goes on while its pupil looks for the vehicle it speaks of.
-     let chooses=alone&&hud.lists()&&scripts.as_mut().is_some_and(|scripts|!scripts.stage().desk.teaches);
+     let chooses=alone&&settings.level!=Level::Hard&&hud.lists()&&scripts.as_mut().is_some_and(|scripts|!scripts.stage().desk.teaches);
      let waits=paused||chooses||theatre.is_some()||editor.is_some()||serve&&host.as_ref().is_some_and(|host|host.names().is_empty());
      let dt=if joined.as_ref().map_or(waits,|joined|joined.held){0.0}else{scripts.as_mut().map_or(dt,|scripts|(dt*scripts.stage().film.pace() as f32*if alone{f32::from(haste)}else{1.0}).min(0.1))};
      let mut summons:Vec<Called>=Vec::new();
@@ -2913,6 +2924,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       scripts.stage().keys=KEYS.iter().filter(|(_,key)|held.contains(key)).map(|&(call,_)|call).collect();
       if !scripts.stage().film.steers(){scripts.stage().film.view=viewed(&camera);}
       if let Some(joined)=&mut joined{joined.choose(&all);}else if editor.is_none(){
+       if joined.is_none(){scripts.stage().freeplay.level=settings.level;}
        scripts.update();
        scripts.step(dt);
       }
@@ -3423,7 +3435,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let goals=scripts.as_mut().map(|scripts|scripts.stage().goals()).filter(|_|chapter.is_some());
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
      let view=hud::View{joined:joined.is_some(),open:host.as_ref().map(|host|(&addresses[..],host.port,host.names())),chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
-      countdown:mission.and_then(|stage|Some((stage.countdown()?,stage.alarm))),tally:mission.and_then(|stage|stage.tally()),outcome:outcome.as_ref(),next:following.is_some(),awards:&awards,
+      countdown:mission.and_then(|stage|Some((stage.countdown()?,stage.alarm))),tally:mission.and_then(|stage|stage.tally()),outcome:outcome.as_ref(),challenge:mission.map(|stage|&stage.freeplay).filter(|play|play.challenge).map(|play|(play.funds.as_ref().map_or(0,|funds|funds.points),play.played)),next:following.is_some(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       faces:offers.iter().map(|(name,_)|faces.get(name).map_or((name.as_str(),None),|(title,picture)|(title.as_str(),picture.as_deref()))).collect(),
       chosen,hour:mission.map_or(crate::daylight::NOON,|stage|stage.hour()),since:mission.filter(|_|lesson.is_some()).map(|stage|stage.seconds()),victims:mission.map_or(0,|stage|stage.casualties()),
@@ -3432,7 +3444,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       cinema:theatre.as_ref().map(|theatre|(theatre.picture().id(),theatre.picture().aspect_ratio())),
       speaker:screen.as_ref().and_then(|screen|screen.as_ref().ok()).map(|screen|(screen.picture().id(),screen.picture().aspect_ratio())),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).collect(),problem:problem.as_deref(),
-      hint:mission.and_then(|stage|stage.hint.as_ref()).map(|hint|hint.0.as_str()),goals:goals.as_deref(),instruction:mission.and_then(|stage|stage.instruction.as_deref()),tips:&tips,site,
+      hint:mission.and_then(|stage|stage.hint.as_ref()).map(|hint|hint.0.as_str()),goals:goals.as_deref(),instruction:mission.and_then(|stage|stage.instruction.as_deref()),tips:if settings.level==Level::Hard{""}else{&tips},site,
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&incidents)}).collect()};
      let mut actions=Vec::new();
@@ -3532,6 +3544,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         match menu::open(Some(map),None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
        },
        hud::Action::Quit=>target.exit(),
+       // Who leaves a challenge sees what came of it first.
+       hud::Action::Menu if joined.is_none()&&scripts.as_mut().is_some_and(|scripts|scripts.outcome.is_none()&&scripts.stage().freeplay.challenge)=>{
+        if let Some(scripts)=&mut scripts{scripts.finish("ID_FREEPLAY_FINISHED_BY_USER");}
+        paused=false;
+       },
        hud::Action::Menu=>match menu::open(None,None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
        hud::Action::Host(word)=>match Host::open(&map_path,coop::PORT,&word){Ok(open)=>host=Some(open),Err(error)=>problem=Some(format!("Das Spiel lässt sich nicht öffnen ({error})."))},
        hud::Action::Save(name)=>messages.push((keep(&map_path,&name,&scripts,&vehicles,&cars,&mut saved),0.0)),

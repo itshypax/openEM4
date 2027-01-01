@@ -222,7 +222,7 @@ impl Skin {
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
   let texts=Self::texts(root);
   let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
-   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),DEVICE[0],DEVICE[1]]);
+   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),DEVICE[0],DEVICE[1]]);
   // The game has the third camera button above the map and not beside the other two.
   if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {
    let row=buttons.inside.iter().find(|item|item.id=="radar_position1").map(|item|item.at.y);
@@ -381,7 +381,8 @@ impl Skin {
     // Pictures of people are higher than their seats.
     else{picture.lay(ui.painter(),if given.is_some()&&button{field.expand2(vec2(1.0,5.0)*scale).with_min_x(field.left()).with_min_y(field.top())}else{Rect::from_min_size(at,Vec2::splat(4096.0))},scale,tint);}
    }else if button&&wanted.text.is_some(){ui.painter().rect_filled(field,2.0,Color32::from_rgb(20,85,175));}
-   let text=wanted.text.as_deref().unwrap_or(&look.text);
+   // Most files write what is on a button only with its normal state.
+   let text=wanted.text.as_deref().unwrap_or(if look.text.is_empty(){&idle.text}else{&look.text});
    if !text.is_empty()&&!matches!(item.kind.as_str(),"box"|"textedit") {
     let font=if look.bold{bold(look.size*scale)}else{FontId::proportional(look.size*scale)};
     let (painter,colour)=(ui.painter().with_clip_rect(field.expand(2.0*scale)),wanted.tint.unwrap_or(look.colour));
@@ -396,7 +397,12 @@ impl Skin {
     if button&&middle&&wanted.text.is_some(){let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(Align2::CENTER_CENTER.anchor_size(inner.center(),words.size()).min,words,colour);}
     // What has room for several lines fills them.
     else if item.size.y>look.size*2.5{let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(look.align.align_size_within_rect(words.size(),inner).min,words,colour);}
-    else{painter.text(look.align.pos_in_rect(&inner),look.align,text,font,colour);}
+    else{
+     // The letters of the game stand closer together than ours, so a line that fits there is made to fit here.
+     let wide=painter.layout_no_wrap(text.into(),font.clone(),colour).size().x;
+     let font=if inner.width()>1.0&&wide>inner.width(){FontId::new(font.size*(inner.width()/wide).max(0.7),font.family)}else{font};
+     painter.text(look.align.pos_in_rect(&inner),look.align,text,font,colour);
+    }
    }
    if wanted.glows{glow(ui.painter(),field);}
    self.items(ui,&item.inside,at,scale,&format!("{path}/"),show,clicks);

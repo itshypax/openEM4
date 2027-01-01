@@ -1,6 +1,7 @@
 //! The events of the free play: which of those that `Specs/fp_params_endless.xml` lists happen when, what each does to the
 //! map and when it is over.
 use super::{*,city::{self,City}};
+use crate::settings::Level;
 use crate::game::{Incident,FIRE as FIRE_SERVICE,POLICE,RESCUE,TECHNICAL};
 
 #[derive(Clone,Copy)]
@@ -197,20 +198,20 @@ pub(super) fn plain(text:&str)->String{
  text.split("<!--").enumerate().map(|(i,part)|if i==0{part}else{part.split_once("-->").map_or("",|rest|rest.1)}).collect()
 }
 
-/// The month and the day it is.
+/// The year, the month and the day it is.
 // shortcut: by the time of Greenwich, as the standard library knows no other; take a crate for it if the hours around midnight matter.
-fn today()->(u32,u32){
+pub fn today()->(u64,u32,u32){
  let days=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|since|since.as_secs()/86_400);
- month_and_day(days)
+ date(days)
 }
-/// The month and the day so many days after the first of January 1970.
-fn month_and_day(days:u64)->(u32,u32){
+/// The day so many days after the first of January 1970.
+fn date(days:u64)->(u64,u32,u32){
  // Counted from the first of March 2000 backwards by whole 400 years, a leap day is the last of its year.
- let day=(days+719_468)%146_097;
+ let (ages,day)=((days+719_468)/146_097,(days+719_468)%146_097);
  let year=(day-day/1460+day/36_524-day/146_096)/365;
  let day=day-(365*year+year/4-year/100);
  let month=(5*day+2)/153;
- ((if month<10{month+3}else{month-9}) as u32,(day-(153*month+2)/5+1) as u32)
+ (ages*400+year+u64::from(month>9),(if month<10{month+3}else{month-9}) as u32,(day-(153*month+2)/5+1) as u32)
 }
 /// Something that needs to be repaired: what shows it, how near people get hurt by it, and the area it closes, with what that was.
 #[derive(Serialize,Deserialize)]
@@ -271,7 +272,28 @@ pub struct FreePlay {
  /// How often events come, as a share of what the file says.
  #[serde(default)]
  haste:Option<f64>,
+ #[serde(default)]
+ rating:Option<Rating>,
+ #[serde(default)]
+ pub level:Level,
+ /// Whether this is the challenge, which gets harder and can be lost, and whether it is over.
+ #[serde(default)]
+ pub challenge:bool,
+ #[serde(default)]
+ pub over:bool,
+ /// How many seconds this has gone on, and the part of a point that is earned already.
+ #[serde(default)]
+ pub played:f64,
+ #[serde(default)]
+ earned:f64,
 }
+/// How a file weighs what goes wrong: how much of it there may be on each level before no more events come, by how much
+/// that grows with each tick, how far beyond it the challenge is lost, and the points for a minute of it when all is well.
+#[derive(Serialize,Deserialize)]
+struct Rating {limits:[f64;3],grows:f64,beyond:f64,pace:f64,weights:Vec<(String,f64)>}
+/// How many ticks the game counts in a second.
+// shortcut: taken from the forces of scripts, which are for a thirtieth of a second; time the challenge of the game to check it.
+const TICKS:f64=30.0;
 impl FreePlay {
  /// Reads the file of the events.
  pub(super) fn read(text:&str)->FreePlay{
@@ -280,6 +302,12 @@ impl FreePlay {
    .and_then(|rest|rest.split('>').next()?.split('"').nth(1).map(str::to_string));
   let number=|within:&str,key:&str|value(within,key).and_then(|number|number.trim().parse::<f64>().ok());
   let mut play=FreePlay{between:number(&plain,"MinDurationBetweenEvents").unwrap_or(30.0),idle:number(&plain,"MaxIdleDuration").unwrap_or(5.0),bleeding:2.0,fuse:90.0,seed:1,..Default::default()};
+  let limits=["Easy","Medium","Hard"].map(|level|number(&plain,&format!("UpperLimit{level}")).unwrap_or(f64::INFINITY));
+  if limits.iter().all(|limit|limit.is_finite()) {
+   let weights=plain.match_indices("<Factor ").filter_map(|(at,_)|Some((assets::attribute(&plain,at,"Factor","name")?.to_string(),assets::attribute(&plain,at,"Factor","value")?.trim().parse().ok()?))).collect();
+   let usual=|key:&str|number(&plain,key).unwrap_or(0.0);
+   play.rating=Some(Rating{limits,grows:usual("TimeFactor"),beyond:usual("ChallengeAbortRatingDifference"),pace:usual("InitialScorePerMinute"),weights});
+  }
   play.last=play.between-number(&plain,"InitialEventWaitDuration").unwrap_or(5.0);
   let factor=number(&plain,"GlobalEventFrequencyFactor").unwrap_or(1.0);
   for (index,(name,..)) in EVENTS.iter().enumerate() {
@@ -333,10 +361,11 @@ impl Stage {
  /// Gets a map ready for the free play.
  pub(super) fn freeplay(&mut self,map:&str){
   if map.eq_ignore_ascii_case(city::CITY)&&self.city(){return;}
+  let challenge=self.freeplay.challenge;
   let text=|file:&str|plain(&self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,file)).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default());
-  let (own,common)=(text(&format!("Specs/fp_params_endless{}.xml",if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})),text("Specs/freeplayparameters.xml"));
+  let (own,common)=(text(&format!("Specs/fp_params_{}{}.xml",if challenge{"challenge"}else{"endless"},if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})),text("Specs/freeplayparameters.xml"));
   let funds=Funds::read(&own,&common,&text(&format!("Specs/freeplaybase{}.xml",if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})));
-  self.play_events(FreePlay::read(&own));
+  self.play_events(FreePlay{challenge,..FreePlay::read(&own)});
   self.rails.cycle=[&own,&common].into_iter().find_map(|text|assets::attribute(text,0,"TrainCycle","value")?.trim().parse().ok());
   self.freeplay.funds=funds.filter(|_|!self.freeplay.rates.is_empty());
   self.freeplay.runs=true;
@@ -379,7 +408,7 @@ impl Stage {
  }
  /// Lets events come and looks how far each is dealt with, once a second.
  pub(super) fn events(&mut self,dt:f64){
-  if self.freeplay.rates.is_empty(){return;}
+  if self.freeplay.rates.is_empty()||self.freeplay.over{return;}
   self.freeplay.since+=dt;
   if self.freeplay.since<1.0{return;}
   let dt=std::mem::take(&mut self.freeplay.since);
@@ -391,7 +420,10 @@ impl Stage {
   let play=&mut self.freeplay;
   play.last+=dt;
   play.calm=if play.incidents.is_empty(){play.calm+dt}else{0.0};
+  play.played+=dt;
   if play.city.as_ref().is_some_and(|city|play.incidents.len()>=city.most()){return;}
+  if !self.bearable(dt){return;}
+  let play=&mut self.freeplay;
   let rates:Vec<f64>=play.rates.iter().map(|rate|if play.city.as_ref().is_some_and(|city|city.had(EVENTS[rate.0].0)){0.0}else if matches!(EVENTS[rate.0].2,Kind::Lightning){rate.1*lightning}else{rate.1*play.hourly(rate.0,hour)}*play.haste()).collect();
   let all:f64=rates.iter().sum();
   if all<=0.0||play.last<play.between||play.calm<play.idle&&play.random()>=all*dt/600.0{return;}
@@ -406,6 +438,23 @@ impl Stage {
    self.tell(told+more);
    return;
   }
+ }
+ /// Weighs what goes wrong and tells whether there is room for more. The challenge gives points for each minute, the
+ /// fewer the more goes wrong, and is lost when it is too much.
+ fn bearable(&mut self,dt:f64)->bool{
+  let play=&self.freeplay;
+  let Some(rating)=&play.rating else{return true};
+  let now:f64=rating.weights.iter().map(|(what,weight)|self.count(what) as f64*weight).sum();
+  let most=rating.limits[play.level as usize]+rating.grows*TICKS*play.played;
+  let (earned,lost)=(rating.pace*dt/60.0*(1.0-now/most).max(0.0),now>most+rating.beyond);
+  let play=&mut self.freeplay;
+  if play.challenge {
+   play.earned+=earned;
+   if let Some(funds)=&mut play.funds{funds.points+=play.earned as i64;}
+   play.earned=play.earned.fract();
+   play.over=lost;
+  }
+  now<most&&!play.over
  }
  /// Which vehicles are back at the station, and the money of a new day.
  fn account(&mut self,hour:f64){
@@ -569,7 +618,7 @@ impl Stage {
   Some([x,y,self.floor_height(x,y).unwrap_or(z)])
  }
  /// Whether something only happens on another day than this.
- fn out_of_season(&self,event:&str,day:(u32,u32))->bool{self.freeplay.fact(&format!("{event}.IgnoreDate"),1.0)==0.0&&today()!=day}
+ fn out_of_season(&self,event:&str,day:(u32,u32))->bool{self.freeplay.fact(&format!("{event}.IgnoreDate"),1.0)==0.0&&{let (_,month,now)=today();(month,now)!=day}}
  /// A dog has found somebody, who is no longer missing.
  pub(super) fn noticed(&mut self,id:u64){
   for incident in self.freeplay.incidents.iter_mut().filter(|incident|incident.kind==MISSED&&incident.things.contains(&id)){incident.helped=true;}
@@ -1338,6 +1387,23 @@ mod tests {
   };
   assert_eq!((happened(Some(0.0)),happened(None)>0),(0,true));
  }
+ #[test] fn the_level_and_the_time_say_how_much_may_go_wrong(){
+  let rules=r#"<r><InitialScorePerMinute value="600"/><Rating><UpperLimitEasy value = "6.0" /><UpperLimitMedium value="16"/><UpperLimitHard value="20"/>
+   <ChallengeAbortRatingDifference value="4"/><TimeFactor value="0.01" /><Factor name="Burning Houses" value="15.0" /><Factor name="Injured Persons" value="8.0" /></Rating></r>"#;
+  // One who is hurt weighs 8: with room for 6 nobody else gets ill, until there is room for more with the time.
+  let runs=|level,challenge,hurt:usize,seconds:usize|{
+   let mut stage=stage();
+   for id in 10..10+hurt as u64{stage.add(Thing::new(id,"more","",PERSON,[9000.0,0.0,0.0]));stage.thing_mut(id).unwrap().fall(3);}
+   stage.play_events(FreePlay{rates:vec![(event("EFPEventStroke"),600.0,String::new())],last:1000.0,between:1000.0,level,challenge,funds:Some(Funds::default()),..FreePlay::read(rules)});
+   for _ in 0..seconds{stage.events(1.0);}
+   (stage.freeplay.incidents.len(),stage.freeplay.funds.as_ref().unwrap().points,stage.freeplay.over)
+  };
+  assert_eq!([runs(Level::Easy,false,1,3),runs(Level::Medium,false,1,1)],[(0,0,false),(1,0,false)]);
+  assert_eq!(runs(Level::Easy,false,1,20).0,1);
+  // All is half bad on the middle level, which brings half of the 10 points a second has.
+  assert_eq!(runs(Level::Medium,true,1,1),(1,5,false));
+  assert_eq!(runs(Level::Medium,true,3,9),(0,0,true));
+ }
  #[test] fn some_events_come_more_often_at_some_hours(){
   let mut play=FreePlay::read(LIST);
   let (shop,fall)=(event("EFPEventShopLifting"),event("EFPEventFall"));
@@ -1526,7 +1592,7 @@ mod tests {
   assert_eq!((stage.messages.len(),stage.freeplay.incidents.len()),(1,0));
  }
  #[test] fn days_are_counted_into_months(){
-  assert_eq!([0,58,59,364,365,11_016,11_017,20_757,20_816].map(month_and_day),[(1,1),(2,28),(3,1),(12,31),(1,1),(2,29),(3,1),(10,31),(12,29)]);
+  assert_eq!([0,58,59,364,365,11_016,11_017,20_757,20_816].map(date),[(1970,1,1),(1970,2,28),(1970,3,1),(1970,12,31),(1971,1,1),(2000,2,29),(2000,3,1),(2026,10,31),(2026,12,29)]);
  }
  #[test] fn a_broken_hydrant_closes_its_road_and_a_broken_box_strikes_until_repaired(){
   let mut stage=crowded();

@@ -18,6 +18,7 @@ pub mod music;
 pub mod nav;
 pub mod overlay;
 pub mod rails;
+pub mod ranking;
 pub mod scripts;
 pub mod settings;
 pub mod sketch;

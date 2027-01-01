@@ -54,6 +54,9 @@ impl Funds {
   if can{self.budget-=price;}
   can
  }
+ /// On the easy level a mission has more to spend.
+ // shortcut: the handbook only says that it is more, half as much again is a guess; compare it with the game.
+ pub fn ease(&mut self){let more=self.budget/2;self.budget+=more;self.most+=more;}
  /// What a mission has cost so far.
  pub fn spent(&self)->i64{self.most-self.budget}
  pub fn trades(&self)->bool{self.owned.is_some()}

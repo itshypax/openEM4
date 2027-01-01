@@ -86,7 +86,7 @@ fn games_in(folder:&Path,map:&str)->Vec<Kept>{
  found
 }
 /// The folder with the saved games of a map, and what their names begin with.
-fn shelf(map:&Path)->Option<(PathBuf,String)>{
+pub(crate) fn shelf(map:&Path)->Option<(PathBuf,String)>{
  let mark=mark(map)?;
  let (folder,name)=mark.rsplit_once('/')?;
  Some((state_dir()?.join("saves").join(folder),name.to_string()))
@@ -218,7 +218,7 @@ pub(crate) fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:
  let mut out=Vec::new();
  let mut given=given;
  while let Some(argument)=given.next() {
-  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name","--held"].contains(&argument.as_str()){given.next();}else if !["--load","--no-intro","--serve","--edit"].contains(&argument.as_str()){out.push(argument);}
+  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name","--held"].contains(&argument.as_str()){given.next();}else if !["--challenge","--load","--no-intro","--serve","--edit"].contains(&argument.as_str()){out.push(argument);}
  }
  // Who comes back from a map has seen the intro.
  match map{Some(map)=>out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]),None=>out.push("--no-intro".into())}
@@ -366,6 +366,11 @@ const DEVICE:[egui::Vec2;2]=[egui::vec2(513.0,385.0),egui::vec2(890.0,535.0)];
 const SCREEN:[egui::Vec2;2]=[egui::vec2(513.0,363.0),egui::vec2(600.0,385.0)];
 /// How large the page of the game is drawn where the text on it has its usual size.
 const USUAL:f32=1.5;
+/// Whether a map can be played as the challenge: it is one of the free play, and there are rules for it beside it.
+fn dares(map:&Path)->bool{
+ let rules=match assets::map_name(map).to_lowercase().as_str(){"freeplay"=>"fp_params_challenge.xml","dfreeplay"=>"fp_params_challenge_d.xml",_=>return false};
+ map.parent().and_then(Path::parent).is_some_and(|root|root.join("Specs").join(rules).is_file())
+}
 /// What the player did on a page: the map he clicked with the saved game to take up, one of his own he deleted, the one
 /// the pointer is on and the one he will probably click next.
 #[derive(Default)]
@@ -376,6 +381,8 @@ const AIMED:Duration=Duration::from_millis(250);
 struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Together,
  /// The map that loads while the player still looks around, and whether it was clicked.
  behind:Option<Behind>,going:bool,
+ /// Whether the free play is to be the challenge.
+ challenge:bool,
  /// The map the pointer is on and since when.
  aimed:Option<(PathBuf,Instant)>,
  /// The search for the map of a game that is to be joined, which would hold up the picture.
@@ -389,13 +396,14 @@ struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Tog
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
   let skin=Rc::new(game.as_deref().map_or_else(Skin::default,|game|Skin::menu(&game.join("Data"))));
-  Menu{page:Page::Main,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"))),skin,behind:None,going:false,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
+  Menu{page:Page::Main,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"))),skin,behind:None,going:false,challenge:false,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
  /// Loads a map that is likely to be wanted. One at a time, as a large mod fills gigabytes of memory.
  fn prepare(&mut self,map:&Path,game:Option<&Path>){
-  if self.behind.as_ref().is_some_and(|behind|behind.map==map&&behind.game.as_deref()==game){return;}
+  let challenge=self.challenge&&game.is_none()&&dares(map);
+  if self.behind.as_ref().is_some_and(|behind|behind.map==map&&behind.game.as_deref()==game&&behind.challenge==challenge){return;}
   self.behind=None;
-  match Behind::load(map,game) {
+  match Behind::load(map,game,challenge) {
    Ok(behind)=>self.behind=Some(behind),
    Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error}).")),
   }
@@ -522,14 +530,24 @@ impl Menu {
      self.entries(ui,i,true,wish);
     },
     Page::Free=>{
+     self.kinds(ui,game);
      if let Some(i)=game{self.entries(ui,i,false,wish);}
      if let Some(i)=own{ui.strong(OWN);self.entries(ui,i,false,wish);}
     },
-    Page::Mod(i)=>for missions in [false,true]{self.entries(ui,i,missions,wish);},
+    Page::Mod(i)=>{
+     self.kinds(ui,Some(i));
+     for missions in [false,true]{self.entries(ui,i,missions,wish);}
+    },
     Page::Mods=>self.mods(ui,wish),
     _=>self.games(ui,wish),
    });},
   }
+ }
+ /// The two kinds of free play, where a source has both.
+ fn kinds(&mut self,ui:&mut egui::Ui,source:Option<usize>){
+  if !source.and_then(|i|self.sources.get(i)).is_some_and(|source|source.maps.iter().any(|entry|dares(&entry.map))){return;}
+  ui.horizontal(|ui|for (challenge,name) in [(false,"Endlosspiel"),(true,"Herausforderung")]{ui.selectable_value(&mut self.challenge,challenge,name);});
+  ui.label(if self.challenge{"Das freie Spiel wird mit der Zeit immer schwerer. Je länger du durchhältst, desto mehr Punkte bekommst du. Speichern geht hier nicht."}else{"Das freie Spiel dauert, so lange du willst."});
  }
  fn mods(&mut self,ui:&mut egui::Ui,wish:&mut Wish){
   if self.sources.iter().all(|source|[GAME,OWN].contains(&source.name.as_str())){ui.label("Im Ordner Mods des Spiels liegt noch keine Mod mit Karten.");}

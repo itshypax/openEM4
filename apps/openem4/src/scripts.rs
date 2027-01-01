@@ -12,7 +12,7 @@ pub mod city;
 mod crowd;
 mod desk;
 mod exists;
-mod freeplay;
+pub(crate) mod freeplay;
 pub mod saved;
 pub mod shared;
 mod signs;
@@ -5139,7 +5139,9 @@ impl Scripts {
  }
  /// The scripts of a map: every command of the game and of the mod, the mod's first, and the
  /// script of the mission, with the things and places of the map.
- pub fn load(root:&Path,map:&Map,file:&Path)->Scripts{
+ pub fn load(root:&Path,map:&Map,file:&Path)->Scripts{Scripts::load_for(root,map,file,false)}
+ /// The same, where the free play may be the challenge.
+ pub fn load_for(root:&Path,map:&Map,file:&Path,challenge:bool)->Scripts{
   let map_name=&*assets::map_name(file);
   let mut stage=Stage{root:Some(root.to_path_buf()),grounds:assets::Grounds::load(root),..Default::default()};
   let prototypes:Vec<&str>=map.objects.iter().map(|object|object.prototype.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
@@ -5222,7 +5224,10 @@ impl Scripts {
   (scripts.interp.host.clock,scripts.interp.host.pace)=(Some(clock),pace);
   // No script of the free play puts music on, while the table has some under these two names.
   if !scripts.campaign{
-   if own.is_none(){scripts.interp.host.freeplay(map_name);}
+   if own.is_none(){
+    scripts.interp.host.freeplay.challenge=challenge;
+    scripts.interp.host.freeplay(map_name);
+   }
    let name=if map_name.eq_ignore_ascii_case("dfreeplay"){"freeplay_d"}else{"freeplay"};
    scripts.interp.host.music=Music::load(root,name,0.0);
   }
@@ -5272,6 +5277,7 @@ impl Scripts {
     if !self.interp.host.asleep.contains(&trigger.to_lowercase()){self.ask_mission("OnTrigger",vec![Value::text(&trigger),handle(who)]);}
    }
   }
+  if self.outcome.is_none()&&self.interp.host.freeplay.over{self.finish("ID_CHALLENGE_LOST_CONTROL");}
   if self.outcome.is_none()&&now>=self.next.1 {
    self.next.1=now+LOOKS.1;
    // Missions add who is still in the water or on a roof to the hurt each time they are asked, so what lies there now is counted afresh.
@@ -5293,6 +5299,19 @@ impl Scripts {
    // Some scenes show how the mission is lost, and nothing ends them.
    self.interp.host.film.end(false,None,now);
   }
+ }
+ pub fn challenged(&self)->bool{self.interp.host.freeplay.challenge}
+ /// Ends a challenge and tells the player why, in the text of the game under this key.
+ pub fn finish(&mut self,key:&str){
+  let stage=&mut self.interp.host;
+  stage.freeplay.over=true;
+  let reason=stage.strings.get(&key.to_lowercase()).cloned().unwrap_or_default();
+  self.outcome=Some(Outcome{won:false,reason,score:None});
+ }
+ /// Gives a mission of the campaign the larger budget of the easy level. The city between them has what was earned.
+ pub fn ease(&mut self){
+  let play=&mut self.interp.host.freeplay;
+  if self.campaign&&play.city.is_none(){if let Some(funds)=&mut play.funds{funds.ease();}}
  }
  /// Calls what the mission has under this name: a method of its object, or a function of its script.
  fn tell_mission(&mut self,name:&str){self.ask_mission(name,Vec::new());}

@@ -18,12 +18,12 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
-| [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
+| [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **98 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **98 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through. Between them comes the city with its goals, purchases and courses; nobody has played that part through yet.
-- **Free play:** incidents happen by the lists of the game, on both maps.
+- **Free play:** incidents happen by the lists of the game, on both maps, as the endless game or as the challenge with its list of the best.
 - **Multiplayer:** up to seven others join a running game over the network and command the same vehicles.
 - **Editor:** every map can be opened, changed and saved as a map of your own.
 - **AUBPlus:** its calls come in and set up their scenes. Sixteen of its 22 fire calls end, eleven kinds of road accident and all thirteen calls with hazardous materials.
@@ -97,7 +97,9 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 |---|---|
 | Main menu of the game with campaign, maps, mods and training; maps load behind it before the click | |
 | Windows of the game, drawn from its own files or those of the mod: the control display with orders, tasks or incidents, the map of the region and tips, the line messages run through, commands, crew, vehicle lists, overview map and the main menu over a game that waits | The rating of a mission has a window of openEM4 in the frame of the game. Where the windows go on a wide screen is a guess |
-| Game speed up to three times, and six groups of units; the game waits while the list of vehicles is open | No choice of difficulty |
+| Game speed up to three times, and six groups of units; the game waits while the list of vehicles is open | |
+| Three levels of difficulty | How much more money the easy one gives is a guess |
+| The challenge of the free play, which gets harder with time and ends with the ten best results | How fast it gets harder rests on a guess. No list on the internet |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
 | Saved games with a name, and the last ten without one; the menu deletes them | |
 | Music, voices, sirens, films and the sounds of a place, from the side they come from | |
@@ -185,6 +187,7 @@ In the editor:
 | `--call <name,name>` | Start with these vehicles in service |
 | `--camera x,y,distance,yaw,pitch` | Start view, angles in degrees |
 | `--load`, `--load-file <file.save>` | Take up the last saved game of the map, or a certain one |
+| `--challenge` | Play a map of the free play as the challenge |
 | `--host <port>` | Let others join the game of `--map` from the start |
 | `--serve` | Have the game of `--map` run for others without showing it, on port 24004 unless `--host` says otherwise |
 | `--join <address>`, `--name <name>` | Join the game somebody has running on `--map` under this name. For this and for `--host` the password is taken from the environment variable `OPENEM4_PASSWORD` |
