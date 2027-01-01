@@ -139,7 +139,8 @@ struct CameraUniform {view_proj:Mat4,terrain:[f32;4],
  /// For how long the water has run.
  water:[f32;4],
  light:[[f32;4];STEPS],spots:[[[f32;4];3];SPOTS],
- /// From the world to the picture of the shadows; the way to the sun and how hard shadows are; how wide a pixel of that picture is.
+ /// From the world to the picture of the shadows; the way to the sun and how hard shadows are; how wide a pixel of that picture is, and with 1 or 0 whether the sky
+ /// shows in what shines and whether shadows fall on things and on the ground.
  shadow:Mat4,sun:[f32;4],texel:[f32;4],
  /// Half the width and height of the picture one unit away, and the two numbers that turn its depth into how far away something is.
  lens:[f32;4]}
@@ -257,6 +258,9 @@ pub struct WorldRenderer {
  pub flow:f32,
  /// How bright the picture is under the windows, of 1 and between a half and one and a half.
  pub brightness:f32,
+ /// Whether paint and glass mirror the sky, and whether the shadows of the newer look fall on things and on the ground.
+ pub shine:bool,
+ pub shaded:[bool;2],
  evener:Option<wgpu::RenderPipeline>,
  /// The lights that move about, those that count most first.
  pub spots:Vec<Spot>,
@@ -534,7 +538,7 @@ impl WorldRenderer {
   let (depth,behind)=(screen_view(device,&gpu.config,DEPTH,1),behind(device,&gpu.config,false));
   let pipes=pipelines(device,gpu.config.format,[&camera_layout,&texture_layout,&shiny_layout,&floor_layout],1).0;
   Ok(Self{pipes,modern:None,shadow,above,high,night_buffer,sources:Vec::new(),flames:Vec::new(),airy:false,sun:(SUN,0.0),ground:0.0,gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   night:0.0,flow:0.0,brightness:1.0,evener:None,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),air:None,runs:Vec::new(),terrain:None,uploads:Uploads::default()})
+   night:0.0,flow:0.0,brightness:1.0,shine:true,shaded:[true;2],evener:None,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),air:None,runs:Vec::new(),terrain:None,uploads:Uploads::default()})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -897,8 +901,10 @@ impl WorldRenderer {
   let mut spots=[[[0.0;4];3];SPOTS];
   for (room,spot) in spots.iter_mut().zip(self.spots.iter().filter_map(Spot::numbers)){*room=spot;}
   let (sun,hard)=if self.modern.is_some(){self.sun}else{(SUN,0.0)};
+  let hard=if self.shaded==[false;2]{0.0}else{hard};
+  let flag=|on:bool|f32::from(u8::from(on));
   let (shadow,texel)=sunlight(view_proj,eye,self.ground,sun);
-  let camera=CameraUniform{shadow,sun:with(sun,hard),texel:[texel;4],view_proj,terrain:self.terrain_params,
+  let camera=CameraUniform{shadow,sun:with(sun,hard),texel:[texel,flag(self.shine),flag(self.shaded[0]),flag(self.shaded[1])],view_proj,terrain:self.terrain_params,
    fog:with(color,w.fog/SIGHT),eye:with(eye,FALL),middle:with(std::array::from_fn(|i|eye[i]+ahead[i]*FALL*0.5),drops as f32),
    rain:with(w.rain_at,self.night),snow:with(w.snow_at,LOWEST),lean:with(w.lean,w.flash),water:[self.flow,0.0,0.0,0.0],light:self.light,spots,lens:lens(view_proj)};
   self.gpu.queue.write_buffer(&self.camera_buffer,0,bytemuck::bytes_of(&camera));

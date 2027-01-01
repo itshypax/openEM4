@@ -1,7 +1,7 @@
 //! Particle effects as the emitter files of the game describe them: fire, smoke, water.
 
 /// One kind of particle of an effect. Curves run over the life of a particle, evenly spaced.
-#[derive(Debug,Clone,PartialEq)]
+#[derive(Debug,Clone,Default,PartialEq)]
 pub struct Layer {
  /// The picture of a particle, by its place in the data of the game.
  pub texture:String,

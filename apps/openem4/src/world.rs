@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{airlift::Freight,assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,daylight::{self,Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},ranking::Ranks,settings::{Level,Settings},signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit,HEADROOM},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
+use crate::{airlift::Freight,assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,loading::STAGES,daylight::{self,Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},ranking::Ranks,settings::{Level,Settings},signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit,HEADROOM},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -768,6 +768,10 @@ fn on_foot(mut way:Vec<[f32;2]>,from:[f32;2],to:[f32;2])->Vec<[f32;2]>{
  if length>DETOUR*(to[0]-from[0]).hypot(to[1]-from[1]){way=vec![to];}
  way
 }
+/// The short name of a vehicle, which the game has in brackets behind the long one. The line for news has little room.
+fn short(label:&str)->&str{label.trim_end().strip_suffix(')').and_then(|label|label.rsplit_once('(')).map_or(label,|(_,short)|short)}
+/// Whether a layer of an effect shows: with the least of them fire does, then smoke, and with the most the air over it, too.
+fn seen(layer:&Layer,much:u8)->bool{match much{0=>layer.additive&&!layer.haze,1=>!layer.haze,_=>true}}
 /// How many fires can show the same effect at once before particles are left out.
 const FIRES:u32=16;
 /// How often the pointer asks what an order would do, in seconds.
@@ -1019,9 +1023,14 @@ impl Loader {
   let (mesh,cover,doors)=ahead.take(prototype,&mut self.pictures).unwrap_or_else(||assets::load_covered(&self.root,prototype))?;
   Ok(([Some((self.buffers(renderer,&mesh)?,Sway::of(mesh))),cover.and_then(|cover|Some((self.buffers(renderer,&cover).ok()?,Sway::of(cover))))],doors))
  }
- /// All a map shows, by prototype in small letters.
- fn everything(&mut self,renderer:&mut WorldRenderer,mut ahead:Ahead)->HashMap<String,Covered>{
-  std::mem::take(&mut ahead.wanted).into_iter().map(|prototype|(prototype.to_ascii_lowercase(),self.covered(renderer,&prototype,&mut ahead))).collect()
+ /// All a map shows, by prototype in small letters. `tell` hears how much of it is done, from 0 to 1.
+ fn everything(&mut self,renderer:&mut WorldRenderer,mut ahead:Ahead,tell:&mut dyn FnMut(f32))->HashMap<String,Covered>{
+  let wanted=std::mem::take(&mut ahead.wanted);
+  let count=wanted.len() as f32;
+  wanted.into_iter().enumerate().map(|(i,prototype)|{
+   tell(i as f32/count);
+   (prototype.to_ascii_lowercase(),self.covered(renderer,&prototype,&mut ahead))
+  }).collect()
  }
  /// The parts of a thing that scripts switched off, by name. They switch many a thing by names its prototype has no part for.
  fn off(&mut self,thing:&Thing)->Vec<String>{
@@ -1199,7 +1208,7 @@ fn for_walkers(root:&Path,prototype:&str)->Vec<e4p_lights::Light>{
 }
 
 /// `unseen` are the objects the mission hid before the game started: they are neither drawn nor in the way.
-fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap<String,Covered>,map:&Map,grounds:&assets::Grounds,unseen:&HashSet<u64>)->Result<LoadReport,String>{
+fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap<String,Covered>,map:&Map,grounds:&assets::Grounds,unseen:&HashSet<u64>,tell:&mut dyn FnMut(f32))->Result<LoadReport,String>{
  let seen=|i:&usize|!unseen.contains(&(map.objects[*i].id as u64));
  let mut report=LoadReport{grid:Grid::new(map.half_extent()),feet:Footways::new(map.half_extent()),covers:Covers::default(),placed:HashMap::new(),lids:HashMap::new(),house_doors:Vec::new(),shining:HashMap::new(),signals:HashMap::new(),blinkers:Vec::new(),objects:0,models:0,failed:Vec::new()};
  let mut instances:HashMap<String,(String,Vec<usize>)>=HashMap::new();
@@ -1217,7 +1226,8 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
  let mut pictures:HashMap<String,Option<(u32,u32,Vec<u8>)>>=HashMap::new();
  let (mut walls,mut entries,mut covering)=(Vec::new(),Vec::new(),HashMap::<u64,[Vec<usize>;2]>::new());
  let mut solids:Vec<(&str,Vec<ModelVertex>,Vec<u32>,Vec<(u64,Mat4)>)>=Vec::new();
- for key in &order {
+ for (done,key) in order.iter().enumerate() {
+  tell(done as f32/order.len() as f32);
   let (prototype,placed)=&instances[key];
   let transforms:Vec<Mat4>=placed.iter().map(|&i|model_matrix(map.objects[i].position,&map.objects[i].rotation)).collect();
   let ((buffers,sway),cover,doors)=match built.remove(key).unwrap_or_else(||Err("not read".into())){
@@ -2195,12 +2205,12 @@ fn nearby(distance:f32)->f32{(1.0-distance/1200.0).max(0.0)}
 /// The voices of the samples scripts play and of the surroundings; one that could not be read stays silent.
 /// How far to one side something lies that is that far off, from -1 for the left. The far ear always hears a bit of it.
 fn aside(there:[f32;3],right:[f32;2])->f32{0.8*(there[0]*right[0]+there[1]*right[1])/there.iter().map(|v|v*v).sum::<f32>().sqrt().max(1.0)}
-struct Speaker {device:rodio::MixerDeviceSink,volume:f32,voices:HashMap<i64,Option<(rodio::Player,Side)>>,around:HashMap<usize,Option<rodio::Player>>,jukebox:crate::music::Jukebox,music:f32}
+struct Speaker {device:rodio::MixerDeviceSink,volume:f32,films:f32,voices:HashMap<i64,Option<(rodio::Player,Side)>>,around:HashMap<usize,Option<rodio::Player>>,jukebox:crate::music::Jukebox,music:f32}
 impl Speaker {
  /// Starts what scripts started, ends what they ended and sets each as loud as it is heard at `ear`.
  /// `right` is the way to the right of the picture, along the ground. The surroundings sound as they do at `place`, where the camera looks. While the game is `held` all of it waits.
  fn follow(&mut self,stage:&Stage,ear:[f32;3],right:[f32;2],place:[f32;2],held:bool){
-  let Speaker{device,volume,voices,around,..}=self;
+  let Speaker{device,volume,films,voices,around,..}=self;
   for (i,(ambience,strength)) in stage.ambience.iter().enumerate() {
    let loud=*strength as f32*nearby(ambience.distance(place));
    if loud<=0.0{around.remove(&i);continue;}
@@ -2229,7 +2239,7 @@ impl Speaker {
    let there=at.map(|at|std::array::from_fn(|i|at[i] as f32-ear[i]));
    let near=there.map_or(1.0,|[x,y,z]:[f32;3]|loudness((x*x+y*y+z*z).sqrt()));
    if let Some((voice,side))=voice {
-    voice.set_volume(*volume*sound.volume as f32*near);
+    voice.set_volume(if crate::voices::is_film(&sound.file){*films}else{*volume}*sound.volume as f32*near);
     side.store(there.map_or(0.0,|there|aside(there,right)).to_bits(),std::sync::atomic::Ordering::Relaxed);
    }
   }
@@ -2440,6 +2450,8 @@ fn keep(map:&Path,name:&str,scripts:&Option<Scripts>,vehicles:&[Vehicle],cars:&[
 }
 pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let started=Instant::now();
+ let held_back=options.held.map(Held::new).transpose()?;
+ let tell=held_back.as_ref().map(Held::teller).transpose()?;
  let root=assets::data_root(map_path)?;
  let bytes=fs::read(map_path)?;
  let mut map=e4m::parse(&bytes)?;
@@ -2459,13 +2471,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let models=thread::spawn(move||{
   let mut renderer=pollster::block_on(WorldRenderer::new(shown))?;
   let mut loader=Loader::new(&mut renderer,data)?;
-  let built=loader.everything(&mut renderer,ahead);
-  Ok::<_,String>((renderer,loader,built))
+  let mut tell=tell;
+  let built=loader.everything(&mut renderer,ahead,&mut |share|if let Some(tell)=&mut tell{tell(share*STAGES[0]);});
+  Ok::<_,String>((renderer,loader,built,tell))
  });
  // The mission sets the map up before anything is shown: what it hides is never drawn.
  let mut scripts=(options.scripts||options.join.is_some()||options.edit).then(||Scripts::load_for(&root,&map,map_path,options.challenge));
  // Without a sound device the game runs silent.
- let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().filter(|_|!options.serve&&!options.edit).map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.settings.volume,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.settings.music}});
+ let mut speaker=rodio::DeviceSinkBuilder::open_default_sink().ok().filter(|_|!options.serve&&!options.edit).map(|mut device|{device.log_on_drop(false);Speaker{device,volume:options.settings.volume,films:options.settings.films,voices:HashMap::new(),around:HashMap::new(),jukebox:Default::default(),music:options.settings.music}});
  let mut unseen=HashSet::new();
  // What the player is told once the window is there.
  let mut told=None;
@@ -2505,15 +2518,18 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // What went wrong in scripts or with what they asked for, so that each is said once.
  let mut reported:HashSet<String>=HashSet::new();
 
- let (mut renderer,mut loader,built)=models.join().map_err(|_|"the graphics card cannot be used")??;
+ let (mut renderer,mut loader,built,mut tell)=models.join().map_err(|_|"the graphics card cannot be used")??;
+ let mut tell=|share:f32|if let Some(tell)=&mut tell{tell(share);};
  let mut daylight=Daylight::load(&root,&map.light);
  let (vertices,indices)=terrain_mesh(&map);
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
   FloorTiles{side:floor.side,cells:&floor.cells,tile_size:eft::TILE_SIZE,bc1:&floor.tiles,smaller:&floor.smaller()})?;
+ tell(STAGES[1]);
  if let Some((width,height,pixels))=assets::resolve_game_ref(&root,&format!("Textures/Lightmaps/{}",lamps::BEAM)).and_then(|file|assets::decode_image(&file).ok()){renderer.set_beam(width,height,&pixels);}
  // In the city of the campaign there are those of the mission that is to come. Who joins somebody there has no goals of his own.
  let chapter=scripts.as_mut().filter(|_|joined.is_none()).and_then(|scripts|scripts.stage().freeplay.city.as_ref().map(|city|city.mission));
  let mission=chapter.or_else(||Some(assets::mission(&root,&assets::map_name(map_path)).filter(|_|scripts.as_ref().is_some_and(|scripts|scripts.campaign))?.index));
+ let new=mission.filter(|_|joined.is_none()).map_or_else(Vec::new,|mission|assets::new_units(&root,mission));
  let mut catalog=mission.map_or_else(||assets::units(&root),|mission|assets::mission_units(&root,mission));
  let schools=if mission.is_some(){assets::schools(&root)}else{Vec::new()};
  if let Some(scripts)=&mut scripts{assets::train(&mut catalog,&schools,&scripts.stage().freeplay.levels);}
@@ -2541,7 +2557,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  map.liquids=waters.iter().filter(|liquid|scripts.as_mut().is_none_or(|scripts|scripts.stage().flows(&liquid.name))).cloned().collect();
  let mut sheets=pour(&mut renderer,&mut loader,&waters,|name|map.liquids.iter().any(|liquid|liquid.name==name));
  let grounds=assets::Grounds::load(&loader.root);
- let report=load_objects(&mut renderer,&mut loader,built,&map,&grounds,&unseen)?;
+ let report=load_objects(&mut renderer,&mut loader,built,&map,&grounds,&unseen,&mut |share|tell(STAGES[1]+(STAGES[2]-STAGES[1])*share))?;
+ tell(STAGES[2]);
  println!("Loaded {} objects as {} models, {} textures ({} missing), in {:.1} s",
   report.objects,report.models,loader.loaded,loader.missing,started.elapsed().as_secs_f32());
  if !report.failed.is_empty(){
@@ -2586,6 +2603,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut hud=Hud::new(options.call.is_empty()&&scripts.is_none());
  hud.ranks=Ranks::of(map_path);
  (hud.manual,hud.skin)=(crate::manual::Manual::load(&loader.root),crate::skin::Skin::load(&loader.root));
+ tell(STAGES[3]);
  let (mut incidents,mut finished)=(Vec::new(),0);
  let mut vehicles:Vec<Vehicle>=Vec::new();
  // The traffic is that of the host.
@@ -2680,6 +2698,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut editor=options.edit.then(||Editor::new(&loader.root,map_path,&map,bytes));
  let mut fresh=!options.background&&!options.serve&&!options.edit&&!taken_up&&scripts.as_mut().is_some_and(|scripts|scripts.stage().briefing.is_some());
  let (mut paused,mut noted,mut awards,mut following)=(fresh,false,Vec::new(),None);
+ // Whether the campaign is won as a whole, and whether the player knows of the vehicles that are new here.
+ let (mut ended,mut introduced)=(false,taken_up||options.edit||new.is_empty());
  // The films on textures of the map, each with its name and the second of the game this round of it began at.
  let mut reels:HashMap<String,(String,f64,f64,Option<Reel>)>=HashMap::new();
  // The film that has the window to itself. The one of the mission comes before its briefing.
@@ -2694,7 +2714,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // Whether a host that was lost is there again.
  let mut seeking:Option<std::sync::mpsc::Receiver<Result<(),String>>>=None;
  let addresses=coop::addresses();
- let mut hidden=options.held.map(Held::loaded).transpose()?;
+ let mut hidden=held_back.map(Held::loaded).transpose()?;
  event_loop.run(move |event,target|{
  if let Some(menu)=&mut hidden {
   match menu.wanted() {
@@ -2886,8 +2906,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if theatre.as_mut().is_some_and(|theatre|!theatre.follow()){theatre=None;}
      // What a script has the player read stops the game, after the film before it.
      if !options.background&&!options.serve&&scripts.as_mut().is_some_and(|scripts|std::mem::take(&mut scripts.stage().recap)){(paused,fresh)=(true,true);}
+     if !introduced&&!fresh&&theatre.is_none() {
+      introduced=true;
+      let names:Vec<&str>=catalog.iter().filter(|unit|new.contains(&unit.name)).map(|unit|short(&unit.label)).collect();
+      if settings.news&&!names.is_empty(){messages.push((format!("Neu verfügbar: {}",names.join(", ")),0.0));}
+     }
      while let Some(file)=scripts.as_mut().filter(|_|theatre.is_none()).and_then(|scripts|scripts.stage().cinema.pop_front()) {
-      theatre=assets::resolve_game_ref(&loader.root,&file).and_then(|path|Theatre::open(&path,&overlay.context,speaker.as_ref().map(|speaker|speaker.device.mixer()),settings.volume));
+      theatre=assets::resolve_game_ref(&loader.root,&file).and_then(|path|Theatre::open(&path,&overlay.context,speaker.as_ref().map(|speaker|speaker.device.mixer()),settings.films));
      }
      // The world stands still in the editor, but not who works in it.
      let real=dt;
@@ -3321,11 +3346,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        let faded=stage.thing(seed>>16).map_or(0.0,|thing|thing.faded) as f32;
        let drawn=|flight:Flight|{let mut particle=flight.drawn(eye,right,up);particle.tint[3]*=1.0-faded;particle};
        let trails:Vec<(Layer,String)>=loader.emitter(&mut renderer,effect).iter().filter_map(|(layer,..)|Some((layer.clone(),layer.trail.clone()?))).collect();
-       for (layer,_,particles) in loader.emitter(&mut renderer,effect){particles.extend(spray(layer,since as f32,seed,|_|at,&turn).map(drawn));}
+       for (layer,_,particles) in loader.emitter(&mut renderer,effect).iter_mut().filter(|layer|seen(&layer.0,settings.particles)){particles.extend(spray(layer,since as f32,seed,|_|at,&turn).map(drawn));}
        // shortcut: what a trail leaves behind has no trail of its own; the game has none that would.
        for (layer,trail) in &trails {
         for (i,flight) in spray(layer,since as f32,seed,|_|at,&turn).enumerate() {
-         for (layer,_,particles) in loader.emitter(&mut renderer,trail){particles.extend(spray(layer,flight.age,seed^(i as u64+1)<<40,|ago|flight.at(flight.age-ago),&turn).map(drawn));}
+         for (layer,_,particles) in loader.emitter(&mut renderer,trail).iter_mut().filter(|layer|seen(&layer.0,settings.particles)){particles.extend(spray(layer,flight.age,seed^(i as u64+1)<<40,|ago|flight.at(flight.age-ago),&turn).map(drawn));}
         }
        }
       }
@@ -3448,7 +3473,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      let goals=scripts.as_mut().map(|scripts|scripts.stage().goals()).filter(|_|chapter.is_some());
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
-     let view=hud::View{grant:mission.and_then(|stage|stage.freeplay.grant.as_deref()),joined:joined.is_some(),open:host.as_ref().map(|host|(&addresses[..],host.port,host.names())),chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+     let view=hud::View{grant:mission.and_then(|stage|stage.freeplay.grant.as_deref()),joined:joined.is_some(),open:host.as_ref().map(|host|(&addresses[..],host.port,host.names())),chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,new:&new,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|Some((stage.countdown()?,stage.alarm))),tally:mission.and_then(|stage|stage.tally()),outcome:outcome.as_ref(),challenge:mission.map(|stage|&stage.freeplay).filter(|play|play.challenge).map(|play|(play.funds.as_ref().map_or(0,|funds|funds.points),play.played)),next:following.is_some(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       faces:offers.iter().map(|(name,_)|faces.get(name).map_or((name.as_str(),None),|(title,picture)|(title.as_str(),picture.as_deref()))).collect(),
@@ -3487,8 +3512,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let eye=Eye{view_proj,size:[wide as f32/scale,high as f32/scale],look:viewed(&camera)};
       let drawn=overlay.lay_out(&window,|ctx|act=act.take().or(editor.draw(ctx,scripts.stage(),&map,eye)));
       let next=match act {
-       Some(Act::Menu)=>Some(menu::open(None,None)),
-       Some(Act::Try(map))=>Some(menu::open(Some(&map),None)),
+       Some(Act::Menu)=>Some(menu::open(None)),
+       Some(Act::Try(map))=>Some(menu::open(Some(&map))),
        Some(Act::See(view))=>{camera=orbit(&map,&grid,&view);None},
        Some(Act::Look(at))=>{camera.target=sight(&map,&grid,[at[0],at[1]]);None},
        None=>None,
@@ -3508,14 +3533,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      actions.extend(called.take().into_iter().flat_map(|(i,crew,to)|std::iter::repeat_with(move ||hud::Action::Spawn(i,crew.clone(),Some(to)))).take(hud.many));
      if let Some(won)=outcome.as_ref().filter(|outcome|!noted&&outcome.won) {
       noted=true;
-      if let Some(scripts)=scripts.as_mut().filter(|_|assets::mission(&loader.root,&name).is_some_and(|mission|mission.last)){scripts.stage().cinema.push_back("base:Video/outro.mpg".into());}
+      ended=assets::mission(&loader.root,&name).is_some_and(|mission|mission.last);
+      if let Some(scripts)=scripts.as_mut().filter(|_|ended){scripts.stage().cinema.push_back("base:Video/outro.mpg".into());}
       match menu::remember_won(&map_path,won.score.map_or(0,|score|score.percent())){Ok(new)=>awards=new,Err(error)=>eprintln!("the won mission is not remembered: {error}")}
       following=menu::next(&map_path);
      }
      // The mission says which one follows, as the training does with the first.
      if let Some(next)=scripts.as_mut().and_then(|scripts|scripts.stage().desk.next.take()) {
       let map=assets::campaign(&loader.root).into_iter().find(|mission|!mission.tutorial&&i64::from(mission.index)==next).and_then(|mission|assets::resolve_game_ref(&loader.root,&mission.map));
-      match menu::open(map.as_deref(),None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die nächste Mission lässt sich nicht öffnen ({error})."))}
+      match menu::open(map.as_deref()){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die nächste Mission lässt sich nicht öffnen ({error})."))}
      }
      let summons:Vec<_>=summons.into_iter().map(|(i,crew,near,to)|(hud::Action::Spawn(i,crew,to),Some(near))).collect();
      let (calls,others):(Vec<_>,Vec<_>)=actions.into_iter().map(|action|(action,None)).chain(summons).partition(|(action,_)|joined.is_none()&&matches!(action,hud::Action::Spawn(..)));
@@ -3548,14 +3574,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::Out(who)=>match &mut joined{Some(joined)=>joined.ask(&Wish::Out(who)),None=>if let Some(scripts)=&mut scripts{alight(scripts,&vehicles,who);}},
        hud::Action::Pause=>resume(&mut paused,&mut fresh,&mut scripts),
        hud::Action::Set(new)=>{
-        if let Some(speaker)=&mut speaker{(speaker.volume,speaker.music)=(new.volume,new.music);}
+        if let Some(speaker)=&mut speaker{(speaker.volume,speaker.music,speaker.films)=(new.volume,new.music,new.films);}
         if new.fullscreen!=settings.fullscreen{window.set_fullscreen(new.fullscreen.then_some(winit::window::Fullscreen::Borderless(None)));}
         settings=new;
         if let Err(error)=settings.save(){problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
        },
        hud::Action::Again|hud::Action::Next=>{
         let map=following.as_deref().filter(|_|matches!(action,hud::Action::Next)).unwrap_or(&map_path);
-        match menu::open(Some(map),None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
+        match menu::open(Some(map)){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}
        },
        hud::Action::Quit=>target.exit(),
        // Who leaves a challenge sees what came of it first.
@@ -3563,7 +3589,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         if let Some(scripts)=&mut scripts{scripts.finish("ID_FREEPLAY_FINISHED_BY_USER");}
         paused=false;
        },
-       hud::Action::Menu=>match menu::open(None,None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
+       // The campaign ends with those who made it.
+       hud::Action::Menu=>match if ended{menu::finale()}else{menu::open(None)}{Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
        hud::Action::Host(word)=>match Host::open(&map_path,coop::PORT,&word){Ok(open)=>host=Some(open),Err(error)=>problem=Some(format!("Das Spiel lässt sich nicht öffnen ({error})."))},
        hud::Action::Save(name)=>messages.push((keep(&map_path,&name,&scripts,&vehicles,&cars,&mut saved),0.0)),
        hud::Action::Load(game)=>match menu::take_up(&map_path,&game,host.as_ref()){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
@@ -3670,6 +3697,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      renderer.flames=scripts.as_mut().filter(|_|settings.modern).map_or_else(Vec::new,|scripts|lamps::fires(scripts.stage().flames(),camera.target,renderer.flow));
      renderer.set_modern(settings.modern);
      renderer.brightness=settings.brightness;
+     (renderer.shine,renderer.shaded)=(settings.shine,settings.shaded);
      let (sun,hard)=daylight::sun(hour);
      // Clouds, which the picture does not show, take most of the shadows.
      let sky=renderer.weather;
@@ -4250,6 +4278,12 @@ mod tests {
   let m=band([0.0,0.0,5.0],[0.0,100.0,25.0],4.0);
   assert_eq!(transform_point(m,[-1.0,-1.0,0.0]),[4.0,0.0,5.0,1.0]);
   assert_eq!(transform_point(m,[1.0,1.0,0.0]),[-4.0,100.0,25.0,1.0]);
+ }
+ #[test] fn a_vehicle_has_a_short_name_and_an_effect_as_many_layers_as_wanted(){
+  assert_eq!(["Tanklöschfahrzeug (TLF)","Streifenwagen"].map(short),["TLF","Streifenwagen"]);
+  let layer=|additive,haze|Layer{additive,haze,..em4_formats::emitter::Layer::default()};
+  let (fire,smoke,air)=(layer(true,false),layer(false,false),layer(true,true));
+  assert_eq!([0,1,2].map(|much|[&fire,&smoke,&air].map(|layer|seen(layer,much))),[[true,false,false],[true,true,false],[true,true,true]]);
  }
  #[test] fn a_light_is_on_always_at_night_or_when_told(){
   let mut thing=Thing::new(5,"lamp","mod:Prototypes/Objects/lamp.e4p",scripts::OBJECT,[0.0;3]);

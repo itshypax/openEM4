@@ -491,6 +491,16 @@ pub fn mission_units(root:&Path,index:u32)->Vec<UnitSpec>{
  let some=units_of(root,Some(index));
  if some.is_empty(){units(root)}else{some}
 }
+/// The ids of the vehicles that no mission of the campaign before that of this number had. In its first mission nothing is called new.
+pub fn new_units(root:&Path,index:u32)->Vec<String>{
+ let order:Vec<u32>=campaign(root).into_iter().filter(|mission|!mission.tutorial).map(|mission|mission.index).collect();
+ let Some(before)=order.iter().position(|mission|*mission==index).map(|at|&order[..at]).filter(|before|!before.is_empty()) else{return Vec::new()};
+ [Some(root.to_path_buf()),base_data(root).filter(|base|base!=root)].into_iter().flatten().map(|data|sheets(&data,"Vehicles")).find(|found|!found.is_empty()).into_iter().flatten().filter_map(|(_,text)|{
+  let text=text?;
+  chapter(&text,index).filter(|_|before.iter().all(|mission|chapter(&text,*mission).is_none()))?;
+  attribute(&text,0,"unit","id").map(str::to_string)
+ }).collect()
+}
 fn folders(dir:&Path)->Vec<PathBuf>{
  let mut found:Vec<PathBuf>=fs::read_dir(dir).into_iter().flatten().flatten().map(|e|e.path()).filter(|p|p.is_dir()).collect();
  found.sort_by_key(|p|p.file_name().map(|n|n.to_string_lossy().to_lowercase()));

@@ -1,3 +1,4 @@
+use openem4::menu::First;
 use std::{env, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -5,7 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     openem4::menu::keep_crashes();
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("openEM4 v0.1.0-dev\n  --help                 Show this message\n  --game <folder>        Take the game from there in the menu that opens without --map\n  --map <file.e4m>       Open a map from Data/Maps or Mods/<name>/Maps\n  --camera x,y,distance,yaw,pitch   Start view for --map (angles in degrees)\n  --call <name,name>     Start --map with these vehicles in service, e.g. --call rtw,nef\n  --no-scripts           Start --map without the scripts of the game and of the mod\n  --no-intro             Open the menu without the film before it\n  --volume <0 to 1>      How loud openEM4 is as a whole, 0 is silent\n  --music <0 to 1>       How loud the music is in that, 0.5 if not given\n  --load                 Take up the last saved game of --map\n  --challenge            Play a map of the free play as the challenge, which gets harder and can be lost\n  --cargo <name,name>    Start a mission with a transport plane that brings these, without the page where it is loaded\n  --load-file <file.save> Take up this saved game of --map\n  --host <port>          Let others join the game of --map on this port\n  --serve                Have the game of --map run for others without showing it, on port 24004 unless --host says otherwise\n  --join <address>       Join the game somebody has running on --map, with --name <name>\n  --edit                 Change the objects of --map and save it as a map of your own\n  --background           Open --map without taking the focus from the window in use\n  --nav-image <file.png> Save the obstacle grid of the map as an image\n  --scan <directory>     Output installation and mod inventory as JSON\n  --headless             Do not create a GPU window (requires --scan)\n\nEsc has the game wait, F5 saves it and F9 loads what was saved.\nMap controls: WASD or arrows move, mouse wheel zooms, dragging with the right mouse button or Q/E turns.\nCall vehicles from the list, left click selects one of them, right click sends it to that spot.\nKeys 1 to 3 send it to the incident of that number, H sends it home, space shows it. A vehicle works on an incident while it stands inside the red ring.");
+        println!("openEM4 v0.1.0-dev\n  --help                 Show this message\n  --game <folder>        Take the game from there in the menu that opens without --map\n  --map <file.e4m>       Open a map from Data/Maps or Mods/<name>/Maps\n  --camera x,y,distance,yaw,pitch   Start view for --map (angles in degrees)\n  --call <name,name>     Start --map with these vehicles in service, e.g. --call rtw,nef\n  --no-scripts           Start --map without the scripts of the game and of the mod\n  --no-intro             Open the menu without the film before it\n  --credits              Open the menu with who made the game\n  --through              Open --map from the menu, which shows how far it is\n  --volume <0 to 1>      How loud openEM4 is as a whole, 0 is silent\n  --music <0 to 1>       How loud the music is in that, 0.5 if not given\n  --load                 Take up the last saved game of --map\n  --challenge            Play a map of the free play as the challenge, which gets harder and can be lost\n  --cargo <name,name>    Start a mission with a transport plane that brings these, without the page where it is loaded\n  --load-file <file.save> Take up this saved game of --map\n  --host <port>          Let others join the game of --map on this port\n  --serve                Have the game of --map run for others without showing it, on port 24004 unless --host says otherwise\n  --join <address>       Join the game somebody has running on --map, with --name <name>\n  --edit                 Change the objects of --map and save it as a map of your own\n  --background           Open --map without taking the focus from the window in use\n  --nav-image <file.png> Save the obstacle grid of the map as an image\n  --scan <directory>     Output installation and mod inventory as JSON\n  --headless             Do not create a GPU window (requires --scan)\n\nEsc has the game wait, F5 saves it and F9 loads what was saved.\nMap controls: WASD or arrows move, mouse wheel zooms, dragging with the right mouse button or Q/E turns.\nCall vehicles from the list, left click selects one of them, right click sends it to that spot.\nKeys 1 to 3 send it to the incident of that number, H sends it home, space shows it. A vehicle works on an incident while it stands inside the red ring.");
         return Ok(());
     }
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
@@ -39,15 +40,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(join) => join,
             Err(why) => {
                 eprintln!("the game cannot be joined: {why}");
-                return openem4::menu::run(value("--game").map(PathBuf::from), settings, false, background, Some(why), None);
+                return openem4::menu::run(value("--game").map(PathBuf::from), settings, background, Some(why), First::Page);
             }
         };
         let edit = args.iter().any(|a| a == "--edit");
         let cargo = value("--cargo").map(|names| names.split(',').map(str::to_string).collect());
         let held = value("--held").map(|port| port.parse::<u16>().map_err(|_| "--held needs the number of a port")).transpose()?;
-        // The player loads the transport plane first.
+        // The menu shows how far the map is, and there the player loads the transport plane first.
+        if args.iter().any(|a| a == "--through") {
+            return openem4::menu::run(value("--game").map(PathBuf::from), settings, background, None, First::Map(&PathBuf::from(map), load.as_deref()));
+        }
         if scripts && !edit && cargo.is_none() && held.is_none() && load.is_none() && host.is_none() && join.is_none() && openem4::airlift::Freight::of(&PathBuf::from(map)).is_some() {
-            return openem4::menu::run(value("--game").map(PathBuf::from), settings, false, background, None, Some(&PathBuf::from(map)));
+            return openem4::menu::run(value("--game").map(PathBuf::from), settings, background, None, First::Map(&PathBuf::from(map), None));
         }
         return openem4::world::run(&PathBuf::from(map), openem4::world::Options { camera, nav_image, call, scripts, settings, load, background, challenge: args.iter().any(|a| a == "--challenge"),
             held, host, serve, cargo, edit, word, join });
@@ -60,5 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if args.iter().any(|a| a == "--headless") {
         return Err("--headless requires --scan <directory>".into());
     }
-    openem4::menu::run(value("--game").map(PathBuf::from), settings, !args.iter().any(|a| a == "--no-intro"), args.iter().any(|a| a == "--background"), None, None)
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    let first = if has("--credits") { First::Credits } else if has("--no-intro") { First::Page } else { First::Intro };
+    openem4::menu::run(value("--game").map(PathBuf::from), settings, args.iter().any(|a| a == "--background"), None, first)
 }

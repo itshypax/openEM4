@@ -9,8 +9,8 @@ pub const HIGH:f32=768.0;
 const FOLDER:&str="mod:UI/Game/";
 /// The frame for windows the game has none for, and how much of it is its corners.
 const FRAME:(&str,f32)=("mod:UI/Game/Notice/background_nobtn.dds",26.0);
-/// The first page of the main menu and the one for what its buttons lead to.
-const DEVICE:[(&str,&str);2]=[("mainmenu","MainMenu/mainmenu.xml"),("page","MainMenu/Freeplay/freeplaymenu.xml")];
+/// The first page of the main menu, the one for what its buttons lead to, and two that have one of their own.
+const DEVICE:[(&str,&str);4]=[("mainmenu","MainMenu/mainmenu.xml"),("page","MainMenu/Freeplay/freeplaymenu.xml"),("options","MainMenu/Options/optionsmenu.xml"),("credits","MainMenu/Credits/credits.xml")];
 /// The font for headings and buttons.
 pub fn bold(size:f32)->FontId{FontId::new(size,FontFamily::Name("bold".into()))}
 
@@ -205,7 +205,9 @@ impl Skin {
  fn dialogs(root:&Path,texts:&HashMap<String,String>,wanted:&[(&'static str,&str)])->HashMap<&'static str,Item>{
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
   // Where a mod has one that cannot be read, that of the game does.
-  wanted.iter().filter_map(|&(name,path)|Some((name,[FOLDER,"base:UI/Game/"].into_iter().find_map(|folder|read(&file(&format!("{folder}{path}"))?,&file,texts))?))).collect()
+  let mut dialogs=wanted.iter().filter_map(|&(name,path)|Some((name,[FOLDER,"base:UI/Game/"].into_iter().find_map(|folder|read(&file(&format!("{folder}{path}"))?,&file,texts))?))).collect();
+  Self::mute(&mut dialogs);
+  dialogs
  }
  fn texts(root:&Path)->HashMap<String,String>{
   // A mod often brings only the texts it changes.
@@ -218,11 +220,31 @@ impl Skin {
   let dialogs=Self::dialogs(root,&Self::texts(root),&DEVICE);
   Skin{root:root.into(),dialogs,..Skin::default()}
  }
+ /// The page with the settings without the rows for the voice of the player, which openEM4 does not listen to. The last row moves up to them.
+ fn mute(dialogs:&mut HashMap<&'static str,Item>){
+  let Some(rows)=dialogs.get_mut("options").and_then(|page|page.inside.iter_mut().find(|item|item.id=="boxGameOptions")) else{return};
+  let high=|rows:&Item,id:&str|rows.inside.iter().find(|item|item.id==id).map(|item|item.at.y);
+  let Some((last,voice))=high(rows,"textVoiceOnOffTitle").zip(high(rows,"textVoiceTitle")) else{return};
+  rows.inside.retain(|item|item.id!="textVoiceTitle"&&item.id!="btnVoice");
+  for item in rows.inside.iter_mut().filter(|item|item.id.contains("VoiceOnOff")){item.at.y-=last-voice;}
+ }
+ /// The page while a map loads.
+ pub fn loading(root:&Path)->Skin{
+  let words=Self::texts(root);
+  let mut dialogs=Self::dialogs(root,&words,&[("loading","Loading/loading.xml")]);
+  // Mods replace its pictures but leave the page as it is.
+  fn theirs(item:&mut Item){
+   if let Some(path)=item.look.image.strip_prefix("base:"){item.look.image=format!("mod:{path}");}
+   item.inside.iter_mut().for_each(theirs);
+  }
+  dialogs.values_mut().for_each(theirs);
+  Skin{root:root.into(),dialogs,words,..Skin::default()}
+ }
  pub fn load(root:&Path)->Skin{
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
   let texts=Self::texts(root);
   let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("airlift","TransevacMenu/TransEvacMenu.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
-   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),("trade","Freeplay/FreeplayBuySell.xml"),("earning","Freeplay/Earning.xml"),("leave","Freeplay/FreeplayQuit.xml"),DEVICE[0],DEVICE[1]]);
+   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),("trade","Freeplay/FreeplayBuySell.xml"),("earning","Freeplay/Earning.xml"),("leave","Freeplay/FreeplayQuit.xml"),DEVICE[0],DEVICE[1],DEVICE[2]]);
   // The game has the third camera button above the map and not beside the other two.
   if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {
    let row=buttons.inside.iter().find(|item|item.id=="radar_position1").map(|item|item.at.y);
@@ -336,6 +358,10 @@ impl Skin {
   });
   self.pictures.borrow_mut().insert(path.into(),picture.clone());
   picture
+ }
+ /// The picture an item has when nobody touches it.
+ pub fn face_of(&self,ctx:&egui::Context,item:&Item)->Option<Picture>{
+  self.picture(ctx,&item.states.iter().find(|state|state.0=="normal").map_or(&item.look,|state|&state.1).image)
  }
  /// Draws a dialog with its upper left corner at `corner`, `scale` times as large as its file says. `size` is the part of it that
  /// is a window; the map keeps the clicks beside that. `part` is the box in it to draw, or nothing for all. `more` draws what the file leaves to the game.

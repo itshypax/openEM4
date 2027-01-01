@@ -2,7 +2,7 @@
 use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,rc::Rc,sync::Arc,time::{Duration,Instant,SystemTime}};
 use egui::Color32;
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
-use crate::{airlift::{Done,Freight,Hold},assets,coop,curtain::Behind,hud,music,overlay::Overlay,scripts,settings::Settings,skin::{bold,Show,Skin},voices::{Screen,Theatre}};
+use crate::{airlift::{Done,Freight,Hold},assets,coop,credits::Credits,curtain::Behind,hud,loading::Loading,music,options::Options,overlay::Overlay,scripts,settings::Settings,skin::{bold,Show,Skin},voices::{Screen,Theatre}};
 
 /// A map to play, with the name the player reads.
 #[derive(Clone,Debug,PartialEq)]
@@ -220,9 +220,15 @@ pub fn map_of(root:&Path,index:u32)->Option<PathBuf>{
 fn city(root:&Path)->Option<PathBuf>{assets::lookup_in_root(root,&format!("Maps/{}.e4m",scripts::city::CITY))}
 /// What the city before a mission is saved as.
 pub fn chapter(mission:u32)->String{format!("Kampagne {mission}")}
-/// Where the campaign goes on: in the city as it was saved, in the city before the next mission, or with the first mission.
-fn onward(root:&Path)->Option<(PathBuf,Option<PathBuf>)>{
- let first=ahead(root).first().map(|mission|mission.index)?;
+/// Where the campaign goes on: with the `training` if the player wants that first, in the city as it was saved, in the city before the next mission, or with the first mission.
+fn onward(root:&Path,training:bool)->Option<(PathBuf,Option<PathBuf>)>{
+ let left=ahead(root);
+ let first=left.first().map(|mission|mission.index)?;
+ let missions=assets::campaign(root);
+ // Nothing is won yet: the campaign is a new one.
+ if let Some(map)=missions.iter().find(|mission|mission.tutorial).filter(|_|training&&left.len()+1==missions.len()).and_then(|mission|assets::resolve_game_ref(root,&mission.map)) {
+  if mark(&map).is_none_or(|mark|!won().contains_key(&mark)){return Some((map,None));}
+ }
  let Some(city)=city(root).filter(|_|scripts::city::leads_to(root,first)) else{return Some((map_of(root,first)?,None))};
  let saved=games(&city).into_iter().find(|game|game.name==chapter(first)).map(|game|game.file);
  Some((city,saved))
@@ -232,24 +238,30 @@ pub(crate) fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:
  let mut out=Vec::new();
  let mut given=given;
  while let Some(argument)=given.next() {
-  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name","--held","--cargo"].contains(&argument.as_str()){given.next();}else if !["--challenge","--load","--no-intro","--serve","--edit"].contains(&argument.as_str()){out.push(argument);}
+  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name","--held","--cargo"].contains(&argument.as_str()){given.next();}else if !["--challenge","--load","--no-intro","--serve","--edit","--through","--credits"].contains(&argument.as_str()){out.push(argument);}
  }
  // Who comes back from a map has seen the intro.
  match map{Some(map)=>out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]),None=>out.push("--no-intro".into())}
  if let Some(game)=game{out.extend(["--load-file".to_string(),game.to_string_lossy().into_owned()]);}
  out
 }
-/// Starts openEM4 anew with a map, there with a saved `game` of it if there is one, or with the menu.
-// shortcut: a program of its own for each map, because a map is loaded before the window opens; keep the window once it shows how far loading is.
-pub fn open(map:Option<&Path>,game:Option<&Path>)->std::io::Result<()>{
- Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map,game)).spawn().map(|_|())
+/// Starts openEM4 anew with a map or with the menu. The menu shows how far the map is until that has a window of its own.
+pub fn open(map:Option<&Path>)->std::io::Result<()>{
+ Command::new(env::current_exe()?).args(arguments(env::args().skip(1),map,None)).args(map.map(|_|"--through")).spawn().map(|_|())
+}
+/// Starts openEM4 anew with those who made the game, as after the last mission.
+pub fn finale()->std::io::Result<()>{
+ Command::new(env::current_exe()?).args(arguments(env::args().skip(1),None,None)).arg("--credits").spawn().map(|_|())
 }
 
 /// Takes up a saved game. If others play along they find it on the same port again.
 pub fn take_up(map:&Path,game:&Path,host:Option<&coop::Host>)->std::io::Result<()>{
  let mut anew=Command::new(env::current_exe()?);
  anew.args(arguments(env::args().skip(1),Some(map),Some(game)));
- if let Some(host)=host{anew.args(["--host",&host.port.to_string()]).env(coop::PASSWORD,&host.word);}
+ match host {
+  Some(host)=>{anew.args(["--host",&host.port.to_string()]).env(coop::PASSWORD,&host.word);},
+  None=>{anew.arg("--through");},
+ }
  anew.spawn().map(|_|())
 }
 
@@ -301,16 +313,16 @@ fn delete(ui:&mut egui::Ui,skin:&Skin)->bool{
 
 /// The address and the name the player last joined a game with.
 #[derive(Clone,Default)]
-struct Together{address:String,name:String,
+pub(crate) struct Together{address:String,pub(crate) name:String,
  /// Not kept, since everybody could read it there.
  word:String}
 impl Together {
- fn load()->Self{
+ pub(crate) fn load()->Self{
   let kept=state_dir().and_then(|dir|fs::read_to_string(dir.join("together.txt")).ok()).unwrap_or_default();
   let mut lines=kept.lines().map(str::to_string);
   Self{address:lines.next().unwrap_or_default(),name:lines.next().unwrap_or_default(),word:String::new()}
  }
- fn save(&self)->std::io::Result<()>{
+ pub(crate) fn save(&self)->std::io::Result<()>{
   let Some(dir)=state_dir() else{return Ok(())};
   fs::create_dir_all(&dir)?;
   fs::write(dir.join("together.txt"),format!("{}\n{}\n",self.address.trim(),self.name.trim()))
@@ -333,11 +345,11 @@ const PAGES:[(&str,Page,&str,&str);7]=[
  ("freeplay",Page::Free,"Freies Spiel","Das Training, das freie Spiel und deine eigenen Karten."),
  ("multiplayer",Page::Join,"Bei jemandem mitspielen","Dem Spiel von jemand anderem beitreten. Dein eigenes öffnest du im Spiel unter Esc, Multiplayer."),
  ("mods",Page::Mods,"Mods","Die Karten und Missionen deiner Mods."),
- ("options",Page::Settings,"Einstellungen","Lautstärke, Musik, Größe der Fenster und Vollbild."),
+ ("options",Page::Settings,"Einstellungen","Spiel, Grafik, Sound und dein Name im Mehrspieler."),
  ("savegames",Page::Games,"Spielstände","Gespeicherte Spiele fortsetzen oder löschen."),
- ("credits",Page::About,"Über openEM4","Was openEM4 ist und woher die Bilder und Töne kommen.")];
+ ("credits",Page::About,"Credits","Wer das Spiel gemacht hat und was openEM4 ist.")];
 /// The device of the main menu: where its upper left corner is and how large it is drawn.
-pub struct Device{corner:egui::Pos2,scale:f32}
+pub struct Device{pub corner:egui::Pos2,pub scale:f32}
 impl Device {
  /// It comes closer for a page one of its buttons leads to.
  pub fn new(ctx:&egui::Context,page:bool)->Self{
@@ -394,7 +406,8 @@ struct Wish{picked:Option<(PathBuf,Option<PathBuf>)>,dropped:Option<PathBuf>,aim
 const AIMED:Duration=Duration::from_millis(250);
 struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Together,
  /// The map that loads while the player still looks around, and whether it was clicked.
- behind:Option<Behind>,going:bool,
+ behind:Option<Behind>,going:Option<Loading>,
+ options:Option<Options>,credits:Option<Credits>,
  /// Whether the free play is to be the challenge.
  challenge:bool,
  /// The transport plane the player loads before his mission.
@@ -412,7 +425,7 @@ struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Tog
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
   let skin=Rc::new(game.as_deref().map_or_else(Skin::default,|game|Skin::menu(&game.join("Data"))));
-  Menu{page:Page::Main,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"))),skin,behind:None,going:false,challenge:false,hold:None,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
+  Menu{page:Page::Main,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"),settings.training)),skin,behind:None,going:None,options:None,credits:None,challenge:false,hold:None,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
  /// Loads a map that is likely to be wanted. One at a time, as a large mod fills gigabytes of memory.
  fn prepare(&mut self,map:&Path,game:Option<&Path>){
@@ -436,29 +449,35 @@ impl Menu {
   self.prepare(map,game);
   // A plane whose window cannot be shown brings the usual.
   if self.behind.is_none()&&self.problem.is_none(){self.load(map,game,false,None);}
-  self.going=true;
+  self.go();
  }
+ /// The player waits for the map that loads from now on.
+ fn go(&mut self){self.going=self.behind.as_ref().map(|behind|Loading::new(&behind.map,behind.game.as_deref(),behind.challenge));}
  /// Whether the map that was clicked shows now, which ends the menu.
  fn gone(&mut self)->bool{
-  if !self.going{return false;}
+  if self.going.is_none(){return false;}
   match self.behind.as_mut().map(Behind::show) {
    Some(Ok(shown))=>shown,
    failed=>{
     if let Some(Err(error))=failed{self.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."));}
-    (self.behind,self.going)=(None,false);
+    (self.behind,self.going)=(None,None);
     false
    },
   }
  }
  /// The map the player clicked, and the saved game to take up. What is behind the menu shows through it.
  fn draw(&mut self,ctx:&egui::Context,behind:Option<&egui::TextureHandle>)->Option<(PathBuf,Option<PathBuf>)>{
+  if let Some(going)=&self.going {
+   going.draw(ctx,self.behind.as_ref().map_or(0.0,|behind|f32::from(behind.far)/100.0));
+   if ctx.input(|input|input.key_pressed(egui::Key::Escape)){(self.behind,self.going,self.hold)=(None,None,None);}
+   return None;
+  }
   if let Some(hold)=self.hold.as_mut() {
-   match hold.draw(ctx).filter(|_|!self.going) {
-    Some(Done::Sent(cargo))=>{let map=hold.map.clone();self.load(&map,None,false,Some(&cargo));self.going=self.behind.is_some();},
+   match hold.draw(ctx) {
+    Some(Done::Sent(cargo))=>{let map=hold.map.clone();self.load(&map,None,false,Some(&cargo));self.go();},
     Some(Done::Back)=>self.hold=None,
     None=>{},
    }
-   if self.going{wait(ctx);}
    return None;
   }
   if self.game.is_none() {
@@ -498,7 +517,6 @@ impl Menu {
    });
   }
   let Wish{picked,dropped,aimed,mut likely}=wish;
-  if self.going{wait(ctx);return None;}
   match (aimed,&self.aimed) {
    (Some(map),Some((before,since))) if map==*before=>if since.elapsed()>AIMED{likely=Some(map);},
    (map,_)=>self.aimed=map.map(|map|(map,Instant::now())),
@@ -514,7 +532,20 @@ impl Menu {
   }
   picked
  }
- fn back(&mut self){self.page=if matches!(self.page,Page::Mod(_)){Page::Mods}else{Page::Main};}
+ /// What was changed on the page with the settings counts from now on.
+ fn set(&mut self,settings:Settings,name:String){
+  // What loads behind the menu has the settings from before.
+  if settings!=self.settings{self.behind=None;}
+  if settings.training!=self.settings.training{self.onward=self.game.as_deref().and_then(|game|onward(&game.join("Data"),settings.training));}
+  (self.settings,self.together.name)=(settings,name);
+  if let Err(error)=self.settings.save().and_then(|()|self.together.save()){self.problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
+ }
+ fn back(&mut self){
+  // Esc leaves the settings as the cross does.
+  if let Some(options)=self.options.take(){let (settings,name)=options.before();self.set(settings,name);}
+  self.credits=None;
+  self.page=if matches!(self.page,Page::Mod(_)){Page::Mods}else{Page::Main};
+ }
  fn title(&self)->&str{
   if let Page::Mod(i)=self.page{return self.sources.get(i).map_or("",|source|&source.name);}
   PAGES.iter().find(|page|page.1==self.page).map_or("",|page|page.2)
@@ -535,6 +566,19 @@ impl Menu {
    }
    return;
   }
+  if self.page==Page::Settings&&skin.dialog("options").is_some() {
+   let (mut settings,name)=(self.settings,&self.together.name);
+   let options=self.options.get_or_insert_with(||Options::new(settings,name.clone()));
+   let done=options.draw(ctx,&skin,&device,&mut settings);
+   let name=options.name.clone();
+   if settings!=self.settings||name!=self.together.name{self.set(settings,name);}
+   if done{(self.options,self.page)=(None,Page::Main);}
+   return;
+  }
+  if let Some(game)=self.game.as_ref().filter(|_|self.page==Page::About&&skin.dialog("credits").is_some()) {
+   if self.credits.get_or_insert_with(||Credits::new(&game.join("Data"))).draw(ctx,&skin,&device){self.back();}
+   return;
+  }
   let title=self.title().to_string();
   if device.page(ctx,&skin,&title,|ui|self.content(ui,wish)){self.back();}
  }
@@ -544,11 +588,7 @@ impl Menu {
   match self.page {
    Page::Main=>{},
    Page::Join=>self.join(ui),
-   Page::Settings=>if self.settings.show(ui){
-    // What loads behind the menu has the settings from before.
-    if !self.going{self.behind=None;}
-    if let Err(error)=self.settings.save(){self.problem=Some(format!("Die Einstellungen lassen sich nicht merken ({error})."));}
-   },
+   Page::Settings=>{ui.label("Dem Spiel fehlt UI/Game/MainMenu/Options/optionsmenu.xml, die Seite für die Einstellungen.");},
    Page::About=>{
     ui.label(concat!("openEM4 ",env!("CARGO_PKG_VERSION"),", freie Software unter der MIT-Lizenz."));
     ui.label("Bilder, Töne, Karten und Regeln liest openEM4 aus deiner Installation von EMERGENCY 4 Deluxe und aus deinen Mods. Es ändert dort nichts und bringt selbst nichts davon mit.");
@@ -662,19 +702,18 @@ impl Menu {
  }
 }
 
-/// Says that a map is loading.
-fn wait(ctx:&egui::Context){
- egui::Area::new("loading".into()).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER,[0.0,0.0]).show(ctx,|ui|egui::Frame::window(ui.style()).inner_margin(20.0).show(ui,|ui|ui.horizontal(|ui|{
-  ui.spinner();
-  ui.label("Die Karte wird geladen ...");
- })));
-}
-
-/// Shows the menu until the player has chosen a map or closed it. With a `mission` it begins with that one.
-pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,problem:Option<String>,mission:Option<&Path>)->Result<(),Box<dyn Error>>{
+/// What the menu begins with.
+#[derive(Clone,Copy)]
+pub enum First<'a>{Intro,Page,Credits,Map(&'a Path,Option<&'a Path>)}
+/// Shows the menu until the player has chosen a map or closed it.
+pub fn run(game:Option<PathBuf>,settings:Settings,background:bool,problem:Option<String>,first:First)->Result<(),Box<dyn Error>>{
  if let Some(folder)=&game{if !is_game(folder){return Err(format!("{} has no Data/Maps and Data/Specs",folder.display()).into());}}
  let mut menu=Menu{problem,..Menu::new(game.or_else(find_game),settings)};
- if let Some(map)=mission{menu.open(map,None);}
+ match first {
+  First::Map(map,game)=>menu.open(map,game),
+  First::Credits if menu.game.is_some()=>menu.page=Page::About,
+  _=>{},
+ }
  let event_loop=EventLoop::new()?;
  let window=Arc::new(WindowBuilder::new().with_title("openEM4").with_inner_size(winit::dpi::LogicalSize::new(1200.0,720.0)).with_active(!background).build(&event_loop)?);
  let mut renderer=pollster::block_on(em4_render::Renderer::new(window.clone()))?;
@@ -684,7 +723,8 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,pro
  let mixer=||device.as_ref().map(|device|device.mixer());
  let data=menu.game.as_ref().map(|game|game.join("Data"));
  let find=|file:&str|data.as_deref().and_then(|data|assets::resolve_game_ref(data,file));
- let mut theatre=find("base:Video/intro.mpg").filter(|_|intro).and_then(|file|Theatre::open(&file,&overlay.context,mixer(),menu.settings.volume));
+ let mut theatre=find("base:Video/intro.mpg").filter(|_|matches!(first,First::Intro)).and_then(|file|Theatre::open(&file,&overlay.context,mixer(),menu.settings.films));
+ let mut whole=false;
  let mut backdrop=find(BACKDROP_FILM).and_then(|file|Backdrop::open(file,&overlay.context));
  let mut theme:Option<rodio::Player>=None;
  event_loop.set_control_flow(ControlFlow::Wait);
@@ -703,6 +743,10 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,pro
      if let Some(backdrop)=&mut backdrop{backdrop.follow(&overlay.context);}
      if theme.as_ref().is_none_or(rodio::Player::empty){theme=data.as_deref().zip(mixer()).and_then(|(data,mixer)|music::open(data,"mod:Audio/Soundtracks/01_maintheme.ogg",Duration::ZERO,mixer));}
      if let Some(theme)=&theme{theme.set_volume(menu.settings.volume*menu.settings.music);}
+    }
+    if whole!=(menu.settings.fullscreen&&!background) {
+     whole=!whole;
+     window.set_fullscreen(whole.then_some(winit::window::Fullscreen::Borderless(None)));
     }
     let mut skipped=false;
     let drawn=overlay.lay_out(&window,|ctx|match &theatre {
@@ -730,7 +774,7 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,pro
      Err(wgpu::SurfaceError::OutOfMemory)=>target.exit(),
      Err(wgpu::SurfaceError::Timeout)=>log::warn!("GPU surface timeout"),
     }
-    if theatre.is_some()||backdrop.is_some()||menu.looking.is_some()||menu.going||overlay.context.has_requested_repaint(){window.request_redraw();}
+    if theatre.is_some()||backdrop.is_some()||menu.looking.is_some()||menu.going.is_some()||overlay.context.has_requested_repaint(){window.request_redraw();}
    },
    _=>window.request_redraw(),
   }

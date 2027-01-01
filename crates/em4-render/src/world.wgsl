@@ -56,6 +56,8 @@ fn sunny(world: vec3<f32>, n: vec3<f32>) -> f32 {
  for (var i = 0; i < 20; i++) { sum += textureSampleCompareLevel(shadow_texture, shadow_sampler, uv + disc(i, 20.0) * soft, at.z); }
  return mix(sum / 20.0, 1.0, smoothstep(0.9, 1.0, rim));
 }
+// Whether the ground is drawn now and not what stands on it.
+var<private> ground: bool = false;
 // The colours of the light run from the side that is turned away from the sun to the one that faces it.
 fn shade(normal: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
  let n = normalize(normal + vec3<f32>(0.00001));
@@ -63,7 +65,8 @@ fn shade(normal: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
  let facing = dot(n, normalize(vec3<f32>(normalize(camera.sun.xy) * 0.57, 0.82)));
  var side = facing * 0.5 + 0.5;
  // What another thing keeps the sun from looks like what is turned away from it.
- if (camera.sun.w > 0.0 && facing > 0.0) { side = mix(side, 0.2 + 0.15 * side, smoothstep(0.0, 0.25, facing) * camera.sun.w * (1.0 - sunny(world, n) * smoothstep(0.0, 0.15, dot(n, normalize(camera.sun.xyz))))); }
+ let hard = camera.sun.w * select(camera.texel.z, camera.texel.w, ground);
+ if (hard > 0.0 && facing > 0.0) { side = mix(side, 0.2 + 0.15 * side, smoothstep(0.0, 0.25, facing) * hard * (1.0 - sunny(world, n) * smoothstep(0.0, 0.15, dot(n, normalize(camera.sun.xyz))))); }
  let turned = side * 15.999;
  let step = u32(max(turned, 0.0));
  return mix(camera.light[step].rgb, camera.light[step + 1u].rgb, fract(turned)) * (1.0 + camera.lean.w);
@@ -111,6 +114,7 @@ const ENDS: array<vec2<f32>, 4> = array<vec2<f32>, 4>(vec2<f32>(-0.75, 0.25), ve
 const BULB: f32 = 12.0;
 // How much of a lamp gets here past what stands between, from 0 to 1. The way there is held against how high everything is, seen from above.
 fn reaches(world: vec3<f32>, n: vec3<f32>, lamp: vec3<f32>, spare: f32) -> f32 {
+ if (select(camera.texel.z, camera.texel.w, ground) == 0.0) { return 1.0; }
  let size = f32(textureDimensions(above_texture).x);
  // How many units a pixel seen from above is wide.
  let texel = 2.0 / (night.above[0].x * size);
@@ -277,7 +281,7 @@ fn mirrored(v: ShinyOut, color: vec3<f32>, amount: f32) -> vec3<f32> {
  let r = reflect(normalize(v.seen), normalize(v.facing + vec3<f32>(0.00001)));
  let ball = r.xy / (2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0)) + 0.00001) + 0.5;
  let sky = textureSample(sky_texture, color_sampler, ball).rgb * day();
- let shown = pow(lit(color, v.normal, v.world), vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * amount;
+ let shown = pow(lit(color, v.normal, v.world), vec3<f32>(1.0 / 2.2)) + pow(sky, vec3<f32>(1.0 / 2.2)) * amount * camera.texel.y;
  return pow(shown, vec3<f32>(2.2));
 }
 @fragment fn fs_shiny(v: ShinyOut) -> @location(0) vec4<f32> {
@@ -578,6 +582,7 @@ struct TerrainOut { @builtin(position) position: vec4<f32>, @location(0) normal:
  let tile = floor(t);
  let cell = u32(tile.y * camera.terrain.z + tile.x);
  // The place on the tile jumps from one tile to the next; how fast it changes must not, or a seam would show.
+ ground = true;
  let texel = textureSampleGrad(floor_texture, floor_sampler, t - tile, i32(floor_cells[cell / 4u][cell % 4u]), dpdx(t), dpdy(t));
  return vec4<f32>(fogged(v.position, lit(texel.rgb, v.normal, v.world)), 1.0);
 }

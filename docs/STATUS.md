@@ -46,7 +46,7 @@ A map is read by all cores of the processor: prototypes, models, pictures, scrip
 
 The main menu is the page of the game, `MainMenu/mainmenu.xml`, with its buttons and pictures. What they lead to is drawn on the empty page of the free play: the missions, the maps, the mods with their icons, the saved games, the settings and joining somebody. Esc or `Zurück` leads back. If the files are missing, plain pages take their place.
 
-The menu loads a map before it is clicked: the first map of a mod once the mod is chosen, or the one the pointer rests on. It loads in a hidden window, one at a time, and shows a few milliseconds after the click if it is ready by then. Until it is, the menu stays and says that it loads. Changed settings make it start over. Saved games are only loaded after the click, and `Bearbeiten` and joining somebody still close the menu first.
+The menu loads a map before it is clicked: the first map of a mod once the mod is chosen, or the one the pointer rests on. It loads in a hidden window, one at a time, and shows a few milliseconds after the click if it is ready by then. Until it is, the menu shows the loading page of the game, `Loading/loading.xml`, with the picture of the mission around it or what the mod has in place of that. The bar follows the map: the models and textures are about half of the time, and placing the objects most of the rest. Esc leads back to the menu. The next mission, a map started again and a saved game come the same way. Changed settings make it start over. Saved games are only loaded after the click, and `Bearbeiten` and joining somebody still close the menu first.
 
 The alpha of a texture says how much one sees of a surface, unless the prototype has `AlphaReflection` 1: there it says how much the place shines, and the surface is drawn solid with the sky on it: `alpha_spec.dds`, a picture of a mirror ball with clouds and the sun, looked up by where the view is thrown back to. Which picture belongs to the field is taken from its name. With `Reflection` 1, which many vehicles have, the sky of `reflection_spec.dds` shows everywhere, on glass and puddles too, which stay as clear as their alpha says. Nearly all of these vehicles have doors without the field; a door takes the shine of its vehicle. How strong the original shines has not been compared.
 
@@ -542,7 +542,13 @@ While the list of vehicles is open the game waits, as the manual says, but not i
 
 In the free play buying and selling ask first, the grant for the running costs comes in a window of its own, and Esc asks whether to go on, to end the game or to open the main menu. These are the windows of the game, and the game waits for the first two as it does for the list. What the files say about penalties for hurt passers-by and about rising prices is not used, since the manual does not explain it.
 
-As in the game the settings have the speed of the camera, the brightness and the tooltips. The brightness changes the world and not the windows over it.
+The settings are the page of the game, `Options/optionsmenu.xml`, with its four tabs, in the main menu and during a mission. What the player changes counts at once; the cross takes it back. The brightness changes the world and not the windows over it. Two rows of the game have another use, since openEM4 needs neither a resolution nor a colour depth: one switches between window and full screen, the other between the look of the game and the newer one. The size of the windows has the row for voice control.
+
+`Details` mirrors the sky in paint and glass or leaves it out. `Partikeldetails` goes by the manual: low shows only fire, medium smoke as well, high also the hot air. The shadows on things and on the ground can be switched off apart from each other, which only the newer look has. Films have a volume of their own.
+
+`Einführung Fahrzeuge` names the vehicles that no mission before this one had, as the files of the units say, and frames them in the list until the player has looked at them. With `Training` a new campaign begins with that.
+
+The credits roll over the page of the game for them, `Credits/credits.xml`, with the names from its own `credits.txt` after a few lines about openEM4. After the last mission and its film the button for the main menu leads there. The files also have an `EndScreen.xml`, but the Deluxe edition lacks the picture it names, so it is left out.
 
 When openEM4 crashes, `crash.txt` in the folder of the saved games tells where and with which options.
 

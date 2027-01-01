@@ -19,7 +19,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **98 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **98 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **99 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through. Between them comes the city with its goals, purchases and courses; nobody has played that part through yet.
@@ -100,6 +100,9 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Windows of the game, drawn from its own files or those of the mod: the control display with orders, tasks or incidents, buying and selling, the town's money, leaving the free play, the map of the region and tips, the line messages run through, commands, crew, vehicle lists, overview map and the main menu over a game that waits | The rating of a mission has a window of openEM4 in the frame of the game. Where the windows go on a wide screen is a guess |
 | Game speed up to three times, and six groups of units; the game waits while the list of vehicles is open | |
 | Three levels of difficulty | How much more money the easy one gives is a guess |
+| The settings of the game with its four tabs, for the game, the picture, the sound and the name in a game together | The rows for voice control are left out |
+| The loading page with the picture of the mission or the mod and a bar that follows what is loaded | Joining somebody still opens a window without it |
+| The credits of the game, which also end the campaign | The page for the end that the files name has no picture in the Deluxe edition |
 | The challenge of the free play, which gets harder with time and ends with the ten best results | How fast it gets harder rests on a guess. No list on the internet |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
 | Saved games with a name, and the last ten without one; the menu deletes them | |
@@ -195,6 +198,8 @@ In the editor:
 | `--edit` | Change the objects of `--map` and save it as a map of your own |
 | `--no-scripts` | Open a map without the scripts of game and mod |
 | `--no-intro` | Open the menu without the film before it |
+| `--credits` | Open the menu with those who made the game |
+| `--through` | Open `--map` from the menu, which shows how far it is |
 | `--volume <0 to 1>`, `--music <0 to 1>` | How loud everything is, and the music in it |
 | `--background` | Open the window without taking the focus |
 | `--nav-image <file.png>` | Save the grid of obstacles as a picture |

@@ -1,7 +1,7 @@
 //! The windows drawn over the map: what is selected and its commands, the vehicles that can be called and the menu of a game that waits.
 use std::path::PathBuf;
 use egui::{pos2,vec2,Align2,Color32,Rect};
-use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},control::Control,funds::Funds,game::Incident,manual::Manual,menu::{self,choose,Choice,Device,Kept},scripts::{Desk,Outcome,Score},ranking::{Rank,Ranks},settings::{Level,Settings},skin::{bold,Click,Show,Skin,HIGH}};
+use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},control::Control,funds::Funds,game::Incident,manual::Manual,menu::{self,choose,Choice,Device,Kept},options::Options,scripts::{Desk,Outcome,Score},ranking::{Rank,Ranks},settings::{Level,Settings},skin::{bold,Click,Show,Skin,HIGH}};
 
 /// A vehicle of the world.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8}
@@ -94,6 +94,8 @@ pub struct View<'a> {
  /// The saved games of this map, the last first.
  pub saved:&'a [Kept],
  pub settings:Settings,
+ /// The units of the catalog that no mission before this one had.
+ pub new:&'a [String],
  pub briefing:Option<(&'a str,&'a str)>,
  /// What the game advises for a mission of its campaign, and where that is on the map of the region.
  pub tips:&'a str,
@@ -147,7 +149,7 @@ enum Sheet{Front,Leave,Others,Settings,Saves}
 /// The buttons of the first page that do something here, with the page they lead to, its title and what the menu says about them.
 const SHEETS:[(&str,Option<(Sheet,&str)>,&str);8]=[
  ("savegames",Some((Sheet::Saves,"Spielstände")),"Dieses Spiel speichern oder ein früheres fortsetzen."),
- ("options",Some((Sheet::Settings,"Einstellungen")),"Lautstärke, Musik, Größe der Fenster, Vollbild und Grafik."),
+ ("options",Some((Sheet::Settings,"Einstellungen")),"Spiel, Grafik, Sound und dein Name im Mehrspieler."),
  ("multiplayer",Some((Sheet::Others,"Mitspieler")),"Dieses Spiel für andere öffnen."),
  ("startgame",None,"Beendet diese Karte und führt zum Hauptmenü. Was nicht gespeichert ist, geht verloren."),
  ("freeplay",None,"Beendet diese Karte und führt zum Hauptmenü. Was nicht gespeichert ist, geht verloren."),
@@ -163,6 +165,9 @@ pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec
  pub control:Control,
  /// The page of the menu while that is open.
  sheet:Option<Sheet>,
+ options:Option<Options>,
+ /// The new vehicles whose page the player has opened.
+ known:Vec<String>,
  /// The vehicle the player is asked about, and whether he would buy it or sell it.
  trade:Option<(usize,bool)>,
  /// The first vehicle of the list that is shown, and the first command.
@@ -184,7 +189,7 @@ pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{
-  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),skin:Skin::default(),manual:Manual::default()}
+  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,options:None,known:Vec::new(),trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),skin:Skin::default(),manual:Manual::default()}
  }
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
@@ -225,6 +230,7 @@ impl Hud {
   let (unit,most)=(&view.catalog[i],if view.teaches(){1}else{usize::MAX});
   self.staffed=Some((i,unit.choices.iter().map(|(_,prototype,_)|unit.crew.iter().filter(|rider|*rider==prototype).count().min(most)).collect()));
   (self.aims,self.many)=(false,1);
+  if view.new.contains(&unit.name)&&!self.known.contains(&unit.name){self.known.push(unit.name.clone());}
  }
 }
 
@@ -364,7 +370,7 @@ impl Hud {
   let delay=if view.settings.tips{egui::style::Interaction::default().tooltip_delay}else{1e6};
   if ctx.style().interaction.tooltip_delay!=delay{ctx.style_mut(|style|style.interaction.tooltip_delay=delay);}
   if let Some((picture,shape))=view.cinema{return if cinema(ctx,picture,shape){vec![Action::Skip]}else{Vec::new()};}
-  if !view.paused||view.fresh{self.sheet=None;}
+  if !view.paused||view.fresh{(self.sheet,self.options)=(None,None);}
   if let Some(sheet)=self.sheet{return self.device(ctx,view,sheet,scale);}
   if let Some((result,outcome))=view.challenge.zip(view.outcome){return self.ranked(ctx,result,&outcome.reason,scale);}
   // A scene has the picture to itself, but for what is said in it.
@@ -522,10 +528,24 @@ impl Hud {
    }
    return actions;
   }
+  if sheet==Sheet::Settings {
+   let mut settings=view.settings;
+   let options=self.options.get_or_insert_with(||Options::new(settings,menu::Together::load().name));
+   let done=options.draw(ctx,skin,&device,&mut settings);
+   if settings!=view.settings{actions.push(Action::Set(settings));}
+   if done {
+    let mut together=menu::Together::load();
+    if options.name!=together.name {
+     together.name=options.name.clone();
+     if let Err(error)=together.save(){eprintln!("the name is not kept: {error}");}
+    }
+    (self.options,self.sheet)=(None,Some(Sheet::Front));
+   }
+   return actions;
+  }
   let title=SHEETS.iter().filter_map(|known|known.1).find(|known|known.0==sheet).map_or("",|known|known.1);
   let name=&mut self.title;
   let back=device.page(ctx,skin,title,|ui|match sheet {
-   Sheet::Settings=>{let mut settings=view.settings;if settings.show(ui){actions.push(Action::Set(settings));}},
    Sheet::Others=>others(ui,skin,view,&mut actions),
    _=>{
     if view.outcome.is_none(){ui.horizontal(|ui|{
@@ -753,7 +773,7 @@ impl Hud {
      let mut pictures=self.skin.button(ctx,&unit.prototype,"browser");
      if !ready{pictures=std::array::from_fn(|_|self.skin.face(ctx,&unit.prototype,"browser","dis").or(pictures[0].clone()));}
      let tip=format!("{}{}",unit.label,if view.teaches(){""}else{"\nEin Klick zeigt Besatzung und Preis, ein Rechtsklick ruft es sofort in die Bildmitte."});
-     Show{on:self.staffed.as_ref().is_some_and(|staffed|staffed.0==i),tip:Some(tip),glows:view.blinks(&format!("unit:{}",unit.name)),pictures,..Show::default()}
+     Show{on:self.staffed.as_ref().is_some_and(|staffed|staffed.0==i),tip:Some(tip),glows:view.blinks(&format!("unit:{}",unit.name))||view.settings.news&&view.new.contains(&unit.name)&&!self.known.contains(&unit.name),pictures,..Show::default()}
     },
     _=>Show::hidden(true),
    }

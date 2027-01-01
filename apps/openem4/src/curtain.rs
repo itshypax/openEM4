@@ -1,9 +1,11 @@
 //! A map that loads behind the menu. It is a program of its own whose window stays hidden until the menu wants it. The two
-//! talk over a line on this computer: the map says once that it is loaded, the menu says once that it may show itself.
+//! talk over a line on this computer: the map says how far it is, the menu says once that it may show itself.
 use std::{env,io::{self,ErrorKind,Read,Write},net::{Ipv4Addr,TcpListener,TcpStream},path::{Path,PathBuf},process::{Child,Command}};
 
 /// The side of the menu.
-pub struct Behind {pub map:PathBuf,pub game:Option<PathBuf>,pub challenge:bool,child:Child,listener:TcpListener,line:Option<TcpStream>,shown:bool}
+pub struct Behind {pub map:PathBuf,pub game:Option<PathBuf>,pub challenge:bool,child:Child,listener:TcpListener,line:Option<TcpStream>,shown:bool,
+ /// How much of it is loaded, in percent.
+ pub far:u8}
 impl Behind {
  /// Starts to load a map, with a saved game of it if there is one, and what comes with a transport plane.
  pub fn load(map:&Path,game:Option<&Path>,challenge:bool,cargo:Option<&[String]>)->io::Result<Self>{
@@ -12,13 +14,17 @@ impl Behind {
   let port=listener.local_addr()?.port().to_string();
   let child=Command::new(env::current_exe()?).args(crate::menu::arguments(env::args().skip(1),Some(map),game)).args(["--held",&port]).args(challenge.then_some("--challenge"))
    .args(cargo.into_iter().flat_map(|cargo|["--cargo".to_string(),cargo.join(",")])).spawn()?;
-  Ok(Behind{map:map.into(),game:game.map(Path::to_path_buf),challenge,child,listener,line:None,shown:false})
+  Ok(Behind{map:map.into(),game:game.map(Path::to_path_buf),challenge,child,listener,line:None,shown:false,far:0})
  }
  /// Shows the map if it is loaded. An error means that it never will be.
  pub fn show(&mut self)->io::Result<bool>{
   if let Some(status)=self.child.try_wait()?{return Err(io::Error::other(status.to_string()));}
-  if self.line.is_none(){self.line=answered(self.listener.accept().map(|(line,_)|line))?;}
-  if let Some(line)=&mut self.line{line.write_all(&[1])?;self.shown=true;}
+  if self.line.is_none(){self.line=answered(self.listener.accept().and_then(|(line,_)|line.set_nonblocking(true).map(|()|line)))?;}
+  if let Some(line)=&mut self.line {
+   let mut said=[0;128];
+   if let Some(count)=answered(line.read(&mut said))?{self.far=said[..count].last().copied().unwrap_or(self.far);}
+   if self.far>=DONE{line.write_all(&[1])?;self.shown=true;}
+  }
   Ok(self.shown)
  }
 }
@@ -30,14 +36,31 @@ fn answered<T>(came:io::Result<T>)->io::Result<Option<T>>{
  match came {Ok(came)=>Ok(Some(came)),Err(error) if error.kind()==ErrorKind::WouldBlock=>Ok(None),Err(error)=>Err(error)}
 }
 
+/// What the map says once all of it is there.
+const DONE:u8=100;
 /// The side of the map.
 pub struct Held(TcpStream);
 impl Held {
- /// Tells the menu at this port that the map is loaded.
- pub fn loaded(port:u16)->io::Result<Self>{
+ /// Calls the menu at this port.
+ pub fn new(port:u16)->io::Result<Self>{
   let line=TcpStream::connect((Ipv4Addr::LOCALHOST,port))?;
-  line.set_nonblocking(true)?;
+  line.set_nodelay(true)?;
   Ok(Held(line))
+ }
+ /// Gives what tells the menu how much is loaded, from 0 to 1.
+ pub fn teller(&self)->io::Result<impl FnMut(f32)+Send>{
+  let (mut line,mut told)=(self.0.try_clone()?,0);
+  Ok(move |share:f32|{
+   let far=((share*100.0) as u8).min(DONE-1);
+   // Nobody is there to read it any more once the menu is gone, which `wanted` finds out.
+   if far>told{told=far;let _=line.write_all(&[far]);}
+  })
+ }
+ /// Tells the menu that the map is loaded.
+ pub fn loaded(mut self)->io::Result<Self>{
+  self.0.write_all(&[DONE])?;
+  self.0.set_nonblocking(true)?;
+  Ok(self)
  }
  /// Whether the menu wants to see the map. Nothing while it has not said so, and no once it is gone.
  pub fn wanted(&mut self)->Option<bool>{
@@ -52,8 +75,14 @@ mod tests {
  #[test] fn a_held_map_waits_until_it_is_wanted_or_the_menu_is_gone(){
   for wanted in [true,false] {
    let menu=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
-   let mut map=Held::loaded(menu.local_addr().unwrap().port()).unwrap();
+   let map=Held::new(menu.local_addr().unwrap().port()).unwrap();
+   let mut tell=map.teller().unwrap();
+   for share in [0.0,0.3,0.301,1.0]{tell(share);}
+   let mut map=map.loaded().unwrap();
    let (mut line,_)=menu.accept().unwrap();
+   let mut said=[0;3];
+   line.read_exact(&mut said).unwrap();
+   assert_eq!(said,[30,99,DONE]);
    assert_eq!(map.wanted(),None);
    if wanted{line.write_all(&[1]).unwrap();}
    drop(line);
