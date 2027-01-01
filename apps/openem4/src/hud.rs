@@ -59,6 +59,8 @@ pub struct View<'a> {
  pub faces:Vec<(&'a str,Option<&'a str>)>,
  /// The command that waits for its target.
  pub armed:Option<&'a str>,
+ /// What came in for the running costs, for the player to read.
+ pub grant:Option<&'a str>,
  /// What is said in a scene, the newest last, and what went wrong for good. All else runs through the control display.
  pub messages:Vec<&'a str>,
  pub problem:Option<&'a str>,
@@ -117,6 +119,8 @@ pub enum Action {Skip,Pause,Menu,Quit,
  Host(String),Save(String),Load(PathBuf),Forget(PathBuf),Set(Settings),ShowUnit(usize),ShowIncident(usize),Look(Look),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
+ /// The player has read what came in.
+ Noted,
  /// Buys what a goal of the city asks for.
  Reach(usize),
  /// The answer to the question of the mission.
@@ -139,7 +143,7 @@ fn load(ui:&mut egui::Ui,skin:&Skin,saved:&[Kept],actions:&mut Vec<Action>){
 #[derive(Clone,Copy,Debug,PartialEq)]
 enum Stand{Told,Named,Ranked(Option<usize>)}
 #[derive(Clone,Copy,Debug,PartialEq)]
-enum Sheet{Front,Others,Settings,Saves}
+enum Sheet{Front,Leave,Others,Settings,Saves}
 /// The buttons of the first page that do something here, with the page they lead to, its title and what the menu says about them.
 const SHEETS:[(&str,Option<(Sheet,&str)>,&str);8]=[
  ("savegames",Some((Sheet::Saves,"Spielstände")),"Dieses Spiel speichern oder ein früheres fortsetzen."),
@@ -159,6 +163,8 @@ pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec
  pub control:Control,
  /// The page of the menu while that is open.
  sheet:Option<Sheet>,
+ /// The vehicle the player is asked about, and whether he would buy it or sell it.
+ trade:Option<(usize,bool)>,
  /// The first vehicle of the list that is shown, and the first command.
  first:usize,
  page:usize,
@@ -178,7 +184,7 @@ pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{
-  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),skin:Skin::default(),manual:Manual::default()}
+  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),skin:Skin::default(),manual:Manual::default()}
  }
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
@@ -201,7 +207,10 @@ impl Hud {
  /// Whether the list of vehicles is on the screen, which has the game wait. A scene hides it and has to go on.
  pub fn lists(&self)->bool{self.listed}
  /// Opens the menu, for a game that waits from now on.
- pub fn menu(&mut self){self.sheet=Some(Sheet::Front);}
+ /// Of the free play it asks first whether to end that, as long as the game has the window for it.
+ pub fn menu(&mut self,free:bool){self.sheet=Some(if free&&self.skin.dialog("leave").is_some(){Sheet::Leave}else{Sheet::Front});}
+ /// Closes the question about a vehicle. False where none is open.
+ pub fn dismiss(&mut self)->bool{self.trade.take().is_some()}
  /// Lists the vehicles of the service of this number, or closes the list if it has them already.
  pub fn list_fleet(&mut self,number:usize){
   let fleet=FLEETS[number].0;
@@ -222,6 +231,18 @@ impl Hud {
 /// The prototypes of so many of each a unit can take along.
 fn crew(unit:&UnitSpec,counts:&[usize])->Vec<String>{
  unit.choices.iter().zip(counts).flat_map(|((_,prototype,_),&count)|std::iter::repeat(prototype.clone()).take(count)).collect()
+}
+/// A window in the middle that has to be answered: it lies above the others, and nothing beside it takes a click.
+fn modal(ctx:&egui::Context,skin:&Skin,name:&str,scale:f32,show:&dyn Fn(&str)->Show)->Vec<crate::skin::Click>{
+ let (whole,window)=(ctx.screen_rect(),vec2(1024.0,HIGH));
+ let veil=egui::Area::new(egui::Id::new("veil")).fixed_pos(whole.min).show(ctx,|ui|{
+  ui.allocate_rect(whole,egui::Sense::click());
+  ui.painter().rect_filled(whole,0.0,Color32::from_black_alpha(128));
+ }).response.layer_id;
+ ctx.move_to_top(veil);
+ let clicks=skin.draw(ctx,name,"",whole.center()-window*scale*0.5,window,scale,&|path|if path.ends_with("bmpModalDialogBG"){Show::hidden(true)}else{show(path)},|_,_|{});
+ ctx.move_to_top(egui::LayerId::new(egui::Order::Middle,egui::Id::new(("dialog",name))));
+ clicks
 }
 /// A game that waits, as the game shows it: a click goes on.
 fn pause(ctx:&egui::Context,skin:&Skin,level:Level,scale:f32,actions:&mut Vec<Action>){
@@ -339,9 +360,12 @@ impl Hud {
  pub fn draw(&mut self,ctx:&egui::Context,view:&View)->Vec<Action>{
   let screen=ctx.screen_rect();
   let scale=(screen.height()/HIGH).min(screen.width()/1024.0)*view.settings.size;
+  // Eleven days of holding the mouse still is as good as never.
+  let delay=if view.settings.tips{egui::style::Interaction::default().tooltip_delay}else{1e6};
+  if ctx.style().interaction.tooltip_delay!=delay{ctx.style_mut(|style|style.interaction.tooltip_delay=delay);}
   if let Some((picture,shape))=view.cinema{return if cinema(ctx,picture,shape){vec![Action::Skip]}else{Vec::new()};}
   if !view.paused||view.fresh{self.sheet=None;}
-  if let Some(sheet)=self.sheet{return self.device(ctx,view,sheet);}
+  if let Some(sheet)=self.sheet{return self.device(ctx,view,sheet,scale);}
   if let Some((result,outcome))=view.challenge.zip(view.outcome){return self.ranked(ctx,result,&outcome.reason,scale);}
   // A scene has the picture to itself, but for what is said in it.
   let windows=view.outcome.is_some()||view.bars<=0.0&&!view.shut("windows");
@@ -378,6 +402,7 @@ impl Hud {
    let half=vec2(512.0,384.0);
    for click in self.skin.draw(ctx,"notice","",screen.center()-half*scale,half*2.0,scale,&show,|_,_|{}){actions.push(Action::Answer(click.path.ends_with("btnOk")));}
   }
+  self.ask(ctx,view,scale,&mut actions);
   self.skin.let_go();
   // Mods put their own in the place of the windows of the game, which they hide for it.
   if view.bars<=0.0||windows {
@@ -385,10 +410,38 @@ impl Hud {
    for (number,dialog) in view.desk.iter().flat_map(|desk|desk.dialogs.iter().enumerate()){self.skin.foreign(ctx,number,dialog,scale,&mut told);}
    actions.extend(told.into_iter().map(Action::Told));
   }
-  self.listed=windows&&self.calling;
+  self.listed=windows&&(self.calling||self.trade.is_some()||view.grant.is_some());
   verdict(ctx,&self.skin,view,scale,&mut actions);
   if view.paused&&!view.fresh{pause(ctx,&self.skin,view.settings.level,scale,&mut actions);}
   actions
+ }
+ /// What the free play wants to know or to tell: whether to buy or sell a vehicle, and what came in.
+ fn ask(&mut self,ctx:&egui::Context,view:&View,scale:f32,actions:&mut Vec<Action>){
+  let skin=&self.skin;
+  if let Some(text)=view.grant {
+   let clicks=modal(ctx,skin,"earning",scale,&|path|if path.ends_with("textMessage"){Show::text(text)}else{Show::default()});
+   if !clicks.is_empty()||skin.dialog("earning").is_none(){actions.push(Action::Noted);}
+   return;
+  }
+  let Some((i,buy))=self.trade else{return};
+  let Some((unit,funds))=view.catalog.get(i).zip(view.funds) else{self.trade=None;return};
+  let offer=funds.offer(unit);
+  let word=|id:&str,other:&str|Show::text(skin.word(id,other));
+  let show=|path:&str|match path.rsplit('/').next().unwrap_or(path) {
+   "textObjectTitle"=>word("id_freeplay_buysell_vehicle","Fahrzeug:"),
+   "textObjectName"=>Show::text(&unit.label),
+   "textParking"=>Show::text(funds.space().to_string()),
+   "textPriceTitle"=>if buy{word("id_freeplay_buy_price","Kaufpreis:")}else{word("id_freeplay_sell_price","Verkaufspreis:")},
+   "textPriceValue"=>Show::text(format!("{} Credits",if buy{offer.price}else{offer.value})),
+   "textBudgetTitle"=>word("id_freeplay_buysell_budget","Budget:"),
+   "textBudgetValue"=>Show::text(format!("{} Credits",funds.budget)),
+   "textMessage"=>if buy{word("id_freeplay_buy_vehicle_message","Wollen Sie dieses Fahrzeug kaufen?")}else{word("id_freeplay_sell_vehicle_message","Wollen Sie dieses Fahrzeug verkaufen?")},
+   _=>Show::default(),
+  };
+  let clicks=modal(ctx,skin,"trade",scale,&show);
+  let Some(click)=clicks.first() else{return};
+  if click.path.ends_with("btnOk"){actions.push(if buy{Action::Buy(i)}else{Action::Sell(i)});}
+  self.trade=None;
  }
  /// What came of a challenge, in the windows of the game for it.
  fn ranked(&mut self,ctx:&egui::Context,(points,seconds):(i64,f64),reason:&str,scale:f32)->Vec<Action>{
@@ -440,10 +493,20 @@ impl Hud {
   actions
  }
  /// The menu of the game while that waits.
- fn device(&mut self,ctx:&egui::Context,view:&View,sheet:Sheet)->Vec<Action>{
+ fn device(&mut self,ctx:&egui::Context,view:&View,sheet:Sheet,scale:f32)->Vec<Action>{
   let mut actions=Vec::new();
   ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.screen_rect(),0.0,Color32::from_black_alpha(if view.settings.level==Level::Hard{255}else{120}));
   let (device,skin)=(Device::new(ctx,sheet!=Sheet::Front),&self.skin);
+  if sheet==Sheet::Leave {
+   let clicks=modal(ctx,skin,"leave",scale,&|path|Show::hidden(path.contains("btnFinishMP")));
+   match clicks.first().and_then(|click|click.path.rsplit('/').next()) {
+    Some("btnContinue")=>actions.push(Action::Pause),
+    Some("btnFinish")=>actions.push(Action::Menu),
+    Some("btnMainMenu")=>self.sheet=Some(Sheet::Front),
+    _=>{},
+   }
+   return actions;
+  }
   if sheet==Sheet::Front {
    let title=view.briefing.map_or("",|briefing|briefing.0);
    let say=|on:Option<&str>|SHEETS.iter().find(|known|on==Some(known.0)).map_or_else(||format!("{title}\n\nDas Spiel wartet.").trim().to_string(),|known|known.2.into());
@@ -816,6 +879,7 @@ impl Hud {
    else{match name {
     "btnCancel"=>open=false,
     "btnInfo"=>self.manual.show(&unit.name),
+    "btnFreeplayBuy"|"btnFreeplaySell" if self.skin.dialog("trade").is_some()=>self.trade=Some((i,name=="btnFreeplayBuy")),
     "btnFreeplayBuy"=>actions.push(Action::Buy(i)),
     "btnFreeplaySell"=>actions.push(Action::Sell(i)),
     "btnCountUp"=>self.many+=1,
@@ -925,6 +989,36 @@ mod tests {
   assert_eq!(click(700,340.0,None),(Stand::Named,Vec::new(),false));
   assert_eq!(click(700,340.0,Some("Josy")),(Stand::Ranked(Some(0)),vec![("Josy".into(),700)],false));
   assert!(click(700,340.0,None).2);
+ }
+ #[test] fn a_question_is_answered_before_anything_else(){
+  let window=|buttons:&[(&str,u32)]|format!(r#"<dialog><box id="box" x="300" y="200" width="400" height="300">{}</box></dialog>"#,buttons.iter().map(|(id,x)|format!(r#"<button id="{id}" x="{x}" y="10" width="90" height="30"/>"#)).collect::<String>());
+  let (trade,leave,earning)=(window(&[("btnOk",0),("btnClose",200)]),window(&[("btnContinue",0),("btnMainMenu",100),("btnFinish",200),("btnFinishMPClient",200)]),window(&[("btnClose",0)]));
+  let ctx=egui::Context::default();
+  crate::skin::dress(&ctx);
+  let (catalog,funds)=([UnitSpec{name:"RTW".into(),prototype:"rtw.e4p".into(),..UnitSpec::default()}],Funds::mission(500));
+  let mut hud=Hud::new(false);
+  hud.skin=Skin::of(&[("trade",&trade),("leave",&leave),("earning",&earning)]);
+  let click=|hud:&mut Hud,x:f32,paused:bool,grant:Option<&str>|{
+   let view=View{grant,paused,catalog:&catalog,funds:Some(&funds),settings:Settings{size:1.0,..Settings::default()},..View::default()};
+   let pos=pos2(x,220.0);
+   let press=|pressed|vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}];
+   let mut actions=Vec::new();
+   for events in [vec![],vec![egui::Event::PointerMoved(pos)],vec![],press(true),press(false)] {
+    let input=egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,vec2(1024.0,HIGH))),events,..Default::default()};
+    let _=ctx.run(input,|ctx|actions.extend(hud.draw(ctx,&view)));
+   }
+   actions
+  };
+  hud.trade=Some((0,true));
+  // Beside the buttons nothing happens, and the game goes on waiting.
+  assert!(click(&mut hud,450.0,false,None).is_empty()&&hud.lists());
+  assert!(click(&mut hud,540.0,false,None).is_empty()&&hud.trade.is_none());
+  hud.trade=Some((0,false));
+  assert!(matches!(click(&mut hud,340.0,false,None)[..],[Action::Sell(0)])&&!hud.dismiss());
+  assert!(matches!(click(&mut hud,340.0,false,Some("Zuschuss"))[..],[Action::Noted]));
+  hud.menu(true);
+  assert!(matches!(click(&mut hud,540.0,true,None)[..],[Action::Menu]));
+  assert!(click(&mut hud,440.0,true,None).is_empty()&&hud.sheet==Some(Sheet::Front));
  }
  #[test] fn the_window_of_a_result_leads_on(){
   let score=Score{efficiency:0.87,persons:1.0,things:0.5,time:0.1,budget:1.0,seconds:95.0,spent:400};

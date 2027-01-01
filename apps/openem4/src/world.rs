@@ -2743,8 +2743,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       if pressed&&editor.key(scripts.stage(),&map,code,control,shift)&&control{held.remove(&code);}
       return;
      }
-     if pressed&&code==KeyCode::Escape&&!paused{hud.menu();}
-     if pressed&&matches!(code,KeyCode::Escape|KeyCode::KeyP){resume(&mut paused,&mut fresh,&mut scripts);}
+     let closes=pressed&&code==KeyCode::Escape&&hud.dismiss();
+     if pressed&&code==KeyCode::Escape&&!paused&&!closes{hud.menu(scripts.as_mut().is_some_and(|scripts|scripts.outcome.is_none()&&scripts.stage().freeplay.runs()));}
+     if pressed&&!closes&&matches!(code,KeyCode::Escape|KeyCode::KeyP){resume(&mut paused,&mut fresh,&mut scripts);}
      if pressed&&code==KeyCode::Tab{if fresh{resume(&mut paused,&mut fresh,&mut scripts);}else{hud.control.toggle();}}
      // The manual has the police before the ambulances, the bar after them.
      if let Some(fleet)=[KeyCode::F1,KeyCode::F3,KeyCode::F2,KeyCode::F4].iter().position(|&key|pressed&&key==code).filter(|fleet|!shut(&mut scripts,&format!("list:{fleet}"))){hud.list_fleet(fleet);}
@@ -2877,7 +2878,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      camera.yaw+=(down(&[KeyCode::KeyE])-down(&[KeyCode::KeyQ]))*1.5*dt*steers[1];
      camera.distance=(camera.distance*((down(&[KeyCode::NumpadSubtract])-down(&[KeyCode::NumpadAdd]))*1.2*dt*steers[2]).exp()).clamp(150.0,30_000.0);
      let (forward,right)=camera.ground_axes();
-     let speed=camera.distance*1.2*dt;
+     let speed=camera.distance*1.2*dt*settings.scroll;
      let x=(camera.target[0]+(forward[0]*ahead+right[0]*side)*speed).clamp(bounds[0][0],bounds[1][0]);
      let y=(camera.target[1]+(forward[1]*ahead+right[1]*side)*speed).clamp(bounds[0][1],bounds[1][1]);
      camera.target=sight(&map,&grid,[x,y]);
@@ -3447,7 +3448,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      let goals=scripts.as_mut().map(|scripts|scripts.stage().goals()).filter(|_|chapter.is_some());
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
-     let view=hud::View{joined:joined.is_some(),open:host.as_ref().map(|host|(&addresses[..],host.port,host.names())),chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+     let view=hud::View{grant:mission.and_then(|stage|stage.freeplay.grant.as_deref()),joined:joined.is_some(),open:host.as_ref().map(|host|(&addresses[..],host.port,host.names())),chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|Some((stage.countdown()?,stage.alarm))),tally:mission.and_then(|stage|stage.tally()),outcome:outcome.as_ref(),challenge:mission.map(|stage|&stage.freeplay).filter(|play|play.challenge).map(|play|(play.funds.as_ref().map_or(0,|funds|funds.points),play.played)),next:following.is_some(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       faces:offers.iter().map(|(name,_)|faces.get(name).map_or((name.as_str(),None),|(title,picture)|(title.as_str(),picture.as_deref()))).collect(),
@@ -3597,6 +3598,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         joined.ask(&Wish::Trade{name:catalog[i].name.clone(),prototype:catalog[i].prototype.clone(),buy:matches!(action,hud::Action::Buy(_))});
        },
        hud::Action::Buy(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){problem=funds.buy(&catalog[i]).err();},
+       hud::Action::Noted=>if let Some(scripts)=&mut scripts{scripts.stage().freeplay.grant=None;},
        hud::Action::Reach(goal)=>if let Some(scripts)=&mut scripts {
         problem=scripts.stage().acquire(goal).err();
         assets::train(&mut catalog,&schools,&scripts.stage().freeplay.levels);
@@ -3667,6 +3669,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      renderer.flow+=dt;
      renderer.flames=scripts.as_mut().filter(|_|settings.modern).map_or_else(Vec::new,|scripts|lamps::fires(scripts.stage().flames(),camera.target,renderer.flow));
      renderer.set_modern(settings.modern);
+     renderer.brightness=settings.brightness;
      let (sun,hard)=daylight::sun(hour);
      // Clouds, which the picture does not show, take most of the shadows.
      let sky=renderer.weather;

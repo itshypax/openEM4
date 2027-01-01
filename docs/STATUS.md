@@ -84,6 +84,7 @@ F8 or the settings switch between the look of the game and a newer one while pla
 - Water mirrors what stands beside it and the sky, has waves that never line up, glitters in the sun and gets clearer towards the bank. Only its two longest waves bend what is mirrored, the small ones blur it. At hard edges that blur shows as up to four steps when one looks closely. It can only mirror what is in the picture: what lies beyond its edge or behind something else is replaced by the sky.
 - At night street lamps, headlights, blue lights and brake lights light the walls, vehicles and persons around them from where they are, up to 128 at a time and eight at one place. Persons, vehicles and houses throw shadows in their light, with soft edges, as from a lamp half a metre wide; that size is a guess. Where several lamps add up to more than a screen can show, the light pales. For the shadows the renderer keeps a picture of how high everything is, seen from above, so whatever one could walk under, such as a bridge, counts as solid down to the ground, and no lamp beside it shines through below. Trees and lamp posts are left out. Where a street lamp hangs is taken from the small circle of light its prototype has at its head; how strongly blue lights and fires light what is around them is a guess.
 - Fires light what is around them and flicker, by day only a little.
+- Smoke and flames fade within about a metre of walls and the ground, where the look of the game cuts them off along a line.
 - Bright lights have a glow around them at night, and in the rain the street shines below them.
 - The sun rises in the east and sets in the west, on the way it takes in May over the middle of Germany. How bright the ground is stays as the map has it.
 
@@ -530,6 +531,12 @@ The control display hangs at the top edge, and its handle or Tab pulls it down. 
 A text a script puts up with `ShowHelpTextWindow` stands above the bar for about eight seconds, which is a guess too, or until the script takes it away. The rating of a mission is still a window of openEM4 in the frame of the game.
 
 While the list of vehicles is open the game waits, as the manual says, but not in the training and not while others play along. At the highest level of difficulty it goes on.
+
+In the free play buying and selling ask first, the grant for the running costs comes in a window of its own, and Esc asks whether to go on, to end the game or to open the main menu. These are the windows of the game, and the game waits for the first two as it does for the list. What the files say about penalties for hurt passers-by and about rising prices is not used, since the manual does not explain it.
+
+As in the game the settings have the speed of the camera, the brightness and the tooltips. The brightness changes the world and not the windows over it.
+
+When openEM4 crashes, `crash.txt` in the folder of the saved games tells where and with which options.
 
 The settings have three levels of difficulty, as in the manual. On the easy one a mission has half as much money again, the free play has fewer incidents at once, and the camera can still look around while the game is paused. On the middle one the camera stands still then. The hard one covers the map during a pause, gives no tips and brings more incidents. By how much the money grows is a guess, the manual only says that it is more.
 

@@ -100,7 +100,7 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
   let margin=["left","top","right","bottom"].map(|side|has(&format!("textmargin{side}")).parse().unwrap_or(0.0));
   Look{image:has("image").into(),tint:colour(has("imagecolor")).unwrap_or(Color32::WHITE),
    text:if let Some(text)=texts.get(&written.to_lowercase()){text.clone()}else if written.starts_with("ID_")||written.starts_with('('){String::new()}else{written.into()},
-   align:Align2([match has("texthalign"){"right"=>Align::Max,"center"=>Align::Center,"" if middle=>Align::Center,_=>Align::Min},match has("textvalign"){"bottom"=>Align::Max,"center"=>Align::Center,"" if middle=>Align::Center,_=>Align::Min}]),
+   align:Align2([match has("texthalign"){"right"=>Align::Max,"center"|""=>Align::Center,_=>Align::Min},match has("textvalign"){"bottom"=>Align::Max,"center"=>Align::Center,"" if middle=>Align::Center,_=>Align::Min}]),
    size:points*96.0/72.0,bold:font.contains("bold"),colour:colour(has("textcolor")).or_else(||colour(has("color"))).unwrap_or(Color32::WHITE),margin}
  };
  const STATES:[&str;6]=["normal","highlighted","pressed","true","false","disabled"];
@@ -222,7 +222,7 @@ impl Skin {
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
   let texts=Self::texts(root);
   let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("airlift","TransevacMenu/TransEvacMenu.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
-   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),DEVICE[0],DEVICE[1]]);
+   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),("trade","Freeplay/FreeplayBuySell.xml"),("earning","Freeplay/Earning.xml"),("leave","Freeplay/FreeplayQuit.xml"),DEVICE[0],DEVICE[1]]);
   // The game has the third camera button above the map and not beside the other two.
   if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {
    let row=buttons.inside.iter().find(|item|item.id=="radar_position1").map(|item|item.at.y);

@@ -221,6 +221,9 @@ struct Broken {id:u64,shown:u64,reach:f64,area:Option<(usize,String)>}
 pub struct FreePlay {
  /// The events that happen here: which, how many come in ten minutes, and the key of what the player is told.
  rates:Vec<(usize,f64,String)>,
+ /// What came in for the running costs, until the player has read it.
+ #[serde(skip)]
+ pub grant:Option<String>,
  /// The least time from one to the next, and after how long without any there is one.
  between:f64,
  idle:f64,
@@ -295,6 +298,8 @@ struct Rating {limits:[f64;3],grows:f64,beyond:f64,pace:f64,weights:Vec<(String,
 // shortcut: taken from the forces of scripts, which are for a thirtieth of a second; time the challenge of the game to check it.
 const TICKS:f64=30.0;
 impl FreePlay {
+ /// Whether this is a free play and not a mission or the city of the campaign.
+ pub fn runs(&self)->bool{self.city.is_none()&&!self.rates.is_empty()}
  /// Reads the file of the events.
  pub(super) fn read(text:&str)->FreePlay{
   let plain=plain(text);
@@ -460,14 +465,15 @@ impl Stage {
  fn account(&mut self,hour:f64){
   let Some(mut funds)=self.freeplay.funds.take() else{return};
   funds.out.retain(|id,_|self.thing(*id).is_some_and(|thing|!thing.gone));
-  if let Some(money)=funds.tick(hour){self.tell_filled("ID_FREEPLAY_EARNING",&[&money.to_string()]);}
+  if let Some(money)=funds.tick(hour){self.freeplay.grant=self.tell_filled("ID_FREEPLAY_EARNING",&[&money.to_string()]);}
   self.freeplay.funds=Some(funds);
  }
  /// Tells a text of the game with what goes into its gaps.
- fn tell_filled(&mut self,key:&str,gaps:&[&str]){
-  let Some(mut text)=self.strings.get(&key.to_lowercase()).cloned() else{return};
+ fn tell_filled(&mut self,key:&str,gaps:&[&str])->Option<String>{
+  let mut text=self.strings.get(&key.to_lowercase()).cloned()?;
   for gap in gaps{if let Some(at)=text.find("%d").into_iter().chain(text.find("%s")).min(){text.replace_range(at..at+2,gap);}}
-  self.tell(text);
+  self.tell(text.clone());
+  Some(text)
  }
  /// Passers-by who have nothing to do with any incident yet.
  fn passers(&self)->Vec<u64>{

@@ -97,7 +97,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Main menu of the game with campaign, maps, mods and training; maps load behind it before the click | |
-| Windows of the game, drawn from its own files or those of the mod: the control display with orders, tasks or incidents, the map of the region and tips, the line messages run through, commands, crew, vehicle lists, overview map and the main menu over a game that waits | The rating of a mission has a window of openEM4 in the frame of the game. Where the windows go on a wide screen is a guess |
+| Windows of the game, drawn from its own files or those of the mod: the control display with orders, tasks or incidents, buying and selling, the town's money, leaving the free play, the map of the region and tips, the line messages run through, commands, crew, vehicle lists, overview map and the main menu over a game that waits | The rating of a mission has a window of openEM4 in the frame of the game. Where the windows go on a wide screen is a guess |
 | Game speed up to three times, and six groups of units; the game waits while the list of vehicles is open | |
 | Three levels of difficulty | How much more money the easy one gives is a guess |
 | The challenge of the free play, which gets harder with time and ends with the ten best results | How fast it gets harder rests on a guess. No list on the internet |
