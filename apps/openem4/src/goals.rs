@@ -10,6 +10,20 @@ const GOALS:[(&str,&str,&str,&str);4]=[
  ("gangsters","Alle Gangster festnehmen","Alle Gangster festnehmen!","GangstersAtLarge() == 0"),
  ("contaminated","Alle Personen dekontaminieren","DECONTAMINATE_PERSONS","Mission::GetCounter(\"Contaminated Persons\") == 0")];
 
+/// What can happen during the mission: the word for it in the script, what the editor calls it, and what the script does
+/// with each thing of the name. Without that the name is what the player gets to read.
+const EVENTS:[(&str,&str,&str);5]=[
+ ("burn","fängt Feuer:","one.GetFireChild(0).Burn();"),
+ ("explode","explodiert:","one.Explode();"),
+ ("injure","wird verletzt:","Person hurt(&one); hurt.Injure(INJUREREASON_UNKNOWN);"),
+ ("appear","erscheint:","one.Show();"),
+ ("hint","Meldung:","")];
+/// What happens how many seconds after the start, a place in `EVENTS`, and to what.
+#[derive(Debug,Clone,PartialEq)]
+pub struct Event {after:u32,what:usize,name:String}
+/// A name as it can stand between quotes in a script and in the rest of a line of a comment.
+fn quoted(name:&str)->String{name.trim().replace('\\',"/").replace('"',"'").replace(['\r','\n']," ")}
+
 #[derive(Debug,Clone,PartialEq)]
 pub struct Goals {
  /// Which of `GOALS` have to be reached.
@@ -19,9 +33,10 @@ pub struct Goals {
  /// The money for vehicles, 0 for no limit.
  pub budget:u32,
  pub briefing:String,
+ events:Vec<Event>,
 }
 impl Default for Goals {
- fn default()->Self{Self{wanted:[true,true,false,false],deaths:4,minutes:0,budget:0,briefing:String::new()}}
+ fn default()->Self{Self{wanted:[true,true,false,false],deaths:4,minutes:0,budget:0,briefing:String::new(),events:Vec::new()}}
 }
 impl Goals {
  /// The goals of a script the editor wrote.
@@ -32,6 +47,9 @@ impl Goals {
   let mut goals=Self{wanted:[false;4],deaths:0,..Self::default()};
   for line in lines.map_while(|line|line.strip_prefix("// ")) {
    if let Some(text)=line.strip_prefix("briefing: "){goals.briefing=text.replace("\\n","\n");}
+   if let Some((after,(what,name)))=line.strip_prefix("event: ").and_then(|line|line.split_once(' ')).and_then(|(after,rest)|Some((after.parse().ok()?,rest.split_once(' ').unwrap_or((rest,""))))) {
+    if let Some(what)=EVENTS.iter().position(|event|event.0==what){goals.events.push(Event{after,what,name:name.into()});}
+   }
    for word in line.strip_prefix("goals:").into_iter().flat_map(str::split_whitespace) {
     if let Some(i)=GOALS.iter().position(|goal|goal.0==word){goals.wanted[i]=true;}
     if let Some((name,Ok(value)))=word.split_once('=').map(|(name,value)|(name,value.parse())) {
@@ -51,18 +69,31 @@ impl Goals {
   let look:String=mine().map(|goal|format!("\t\tLook(\"{}\", {});\n",goal.2,goal.3)).collect();
   let clock=if self.minutes>0{format!("\t\tMission::StartCountDown({}.0f);\n",self.minutes*60)}else{String::new()};
   let dead=if self.deaths>0{format!("\t\tif (Mission::GetCounter(\"Civil deaths\") >= {})\n\t\t\treturn MISSION_FAILED;\n",self.deaths)}else{String::new()};
-  let won=if words.is_empty(){""}else{"\t\tif (Mission::AllObjectivesAccomplished())\n\t\t\treturn MISSION_SUCCEEDED;\n"};
+  let notes:String=self.events.iter().map(|event|format!("// event: {} {} {}\n",event.after,EVENTS[event.what].0,quoted(&event.name))).collect();
+  let timers:String=self.events.iter().enumerate().map(|(i,event)|format!("\t\tMission::StartSingleTimer(\"Event{i}\", {}.0f);\n",event.after.max(1))).collect();
+  let each=|name:&str,does:&str|format!("\t\t{{\n\t\t\tActorList all = Game::GetActors(\"{}\");\n\t\t\tfor (int i = 0; i < all.GetNumActors(); i++)\n\t\t\t{{\n\t\t\t\tGameObject one(all.GetActor(i));\n\t\t\t\t{does}\n\t\t\t}}\n\t\t}}\n",quoted(name));
+  // What is to appear later is out of sight until then.
+  let hidden:String=self.events.iter().filter(|event|EVENTS[event.what].0=="appear").map(|event|each(&event.name,"one.Hide();")).collect();
+  let happens:String=self.events.iter().enumerate().map(|(i,event)|{
+   let does=EVENTS[event.what].2;
+   let does=if does.is_empty(){format!("\t\tMission::PlayHint(\"{}\");\n",quoted(&event.name))}else{each(&event.name,does)};
+   format!("\t\tcase \"Event{i}\":\n{does}\t\tmWaiting--;\n\t\tbreak;\n")
+  }).collect();
+  let waiting=self.events.len();
+  let won=if words.is_empty(){""}else{"\t\tif (mWaiting == 0 && Mission::AllObjectivesAccomplished())\n\t\t\treturn MISSION_SUCCEEDED;\n"};
   format!("{MARK}
 // goals: {words}deaths={} minutes={} budget={}
 // briefing: {briefing}
-
+{notes}
 object OwnMission : MissionScript
 {{
 	bool mLate;
+	int mWaiting;
 
 	OwnMission()
 	{{
 		mLate = false;
+		mWaiting = {waiting};
 	}}
 
 	~OwnMission()
@@ -71,7 +102,14 @@ object OwnMission : MissionScript
 
 	void Start()
 	{{
-{begin}{clock}	}}
+{begin}{clock}{hidden}{timers}	}}
+
+	void OnTimer(const char *name_, float time_)
+	{{
+		switch (name_)
+		{{
+{happens}		}}
+	}}
 
 	void OnCountDownEnded()
 	{{
@@ -117,7 +155,7 @@ object OwnMission : MissionScript
  }
 }
 /// Shows the goals to change them. Without any the map keeps the script it has from the game, or none.
-pub fn show(ui:&mut egui::Ui,goals:&mut Option<Goals>){
+pub fn show(ui:&mut egui::Ui,goals:&mut Option<Goals>,known:impl Fn(&str)->bool){
  ui.strong("Ziele");
  let mut own=goals.is_some();
  if ui.checkbox(&mut own,"Eigener Einsatz mit Zielen").on_hover_text("Ersetzt das Skript, das die Karte aus dem Spiel hat, mit allem, was darin geschieht. Im freien Spiel kommen dann keine Einsätze mehr von selbst.").changed(){*goals=own.then(Goals::default);}
@@ -137,15 +175,33 @@ pub fn show(ui:&mut egui::Ui,goals:&mut Option<Goals>){
   ui.add(egui::DragValue::new(&mut goals.budget).speed(100.0).range(0..=1_000_000).custom_formatter(never("unbegrenzt")));
   ui.end_row();
  });
+ ui.label("Was während des Einsatzes geschieht");
+ let mut gone=None;
+ for (i,event) in goals.events.iter_mut().enumerate() {
+  ui.push_id(("event",i),|ui|{
+  ui.horizontal(|ui|{
+   ui.label("Nach");
+   ui.add(egui::DragValue::new(&mut event.after).speed(1.0).range(1..=36000).suffix(" s"));
+   egui::ComboBox::from_id_source("what").width(96.0).selected_text(EVENTS[event.what].1).show_ui(ui,|ui|for (what,of) in EVENTS.iter().enumerate(){ui.selectable_value(&mut event.what,what,of.1);});
+   if ui.button("Entfernen").clicked(){gone=Some(i);}
+  });
+  let tells=EVENTS[event.what].2.is_empty();
+  ui.add(egui::TextEdit::singleline(&mut event.name).hint_text(if tells{"Text"}else{"Name des Objekts"}).char_limit(200).desired_width(330.0));
+  if !tells&&!event.name.trim().is_empty()&&!known(event.name.trim()){ui.colored_label(Color32::from_rgb(255,190,60),"Nichts auf der Karte heißt so.");}
+  });
+ }
+ if let Some(i)=gone{goals.events.remove(i);}
+ if ui.button("Ereignis hinzufügen").on_hover_text("Alles, was den Namen trägt, ist gemeint. Gewonnen wird erst, wenn alle Ereignisse vorbei sind.").clicked(){goals.events.push(Event{after:60,what:0,name:String::new()});}
  ui.label("Besprechung vor dem Einsatz");
- ui.add(egui::TextEdit::multiline(&mut goals.briefing).desired_rows(3).desired_width(f32::INFINITY).char_limit(1000));
+ ui.add(egui::TextEdit::multiline(&mut goals.briefing).desired_rows(3).desired_width(330.0).char_limit(1000));
 }
 #[cfg(test)]
 mod tests {
  use super::*;
  #[test] fn goals_come_back_from_the_script_they_became(){
   for wanted in [[true,false,true,false],[false;4],[true;4]] {
-   let goals=Goals{wanted,deaths:3,minutes:20,budget:50_000,briefing:"Brand in der Lagerhalle.\nZwei Täter sind noch im Gebäude: C:/x".into()};
+   let goals=Goals{wanted,deaths:3,minutes:20,budget:50_000,briefing:"Brand in der Lagerhalle.\nZwei Täter sind noch im Gebäude: C:/x".into(),
+    events:EVENTS.iter().enumerate().map(|(what,_)|Event{after:30*what as u32+1,what,name:"Halle 'Nord' 2".into()}).collect()};
    let script=goals.script();
    assert_eq!(Goals::read(script.as_bytes()),Some(goals));
    assert!(em4_script::parse(&em4_script::source(script.as_bytes()).unwrap()).is_ok());

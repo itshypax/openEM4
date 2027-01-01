@@ -600,7 +600,7 @@ impl Sketch {
   if self.scripted{ui.strong("Ziele");ui.label("Neben der Karte liegt ein selbst geschriebenes Skript. Es bleibt, wie es ist.");}
   else{
    let was=self.goals.clone();
-   goals::show(ui,&mut self.goals);
+   goals::show(ui,&mut self.goals,|name|stage.things().any(|thing|thing.is_named(name)));
    if self.goals!=was {
     if self.goals.is_some()!=was.is_some()||!matches!(undo.last(),Some(Undo::Goals(_))){undo.push(Undo::Goals(was));}
     (self.aimed,self.changed)=(true,true);

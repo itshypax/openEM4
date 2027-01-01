@@ -122,7 +122,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Finding a host again after the connection broke | It gives up after about three minutes |
 | A server that shows nothing itself and waits while nobody is there | The server still needs a graphics card |
 | Editor for what stands on a map, the terrain, areas, triggers and paths, who appears and waits where, with undo | |
-| Beginning a new map, and editing the floor, also with a picture of your own, lakes and rivers, what burns, where called vehicles come in and leave, the stops of buses and taxis, the cameras, the hour, the weather, the light and how a mission is won, lost and scored | What happens during a mission, such as a second fire, takes a script written by hand |
+| Beginning a new map, and editing the floor, also with a picture of your own, lakes and rivers, what burns, where called vehicles come in and leave, the stops of buses and taxis, the cameras, the hour, the weather, the light how a mission is won, lost and scored, and what happens after how many seconds: a fire, an explosion, somebody hurt, something that appears, a message | Anything that depends on what the player does takes a script written by hand |
 | Changed maps are saved apart from the game and played from the menu | Whether the original game opens them was not tried |
 
 A game is played together on the same map file. Whoever is in another network needs the port 24004 opened at the router of the host, or a VPN.

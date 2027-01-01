@@ -1012,7 +1012,7 @@ impl Thing {
   self.hurt.is_some_and(|reason|reason!=DROWNED&&CONTAMINATIONS.iter().all(|kind|kind.2!=reason))&&!self.dry&&self.role!=ANIMAL&&!self.hidden&&self.inside.is_none()&&self.carrier.is_none()
  }
  fn halts(&self)->bool{self.dazed.is_some()||(self.paused||self.stopped)&&self.line().is_some()}
- fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
+ pub fn is_named(&self,name:&str)->bool{self.name.eq_ignore_ascii_case(name)}
  fn begins(&self,prefix:&str)->bool{self.name.get(..prefix.len()).is_some_and(|start|start.eq_ignore_ascii_case(prefix))}
  /// A person lies down hurt. Its health is used up: AUBPlus has those in a burning house with health left wave for help.
  fn fall(&mut self,reason:i64){
@@ -7651,6 +7651,39 @@ mod tests {
   assert!(scripts.stage().things().all(|thing|(thing.rotation[3]-1.0).abs()<1e-6));
   assert_eq!(scripts.stage().changes.iter().filter(|change|matches!(change,Change::Created(_))).count(),4);
   assert_eq!(scripts.stage().freeplay.funds.as_ref().unwrap().budget,0);
+ }
+ #[test] fn what_the_editor_planned_happens_in_its_time(){
+  let mut stage=stage();
+  for (id,name) in [(80,"Zeuge"),(81,"Bote")]{let mut man=Thing::new(id,name,"",PERSON,[500.0,f64::from(id as u32),0.0]);man.role=CIVILIAN;stage.add(man);}
+  stage.add(Thing::new(82,"Tank","",OBJECT,[900.0,0.0,0.0]));
+  stage.prototypes.insert("barn".into(),Prototype{fires:vec![Place{material:Material{hottest:900.0,burns:900.0,..Default::default()},..Default::default()}],effects:vec![Vec::new()],..Default::default()});
+  stage.add(Thing::new(83,"Scheune","barn",OBJECT,[1900.0,0.0,0.0]));
+  let plan="// Written by the editor of openEM4. Delete this line before you change anything, or the editor overwrites it.
+// goals: fires deaths=0
+// event: 2 injure Zeuge
+// event: 3 appear Bote
+// event: 4 explode Tank
+// event: 5 burn Scheune
+// event: 6 hint Achtung, der \"Tank\" ist leer.
+";
+  let mut scripts=Scripts::new(stage);
+  scripts.mission=Some(scripts.add(&goals::Goals::read(plan.as_bytes()).unwrap().script()).unwrap());
+  scripts.start();
+  let mut state=|until:f64|{
+   while scripts.stage().seconds<until{scripts.step(0.25);}
+   let stage=scripts.stage();
+   let [witness,runner,tank,barn]=[80,81,82,83].map(|id|stage.thing(id).unwrap());
+   ((witness.hurt.is_some(),!runner.hidden,tank.burnt!=0,barn.burning()),stage.messages.last().cloned(),scripts.outcome.is_some())
+  };
+  assert_eq!(state(1.0),((false,false,false,false),None,false));
+  assert_eq!(state(3.5).0,(true,true,false,false));
+  assert_eq!(state(5.5).0,(true,true,true,true));
+  let (_,told,over)=state(7.0);
+  assert!(told.unwrap().contains("Achtung, der 'Tank' ist leer.")&&!over);
+  // There is nothing left that could happen, so it is won with the last fire.
+  scripts.stage().thing_mut(83).unwrap().fires[0].0=false;
+  for _ in 0..40{scripts.step(0.25);}
+  assert!(scripts.outcome.as_ref().is_some_and(|outcome|outcome.won));
  }
  #[test] fn a_mission_is_told_what_happens_and_says_when_it_is_over(){
   let mut stage=stage();

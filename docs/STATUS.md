@@ -638,6 +638,8 @@ Any floor of the game or the mod can be laid under the map, or a picture of your
 
 The page of the map also gives it goals: all fires out, all victims taken away, all gangsters arrested, everybody decontaminated. It can be lost by dead civilians or after some minutes, and have a budget and a briefing. The editor writes this as a script of a mission next to the map, `<name>.script`, in the language of the game. Such a script takes the place of the one the game has for the map, with everything that happens in it, and no incidents come by themselves any more. Whoever wants more than the editor offers deletes the first line of the script and writes on; the editor then leaves it alone and copies it along when the map is saved under another name. A goal that is reached from the start counts at once.
 
+The same page plans what happens during the mission, each so many seconds after the start: everything of a name catches fire, explodes, is hurt or appears, or the player reads a message. What is to appear is hidden until then. The mission cannot be won before the last of these has happened. They are part of the script the editor writes.
+
 How a mission is scored is set on the page of the map: for each of the seven counts how much is still good, how much is bad and its share. The scoring is saved once the shares make 100.
 
 Places that can burn without belonging to an object are set with how far they reach, their material and what they show. They catch fire from what burns near them or from a script. An object is set on fire from the start in its own panel.
