@@ -2197,7 +2197,6 @@ impl Stage {
  // that burns gets to its hottest evenly over `chargetime` unless it is fought, and hands on its temperature as heat each
  // second: all of it within `InnerRadius`, less and less up to `OuterRadius`. A place burns once the heat it took up, less
  // `heatres` and `cooling` each second, has reached `combustion`; one with `Unlink` set neither gives nor takes.
- // shortcut: a blast throws and hurts nobody and heat hurts nobody; read `force`, `forceradius` and the material of persons for that.
  fn spread(&mut self,dt:f64)->Vec<(&'static str,u64)>{
   let (mut fought,mut cooled)=(Vec::new(),Vec::new());
   for thing in self.things() {

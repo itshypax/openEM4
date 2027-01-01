@@ -256,6 +256,9 @@ pub struct FreePlay {
  /// The vehicles the map has standing about.
  cars:Vec<u64>,
  litter:Vec<(f64,Vec<u64>)>,
+ /// Who is still inside a robbed house, and when he comes out.
+ #[serde(default)]
+ late:Vec<(f64,u64)>,
  /// How the map is put in order again, and when each thing is due for that.
  #[serde(default)]
  tidy:Option<Tidy>,
@@ -568,6 +571,8 @@ impl Stage {
   let (due,ticking)=std::mem::take(&mut self.freeplay.bombs).into_iter().partition(|bomb:&(u64,f64)|bomb.1<=now);
   self.freeplay.bombs=ticking;
   for (bomb,_) in due{self.kindle(bomb);}
+  self.come_out();
+  self.shoot_back();
   self.shock();
   self.drift();
   if self.freeplay.fireworks>now {
@@ -588,6 +593,35 @@ impl Stage {
    }
   }
   self.freeplay.seen=self.things().filter(|thing|thing.kind==VEHICLE&&!thing.hidden).map(|thing|(thing.id,thing.position)).collect();
+ }
+ /// Has the robber run off with what he took, and who was robbed come out and wave for help.
+ fn come_out(&mut self){
+  let now=self.seconds;
+  let (due,left)=std::mem::take(&mut self.freeplay.late).into_iter().partition(|late:&(f64,u64)|late.0<=now);
+  self.freeplay.late=left;
+  for (_,id) in due {
+   let Some(thing)=self.thing_mut(id) else{continue};
+   thing.hidden=false;
+   let robber=thing.role==GANGSTER_ROLE;
+   self.changes.push(Change::Hidden(id));
+   if robber{self.run_off(id);}
+  }
+ }
+ /// Gives somebody a pistol as often as the file says, in percent.
+ fn arm(&mut self,id:u64,fact:&str){
+  if self.freeplay.random()*100.0<self.freeplay.fact(fact,0.0){if let Some(thing)=self.thing_mut(id){thing.equip(PISTOL);}}
+ }
+ /// Has those who run with a pistol stop for a shot when somebody of the squad comes near.
+ // shortcut: the file only says how many are armed; that they shoot on the run is a guess.
+ fn shoot_back(&mut self){
+  let squad:Vec<(u64,[f64;3])>=self.standing().filter(|person|person.role==SQUAD&&person.house.is_none()).map(|person|(person.id,person.position)).collect();
+  let shots:Vec<(u64,u64)>=self.standing().filter(|thing|thing.role==GANGSTER_ROLE&&thing.fleeing&&!thing.arrested&&thing.equipment==PISTOL&&thing.dazed.is_none()&&!matches!(thing.actions.front(),Some(Action::Shoot{..}))&&self.freeplay.involved(thing.id))
+   .filter_map(|thing|{
+    let reach=self.weapon(thing)?.reach;
+    let near=squad.iter().map(|one|(distance(thing.position,one.1),one.0)).filter(|one|one.0<reach).min_by(|a,b|a.0.total_cmp(&b.0))?;
+    Some((thing.id,near.1))
+   }).collect();
+  for (id,target) in shots{self.push(id,INSERT,Action::Shoot{target,left:0.0,chases:0});}
  }
  /// Shows an effect the map has ready, from its beginning.
  fn show(&mut self,id:u64){
@@ -919,7 +953,7 @@ impl Stage {
     let what=self.burn(|thing|kinds.contains(&thing.kind)&&!(tame&&matches!(thing.kind,HOUSE|OPEN_HOUSE)))?;
     things.push(what);
     let within:Vec<u64>=self.standing().filter(|person|inside&&person.house==Some(what)).map(|person|person.id).collect();
-    for person in within{if self.freeplay.random()<0.5{self.strike(person,self.freeplay.bleeding);things.push(person);}}
+    for person in within{if self.freeplay.random()*100.0<self.freeplay.fact(&format!("{name}.InjureInhousePersons"),50.0){self.strike(person,self.freeplay.bleeding);things.push(person);}}
    },
    Kind::Lightning=>things.push(self.burn(|thing|matches!(thing.kind,HOUSE|OBJECT))?),
    Kind::Defect=>{
@@ -975,10 +1009,13 @@ impl Stage {
     }
    },
    Kind::Theft(house)=>{
+    let mut out=None;
     let at=if house.is_empty(){let victim=self.freeplay.pick(&self.passers())?;self.thing(victim)?.position}else{
      let robbed:Vec<u64>=self.things().filter(|thing|thing.is_named(house)&&self.about(thing.position)).map(|thing|thing.id).collect();
      let robbed=self.freeplay.pick(&robbed)?;
-     self.entrance(robbed,true,GRASP)?
+     let at=self.entrance(robbed,true,GRASP)?;
+     if let Some(far)=self.freeplay.facts.get(&format!("{name}.VictimMoveDistance")).copied(){out=self.entrance(robbed,true,GRASP+far*METRES);}
+     at
     };
     let prototype=self.freeplay.pick(&THIEVES)?;
     let id=self.appear(prototype,PERSON,at);
@@ -986,6 +1023,24 @@ impl Stage {
      self.thing_mut(id)?.gone=true;
      self.changes.push(Change::Deleted(id));
      return None;
+    }
+    self.arm(id,&format!("{name}.Armed"));
+    self.arm(id,&format!("{name}.IsArmed"));
+    let inside=self.freeplay.fact(&format!("{name}.TimeInBank"),0.0);
+    if inside>0.0 {
+     let robber=self.thing_mut(id)?;
+     robber.hidden=true;
+     robber.actions.clear();
+     self.freeplay.late.push((self.seconds+inside,id));
+    }
+    if let (Some(out),Some(model))=(out,self.freeplay.pick(&self.passers()).and_then(|model|Some(self.thing(model)?.prototype.clone()))) {
+     let robbed=self.appear(&model,PERSON,at);
+     let person=self.thing_mut(robbed)?;
+     (person.role,person.hidden)=(CIVILIAN,true);
+     let [wait,wave]=[("VictimWaitTime",3.0),("VictimWaveTime",30.0)].map(|(what,usual)|self.freeplay.fact(&format!("{name}.{what}"),usual));
+     self.freeplay.late.push((self.seconds+wait,robbed));
+     self.push(robbed,NEW_LIST,Action::Wait(wait as f32));
+     for step in [Action::Move{to:out,going:false},Action::Animate("wavehelp".into()),Action::Wait(wave as f32),Action::Animate(String::new()),Action::Move{to:at,going:false},Action::Delete]{self.push(robbed,APPEND,step);}
     }
     things.push(id);
    },
@@ -1019,6 +1074,7 @@ impl Stage {
     let prototype=self.freeplay.pick(&THIEVES)?;
     let who=self.appear(prototype,PERSON,at);
     self.run_off(who)?;
+    self.arm(who,"EFPBomber.Armed");
     let (least,most)=(self.freeplay.fact("EFPBomber.MinBombTime",90.0),self.freeplay.fact("EFPBomber.MaxBombTime",120.0));
     let due=self.seconds+least+(most-least)*self.freeplay.random();
     self.freeplay.bombs.push((bomb,due));
@@ -1685,6 +1741,24 @@ mod tests {
   stage.thing_mut(thief).unwrap().gone=true;
   stage.look_after();
   assert_eq!((stage.messages.len(),stage.freeplay.incidents.len()),(1,0));
+ }
+ #[test] fn a_bank_robber_comes_out_later_and_shoots_if_he_is_armed(){
+  let mut stage=stage();
+  stage.play_events(FreePlay::read(LIST));
+  for (name,value) in [("EFPPickpocketing.TimeInBank",15.0),("EFPPickpocketing.Armed",100.0)]{stage.freeplay.facts.insert(name.into(),value);}
+  stage.happen(event("EFPPickpocketing")).unwrap();
+  let thief=stage.freeplay.incidents[0].things[0];
+  let mut police=Thing::new(40,"Unnamed","",PERSON,stage.thing(thief).unwrap().position);
+  police.role=SQUAD;
+  stage.add(police);
+  stage.seconds+=14.0;
+  stage.act();
+  stage.look_after();
+  assert!(stage.thing(thief).unwrap().hidden&&stage.freeplay.incidents[0].needs==POLICE);
+  stage.seconds+=1.0;
+  stage.act();
+  let robber=stage.thing(thief).unwrap();
+  assert!(!robber.hidden&&robber.flees()&&matches!(robber.actions.front(),Some(Action::Shoot{target:40,..}))&&robber.actions.len()>1);
  }
  #[test] fn days_are_counted_into_months(){
   assert_eq!([0,58,59,364,365,11_016,11_017,20_757,20_816].map(date),[(1970,1,1),(1970,2,28),(1970,3,1),(1970,12,31),(1971,1,1),(2000,2,29),(2000,3,1),(2026,10,31),(2026,12,29)]);

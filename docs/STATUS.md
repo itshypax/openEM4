@@ -314,7 +314,7 @@ The challenge works with the same sum. Each minute brings up to 500 points, fewe
 
 What is over is cleared up as `cleanup` in the files of the free play says. After 5 to 10 minutes the dead and burnt-out cars of others are taken away, what burnt is whole again and felled trees stand, as long as none of your units and no fire is near: 20 m for the dead and the cars, 100 m for what burnt, 8 m and 50 m for a tree. That the distances are meant so is a guess. Things that were dragged somewhere stay there, and what `deleteobject` and `sliceablecar` are for is not known.
 
-An earthquake shakes the camera for 10 seconds, sets one to three houses on fire and hurts about six people, both numbers by half more or fewer.
+An earthquake shakes the camera for 10 seconds, sets one to three houses on fire and hurts about five people, both numbers by half more or fewer.
 
 In AUBPlus the mod's own call manager does that: the shift starts, calls come in, and when an alarmed vehicle arrives the mod sets up the scene, for an oil spill a vehicle, the oil and a witness.
 
@@ -451,6 +451,8 @@ Half of the doctors and policemen you call are women, at each level of training.
 Divers come if you choose them: next to a vehicle in the list to call one from, `Besatzung` lets you put together who rides in it from those its unit file names, as many as it seats.
 
 ### Gangsters and marksmen
+
+In the free play a bank robber stays inside for 15 seconds before he runs. Three seconds after a theft the owner of the shop comes out and waves for half a minute. Three of four bombers, a quarter of the pickpockets and one shoplifter in 200 carry a pistol, as the files say. That they stop for a shot when somebody of the squad comes within range is a guess.
 
 Gangsters open fire on whoever of the squad comes into range, with the power, reach and pace a mission sets for them; a negotiator they spare unless the mission says otherwise. Marksmen, who come with the rifle in hand, draw their pistol or aim and shoot back.
 
