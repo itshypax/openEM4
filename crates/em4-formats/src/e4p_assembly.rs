@@ -224,8 +224,12 @@ pub fn burnt_model(bytes:&[u8],full:bool)->Option<String>{
 }
 /// The emitter that objects of a prototype of particles show; such a prototype names it where others name their model.
 pub fn particle(bytes:&[u8])->Option<String>{
+ model(bytes).filter(|_|number(bytes,"isparticle")==Some(1))
+}
+/// The file of its own model. Those of its parts stand earlier.
+pub fn model(bytes:&[u8])->Option<String>{
  let key=key("ModelName");
- let at=bytes.windows(key.len()).rposition(|window|window==key).filter(|_|number(bytes,"isparticle")==Some(1))?;
+ let at=bytes.windows(key.len()).rposition(|window|window==key)?;
  value_string(bytes,at+key.len())
 }
 /// The emitter a vehicle shows when it blows up. It is named by a folder the game does not have, `Emitter`.

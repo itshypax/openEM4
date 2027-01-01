@@ -12,6 +12,7 @@ pub mod city;
 mod crowd;
 mod desk;
 mod exists;
+mod more;
 pub(crate) mod freeplay;
 pub mod saved;
 pub mod shared;
@@ -92,7 +93,12 @@ struct Rules {
  /// Whether it fetches equipment, which the game keeps in a menu of its own, and whether a double click has it done to oneself.
  fetches:bool,twice:bool,
  /// Whether it stays chosen after a click on a target, for the next one.
- stays:bool}
+ stays:bool,
+ /// Whether who carries it out is no longer selected after that.
+ // shortcut: only where a script says so. The game says for many that it is not, and for none that it is, yet fighting a fire goes on to the next one only with somebody selected.
+ frees:bool,
+ /// Those of one group share a place among the buttons, which the first of them takes where several could have it.
+ group:i64,leads:bool}
 /// What a mission answers to have an action left out.
 const SKIP:i64=1;
 /// How far a thing is burnt down, as scripts compare it with `GetBurningStatus`.
@@ -104,7 +110,12 @@ const ACTIONS_PER_STEP:usize=64;
 /// The life of a person that is whole; the scripts of AUBPlus give a hurt one between 1 and 999.
 const WHOLE:f64=1000.0;
 /// The commands that fetch equipment share a group, and the button that unfolds them goes by this name.
-const GEAR_GROUP:i64=1;
+const GEAR_GROUP:i64=GROUPS;
+/// The groups of commands the game itself has, above all the numbers mods take for theirs.
+const GROUPS:i64=1<<24;
+/// How a thing stands on the ground: not at all, or in one of several ways that make no difference here.
+const PLACEMENTS:[(&str,i64);5]=[("PLACEMENT_NONE",0),("PLACEMENT_CUSTOM_PLACEMENT",1),("PLACEMENT_AXISALIGNED",2),("PLACEMENT_BOXALIGNED",3),("PLACEMENT_ALIGNED_CORNERS",4)];
+const COMMAND_GROUPS:[&str;16]=["GETEQUIPMENT","UNLOADVEHICLE","SHIPDROP","SEARCHLIGHT","PICKUP","LIGHT","CRANE","CANNON_WAW","INSTALL","DRAW_WEAPON","DLK_BASKET","CARRY_PERSON","ARREST","DOG","PULLING","FIREHOSE"];
 /// The restriction of a command for a hydrant that one also gives by a click on oneself, as taking the hose off.
 const HYDRANT_OR_SELF:i64=4;
 pub const FETCH:&str="GetEquipment";
@@ -637,7 +648,10 @@ struct Stand {house:Option<u64>,out:f32,up:f32,
  bearing:Option<f64>}
 /// A timer of the mission: when it started, when it is up, and after how long again if it goes on.
 #[derive(Serialize,Deserialize)]
-struct Timer {name:String,started:f64,due:f64,every:Option<f64>}
+struct Timer {name:String,started:f64,due:f64,every:Option<f64>,
+ /// How long it still had to run when a script stopped the clock for it.
+ #[serde(default)]
+ held:Option<f64>}
 /// What the mission wants done, with the comments that are played when it is done and when it is open again.
 #[derive(Serialize,Deserialize)]
 pub struct Objective {name:String,pub text:String,pub done:bool,reopened:String,accomplished:String}
@@ -730,6 +744,8 @@ pub struct Thing {
  /// Whether the map keeps quiet about it when it is a gangster on the run.
  #[serde(default)]
  pub unmarked:bool,
+ #[serde(default)]
+ upgrade:i64,
  pub kind:i64,
  pub position:[f64;3],
  /// Row-major 3x3 as in the map file: world = rotation * local.
@@ -976,7 +992,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,skills:Vec::new(),passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:BLEEDING,lapsed:None,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,skills:Vec::new(),passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,upgrade:0,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:BLEEDING,lapsed:None,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -1225,6 +1241,8 @@ pub struct Stage {
  besides:Vec<Vec<f32>>,
  /// The things the player has selected; a script may select one too.
  pub selected:Vec<u64>,
+ /// Who is no longer selected once the command just given is carried out.
+ let_go:Vec<u64>,
  /// The things scripts put on a number key.
  groups:HashMap<i64,Vec<u64>>,
  /// Seconds the game has run.
@@ -1284,6 +1302,9 @@ pub struct Stage {
  /// The colour it is shown in, if the mission said so, and the count the mission shows next to its aims.
  pub alarm:Option<[f32;3]>,
  tally:Option<String>,
+ puffs:Vec<more::Puff>,
+ /// How long the last step was.
+ tick:f64,
  /// The scenes the mission shows.
  pub film:Film,
  pub weather:Weather,
@@ -1368,7 +1389,7 @@ struct Place {name:String,id:u32,at:[f32;3],material:Material,reach:[f64;2],link
 /// team: the one with a patient on the stretcher is named like the empty one with `injured` at the end, as
 /// the game's own `paramedic` and `paramedicinjured`.
 #[derive(Default)]
-struct Prototype {ladder:Option<Ladder>,
+struct Prototype {ladder:Option<Ladder>,model:String,
  /// Its siren, and the folder with its voice.
  siren:Option<String>,voice:Option<String>,
  name:Option<String>,kind:i64,role:i64,gender:i64,flies:bool,rifle:bool,commands:Vec<String>,parts:Vec<(String,[f32;3])>,passengers:i64,transports:i64,other:Option<String>,
@@ -1481,7 +1502,7 @@ fn read_prototype(root:Option<&Path>,materials:&HashMap<String,Material>,path:&s
  let (doors,cushion)=(e4p_assembly::entrances(&bytes),e4p_assembly::jump_target(&bytes));
  let floor=root.filter(|_|!doors.is_empty()).and_then(|root|Floor::new(assets::level(root,path)));
  let [siren,gender,voice]=e4p_assembly::sounds(&bytes).map(i64::from);
- Prototype{ladder,siren:voices::siren(siren),voice:voices::folder(gender,voice),gender,name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
+ Prototype{ladder,model:e4p_assembly::model(&bytes).unwrap_or_default(),siren:voices::siren(siren),voice:voices::folder(gender,voice),gender,name:e4p_assembly::name(&bytes),kind:e4p_assembly::task_type(&bytes).map_or(0,i64::from),role:e4p_assembly::role(&bytes).map_or(0,i64::from),flies:e4p_assembly::flies(&bytes),rifle:e4p_assembly::default_animation(&bytes).is_some_and(|name|name.eq_ignore_ascii_case("idlerifle")),commands:e4p_assembly::commands(&bytes),parts,own,
   passengers:passengers.into(),transports:transports.into(),other,fires,effects,flags:e4p_assembly::flags(&bytes).into(),particle,lasts,explosion:e4p_assembly::explosion(&bytes),resistance:e4p_assembly::resistances(&bytes),body:e4p_assembly::body(&bytes),made,doors,cushion,hinged,floor}
 }
 fn material(materials:&HashMap<String,Material>,name:&str)->Material{materials.get(&name.to_lowercase()).copied().unwrap_or_default()}
@@ -2122,6 +2143,8 @@ impl Stage {
    "HasNamePrefix"=>truth(label.to_lowercase().starts_with(&args.first()?.to_text().to_lowercase())),
    "GetID"=>Value::Int(index as i64),
    "GetStartPosition"=>points.first().map_or(Value::Void,|&point|Value::vector(point)),
+   "GetPointID"=>Value::Int(args.first().map_or(0,Value::int)),
+   "GetDistance"=>nearest(points,args.first()?.as_vector()?).map_or(Value::Float(f64::MAX),|(_,spot)|Value::Float(distance(spot,args[0].as_vector().unwrap_or(spot)))),
    "GetPathSpeed"=>Value::Float(self.courses.get(index).map_or(0.0,|course|course.1.into())),
    "GetNumPoints"=>Value::Int(points.len() as i64),
    "GetPoint"=>usize::try_from(args.first()?.int()).ok().and_then(|i|points.get(i)).map_or(Value::Void,|&point|Value::vector(point)),
@@ -2512,6 +2535,7 @@ impl Stage {
    Some(Action::Emit(effect,left,all))=>Some((thing.id<<16|0xffff,effect.as_str(),thing.position,thing.rotation,f64::from(all-left))),
    _=>None,
   }));
+  found.extend(self.puffs());
   found
  }
  /// The hoses that lie out, each from what it is coupled to to who holds it.
@@ -3449,7 +3473,7 @@ impl Stage {
   self.lead(id);
  }
  /// Those who sit in a vehicle and are still in the game.
- fn riders(&self,vehicle:u64)->Vec<u64>{
+ pub fn riders(&self,vehicle:u64)->Vec<u64>{
   self.thing(vehicle).map_or(Vec::new(),|v|v.passengers.iter().copied().filter(|&p|self.thing(p).is_some()).collect())
  }
  /// Starts a sample and hands out the number scripts know it by.
@@ -3629,7 +3653,7 @@ impl Stage {
    "ScriptInterface::ShowBriefing"=>{self.recap=true;Value::Void},
    "System::Log"=>{self.log.push(format(&text(0),args.get(1..).unwrap_or(&[])));Value::Void},
    // Mods call it while the map loads and play on, so it ends nothing the player sees.
-   "Process::Kill"=>Value::Void,
+   "Process::Kill"|"System::SetEnv"=>Value::Void,
    "Game::ShowHelpText"=>{self.tell(text(0));Value::Void},
    "Game::ShowHelpTextWindow"=>{
     let key=text(0);
@@ -3660,7 +3684,7 @@ impl Stage {
    "Mission::StartSingleTimer"|"Mission::StartIntervalTimer"=>{
     let (name_of,seconds,started)=(text(0),args.get(1).map_or(0.0,Value::float),self.seconds);
     self.timers.retain(|timer|!timer.name.eq_ignore_ascii_case(&name_of));
-    self.timers.push(Timer{name:name_of,started,due:started+seconds,every:(name=="Mission::StartIntervalTimer").then_some(seconds)});
+    self.timers.push(Timer{name:name_of,started,due:started+seconds,every:(name=="Mission::StartIntervalTimer").then_some(seconds),held:None});
     Value::Void
    },
    "Mission::StartCountDown"=>{self.countdown=Some(self.seconds+args.first().map_or(0.0,Value::float));Value::Void},
@@ -3968,7 +3992,7 @@ impl Stage {
     if let Some(caller)=id_of(args.get(1)){self.push(caller,INSERT,Action::Execute{command:text(0),target:id_of(args.get(2)).unwrap_or(0),child:0});}
     Value::Void
    },
-   _=>return self.window(name,args),
+   _=>return self.more_of_game(name,args).or_else(||self.window(name,args)),
   })
  }
 
@@ -4566,6 +4590,8 @@ impl Stage {
    },
    "SetSightAngle"=>{thing.sight=args.first().map(Value::float);Value::Void},
    "SetPlacementNone"=>{thing.free=true;Value::Void},
+   // Scripts put whoever comes down from a basket or a seat back on the ground with any of the others.
+   "SetPlacement"=>{thing.free=flag==PLACEMENTS[0].1;Value::Void},
    // shortcut: persons and vehicles stay where they are, though the script is told that they fall; let them once a scene shows it.
    "EnablePhysicsSimulation"|"UnfreezePhysics" if matches!(thing.kind,PERSON|VEHICLE)=>{thing.fall.get_or_insert_with(Fall::default).held=true;Value::Void},
    "EnablePhysicsSimulation"|"UnfreezePhysics" if matches!(thing.kind,OBJECT|HOUSE|OPEN_HOUSE)=>{let fall=thing.fall.get_or_insert_with(Fall::default);fall.held=false;fall.wake();Value::Void},
@@ -4691,6 +4717,7 @@ impl Stage {
    }),
    "EnableBlueLights"=>{thing.blue=args.first().is_some_and(Value::truth);change=Some(Change::Child(id));Value::Void},
    "IsBlueLightEnabled"=>truth(thing.blue),
+   "IsBrakeLightEnabled"=>truth(thing.lights.brake),
    "EnableHeadLights"|"EnableSpecialLights"|"EnableBrakeLights"|"EnableBreakLights"=>{
     let on=args.first().is_some_and(Value::truth);
     match name{"EnableHeadLights"=>thing.lights.head=on,"EnableSpecialLights"=>thing.lights.special=on,_=>thing.lights.brake=on}
@@ -4980,7 +5007,7 @@ impl Stage {
     }
     Value::Void
    },
-   _=>return None,
+   _=>return self.more_of_thing(id,name,args),
   };
   if let Some(Change::Moved(id))=change{self.settle(id);self.rehouse(id);self.lead(id);}
   self.changes.extend(change);
@@ -5018,15 +5045,19 @@ impl Host for Stage {
    Some(object @ Value::Object(_)) if name=="SetCursor"=>{self.pointers.push((object.clone(),args.first().map(Value::to_text).unwrap_or_default()));Some(Value::Void)},
    Some(object @ Value::Object(_)) if name=="SetIcon"=>{self.icons.push((object.clone(),args.first().map(Value::to_text).unwrap_or_default()));Some(Value::Void)},
    Some(object @ Value::Object(_)) if name=="SetValidTargets"=>{self.targets.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
+   // What the game lights up while a command waits for its target has not been watched yet.
+   Some(Value::Object(_)) if ["SetHighlightingEnabled","SetSelfClickActivation","SetActivationByLeftClick"].contains(&name)=>Some(Value::Void),
    Some(object @ Value::Object(_)) if name=="SetPriority"=>{
     self.priorities.retain(|(set,_)|!same(set,object));
     self.priorities.push((object.clone(),args.first().map_or(0,Value::int)));Some(Value::Void)},
-   Some(object @ Value::Object(_)) if ["SetGroupID","SetDoubleClickable","SetRestrictions","SetRestrictions2","SetPossibleEquipment","SetPossibleCallers","SetNeedsConnectedHose","SetNeedsCarWithFlagSet","SetPossibleExists","SetKeepAsCurrentCommand"].contains(&name)=>{
+   Some(object @ Value::Object(_)) if ["SetGroupID","SetGroupLeader","SetDeselectCaller","SetDoubleClickable","SetRestrictions","SetRestrictions2","SetPossibleEquipment","SetPossibleCallers","SetNeedsConnectedHose","SetNeedsCarWithFlagSet","SetPossibleExists","SetKeepAsCurrentCommand"].contains(&name)=>{
     let what=args.first().map_or(0,Value::int);
     let at=self.rules.iter().position(|(set,_)|same(set,object)).unwrap_or_else(||{self.rules.push((object.clone(),Rules::default()));self.rules.len()-1});
     let rules=&mut self.rules[at].1;
     match name {
-     "SetGroupID"=>rules.fetches=what==GEAR_GROUP,
+     "SetGroupID"=>(rules.fetches,rules.group)=(what==GEAR_GROUP,what),
+     "SetGroupLeader"=>rules.leads=what!=0,
+     "SetDeselectCaller"=>rules.frees=what!=0,
      "SetDoubleClickable"=>rules.twice|=what!=0,
      "SetKeepAsCurrentCommand"=>rules.stays=what!=0,
      "SetRestrictions2"=>rules.twice|=what==HYDRANT_OR_SELF,
@@ -5044,11 +5075,12 @@ impl Host for Stage {
  }
  fn constant(&self,name:&str)->Option<Value>{
   if let Some(at)=name.strip_prefix("BEHAVIOUR_GANGSTER_").and_then(|name|GANGSTERS.iter().position(|known|*known==name)){return Some(Value::Int(BEHAVIOURS+at as i64));}
+  if let Some(at)=name.strip_prefix("CGROUP_").and_then(|name|COMMAND_GROUPS.iter().position(|known|*known==name)){return Some(Value::Int(GROUPS+at as i64));}
   if let Some(bit)=restriction(name).or_else(||exists::bit(name)){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
   if let Some(kind)=PERSON_TYPES.iter().position(|kind|kind.1==name){return Some(Value::Int(kind as i64+1));}
-  KINDS.iter().chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("RESTRICT2_ISHYDRANTORSELF",HYDRANT_OR_SELF),("OF_SHOOTABLE",SHOOTABLE),("OF_FLOTSAM",FLOTSAM),("GENDER_MALE",0),("GENDER_FEMALE",1),("GENDER_CHILD",2),("Math::RANDMAX",0x7fff),("CGROUP_GETEQUIPMENT",GEAR_GROUP),("PT_NOSQUAD",0),("BEHAVIOUR_CIVILIAN_PANIC",PANIC),("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("HALT_PERSONS",1),("HALT_VEHICLES",crowd::HALT_VEHICLES),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&PLACEMENTS).chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("RESTRICT2_ISHYDRANTORSELF",HYDRANT_OR_SELF),("RESTRICT2_ISHYDRANT",1),("RESTRICT2_CANBEPICKEDUP",2),("ACTOR_LIQUID",1<<21),("ACTOR_TRIGGER",1<<22),("OF_COOLABLE",0),("OF_SHOOTABLE",SHOOTABLE),("OF_FLOTSAM",FLOTSAM),("GENDER_MALE",0),("GENDER_FEMALE",1),("GENDER_CHILD",2),("Math::RANDMAX",0x7fff),("PT_NOSQUAD",0),("BEHAVIOUR_CIVILIAN_PANIC",PANIC),("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("HALT_PERSONS",1),("HALT_VEHICLES",crowd::HALT_VEHICLES),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -5422,6 +5454,23 @@ impl Scripts {
    Some((name,direct))
   }).collect()
  }
+ /// The commands all of these can be given, as the game shows them for several that are selected.
+ pub fn shared(&mut self,ids:&[u64])->Vec<(String,bool)>{
+  let Some((&last,others))=ids.split_last() else{return Vec::new()};
+  let mut offers=self.offers(last);
+  if others.is_empty(){return offers;}
+  // Of two that take turns, such as light on and light off, each fits only some of them, which is no reason to leave out both.
+  for &id in others {
+   for offer in self.offers(id){if !offers.contains(&offer){offers.push(offer);}}
+  }
+  offers.retain(|(name,_)|ids.iter().all(|&id|self.interp.host.thing(id).is_some_and(|thing|thing.commands.contains(name)&&!thing.disabled.contains(&name.to_lowercase()))&&self.possible(id,name)));
+  let rules:Vec<(i64,bool)>=offers.iter().map(|(name,_)|{let rules=&self.commands[&name.to_lowercase()].rules;(if rules.fetches{0}else{rules.group},rules.leads)}).collect();
+  // Without a first one, that of who is selected last counts.
+  offers.into_iter().enumerate().filter(|&(at,_)|{
+   let (group,leads)=rules[at];
+   group==0||leads||!rules.iter().enumerate().any(|(other,rule)|rule.0==group&&(rule.1||other<at))
+  }).map(|(_,offer)|offer).collect()
+ }
  /// Whether a command that is possible has its button. Those of one group share a place, such as switching a light on and
  /// off, and each says when it is the one to be there.
  fn shows(&mut self,id:u64,command:&str)->bool{
@@ -5439,6 +5488,7 @@ impl Scripts {
  }
  /// What the player reads of a command: the game has a name for most of its own.
  /// Whether a command stays chosen once it has got a target.
+ pub fn frees(&self,command:&str)->bool{self.commands.get(&command.to_lowercase()).is_some_and(|command|command.rules.frees)}
  pub fn stays(&self,command:&str)->bool{self.commands.get(&command.to_lowercase()).is_some_and(|command|command.rules.stays)}
  pub fn title(&mut self,command:&str)->String{self.stage().strings.get(&command.to_lowercase()).cloned().unwrap_or_else(||command.to_string())}
  /// Whether any command of a thing, or the one named, takes this target.
@@ -5464,6 +5514,7 @@ impl Scripts {
  /// `false` if the script of the command does not take that target.
  pub fn aim(&mut self,id:u64,command:&str,target:Option<u64>,at:[f64;3])->bool{
   let Some(target)=self.fits(id,command,target,at) else{return false};
+  if self.frees(command){self.interp.host.let_go.push(id);}
   self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target,child:0});
   self.interp.host.answer(id,command);
   true
@@ -5583,6 +5634,7 @@ impl Scripts {
  pub fn order(&mut self,id:u64,command:&str){
   let target=if self.commands.get(&command.to_lowercase()).is_some_and(|command|command.rules.fetches){self.fetches(id,command)}else{Some(id)};
   let Some(target)=target.filter(|&target|!self.refuses("OnCheckCommand",command,id,target)) else{return};
+  if self.frees(command){self.interp.host.let_go.push(id);}
   self.interp.host.push(id,INSERT,Action::Execute{command:command.to_string(),target,child:0});
   self.interp.host.answer(id,command);
  }
@@ -5642,6 +5694,7 @@ impl Scripts {
  /// Works through the actions scripts gave to things: waits pass, commands run, owners are deleted.
  pub fn step(&mut self,dt:f32){
   self.interp.host.seconds+=f64::from(dt);
+  self.interp.host.tick=f64::from(dt);
   let now=self.interp.host.seconds;
   let gone:BTreeSet<u64>=self.interp.host.things.iter().filter(|thing|thing.gone&&thing.hum!=0).map(|thing|thing.id).collect();
   self.interp.host.sounds.retain(|_,sound|sound.ends>now&&!sound.follows.is_some_and(|id|gone.contains(&id)));
@@ -6416,7 +6469,7 @@ impl Scripts {
      Some(&mut Action::Announce{name,target,energy})=>{
       thing.actions.pop_front();
       let held=thing.actions.pop_front();
-      stage.asked=Some((id,[target as f64,energy,0.0,0.0]));
+      stage.asked=Some((id,[target as i64 as f64,energy,0.0,0.0]));
       stage.written.take();
       let skip=self.ask_mission("OnPreAction",vec![Value::text(name),Value::Native(Rc::from("ActionCallback"),0)]).is_some_and(|answer|answer.int()==SKIP);
       self.interp.host.asked=None;
@@ -6527,6 +6580,8 @@ impl Scripts {
     if thing.aiming&&thing.equipment==RIFLE{thing.animation=AIMS.into();}else{thing.acting=false;thing.animation.clear();}
    }
   }
+  let stage=&mut self.interp.host;
+  for id in std::mem::take(&mut stage.let_go){stage.selected.retain(|&chosen|chosen!=id);}
  }
 }
 
@@ -6704,6 +6759,55 @@ mod tests {
   assert_eq!(scripts.offers(9),[("On".to_string(),false)]);
   scripts.stage().thing_mut(9).unwrap().commands.insert("Lit".into());
   assert_eq!(scripts.offers(9),[("Off".to_string(),false)]);
+ }
+ #[test] fn several_that_are_selected_get_the_buttons_they_share(){
+  let mut stage=stage();
+  for id in [9,10]{
+   stage.add(Thing::new(id,"rw","",VEHICLE,[0.0;3]));
+   stage.thing_mut(id).unwrap().commands.extend(["On","Off","Horn"].map(String::from));
+  }
+  stage.thing_mut(9).unwrap().commands.insert("Lit".into());
+  stage.thing_mut(10).unwrap().commands.insert("Crane".into());
+  let mut scripts=Scripts::new(stage);
+  for (name,rules,shown) in [("On","SetGroupID(CGROUP_LIGHT); SetGroupLeader(true);","!Caller->HasCommand(\"Lit\")"),("Off","SetGroupID(CGROUP_LIGHT);","Caller->HasCommand(\"Lit\")"),("Horn","","true"),("Crane","","true")] {
+   scripts.add(&format!("object {name} : CommandScript {{ {name}() {{ SetIcon(\"lamp\"); {rules} }} bool CheckGroupVisibility(GameObject *Caller) {{ return {shown}; }} }};")).unwrap();
+  }
+  let names=|scripts:&mut Scripts,ids:&[u64]|{let mut names:Vec<String>=scripts.shared(ids).into_iter().map(|offer|offer.0).collect();names.sort();names};
+  assert_eq!(names(&mut scripts,&[9]),["Horn","Off"]);
+  assert_eq!(names(&mut scripts,&[10]),["Crane","Horn","On"]);
+  assert_eq!(names(&mut scripts,&[10,9]),["Horn","On"]);
+  scripts.stage().thing_mut(10).unwrap().commands.insert("Lit".into());
+  assert_eq!(names(&mut scripts,&[10,9]),["Horn","Off"]);
+  assert!(scripts.shared(&[]).is_empty());
+ }
+ #[test] fn scripts_put_somebody_back_on_the_ground(){
+  let mut stage=stage();
+  stage.add(Thing::new(9,"fm","",PERSON,[0.0;3]));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Up : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetPlacement(PLACEMENT_NONE); } };
+   object Down : CommandScript { void PushActions(GameObject *Caller, Actor *Target, int childID) { Caller->SetPlacement(PLACEMENT_CUSTOM_PLACEMENT); } };").unwrap();
+  for (command,free) in [("Up",true),("Down",false)] {
+   scripts.order(9,command);
+   scripts.step(0.1);
+   assert_eq!(scripts.stage().thing(9).unwrap().free,free,"{command}");
+  }
+  assert!(scripts.unknown().is_empty());
+ }
+ #[test] fn who_got_a_command_is_no_longer_selected_if_its_script_says_so(){
+  let mut stage=stage();
+  stage.add(Thing::new(9,"rw","",VEHICLE,[0.0;3]));
+  stage.thing_mut(9).unwrap().commands.extend(["Stay","Go"].map(String::from));
+  let mut scripts=Scripts::new(stage);
+  scripts.add("object Stay : CommandScript { Stay() {} }; object Go : CommandScript { Go() { SetDeselectCaller(true); } };").unwrap();
+  scripts.stage().select(&[9]);
+  scripts.order(9,"Stay");
+  scripts.step(0.1);
+  assert_eq!(scripts.stage().selected,[9]);
+  scripts.order(9,"Go");
+  // Its script may still ask who is selected.
+  assert_eq!(scripts.stage().selected,[9]);
+  scripts.step(0.1);
+  assert!(scripts.stage().selected.is_empty());
  }
  #[test] fn a_command_takes_the_ground_as_its_target_and_the_world_drives(){
   let mut stage=stage();

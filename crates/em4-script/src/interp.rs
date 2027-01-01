@@ -838,6 +838,14 @@ impl<H:Host> Interp<H> {
    "atof"=>Value::Float(text(0).trim().parse().unwrap_or(0.0)),
    "abs" if matches!(args.first(),Some(Value::Int(_)))=>Value::Int(args[0].int().abs()),
    "abs"|"fabs"=>Value::Float(number(0).abs()),
+   "exp"=>Value::Float(number(0).exp()),
+   // Two places, each given by two numbers or by three.
+   "dist"|"dist2"=>{
+    let half=args.len()/2;
+    let squared:f64=(0..half).map(|i|(number(i)-number(half+i)).powi(2)).sum();
+    Value::Float(if name.ends_with('2'){squared}else{squared.sqrt()})
+   },
+   "VectorLen"=>Value::Float(args.first().and_then(Value::as_vector).unwrap_or_else(||[number(0),number(1),number(2)]).iter().map(|v|v*v).sum::<f64>().sqrt()),
    "sqrt"=>Value::Float(number(0).sqrt()),
    "sin"=>Value::Float(number(0).sin()),
    "cos"=>Value::Float(number(0).cos()),
@@ -963,6 +971,9 @@ mod tests {
  /// What `System::Log` printed while the source ran.
  fn said(source:&str)->Vec<String>{run(source).host.said}
 
+ #[test] fn distances_take_flat_places_and_those_with_a_height(){
+  assert_eq!(said("System::Log(\"%.0f %.0f %.0f %.0f\", Math::dist(0, 0, 3, 4), Math::dist(1, 2, 3, 1, 2, 10), Math::dist2(0, 0, 3, 4), Math::VectorLen(2, 3, 6));"),["5 7 25 7"]);
+ }
  #[test] fn numbers_follow_the_type_of_their_variable(){
   assert_eq!(said("int a = 7 / 2; float f = 7 / 2; float g = 7 / 2.0; int t = g * 2; bool b = 3 > 2 && !0;
    System::Log(\"%d %.1f %.2f %d %d %05d|%-4s|\", a, f, g, t, b, 42, \"ab\");"),["3 3.0 3.50 7 1 00042|ab  |"]);

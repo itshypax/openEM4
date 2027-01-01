@@ -352,6 +352,8 @@ fn delete(ui:&mut egui::Ui,skin:&Skin)->bool{
  sure
 }
 
+/// How often the network is searched for games while the page for it is open.
+const SEARCH:Duration=Duration::from_secs(4);
 /// The address and the name the player last joined a game with.
 #[derive(Clone,Default)]
 pub(crate) struct Together{address:String,pub(crate) name:String,
@@ -466,6 +468,8 @@ struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Tog
  aimed:Option<(PathBuf,Instant)>,
  /// The search for the map of a game that is to be joined, which would hold up the picture.
  looking:Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,
+ /// The games others have open in the same network, and the search for them with when it began.
+ near:Vec<coop::Found>,finding:Option<(Instant,std::sync::mpsc::Receiver<Vec<coop::Found>>)>,
  /// The map the player wants to change.
  edited:Option<PathBuf>,typed:String,sources:Vec<Source>,won:Won,settings:Settings,problem:Option<String>,
  /// The saved games of each map that was listed.
@@ -475,7 +479,7 @@ struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Tog
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
   let skin=Rc::new(game.as_deref().map_or_else(Skin::default,|game|Skin::menu(&game.join("Data"))));
-  Menu{page:Page::Main,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"),settings.training)),skin,behind:None,going:None,options:None,credits:None,campaign:Campaign::default(),mods:Rows::default(),shelf:Shelf::default(),challenge:false,row:None,hold:None,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
+  Menu{page:Page::Main,near:Vec::new(),finding:None,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"),settings.training)),skin,behind:None,going:None,options:None,credits:None,campaign:Campaign::default(),mods:Rows::default(),shelf:Shelf::default(),challenge:false,row:None,hold:None,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
  /// Loads a map that is likely to be wanted. One at a time, as a large mod fills gigabytes of memory.
  fn prepare(&mut self,map:&Path,game:Option<&Path>){
@@ -824,6 +828,21 @@ impl Menu {
   ui.add(egui::TextEdit::singleline(&mut self.together.address).hint_text("Adresse des Gastgebers").char_limit(100).desired_width(wide)).on_hover_text("Der Gastgeber drückt im Spiel Esc, öffnet es unter Multiplayer und liest dort die Adresse ab.");
   ui.add(egui::TextEdit::singleline(&mut self.together.name).hint_text("Dein Name").char_limit(24).desired_width(wide));
   ui.add(egui::TextEdit::singleline(&mut self.together.word).password(true).hint_text("Passwort, wenn es eins gibt").char_limit(64).desired_width(wide));
+  if let Some(found)=self.finding.as_ref().and_then(|(_,found)|found.try_recv().ok()){self.near=found;}
+  if self.finding.as_ref().is_none_or(|(since,_)|since.elapsed()>SEARCH) {
+   let (to,from)=std::sync::mpsc::channel();
+   std::thread::spawn(move ||to.send(coop::find()));
+   self.finding=Some((Instant::now(),from));
+  }
+  ui.ctx().request_repaint_after(Duration::from_millis(500));
+  ui.strong("Spiele in deinem Netz");
+  if self.near.is_empty(){ui.label("Gerade keins. Ein Spiel im Internet erreichst du über die Adresse.");}
+  for game in &self.near {
+   let map=self.sources.iter().flat_map(|source|source.maps.iter().chain(&source.missions).chain(&source.city).map(move |entry|(source,entry))).find(|(_,entry)|mark(&entry.map).as_ref()==Some(&game.map));
+   let map=map.map_or_else(||format!("{}, hier nicht vorhanden",game.map),|(source,entry)|if source.name==GAME{entry.label.clone()}else{format!("{}: {}",source.name,entry.label)});
+   let text=format!("{} auf {map}, {} dabei{}",game.name,game.players,if game.locked{", mit Passwort"}else{""});
+   if ui.selectable_label(self.together.address==game.address,text).clicked(){self.together.address=game.address.clone();}
+  }
   let ready=self.looking.is_none()&&!self.together.address.trim().is_empty();
   if self.skin.plate(ui,|ui|ui.add_enabled(ready,egui::Button::new(if self.looking.is_some(){"Verbinde ..."}else{"Beitreten"}))).clicked() {
    self.problem=self.together.save().err().map(|error|format!("Die Adresse lässt sich nicht merken ({error})."));

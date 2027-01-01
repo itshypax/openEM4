@@ -115,12 +115,12 @@ impl Stage {
     if !desk.teaches{desk.blinks.clear();desk.shut.clear();}
     Value::Void
    },
-   "Camera::EnableCameraXYMovement"|"Camera::DisableCameraXYMovement"=>{desk.keep("move",name.contains("Enable"));Value::Void},
-   "Camera::EnableCameraZMovement"|"Camera::DisableCameraZMovement"=>{desk.keep("zoom",name.contains("Enable"));Value::Void},
-   "Camera::EnableCameraRotation"|"Camera::DisableCameraRotation"=>{desk.keep("turn",name.contains("Enable"));Value::Void},
-   // The picture has two windows where the game has a navigator and a bar of commands.
+   "Camera::EnableCameraXYMovement"|"Camera::UnlockCameraMovement"|"Camera::DisableCameraXYMovement"=>{desk.keep("move",!name.contains("Disable"));Value::Void},
+   "Camera::EnableCameraZMovement"|"Camera::UnlockCameraZoom"|"Camera::DisableCameraZMovement"=>{desk.keep("zoom",!name.contains("Disable"));Value::Void},
+   "Camera::EnableCameraRotation"|"Camera::UnlockCameraRotation"|"Camera::DisableCameraRotation"=>{desk.keep("turn",!name.contains("Disable"));Value::Void},
    "ScriptInterface::HideNavigator"|"ScriptInterface::ShowNavigator"=>{desk.keep("windows",name.contains("Show"));Value::Void},
    "ScriptInterface::HideInfoBar"|"ScriptInterface::ShowInfoBar"=>{desk.keep("infobar",name.contains("Show"));Value::Void},
+   "ScriptInterface::HideInterface"|"ScriptInterface::ShowInterface"=>{for what in ["windows","infobar"]{desk.keep(what,name.contains("Show"));}Value::Void},
    "ScriptInterface::BlinkActionButton"=>{desk.single("command:",args.first());Value::Void},
    "ScriptInterface::BlinkEquipmentButton"=>{desk.single("gear:",args.first());Value::Void},
    "ScriptInterface::BlinkCrewButton"=>{desk.mark("crew",on);Value::Void},
@@ -144,6 +144,8 @@ impl Stage {
    "Game::ScheduleMissionStart"=>{desk.next=args.first().map(Value::int);Value::Void},
    // What the windows here do anyway, or have no counterpart for.
    "ScriptInterface::LockObjectivesWindow"|"ScriptInterface::UnlockObjectivesWindow"|"ScriptInterface::EnableOpenCloseBaseWindow"|"ScriptInterface::SetBaseWindowKeepOpen"
+   |"ScriptInterface::HideRadar"|"ScriptInterface::ShowRadar"|"ScriptInterface::HideMap"|"ScriptInterface::ShowMap"|"ScriptInterface::HideVehicleBrowser"
+   |"ScriptInterface::ShowVehicleBrowser"|"ScriptInterface::HideMouseCursor"|"ScriptInterface::ShowMouseCursor"|"ScriptInterface::OpenObjectives"
    |"ScriptInterface::HideActionBar"|"ScriptInterface::ShowActionBar"|"ScriptInterface::OpenActionBar"|"ScriptInterface::OpenNavigator"
    |"ScriptInterface::OpenInfoBar"|"ScriptInterface::HideTutorialOverlay"|"ScriptInterface::SetEnableActionButtonsBlinking"|"ScriptInterface::SetMessageTickerSpeed"
    |"ScriptInterface::SetVehicleBrowserAutohide"|"ScriptInterface::SetShowVehiclePageAfterOrder"|"ScriptInterface::UnlockExit"|"Camera::EnableEntryPoint"

@@ -119,6 +119,8 @@ pub enum Action {Skip,Pause,Menu,Quit,
  /// The same map from the beginning, or the mission after it.
  Again,Next,
  Host(String),
+ /// Something for all who play along.
+ Say(String),
  /// Saves under a name, in place of another game if one is given.
  Save(String,Option<PathBuf>),Load(PathBuf),Forget(PathBuf),Set(Settings),ShowUnit(usize),ShowIncident(usize),Look(Look),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
@@ -164,6 +166,8 @@ const SHEETS:[(&str,Option<(Sheet,&str)>,&str);8]=[
 pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,marks:Marks,
  /// How many of a vehicle are to come at once.
  pub many:usize,
+ /// What the player is writing to the others, while he does.
+ pub chat:Option<String>,
  pub control:Control,
  /// The page of the menu while that is open.
  sheet:Option<Sheet>,
@@ -193,7 +197,7 @@ pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{
-  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,options:None,shelf:None,known:Vec::new(),trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),skin:Skin::default(),manual:Manual::default()}
+  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,chat:None,control:Control::default(),sheet:None,options:None,shelf:None,known:Vec::new(),trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),skin:Skin::default(),manual:Manual::default()}
  }
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
@@ -406,6 +410,16 @@ impl Hud {
    });
   }
   if windows{self.texts(ctx,view,scale);}
+  if let Some(mut text)=self.chat.take() {
+   let entered=egui::Window::new("Nachricht an alle").collapsible(false).resizable(false).anchor(Align2::CENTER_BOTTOM,[0.0,if windows{-BAR.y*scale-60.0}else{-70.0}]).show(ctx,|ui|{
+    let field=ui.add(egui::TextEdit::singleline(&mut text).hint_text("Eingabe sendet, Esc bricht ab").char_limit(crate::coop::LINE).desired_width(420.0));
+    let ended=field.lost_focus();
+    if !ended{field.request_focus();}
+    ended
+   }).and_then(|window|window.inner).unwrap_or(false);
+   if !entered{self.chat=Some(text);}
+   else if ctx.input(|input|input.key_pressed(egui::Key::Enter)){actions.push(Action::Say(text));}
+  }
   if let Some(question)=view.desk.and_then(|desk|desk.notice.as_deref()) {
    ctx.layer_painter(egui::LayerId::background()).rect_filled(screen,0.0,Color32::from_black_alpha(128));
    let show=|path:&str|match path.rsplit('/').next().unwrap_or(path){"textMessage"=>Show::text(question),"bmpModalDialogBG"=>Show::hidden(true),_=>Show::default()};

@@ -294,7 +294,9 @@ A script can have a thing show another model in place of its own. Mission 15 bre
 
 ### What is missing
 
-In its first minute AUBPlus still asks for 25 names of the game in vain. Twelve of them put commands into groups, the others are such as `SetPlacement` and `SetDeselectCaller`, of which nothing here shows what they do.
+The scripts of the game and of all installed mods call about 80 functions that do nothing here yet, counted from their text whether or not a game gets that far. Among them are `Read` and `Write`, with which a mission keeps its own data in a saved game (here its variables are saved without them), the names of the graphics card, `SetAutoHealDistance`, `SetTerrain`, `SetEffect` and `Game::ActivateSceneLens`. In its first minute AUBPlus meets four unknown names.
+
+Commands that a script puts into a group share one button, that of the leader of the group. When several are selected, the bar shows the commands they all have, as the manual says. A command whose script calls `SetDeselectCaller(true)` ends the selection; whether the game does that after other commands too is not known, since some of its own commands stay armed and say nothing about it.
 
 Scripts open windows of their own with `GameDialog`: they load a dialog file, show or hide the window and its parts by their names, write into its texts and turn its switches. A window shows from the moment it is loaded, which follows from the mods: most never open theirs, and many hide it right after. A click on a button calls `OnClickedElement` of the mission with the names of the window and the button; a switch has turned by then. Between its buttons the map keeps the clicks, as some of these windows cover the whole screen. They stay when a mission hides the windows of the game, since mods do that to put their own in their place. The files are made for a screen of four to three; on a wider one a window keeps to the edge it is nearer to.
 
@@ -602,9 +604,15 @@ One openEM4 has the game: it runs the scripts, moves everybody and decides what 
 
 A game is opened on the page "Multiplayer" of the menu that Esc opens, or with `--host`. The page then shows the addresses of the computer and who has joined. Others enter an address and a name in the menu. Which map is played is told by the host, and the menu looks for the file with the same content among the maps and mods that are installed, so both sides need the same version of a mod.
 
+The host also tells what its `Scripts`, `Prototypes` and `Specs` are like, those of the mod and of the game below it, and whoever joins with others is told which folders differ. Scripts and rules are compared by content, prototypes by name and size, which takes 0.3 seconds for AUBPlus. The game goes on, because only the host runs scripts; things can look different.
+
+While the page for joining is open, the menu calls into the networks of the computer every four seconds, over UDP on the port of the game, and lists who answers: name, map, number of players and whether there is a password. A host answers only addresses of a private network.
+
 A host can set a password. It is never sent itself: the host gives each who connects a number made for him, and what comes back is a hash of the two. A wrong one is answered after a second, but many can be tried at once, so a short word is no protection on the internet. What is played after that is not encrypted.
 
-Everybody has a selection, a camera and command windows of his own. Orders go to the host, who checks them: the vehicle has to belong to the squad and has to offer that command at the moment. Vehicles are called to the place one is looking at, for the money everybody shares. Messages of the scripts and what a called vehicle cannot do reach everybody.
+Everybody has a selection, a camera and command windows of his own. A vehicle and its crew obey only who called them, as the manual of the original describes it, and the list of vehicles shows the name of their owner. What the map brought, and what belonged to somebody who left, obeys everybody. Orders go to the host, who checks them: the vehicle has to belong to the squad and to nobody else, and has to offer that command at the moment.
+
+T opens a line to write to the others; Enter sends it and Esc drops it. It runs through the line for messages, with the name in front. Vehicles are called to the place one is looking at, for the money everybody shares. Messages of the scripts and what a called vehicle cannot do reach everybody.
 
 A pause of the host stops the game for all, one of somebody else only opens his window. Saving and loading are left to the host. Vehicles can be bought and sold by everybody, and all are told of it. When the connection breaks, the picture stands still and a line at the bottom says why. The host is then looked for every three seconds, 60 times, and joined again with the same view as soon as he is back. A host who loads a saved game opens it for the others on the same port with the same password, so they find it by themselves. A host who says nothing for 30 seconds counts as gone.
 
@@ -612,7 +620,7 @@ A pause of the host stops the game for all, one of somebody else only opens his 
 
 On `freeplay` a report has about 12 KB, on AUBPlus 3 to 7 KB. Making it takes the host 2.5 and 6 milliseconds, ten times a second.
 
-Not there yet: a budget or vehicles for each player, and guessing ahead of the host over slow connections. It was tried with two and with three programs on one computer, not over the internet.
+Not there yet: the waiting room, calling vehicles in turns, the ranking of the players and the list of games on the internet, which the original has, and guessing ahead of the host over slow connections. It was tried with two and with three programs on one computer, not over the internet.
 
 ### Editor
 

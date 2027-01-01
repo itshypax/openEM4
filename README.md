@@ -8,7 +8,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**91 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 8 of these 10 are done.
+**92 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 8 of these 10 are done.
 
 <img src="docs/progress/90.svg" width="640" alt="">
 
@@ -17,14 +17,14 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
-| [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
+| [Script API for mods](#script-api-for-mods) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **98 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **99 %** |
-| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
+| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/85.svg" width="300" alt=""> | **88 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through. Between them comes the city with its goals, purchases and courses; nobody has played that part through yet.
 - **Free play:** incidents happen by the lists of the game and are cleared up afterwards, on both maps, as the endless game or as the challenge with its list of the best.
-- **Multiplayer:** up to seven others join a running game over the network and command the same vehicles.
+- **Multiplayer:** up to seven others join a running game over the network, each with the vehicles he calls himself, and write to each other.
 - **Editor:** every map can be opened, changed and saved as a map of your own.
 - **AUBPlus:** its calls come in and set up their scenes. Sixteen of its 22 fire calls end, eleven kinds of road accident and all thirteen calls with hazardous materials.
 
@@ -73,8 +73,9 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| All 4882 scripts of the game and 42 mods parse and run | AUBPlus asks for 25 names in vain in its first minute, most of them for how the game groups its buttons |
+| All 4882 scripts of the game and 42 mods parse and run | About 80 names that mods use do nothing yet, among them saving own data with the game and the sizes of the graphics card |
 | Commands with their icons, targets, priorities and pointers, and windows of a mod's own that can be clicked and written in | Several of the windows were seen in pictures only, nobody has played with them |
+| Several that are selected get the buttons they share; buttons in groups show one for the group | Whether the selection ends after every command is unclear |
 | Action lists, triggers, timers, objectives and briefings; things that show another model, such as a broken window | |
 | English texts where a mod has no German ones | |
 | Fleet, dispatch desks, alarm and radio status of AUBPlus | Things fall, tip over and roll, but do not pile up |
@@ -114,8 +115,10 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Opening a running game to up to seven others, or joining one from the menu, with a password if the host wants one | What is sent is not encrypted |
-| Everybody selects for himself and commands every vehicle and person of the squad | Only the host saves and ends a pause |
-| Calling, buying and selling vehicles for the money everybody shares | No budget or vehicles of one's own |
+| Who calls a vehicle commands it and its crew, as in the original; what the map brought obeys everybody | The original has players call vehicles in turns and ranks them at the end, here everybody calls at any time |
+| Writing to each other with T | Only the host saves and ends a pause |
+| A list of the games in the same network, and a notice when somebody has other files of the game or mod than the host | No list of games on the internet, those are joined by address |
+| Calling, buying and selling vehicles for the money everybody shares | |
 | Finding a host again after the connection broke | It gives up after about three minutes |
 | A server that shows nothing itself and waits while nobody is there | The server still needs a graphics card |
 | Editor for what stands on a map, the terrain, areas, triggers and paths, who appears and waits where, with undo | |
