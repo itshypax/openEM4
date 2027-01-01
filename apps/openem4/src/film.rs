@@ -4,15 +4,16 @@ use em4_formats::e4m::View;
 
 /// How long the camera takes back to the player where the mission does not say, how long the bars take where it does not
 /// say, and how long a picture that went black takes to open again, in seconds.
-// shortcut: guesses, as is how much of the picture the bars cover; watch a scene in the game for all of them.
+/// The time of the bars is the one in the settings of the game.
+// shortcut: the other two are guesses; watch a scene in the game for them.
 const BACK:f64=2.0;
-const BARS:f64=1.0;
+const BARS:f64=3.0;
 const OPENS:f64=1.0;
 /// How long a scene keeps the camera after the last thing it did with it, in seconds.
 // shortcut: some scenes wait for things to collide, which nothing here does, and would never let go; drop this once they end.
 const PATIENCE:f64=30.0;
-/// The share of half the picture a bar covers in a scene.
-const BAR:f64=0.25;
+/// The share of half the picture a bar covers in a scene: the settings of the game have it 128 high, in a picture of 768.
+const BAR:f64=1.0/3.0;
 
 #[derive(Serialize,Deserialize)]
 struct Flight{from:View,to:View,since:f64,lasts:f64,back:bool}
@@ -153,7 +154,7 @@ mod tests {
   assert!(!film.step(1.0,1.0,None));
   // The short way round.
   assert!((film.view.yaw-180.0).abs()<0.01&&(film.view.eye[0]-200.0).abs()<0.01,"{:?}",film.view);
-  assert!(film.step(2.0,1.0,None)&&film.steers()&&film.bars(2.0)==BAR);
+  assert!(film.step(2.0,1.0,None)&&film.steers()&&film.bars(3.0)==BAR);
   film.end(true,Some(4.0),2.0);film.end(true,Some(4.0),2.5);
   // Another one on the way back does not take the half-way place for the player's.
   film.step(4.0,2.0,None);film.begin(4.0);film.end(true,Some(1.0),4.0);

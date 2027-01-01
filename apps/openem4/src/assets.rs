@@ -476,6 +476,8 @@ pub struct UnitSpec {pub name:String,
  pub price:i64,
  /// How many it seats and how many it carries besides them. The prototypes of the base game leave this to the unit file.
  pub places:[i64;2],
+ /// How fast it drives or flies, in the steps the scripts of the game count in.
+ pub speed:f64,
  /// The levels of training of those who ride in it, by their prototypes.
  pub skills:HashMap<String,Vec<u32>>,
  /// The prototype of the vehicle that rides on it, which the player does not call by itself, and the places of that.
@@ -486,6 +488,10 @@ impl UnitSpec {
   self.price+crew.iter().filter_map(|rider|self.choices.iter().find(|choice|choice.1==*rider)).map(|choice|choice.2).sum::<i64>()
  }
 }
+/// What the speed in a unit file, in kilometres an hour, is for each step of those of the scripts: the game says 14.814 of 120.
+const SPEED:f64=8.1;
+/// How fast these units are, by their prototypes in lower case.
+pub fn speeds(units:&[UnitSpec])->HashMap<String,f64>{units.iter().filter(|unit|unit.speed>0.0).map(|unit|(unit.prototype.to_lowercase(),unit.speed)).collect()}
 /// The vehicles under `Units/Vehicles/<group>/<unit>/unit.xml`, in the order of their folders.
 /// A mod that brings units of its own replaces the ones of the base game.
 pub fn units(root:&Path)->Vec<UnitSpec>{units_of(root,None)}
@@ -583,7 +589,7 @@ fn units_of(root:&Path,mission:Option<u32>)->Vec<UnitSpec>{
     found.push(UnitSpec{name:name.to_string(),label:label(name),group:group.file_name().unwrap_or_default().to_string_lossy().into_owned(),prototype:prototype.to_string(),
      crew:usual.iter().filter_map(|id|Some(persons.get(*id)?.0.clone())).collect(),
      choices:all.iter().filter_map(|id|{let (prototype,price)=persons.get(*id)?.clone();Some((label(id),prototype,price))}).collect(),price:count(&text[from..],"price"),
-     places:["space","loadspace"].map(|tag|count(&text[from..],tag)),skills:HashMap::new(),load:None});
+     speed:count(&text[from..],"speed") as f64/SPEED,places:["space","loadspace"].map(|tag|count(&text[from..],tag)),skills:HashMap::new(),load:None});
    }
   }
   let mut kinds:Vec<Option<i64>>=on_all_cores(&found,|unit|resolve_game_ref(root,&unit.prototype).and_then(|file|fs::read(file).ok()).and_then(|bytes|e4p_assembly::task_type(&bytes)).map(i64::from));

@@ -78,11 +78,13 @@ impl Stage {
   if stop.waits!=Waits::Sitting{return vec![look,wait];}
   vec![Action::Move{to:at,going:false},look,Action::Animate("sitdown".into()),Action::Wait(SITS_DOWN),Action::Animate("sit".into()),wait,Action::Animate("standup2".into()),Action::Wait(SITS_DOWN),Action::Animate(String::new())]
  }
- /// How fast somebody goes who is on a path, in units a second.
- pub fn stride(&self,id:u64)->Option<f64>{
-  if self.thing(id).is_some_and(|thing|thing.skills.contains(&1)){return Some(f64::from(crate::world::PERSON_SPEED)*super::FIT);}
-  let path=self.thing(id).filter(|thing|!thing.fleeing)?.line()?;
-  self.courses.get(path).map(|course|f64::from(course.1)*METRE).filter(|speed|*speed>0.0)
+ /// How fast somebody or something goes, in units a second: as the path it follows wants, or as it can.
+ pub fn haste(&self,id:u64)->f64{
+  let Some(thing)=self.thing(id) else{return DRIVES*STRIDE};
+  let path=thing.line().filter(|_|!thing.fleeing&&thing.speed.is_none()).and_then(|path|thing.strides.or_else(||self.courses.get(path).map(|course|course.1.into())));
+  let own=||if thing.kind!=PERSON{self.rated.get(&thing.prototype.to_lowercase()).copied().unwrap_or(DRIVES)}
+   else if thing.fleeing||thing.hurries(){HURRIES.0}else{WALKS}*if thing.skills.contains(&1){super::FIT}else{1.0};
+  path.or(thing.speed).filter(|speed|*speed>0.0).unwrap_or_else(own)*STRIDE
  }
  /// Lets passers-by appear, and forgets those that are gone. They come and go for hours, so nothing of them stays.
  pub(super) fn stream(&mut self,dt:f64){
@@ -209,7 +211,7 @@ mod tests {
   assert_eq!(round(Course::Returns).0[..5],[0.0,900.0,0.0,-300.0,0.0]);
   let mut scripts=street(Course::Circle);
   scripts.step(0.1);
-  assert_eq!((scripts.stage().stride(2),scripts.stage().stride(3)),(Some(80.0),None));
+  assert_eq!((scripts.stage().haste(2),scripts.stage().haste(3)),(WALKS*STRIDE,WALKS*STRIDE));
  }
  #[test] fn who_comes_by_a_bench_sits_down_and_goes_on(){
   let bench=|waits,role,chance|{

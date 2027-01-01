@@ -193,7 +193,7 @@ impl Stage {
    let middle=shape.centre(thing.position,&thing.rotation);
    let away=plus(middle,centre,-1.0);
    let far=dot(away,away).sqrt().max(1.0);
-   let share=force*(-FALLOFF*far/radius).exp();
+   let share=force*(1.0-far/radius).max(0.0).powi(2);
    // The blast lifts what stands on the ground, from below its middle, and so turns it.
    let push=[away[0]/far,away[1]/far,(away[2]/far).max(0.0)+0.6].map(|n|n*share);
    let below=plus(middle,[0.0,0.0,-shape.half[2]/3.0],1.0);

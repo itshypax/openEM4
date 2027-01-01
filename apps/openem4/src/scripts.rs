@@ -133,14 +133,12 @@ const NEGOTIATOR:&str="profiler";
 const PERSON_TYPES:[(&str,&str);13]=[("doctor","PT_DOCTOR"),("paramedic","PT_PARAMEDIC"),("firefighternorm","PT_FIREFIGHTER_NORMAL"),("firefightermask","PT_FIREFIGHTER_MASK"),
  ("firefighterabc","PT_FIREFIGHTER_ABC"),("diver","PT_DIVER"),("leaderrescuedog","PT_LEADERRESCUEDOG"),("policeman","PT_POLICEMEN"),(NEGOTIATOR,"PT_PSYCHOLOGIST"),
  ("scout","PT_SCOUT"),("sharpshooter","PT_SHARPSHOOTER"),("shooter","PT_SHOOTER"),("engineer","PT_ENGINEER")];
-/// Life a treatment gives back each second.
-// shortcut: a guess that takes a badly hurt person half a minute, measure it in the game.
-const HEALING:f64=25.0;
+/// Life a treatment gives back each second, while the injury goes on taking `BLEEDING`.
+const HEALING:f64=10.0;
 /// Life a hurt person loses each second where neither map nor script says how much.
-// shortcut: a guess. The free play has 2 and the missions set it for single persons only, d03 to nothing once they are safe; measure it in the game.
-const BLEEDING:f64=0.5;
+const BLEEDING:f64=2.0;
 /// How long whoever has run out of life can be brought back, how long a doctor tries, how often it works, and the life it gives.
-// shortcut: guesses. The game speaks of "a short time" and of tries that fail; measure them in the game.
+// shortcut: only the first was measured in the game, which speaks of tries that fail; the others are guesses until somebody is brought back there.
 const REVIVABLE:f64=30.0;
 const ATTEMPT:f64=8.0;
 const REVIVES:f64=0.5;
@@ -177,8 +175,7 @@ const AIMS:&str="targetrifle";
 /// The one of a diver who goes down.
 pub const DIVING_DOWN:&str="diverdown";
 /// What a fire loses of its temperature each second for each unit of energy it is fought with.
-// shortcut: a guess that has an extinguisher put out a burning bag in some ten seconds, measure it in the game.
-const QUENCHING:f64=2.0;
+const QUENCHING:f64=1.0;
 /// The bits in the `Flags` field of a prototype that say what its objects carry.
 /// Read off the data: the info texts of the base game list what is on board of each vehicle, and the flags of their
 /// prototypes differ by just as many bits. The engine has extinguisher and axe, the tanker the hose besides, the
@@ -239,10 +236,10 @@ const ARRESTING:[(&str,&str);2]=[("arrest",ARRESTED),("fistfightpol","fistfight"
 pub const ARRESTED:&str="arrestidle";
 /// A person that is neither hurt nor carried nor arrested.
 const NORMAL:i64=0;
-/// What a person loses of its health each second for each degree more than it bears.
-// shortcut: a guess. Mission 9 sets a bank on fire opposite five bystanders and is lost if they fall before anybody can
-// drive there; that rules out five times as much. Measure it in the game.
-const SCORCHING:f64=0.01;
+/// How many times the `heatres` of its material a person bears before each degree more takes one of its health a second,
+/// and how large a person is for the heat that reaches it.
+const BEARS:f64=4.0;
+const WARMED:f64=50.0;
 /// How many seconds of smoke a second of cooling makes up for.
 const UNSMOKING:f64=10.0;
 /// How many seconds what an explosion throws up can be seen: longer than any effect of one lasts.
@@ -250,9 +247,9 @@ const EXPLOSION:f64=15.0;
 /// What an explosion sounds like: one of six samples.
 // shortcut: no data names them, so which one belongs to what is a guess; listen for it in the game.
 const BOOM:&str="mod:Audio/FX/destruction/explosion0";
-/// How steeply the force of an explosion falls off over its radius: at the edge a twentieth of it is left.
-// shortcut: the manual only says that it falls off exponentially, measure the slope in the game.
-const FALLOFF:f64=3.0;
+/// The share of the force of an explosion that somebody right at it loses of its health.
+// shortcut: measured at a car only, whose force is 3500; measure a second material once an explosion seems too weak or too strong.
+const SHATTERS:f64=0.3;
 /// The reasons for an injury that the engine itself gives, numbered like the resistances in a prototype.
 // shortcut: which reason the game gives for an explosion is not known; take it over once a script is seen to ask for it.
 const FIRE:i64=1;
@@ -276,10 +273,9 @@ const SIGHT:f64=180.0;
 const AROUND:u64=u64::MAX-1;
 const SHOT:i64=2;
 /// What a shot does: how much health it takes, how far it reaches, the seconds from one to the next, how it looks, and where the muzzle is then.
-// shortcut: guesses, but for the range of the rifle, which is that of the game's command `AimedShot`. The scripts set
-// 15 to 100 for the power, 500 to 1500 for the reach and 1.5 to 2 seconds; no file has the numbers of the game itself.
+// Those of pistol and rifle are in the settings of the game, `em4.cfg`, but for the power of the rifle.
 struct Weapon {power:f64,reach:f64,pause:f64,shoots:&'static str,muzzle:[f32;3]}
-const WEAPONS:[Weapon;3]=[Weapon{power:200.0,reach:750.0,pause:1.5,shoots:"pistolshoot",muzzle:[25.0,0.0,90.0]},Weapon{power:1000.0,reach:2048.0,pause:3.0,shoots:"shootrifle",muzzle:[45.0,0.0,65.0]},
+const WEAPONS:[Weapon;3]=[Weapon{power:200.0,reach:750.0,pause:1.0,shoots:"pistolshoot",muzzle:[25.0,0.0,90.0]},Weapon{power:1000.0,reach:2048.0,pause:2.0,shoots:"shootrifle",muzzle:[45.0,0.0,65.0]},
  Weapon{power:200.0,reach:2048.0,pause:1.5,shoots:"",muzzle:[0.0;3]}];
 /// How often a gunman walks after a target that is out of range before he gives up.
 const PURSUITS:u8=3;
@@ -324,9 +320,14 @@ const TO_DOOR:f64=0.6;
 const ARRIVED:f64=100.0;
 /// The areas somebody can dive in, by the terrain the maps give them.
 const DIVING:&str="Diver";
-/// The units a second one step of the speed of `PushActionMoveToPoint` is. Mission 11 takes 10 for 14.4 km/h, with it the
-/// airliner stops when the sound of its landing ends, and the walls of mission 8 fall about as fast as things do.
-const PACE:f64=16.0;
+/// The units a second one step of the speed of `PushActionMoveToPoint` is, and the speed of what has none of its own yet.
+const PACE:(f64,f64)=(20.0,10.0);
+/// The units a second one step of every other speed is: that of vehicles, of persons and of paths.
+pub const STRIDE:f64=50.0;
+/// How fast persons go, those apart who are in a hurry, and a vehicle that no unit file gives a speed.
+const WALKS:f64=2.0;
+const HURRIES:(f64,[&str;2])=(4.0,["firefighternorm","policeman_"]);
+const DRIVES:f64=15.0;
 /// The units of a map in a metre.
 const METRE:f64=40.0;
 /// Work one person does on something, as the action a script gives, the name missions hear it by, its seconds and how it looks.
@@ -399,8 +400,10 @@ pub const BRACING:f32=LADDER.3;
 const SPOUT:(f64,f64,f64,f64)=(350.0,400.0,1000.0,0.5);
 /// How a helicopter flies: how high above the ground and what it hovers over, how fast it goes at most, gains speed, gains
 /// height and turns, each in a second, and the seconds somebody is on its rope.
-// shortcut: guesses; measure them in the game.
-pub const FLIGHT:(f64,f64,f64,f64,f64,f32)=(500.0,600.0,200.0,150.0,1.2,8.0);
+// shortcut: how fast it turns and how long the rope takes are guesses, the rest was measured in the game.
+pub const FLIGHT:(f64,f64,f64,f64,f64,f32)=(1000.0,987.0,1000.0,600.0,1.2,8.0);
+/// Near the ground it goes up and down the slower the lower it is: what it makes of its height each second, and the least.
+const LIFT:[(f64,f64);2]=[(0.75,80.0),(1.35,100.0)];
 /// How far ahead a helicopter looks out for what is in its way, the room its rotor needs to each side of it and how far
 /// above it flies. Guesses too.
 const CLEARANCE:(f64,f64,f64)=(1500.0,150.0,150.0);
@@ -697,7 +700,7 @@ pub const BOATS:[u32;2]=[10,12];
 /// The vehicle types that fly, and the samples of the rotor of each: while it turns and as it runs down.
 pub const HELICOPTERS:[(i64,[&str;2]);4]=[(16,["sekrotor01","sekrotor03"]),(22,["Rotor02","Rotor03"]),(29,["Rotor02","Rotor03"]),(102,["ThwRotor01","ThwRotor03"])];
 /// The seconds a rotor turns faster and faster before the helicopter leaves the ground, as the bodies of the game have it.
-const RUN_UP:f64=3.0;
+const RUN_UP:f64=2.75;
 /// What else is heard while it moves: trains, those a diesel engine pulls apart from the others, boats and the bulldozer.
 // shortcut: nothing in the data says which sample is whose, the deeper one is taken for the diesel, and the cars of the game have none; listen to the game for the trains.
 const ENGINES:[&str;4]=["Train01","Train04","Motorboat02","caterpillar02"];
@@ -931,6 +934,9 @@ pub struct Thing {
  actions:VecDeque<Action>,
  /// The line of the map a script set it on, as its number in `Stage::paths`, and whether it follows it from first to last.
  path:Option<(usize,bool)>,
+ /// How fast a script has it follow the path it is on, in the steps of `STRIDE`.
+ #[serde(default)]
+ strides:Option<f64>,
  /// Whether it stands on its way along that until a script lets it go on.
  paused:bool,
  /// Whether a policeman has it stand still on its way.
@@ -1035,7 +1041,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,skills:Vec::new(),passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,upgrade:0,tends:None,holds_fire:false,siren:None,spread:None,laid:Vec::new(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:BLEEDING,lapsed:None,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,strides:None,skills:Vec::new(),passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,upgrade:0,tends:None,holds_fire:false,siren:None,spread:None,laid:Vec::new(),kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:BLEEDING,lapsed:None,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -1086,12 +1092,12 @@ impl Thing {
  pub fn stance(&self)->Option<(&'static str,&'static str)>{
   if self.free&&self.role==ANIMAL{return Some(("flying","flying"));}
   let runs=match self.equipment{PISTOL=>"rungun",RIFLE=>"runrifle",_=>"run"};
-  self.gear().map(|gear|(gear.3,if self.fleeing{runs}else{gear.4})).or(self.fleeing.then_some(("",runs)))
+  self.gear().map(|gear|(gear.3,if self.fleeing{runs}else{gear.4})).or((self.fleeing||self.hurries()).then_some(("",runs)))
  }
  pub fn flees(&self)->bool{self.fleeing}
+ /// Whether it is somebody who runs to where it is sent.
+ fn hurries(&self)->bool{let file=self.prototype.rsplit(['/','\\']).next().unwrap_or_default().to_lowercase();self.kind==PERSON&&HURRIES.1.iter().any(|kind|file.starts_with(kind))}
  /// Whether it is a helicopter in the air.
- /// How fast a script wants it to drive, in units a second.
- pub fn drives(&self)->Option<f64>{self.speed.filter(|speed|*speed>0.0).map(|speed|speed*METRE)}
  pub fn aloft(&self)->bool{self.aloft.is_some()}
  pub fn spin(&self)->f32{self.spin as f32}
  pub fn slid(&self)->f32{self.slid as f32}
@@ -1187,6 +1193,9 @@ pub struct Stage {
  /// What the player reads for the units of the game, by their prototypes.
  #[serde(skip)]
  pub labels:HashMap<String,String>,
+ /// How fast the vehicles are that can be had here, in the steps of `STRIDE`, by their prototypes in lower case.
+ #[serde(skip)]
+ pub rated:HashMap<String,f64>,
  /// Who comes as somebody else half of the time, see `assets::others`.
  #[serde(skip)]
  others:HashMap<String,String>,
@@ -1500,10 +1509,9 @@ impl Floor {
  }
 }
 fn distance(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f64>().sqrt()}
-/// How much of the heat of a fire reaches something of a size: all within the first radius and none beyond the second.
-/// A place that can burn is as large as its own first radius. Only so do the fires that the maps lay out in a row, such as
-/// the oil of mission 4, light each other: from middle to middle most of them are too far apart.
-fn arriving(from:[f64;3],at:[f64;3],reach:[f64;2],size:f64)->f64{((reach[1]-distance(from,at)+size)/(reach[1]-reach[0]).max(1e-3)).clamp(0.0,1.0)}
+/// How much of the heat of a fire reaches something of a size: it falls off with the square over the outer radius of the
+/// fire, whose inner one counts for nothing. A place that can burn is as large as its own inner radius.
+fn arriving(from:[f64;3],at:[f64;3],reach:f64,size:f64)->f64{(1.0-(distance(from,at)-size).max(0.0)/reach.max(1e-3)).max(0.0).powi(2)}
 /// The way of a thing to another: the speed it ends with, how long it turns on the spot, and once it is under way where
 /// it began, how it was turned, how fast it was and for how long it has been going.
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
@@ -2334,15 +2342,13 @@ impl Stage {
  }
  /// Lets what burns get hotter, burn down and heat what lies in its reach. Gives what the mission has to be told of it:
  /// `OnStartBurning`, `OnStopBurning`, `OnObjectFullburned` and `OnExplode`, each with the thing.
- // shortcut: the editor's manual says what these numbers are and nobody has watched how the game adds them up. Here a place
- // that burns gets to its hottest evenly over `chargetime` unless it is fought, and hands on its temperature as heat each
- // second: all of it within `InnerRadius`, less and less up to `OuterRadius`. A place burns once the heat it took up, less
- // `heatres` and `cooling` each second, has reached `combustion`; one with `Unlink` set neither gives nor takes.
+ /// A place that burns gets to its hottest evenly over `chargetime`, also while it is fought, and hands on its temperature
+ /// as heat each second. It lasts for `burntime` at its hottest and longer while it is cooler. A place burns once the heat it
+ /// took up, less `heatres` and `cooling` each second, has reached `combustion`; one with `Unlink` set neither gives nor takes.
  fn spread(&mut self,dt:f64)->Vec<(&'static str,u64)>{
-  let (mut fought,mut cooled)=(Vec::new(),Vec::new());
+  let mut cooled=Vec::new();
   for thing in self.things() {
    match thing.actions.front() {
-    Some(&Action::Extinguish{target,..})=>fought.push(target),
     Some(&Action::Cool(target))=>cooled.push(target),
     _=>{},
    }
@@ -2373,15 +2379,14 @@ impl Stage {
      if burns>0.0&&*spent>=burns{*spent=0.0;}
      let blows=explodes&&*spent==0.0;
      blast|=blows;
-     *spent+=dt;
-     if charge>0.0&&!fought.contains(&thing.id){fire.1=fire.1.max((fire.1+hottest/charge*dt).min(hottest));}
+     if charge>0.0{fire.1=fire.1.max((fire.1+hottest/charge*dt).min(hottest));}
+     *spent+=if hottest>0.0{dt*(fire.1/hottest).min(1.0)}else{dt};
      // The mission may still say no to an explosion, so it heats nothing yet.
-     if !blows{sources.push((world(thing.position,&thing.rotation,place.at),fire.1,place.reach,place.linked||explodes));}
+     if !blows{sources.push((world(thing.position,&thing.rotation,place.at),fire.1,place.reach[1],place.linked||explodes));}
      if burns>0.0&&*spent>=burns{*fire=(false,0.0);}
     }
     let shares:Vec<f64>=thing.spent.iter().zip(&prototype.fires).enumerate().filter(|(number,(spent,_))|**spent>0.0||!thing.quiet.contains(number)).map(|(_,share)|share).filter(|(spent,place)|place.material.burns>0.0&&!place.material.explodes&&(place.linked||**spent>0.0))
      .map(|(spent,place)|(spent/place.material.burns).min(1.0)).collect();
-    // shortcut: when the game shows the half burnt model is not known, half of the burning time is a guess.
     let burnt=if shares.is_empty(){0}else if shares.iter().all(|&share|share>=1.0){BURNT}else if shares.iter().sum::<f64>()>=shares.len() as f64/2.0{HALF_BURNT}else{0};
     if burnt>thing.burnt {
      thing.burnt=burnt;
@@ -2397,13 +2402,15 @@ impl Stage {
   // Each counts for itself: the manual has one that is cooler than what somebody bears do nothing to it.
   // shortcut: walls hold no heat back; ask for the house a person and a fire are in once somebody is seen to fall behind one.
   let scorched:Vec<(u64,f64,[f64;3],f64)>=self.standing().filter_map(|person|{
-   let bears=self.prototypes.get(&person.prototype).map_or(0.0,|prototype|prototype.made.resistance);
-   let heat:f64=sources.iter().map(|&(from,heat,reach,_)|(heat*arriving(from,person.position,reach,0.0)-bears).max(0.0)).sum();
-   let (from,_,reach,_)=sources.iter().max_by(|a,b|(a.1*arriving(a.0,person.position,a.2,0.0)).total_cmp(&(b.1*arriving(b.0,person.position,b.2,0.0))))?;
-   (heat>0.0).then_some((person.id,heat,*from,reach[1]))
+   // What the prototype withstands of an injury by fire keeps off none of the heat.
+   let clothes=if person.skills.contains(&2){CLOTHES[0].1}else{0.0};
+   let bears=clothes+person.resistance.get(&FIRE).copied().unwrap_or(0.0)+BEARS*self.prototypes.get(&person.prototype).map_or(0.0,|prototype|prototype.made.resistance);
+   let heat:f64=sources.iter().map(|&(from,heat,reach,_)|(heat*arriving(from,person.position,reach,WARMED)-bears).max(0.0)).sum();
+   let (from,_,reach,_)=sources.iter().max_by(|a,b|(a.1*arriving(a.0,person.position,a.2,WARMED)).total_cmp(&(b.1*arriving(b.0,person.position,b.2,WARMED))))?;
+   (heat>0.0).then_some((person.id,heat,*from,*reach))
   }).collect();
   for (id,heat,from,reach) in scorched {
-   if self.harm(id,FIRE,heat,SCORCHING*dt){told.push(("OnPersonInjured",id));continue;}
+   if self.harm(id,FIRE,heat,dt){told.push(("OnPersonInjured",id));continue;}
    if let Some(at)=self.thing(id).filter(|person|self.gives_way(person)).map(|person|person.position){self.back_off(id,from,at,reach*1.1/distance(from,at).max(1.0));}
   }
   sources.retain(|source|source.3);
@@ -2573,7 +2580,7 @@ impl Stage {
   if person.state!=0||shown&&!animation.starts_with("idle"){self.changes.push(Change::Child(id));}
  }
  fn harm(&mut self,id:u64,reason:i64,harm:f64,share:f64)->bool{
-  let Some(lost)=self.thing(id).filter(|person|person.hurt.is_none()&&person.spared==0).map(|person|(harm-self.withstood(person,reason)).max(0.0)*share) else{return false};
+  let Some(lost)=self.thing(id).filter(|person|person.hurt.is_none()&&person.spared==0).map(|person|(harm-if reason==FIRE{0.0}else{self.withstood(person,reason)}).max(0.0)*share) else{return false};
   let Some(person)=self.thing_mut(id) else{return false};
   person.health=(person.health-lost).max(0.0);
   if lost<=0.0||person.health>0.0{return false;}
@@ -2604,7 +2611,7 @@ impl Stage {
   self.throw(id,centre,force,radius);
   let (room,gaps)=(self.room(id,centre),self.gaps());
   let hit:Vec<(u64,f64)>=self.standing().filter_map(|person|Some((person.id,Self::leaks(room,&gaps,centre,person)?))).filter(|&(_,far)|far<radius).collect();
-  hit.into_iter().filter(|&(id,far)|self.harm(id,BLAST,force*(-FALLOFF*far/radius).exp(),1.0)).map(|(id,_)|id).collect()
+  hit.into_iter().filter(|&(id,far)|self.harm(id,BLAST,force*SHATTERS*(1.0-far/radius).powi(2),1.0)).map(|(id,_)|id).collect()
  }
  /// Every place that burns, in the world.
  pub fn flames(&self)->Vec<[f64;3]>{
@@ -3070,6 +3077,7 @@ impl Stage {
    if let Some(thing)=self.thing_mut(id){(thing.aloft,thing.free,thing.hum,thing.spin)=(Some(rest),true,hum,spin);}
   }
   let ahead=if exact{Vec::new()}else{self.in_flight(place,to)};
+  let fastest=self.haste(id);
   let Some(thing)=self.thing_mut(id) else{return true};
   if thing.spin<1.0 {
    thing.spin=(thing.spin+seconds/RUN_UP).min(1.0);
@@ -3079,11 +3087,12 @@ impl Stage {
   }
   let (dx,dy)=(to[0]-place[0],to[1]-place[1]);
   let far=dx.hypot(dy);
-  // It goes nowhere before it is off the ground, and slows down in time.
-  let top=if exact||place[2]>=floor+FLIGHT.0/2.0{FLIGHT.1}else{0.0};
+  // It is as fast as it is high, and stops at once where it was sent.
+  let risen=((place[2]-floor)/FLIGHT.0).clamp(0.0,1.0);
+  let top=if exact{fastest}else{(fastest*risen.powf(1.5)).max(100.0)};
   // It waits in front of what it is not above yet.
   let open=ahead.iter().filter(|(_,top)|place[2]<top+CLEARANCE.2/2.0).map(|&(along,_)|along-100.0).fold(f64::INFINITY,f64::min);
-  let pace=(pace+FLIGHT.2*seconds).min(top).min((FLIGHT.2*far).sqrt().max(20.0)).min((FLIGHT.2*open.max(0.0)).sqrt());
+  let pace=(pace+FLIGHT.2*seconds).min(top).min((FLIGHT.2*open.max(0.0)).sqrt());
   let way=(pace*seconds).min(far);
   if far>0.0{place[0]+=dx/far*way;place[1]+=dy/far*way;}
   let there=far-way<1.0;
@@ -3096,8 +3105,10 @@ impl Stage {
   let (sin,cos)=if turned{wanted}else{now+off.signum()*FLIGHT.4*seconds}.sin_cos();
   let height=if exact{to[2]}else if land&&there&&turned{to[2].max(floor)+rest}else{ahead.iter().map(|&(_,top)|top+CLEARANCE.2).fold(below+FLIGHT.0,f64::max)};
   let climb=height-place[2];
-  let level=climb.abs()<=FLIGHT.3*seconds;
-  place[2]=if level{height}else{place[2]+climb.signum()*FLIGHT.3*seconds};
+  let (share,least)=LIFT[usize::from(climb<0.0)];
+  let lift=if exact{FLIGHT.3}else{((place[2]-floor)*share).clamp(least,FLIGHT.3)}*seconds;
+  let level=climb.abs()<=lift;
+  place[2]=if level{height}else{place[2]+climb.signum()*lift};
   let done=there&&turned&&level&&after.is_none();
   let Some(thing)=self.thing_mut(id) else{return true};
   (thing.position,thing.rotation)=(place,[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0]);
@@ -4597,7 +4608,11 @@ impl Stage {
    let (path,wanted)=(self.thing(id)?.path,text(0));
    return Some(truth(path.is_some_and(|(path,_)|wanted.is_empty()||self.paths[path].0.eq_ignore_ascii_case(&wanted))));
   }
+  if name=="GetSpeed"{return Some(Value::Float(self.haste(id)/STRIDE));}
   if name=="PushActionUsePath" {
+   // None at all is the speed of the path itself.
+   let strides=args.get(2).filter(|_|!matches!(args.get(1),Some(Value::Native(..)))).map(Value::float).filter(|speed|*speed>0.0);
+   if let Some(thing)=self.thing_mut(id){thing.strides=strides;}
    // A path is given as such with its direction, or by its name with a speed.
    let (path,forward)=match args.get(1)? {
     Value::Native(..)=>(id_of(args.get(1))? as usize,args.get(2).is_none_or(Value::truth)),
@@ -4929,7 +4944,6 @@ impl Stage {
    "GetAimTargetID"=>Value::Int(match thing.actions.front(){Some(&Action::Shoot{target,..}|&Action::Throw{at:Some(target),..})=>target as i64,_=>-1}),
    "SetPrimaryTarget"=>{thing.favours=id_of(args.first());Value::Void},
    "SetSpeed"=>{thing.speed=args.first().map(Value::float);self.changes.push(Change::Child(id));Value::Void},
-   "GetSpeed"=>Value::Float(thing.speed.unwrap_or(f64::from(crate::units::MAX_SPEED)/METRE)),
    "RemoveFromRouter"=>{thing.passable=true;self.changes.push(Change::Child(id));Value::Void},
    "SetShootAtPsychologist"=>{thing.ruthless=args.first().is_none_or(Value::truth);Value::Void},
    "SetVehicleRole"=>{thing.service=Some(flag);Value::Void},
@@ -5945,17 +5959,18 @@ impl Scripts {
   self.interp.host.stream(dt.into());
   self.interp.host.hold_up();
   for fallen in self.interp.host.sicken(f64::from(dt)){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}
-  // A hurt person gets worse while nobody treats it, and dies if nobody brings it back in time.
-  let treated:Vec<u64>=self.interp.host.things().filter_map(|t|match t.actions.front(){Some(&Action::Heal{patient,..})=>Some(patient),_=>None}).collect();
+  // A hurt person gets worse, also while it is treated but not while it is held, and dies if nobody brings it back in time.
+  let treated:Vec<(u64,bool)>=self.interp.host.things().filter_map(|t|match t.actions.front(){Some(&Action::Heal{patient,hold})=>Some((patient,hold)),_=>None}).collect();
   let stage=&mut self.interp.host;
   let loaded:Vec<u64>=stage.things().filter(|t|t.kind==VEHICLE&&!t.transports.is_empty()).map(|t|t.id).collect();
   let mut nursed=Vec::new();
   for vehicle in loaded{if stage.nursed(vehicle){nursed.extend(stage.patients(vehicle));}}
-  for thing in stage.things.iter_mut().filter(|t|t.hurt.is_some()&&!t.dead&&!t.gone&&!t.hidden&&!treated.contains(&t.id)) {
+  for thing in stage.things.iter_mut().filter(|t|t.hurt.is_some()&&!t.dead&&!t.gone&&!t.hidden) {
    if let Some((left,_))=&mut thing.lapsed {
+    if treated.iter().any(|who|who.0==thing.id){continue;}
     *left-=f64::from(dt);
     if *left<=0.0{thing.dead=true;stage.changes.push(Change::Child(thing.id));}
-   }else if !nursed.contains(&thing.id) {
+   }else if !nursed.contains(&thing.id)&&!treated.contains(&(thing.id,true)) {
     thing.life=(thing.life-thing.drain*f64::from(dt)).max(0.0);
     if thing.life<=0.0&&thing.role!=ANIMAL{thing.lapsed=Some((REVIVABLE,0.0));}
    }
@@ -6339,18 +6354,20 @@ impl Scripts {
       self.tell_done(id,what,"EActionPickUp");
      },
      Some(Action::Glide(glide))=>{
-      let (at,turned,speed)=*glide.from.get_or_insert((thing.position,thing.rotation,thing.speed.unwrap_or(glide.end)));
+      let (at,turned,speed)=*glide.from.get_or_insert((thing.position,thing.rotation,thing.speed.unwrap_or(PACE.1)));
       glide.gone+=f64::from(passed);
       let (aim,end,turning,gone)=(glide.aim,glide.end,glide.turning,glide.gone);
       let Some((to,turn))=stage.thing(aim).map(|aim|(aim.position,aim.rotation)) else{
        if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
        continue;
       };
-      // It gains or loses speed evenly on the way.
+      // It gains or loses speed evenly over the way, not over the time.
       let far=distance(at,to);
-      let lasts=if far>0.0{2.0*far/((speed+end)*PACE).max(1e-3)}else{turning};
+      let (first,last)=((speed*PACE.0).max(1e-3),(end*PACE.0).max(1e-3));
+      let gains=(last-first)/far.max(1e-9);
+      let lasts=if far<=0.0{turning}else if gains.abs()<1e-6{far/first}else{(last/first).ln()/gains};
       let time=(gone/lasts.max(1e-9)).min(1.0);
-      let share=if far>0.0&&time<1.0{(speed*time+(end-speed)*time*time/2.0)*PACE*lasts/far}else{time};
+      let share=if far>0.0&&time<1.0&&gains.abs()>=1e-6{first*((gains*gone).exp()-1.0)/gains/far}else{time};
       if let Some(thing)=stage.thing_mut(id) {
        thing.position=std::array::from_fn(|i|at[i]+(to[i]-at[i])*share);
        thing.rotation=if time<1.0{between(&turned,&turn,share)}else{turn};
@@ -6932,7 +6949,7 @@ mod tests {
   let mut stage=Stage::default();
   stage.materials=Some(HashMap::from([("oil".into(),Material{hottest:5000.0,combustion:2000.0,burns:4.0,..Material::default()})]));
   let puddle=|id,name:&str,x|FireChild{name:name.into(),id,position:[x,0.0,0.0],reach:[150.0,230.0],unlinked:false,inside:false,material:"Oil".into(),effects:vec![FireEffect{large:true,name:"blaze".into(),position:[0.0,0.0,9.0],turn:0.0}]};
-  for fire in [puddle(60,"oil",0.0),puddle(61,"oil_",350.0),puddle(62,"far",900.0)]{stage.add_fire(&fire);}
+  for fire in [puddle(60,"oil",0.0),puddle(61,"oil_",250.0),puddle(62,"far",900.0)]{stage.add_fire(&fire);}
   let mut scripts=Scripts::new(stage);
   let burning=|scripts:&mut Scripts|[60,61,62].map(|id|scripts.stage().thing(id).unwrap().burning());
   scripts.add("object M : MissionScript { FireObject mOil; int seen; void Start() { FireObjectList all(\"oil\"); seen = all.GetNumFireObjects(); mOil = *all.GetFireObject(0); GameObjectList things = Game::GetGameObjects(\"oil\"); seen += 100 * things.GetNumObjects(); mOil.Burn(); }
@@ -7432,7 +7449,7 @@ mod tests {
   scripts.add("object Hurt : CommandScript {
     void PushActions(GameObject *Caller, Actor *Target, int childID) {
      Person p(Caller); Person t(Target);
-     if (childID == 0) { t.Injure(INJUREREASON_UNKNOWN, false); t.SetLife(500.0f); t.SetInjuredLifeDrain(10.0f); }
+     if (childID == 0) { t.Injure(INJUREREASON_UNKNOWN, false); t.SetLife(500.0f); t.SetInjuredLifeDrain(5.0f); }
      if (childID == 1) p.PushActionHeal(ACTION_NEWLIST, &t);
      if (childID == 2) { t.SetLife(100.0f); t.SetInjuredLifeDrain(5.0f); p.PushActionHeal(ACTION_NEWLIST, &t, true); }
      if (childID == 3) p.SetUserData(p.IsInjured() + 10 * p.IsBeingHealed() + 100 * p.IsDead() + 1000 * (p.GetLife() < 101.0f)
@@ -7441,11 +7458,11 @@ mod tests {
   order(&mut scripts,11,12,0);
   scripts.step(2.0);
   let victim=scripts.stage().thing(12).unwrap();
-  assert_eq!((victim.life,victim.health,victim.animation(),victim.classified),(480.0,0.0,LYING,false));
-  // With the medic at work the life comes back; whole again, the victim stays down but loses no more.
+  assert_eq!((victim.life,victim.health,victim.animation(),victim.classified),(490.0,0.0,LYING,false));
+  // With the medic at work the life comes back faster than it goes; whole again, the victim stays down but loses no more.
   order(&mut scripts,11,12,1);
   assert_eq!(scripts.stage().thing(11).unwrap().animation(),TREATING);
-  scripts.step(30.0);
+  for _ in 0..110{scripts.step(1.0);}
   let stage=scripts.stage();
   let (medic,victim)=(stage.thing(11).unwrap(),stage.thing(12).unwrap());
   assert_eq!((victim.life,victim.drain,victim.hurt.is_some(),victim.animation(),medic.animation()),(WHOLE,0.0,true,LYING,""));
@@ -7788,7 +7805,7 @@ mod tests {
    reach:[50.0,200.0],linked,..Place::default()}],..Prototype::default()};
   stage.prototypes.insert("bush.e4p".into(),bush(true));
   stage.prototypes.insert("stone.e4p".into(),bush(false));
-  for (id,prototype,x) in [(71,"bush.e4p",0.0),(72,"bush.e4p",150.0),(73,"bush.e4p",360.0),(74,"stone.e4p",-100.0)]{stage.add(Thing::new(id,"bush",prototype,OBJECT,[x,0.0,0.0]));}
+  for (id,prototype,x) in [(71,"bush.e4p",0.0),(72,"bush.e4p",100.0),(73,"bush.e4p",260.0),(74,"stone.e4p",-100.0)]{stage.add(Thing::new(id,"bush",prototype,OBJECT,[x,0.0,0.0]));}
   stage.method(71,"Burn",&[]);
   let burning=|stage:&Stage|[71,72,73,74].map(|id|stage.thing(id).unwrap().burning());
   // It starts cold and is half as hot as it gets after half its time.
@@ -7796,17 +7813,17 @@ mod tests {
   let mut caught=Vec::new();
   for _ in 0..20{caught.extend(stage.spread(1.0).into_iter().map(|(_,id)|id));}
   assert_eq!((stage.thing(71).unwrap().fires[0].1,burning(&stage),caught.len()),(100.0,[true,false,false,false],0));
-  for _ in 20..23{caught.extend(stage.spread(1.0).into_iter().map(|(_,id)|id));}
+  for _ in 20..27{caught.extend(stage.spread(1.0).into_iter().map(|(_,id)|id));}
   assert_eq!((burning(&stage),&caught[..]),([true,true,false,false],&[72][..]));
   // The second hands it on to one the first does not reach, and what is not linked stays cold.
-  for _ in 23..70{caught.extend(stage.spread(1.0).into_iter().map(|(_,id)|id));}
+  for _ in 27..80{caught.extend(stage.spread(1.0).into_iter().map(|(_,id)|id));}
   assert_eq!((burning(&stage),caught,stage.thing(71).unwrap().fires[0].1),([true,true,true,false],vec![72,73],200.0));
-  // A fire that is fought gets no hotter, and what is cooled takes up no heat.
-  for (id,kind,at) in [(75,OBJECT,[0.0,5000.0,0.0]),(76,OBJECT,[100.0,5000.0,0.0]),(77,PERSON,[0.0,5100.0,0.0])]{stage.add(Thing::new(id,"bush",if kind==OBJECT{"bush.e4p"}else{"man.e4p"},kind,at));}
+  // A fire that is fought gets hotter all the same, and what is cooled takes up no heat.
+  for (id,kind,at) in [(75,OBJECT,[0.0,5000.0,0.0]),(76,OBJECT,[100.0,5000.0,0.0]),(77,PERSON,[0.0,5900.0,0.0])]{stage.add(Thing::new(id,"bush",if kind==OBJECT{"bush.e4p"}else{"man.e4p"},kind,at));}
   stage.method(75,"Burn",&[]);
   stage.thing_mut(77).unwrap().actions.push_back(Action::Extinguish{target:75,energy:0.0});
   for _ in 0..10{stage.spread(1.0);}
-  assert_eq!(stage.thing(75).unwrap().fires[0].1,0.0);
+  assert_eq!(stage.thing(75).unwrap().fires[0].1,50.0);
   stage.thing_mut(77).unwrap().actions[0]=Action::Cool(76);
   for _ in 0..60{stage.spread(1.0);}
   assert_eq!((stage.thing(75).unwrap().fires[0].1,stage.thing(76).unwrap().burning()),(200.0,false));
@@ -7857,8 +7874,8 @@ mod tests {
  fn danger()->Scripts{
   let mut stage=stage();
   let spot=|material:Material|Prototype{fires:vec![Place{name:"FireObject".into(),material,reach:[50.0,250.0],linked:material.explodes,..Place::default()}],..Prototype::default()};
-  stage.prototypes.insert("fire.e4p".into(),spot(Material{hottest:3000.0,combustion:9e9,..Material::default()}));
-  stage.prototypes.insert("gas.e4p".into(),spot(Material{combustion:9e9,burns:0.1,explodes:true,force:1200.0,radius:1000.0,..Material::default()}));
+  stage.prototypes.insert("fire.e4p".into(),spot(Material{hottest:1870.0,combustion:9e9,..Material::default()}));
+  stage.prototypes.insert("gas.e4p".into(),spot(Material{combustion:9e9,burns:0.1,explodes:true,force:12000.0,radius:1000.0,..Material::default()}));
   stage.prototypes.insert("civilian.e4p".into(),Prototype{made:Material{resistance:290.0,..Material::default()},..Prototype::default()});
   stage.prototypes.insert("fireman.e4p".into(),Prototype{made:Material{resistance:1500.0,..Material::default()},resistance:vec![0.0,3000.0],..Prototype::default()});
   let mut scripts=Scripts::new(stage);
@@ -8065,10 +8082,10 @@ mod tests {
   stage.method(80,"PushActionMoveToPoint",&[Value::Int(NEW_LIST),handle(81),Value::Float(10.0)]);
   stage.method(80,"PushActionMoveToPoint",&[Value::Int(APPEND),handle(82),Value::Float(2.0),Value::Float(3.0)]);
   let now=|scripts:&mut Scripts|{let plane=scripts.stage().thing(80).unwrap();(plane.position[0].round(),(plane.rotation[0]*100.0).round())};
-  // From 480 units a second down to 160 it takes five seconds, and after half of that it is more than half way.
+  // From 600 units a second down to 200 it takes 4.4 seconds, the slower the nearer it gets.
   for _ in 0..5{scripts.step(0.5);}
-  assert_eq!(now(&mut scripts),(1000.0,51.0));
-  for _ in 0..6{scripts.step(0.5);}
+  assert_eq!(now(&mut scripts),(1115.0,40.0));
+  for _ in 0..5{scripts.step(0.5);}
   assert_eq!(now(&mut scripts).0,1600.0);
   assert!(now(&mut scripts).1<50.0);
   for _ in 0..6{scripts.step(0.5);}
@@ -8759,13 +8776,13 @@ mod tests {
   let roof=Value::vector([1000.0,0.0,300.0]);
   ask(&mut scripts,"PushActionFlyTo",&[new.clone(),roof,Value::Int(0),Value::Float(-1.0)]);
   ask(&mut scripts,"PushActionLiftWithRope",&[then.clone(),handle(81)]);
-  // The rotor runs up on the ground, then it rises before it goes anywhere.
+  // The rotor runs up on the ground, then it rises before it goes far.
   pass(&mut scripts,RUN_UP as f32-1.0);
   let heli=scripts.stage().thing(60).unwrap();
   assert!(heli.position[2]<20.0&&heli.spin()>0.5&&heli.spin()<0.8,"{:?} {}",heli.position,heli.spin());
   pass(&mut scripts,2.0);
   let place=scripts.stage().thing(60).unwrap().position;
-  assert!(place[0]==-1000.0&&place[2]>100.0&&!ask(&mut scripts,"IsOnGround",&[]).truth());
+  assert!(place[0]< -800.0&&place[2]>60.0&&!ask(&mut scripts,"IsOnGround",&[]).truth());
   pass(&mut scripts,20.0);
   let stage=scripts.stage();
   assert_eq!((stage.thing(60).unwrap().position,stage.patients(60)),([1000.0,0.0,300.0+FLIGHT.0],vec![81]));
@@ -8802,11 +8819,11 @@ mod tests {
   let height=|scripts:&mut Scripts|(scripts.stage().thing(80).unwrap().position[2],scripts.stage().hook_end(60).unwrap()[2]);
   pass(&mut scripts,2.0);
   let on=height(&mut scripts);
-  assert!(!scripts.stage().thing(80).unwrap().seated()&&on.0>150.0&&on.0<350.0&&on.1==on.0+HARNESS,"{on:?}");
+  assert!(!scripts.stage().thing(80).unwrap().seated()&&on.0>400.0&&on.0<600.0&&on.1==on.0+HARNESS,"{on:?}");
   assert_eq!((scripts.stage().roped(),scripts.stage().litter(60)),(vec![(80,Some("engineer_roping"))],None));
   pass(&mut scripts,4.0);
   let off=height(&mut scripts);
-  assert!(off.0==0.0&&off.1>150.0&&off.1<350.0&&scripts.stage().roped().is_empty(),"{off:?}");
+  assert!(off.0==0.0&&off.1>400.0&&off.1<600.0&&scripts.stage().roped().is_empty(),"{off:?}");
   pass(&mut scripts,30.0);
   let man=scripts.stage().thing(80).unwrap();
   assert_eq!((man.position,man.seated()),([500.0,400.0,0.0],false));
@@ -8864,7 +8881,7 @@ mod tests {
   scripts.stage().push(55,APPEND,Action::Lift(53,false));
   scripts.step(0.5);
   let still=scripts.stage();
-  assert_eq!((still.thing(53).unwrap().life,still.thing(55).unwrap().carries),(600.0,None));
+  assert_eq!((still.thing(53).unwrap().life,still.thing(55).unwrap().carries),(599.0,None));
   scripts.stage().method(54,"SetEquipment",&[Value::Int(SHEARS)]);
   scripts.stage().push(54,NEW_LIST,Action::Use(50,1.0));
   scripts.stage().push(55,NEW_LIST,Action::Drag(Some(51)));
@@ -9145,7 +9162,7 @@ mod tests {
   scripts.step(1.0);
   // Everybody still stands, but the civilian in the heat has lost health.
   let state=|scripts:&mut Scripts,id:u64|{let person=scripts.stage().thing(id).unwrap();(person.hurt,person.health,person.data)};
-  assert_eq!(state(&mut scripts,62),(None,WHOLE-2710.0*SCORCHING,0));
+  assert_eq!(state(&mut scripts,62),(None,WHOLE-710.0,0));
   scripts.stage().changes.clear();
   for _ in 0..37{scripts.step(1.0);}
   assert_eq!((state(&mut scripts,62),scripts.stage().thing(62).unwrap().animation()),((Some(FIRE),0.0,11),LYING));
@@ -9174,7 +9191,7 @@ mod tests {
   scripts.step(0.1);
   assert_eq!(scripts.stage().thing(79).unwrap().health,WHOLE);
   let found=[72,73,74,75,76,78].map(|id|{let person=scripts.stage().thing(id).unwrap();(person.hurt,person.health.round(),person.data)});
-  assert_eq!(found,[(Some(BLAST),0.0,1),(Some(BLAST),0.0,1),(None,(WHOLE-1200.0*(-1.5f64).exp()).round(),0),(None,WHOLE,0),(None,WHOLE,0),(Some(BLAST),0.0,1)]);
+  assert_eq!(found,[(Some(BLAST),0.0,1),(Some(BLAST),0.0,1),(None,WHOLE-900.0,0),(None,WHOLE,0),(None,WHOLE,0),(None,464.0,0)]);
   assert_eq!(scripts.problems,BTreeSet::new());
  }
  #[test] fn an_effect_that_ends_is_over_after_its_time_and_scripts_stop_and_start_it(){
@@ -9270,8 +9287,8 @@ mod tests {
   scripts.stage().arrived(53);
   scripts.step(0.1);
   assert!(scripts.stage().thing(53).unwrap().actions.front().is_some_and(|action|matches!(action,Action::Extinguish{..})));
-  // 400 degrees at 40 a second.
-  for _ in 0..110{scripts.step(0.1);}
+  // 400 degrees at 20 a second.
+  for _ in 0..210{scripts.step(0.1);}
   let man=scripts.stage().thing(53).unwrap();
   // The hose is off the connector and still in his hands.
   assert_eq!((man.data,man.hose(),man.equipment,man.actions.len()),(511111,None,16,0));
@@ -9579,8 +9596,8 @@ mod tests {
   scripts.stage().push(53,INSERT,Action::Execute{command:"Aim".into(),target:53,child:0});
   for _ in 0..2{scripts.step(0.1);}
   assert_eq!((scripts.stage().hoses(),scripts.stage().jets().into_iter().map(|jet|(jet.1,jet.2,jet.3)).collect::<Vec<_>>()),(vec![([0.0;3],[900.0,0.0,0.0])],vec![([900.0,0.0,0.0],[1000.0,0.0,0.0],true)]));
-  // Two bins of 400 degrees at 40 a second, the third is out of reach.
-  for _ in 0..220{scripts.step(0.1);}
+  // Two bins of 400 degrees at 20 a second, the third is out of reach.
+  for _ in 0..420{scripts.step(0.1);}
   assert_eq!(burning(&mut scripts),[false,false,true]);
   assert!(scripts.stage().thing(53).unwrap().actions.is_empty());
  }
@@ -9653,13 +9670,13 @@ mod tests {
   assert_eq!(scripts.stage().thing(32).unwrap().data,210610210);
   assert_eq!(scripts.stage().flames(),vec![[100.0,200.0,0.0]]);
   order(&mut scripts,1);
-  // The first place was warm and keeps its 50 degrees, the engine has 600: at 25 a second it is out after 24 seconds.
+  // The first place was warm and keeps its 50 degrees, the engine has 600: at 12.5 a second it is out after 48 seconds.
   assert_eq!(scripts.stage().flames().len(),2);
-  for _ in 0..30{scripts.step(0.1);}
+  for _ in 0..50{scripts.step(0.1);}
   assert_eq!(scripts.stage().flames(),vec![[100.0,200.0,0.0]]);
   for _ in 0..200{scripts.step(0.1);}
   assert!(scripts.stage().thing(31).unwrap().burning()&&!scripts.stage().thing(32).unwrap().actions.is_empty());
-  for _ in 0..20{scripts.step(0.1);}
+  for _ in 0..250{scripts.step(0.1);}
   assert!(scripts.stage().thing(32).unwrap().actions.is_empty()&&scripts.stage().flames().is_empty());
   order(&mut scripts,2);
   // One place stopped leaves the other burning; the man stands 223 from the bag.

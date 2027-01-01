@@ -13,8 +13,8 @@ pub const PASSWORD:&str="OPENEM4_PASSWORD";
 /// Most who play along, and how long the names of these and all they ask for may be, in bytes.
 const GUESTS:usize=3;
 /// How long one has to call a vehicle when it is his turn, and when he is told that it ends.
-// shortcut: the game's texts only tell of the last 60 seconds, the whole time is a guess, as is what one thing done counts: the file numbers 21 kinds without a name for any.
-const TURN:f32=90.0;
+// shortcut: the game's texts only tell of the last 60 seconds, `freeplayparameters.xml` has the whole turn. What one thing done counts is a guess: the same file has a score for each kind of event, take those once the ranking knows what was solved.
+const TURN:f32=60.0;
 const LAST:f32=60.0;
 const JOB:u32=10000;
 const NAME:usize=24;

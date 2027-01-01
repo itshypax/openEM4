@@ -2,6 +2,8 @@
 
 What openEM4 does today, area by area, with what is still missing and what is a guess. The [README](../README.md) has the short version. A guess is something the data of the game does not say and nobody has compared with the original yet.
 
+On 1 January 2027 speeds, heat, explosions, extinguishing, dying, treatment, shots, paths and the flight of a helicopter were measured in the running game, by scripts of a small mod that wrote down places and health four times a second. What is called measured below comes from there.
+
 - [Maps, models, textures, water](#maps-models-textures-water)
 - [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic)
 - [Persons](#persons)
@@ -138,7 +140,7 @@ The supports of the ladder, the crane and the bridge layer slide out in the anim
 
 ### How fast they drive
 
-A vehicle drives at the speed a script gave it with `SetSpeed`, in metres a second like the speed of paths. AUBPlus sets 5 for all without blue lights and 6.5 to 7.5 with them, by the kind of vehicle. Without a script it is 11.25, which is a guess. `Specs/terrain.xml` has the share of its speed a car, a truck and a vehicle for rough ground each keep on a kind of ground: half of it on `Land`, which missions 2 and 13 have beside their roads. A road over such ground counts as road. The way a vehicle takes does not avoid soft ground, and the traffic is not slowed down by it. `RemoveFromRouter` takes a thing out of the way: what the map has there gives back its ground, and nobody waits for a vehicle it was called for.
+A vehicle drives at the speed a script gave it with `SetSpeed`; one step is 50 units a second, for paths and trams as well, which was measured. AUBPlus sets 5 for all without blue lights and 6.5 to 7.5 with them, by the kind of vehicle. Without a script it has the speed from its unit file, where 120 km/h are 14.8 steps, and a civilian car has 15. It reaches that within a second. The game stops its vehicles on the spot; here they brake hard. `Specs/terrain.xml` has the share of its speed a car, a truck and a vehicle for rough ground each keep on a kind of ground: half of it on `Land`, which missions 2 and 13 have beside their roads. A road over such ground counts as road. The way a vehicle takes does not avoid soft ground, and the traffic is not slowed down by it. `RemoveFromRouter` takes a thing out of the way: what the map has there gives back its ground, and nobody waits for a vehicle it was called for.
 
 ### Bridge layer
 
@@ -148,7 +150,7 @@ The second each pontoon takes and where the vehicle stands meanwhile are guesses
 
 ### Helicopters
 
-Helicopters fly straight to where a right click sends them, land there or hover. The rotor runs up for three seconds before one leaves the ground, with its sound growing louder, and after the landing it runs down and is heard to stop, in the animations of the model. Two helicopters of AUBPlus have the rotor in the model of the body, it turns as well. A run-up that takes longer in a mod is played faster, so that it is over in those three seconds; that is a guess. The rope hangs from the arm the engineers' helicopter slides out through its side door, and from the middle of the others. It goes down empty and comes up with whom it fetches; the engineer goes down on it and it comes up empty. Height, speed and the time on the rope are guesses. Where a house, a mast or a tree is higher than they fly, they climb over it, and wait in front of it until they are high enough. Who is on the rope hangs in the animation for it, `engineer_roping` or `victim_roping`. For the hurt the empty stretcher goes down and comes up with somebody on it; no prototype names the two models, they are taken by their names, and the engineer stays aboard meanwhile.
+Helicopters fly straight to where a right click sends them, land there or hover. The rotor runs up for 2.75 seconds before one leaves the ground, with its sound growing louder, and after the landing it runs down and is heard to stop, in the animations of the model. Two helicopters of AUBPlus have the rotor in the model of the body, it turns as well. A run-up that takes longer in a mod is played faster, so that it is over in that time; that is a guess. The rope hangs from the arm the engineers' helicopter slides out through its side door, and from the middle of the others. It goes down empty and comes up with whom it fetches; the engineer goes down on it and it comes up empty. They fly 1000 units high and as fast as their unit file says, up and down slowly near the ground and faster above, all of it measured with one of the three that fly. How long the rope takes and how fast they turn are guesses. Where a house, a mast or a tree is higher than they fly, they climb over it, and wait in front of it until they are high enough. Who is on the rope hangs in the animation for it, `engineer_roping` or `victim_roping`. For the hurt the empty stretcher goes down and comes up with somebody on it; no prototype names the two models, they are taken by their names, and the engineer stays aboard meanwhile.
 
 ### Trams and trains
 
@@ -180,7 +182,7 @@ Traffic lights switch and the traffic waits at red, while your own vehicles driv
 
 ### Paths and spawn points
 
-Persons stand in their pose, and whoever the map puts on a path walks it at the speed it says: once to its end, round and round, or there and back. More of them appear at the spawn points, each of those named there as often as its weight says. At a waiting point beside their path they stop as often and as long as the map says, in front of a bench they sit down on it, and some are for gangsters only. Nobody stops while fleeing. They make way for each other: two who meet each step aside by half, and who comes up behind somebody slower goes round. In a minute on the map `dfreeplay` one pair still came through each other instead of 52. How the original does it was not watched, and the squad, gangsters on the run and others off a path make no way. All of these are persons like any other, who can fall ill, flee, be selected and be arrested.
+Persons stand in their pose, and whoever the map puts on a path walks it at the speed it says: once to its end, round and round, or there and back. Everybody else goes 100 units a second, firefighters without a mask and police officers 200, as measured; that those run is seen from the speed only. More of them appear at the spawn points, each of those named there as often as its weight says. At a waiting point beside their path they stop as often and as long as the map says, in front of a bench they sit down on it, and some are for gangsters only. Nobody stops while fleeing. They make way for each other: two who meet each step aside by half, and who comes up behind somebody slower goes round. In a minute on the map `dfreeplay` one pair still came through each other instead of 52. How the original does it was not watched, and the squad, gangsters on the run and others off a path make no way. All of these are persons like any other, who can fall ill, flee, be selected and be arrested.
 
 Whoever comes to a vehicle that stands across his way goes round it by the shorter side, if the ground there is free, and so does the squad. Traffic that waits is not walked round. How the original does it was not looked at.
 
@@ -344,7 +346,7 @@ For the way to hospital the doctor triages the patient, the second paramedic fet
 
 Whoever has too little life left dies on the way, unless a doctor rides along or the vehicle is an ITW, which treats its patients by itself. A message warns when such a patient is loaded. The texts of the game have this rule without numbers; 40 % for the road and 20 % for the helicopter are guesses.
 
-Whose life runs out dies, as in the manual. For 30 seconds after that a doctor can still try to bring the person back, with the same command as for any treatment. He tries for 8 seconds; half the time it works and he goes on treating, else he stops and the person is dead, which is when the mission hears of it. To scripts the dead are hurt as well, so they can be carried away, and AUBPlus has them covered. In the free play the hurt lose 2 of 1000 a second, as its files say, and missions set it for some persons. For everybody else it is 0.5, which is a guess, as are the times and the chance. With that the first die after 7 to 14 minutes in most missions if nobody comes at all.
+Whose life runs out dies, as in the manual. For 30 seconds after that a doctor can still try to bring the person back, with the same command as for any treatment. He tries for 8 seconds; half the time it works and he goes on treating, else he stops and the person is dead, which is when the mission hears of it. To scripts the dead are hurt as well, so they can be carried away, and AUBPlus has them covered. The hurt lose 2 of 1000 a second unless a mission says otherwise, and a doctor gives back 10 while that goes on. Both were measured, and so were the 30 seconds. How long he tries, the chance and the 50 somebody comes back with are guesses: in the one try that was watched the doctor gave up at once.
 
 ### Small fires
 
@@ -366,6 +368,8 @@ Sixteen of these calls end, the burning car, the motorbike and the coach among t
 
 A burning truck also leaves oil on the road, which has to be swept up. The electric car keeps smoking under foam: a crane lifts its wreck into a skip of water, and with that the call ends.
 
+Since fires go on heating up while they are fought, two fire calls are not finished any more by one man with one hose: the tank of the engine is empty after 200 seconds and the garage is not quite out by then, so it takes a hydrant, and in the house the mod hurts everybody without breathing apparatus, the machinist at the pump too if the engine stands in the flames.
+
 ### Garages and containers
 
 A garage, a ship container and a clothes container mostly just smoke at first. A firefighter fetches the cut-off saw from the engine, a right click on the object has him cut it open, which takes half a minute, and then it burns in the open and is put out like any other fire; these three calls end as well.
@@ -386,21 +390,21 @@ While the house burns the mod takes health from everybody in it who does not wit
 
 A fire grows and spreads by what the files say. Every place that can burn has a material and two radii, and `Specs/materials.xml` says of each material how hot it gets, how long that takes, how much heat it takes up before it burns and how much of it it sheds or withstands each second.
 
-A place that burns gets to its hottest over that time unless somebody fights it, and it heats the places around it, with its whole temperature inside the inner radius and with less and less up to the outer one. What has taken up enough burns too. So a fire runs along a hedge and from a bush to the tree beside it, and a burning house sets the hedge in front of it alight, but no hedge a house: a house sheds more heat each second than a hedge gives off.
+A place that burns gets to its hottest over that time, also while somebody fights it, and it heats the places around it. How much arrives falls with the square of the distance over its outer radius, measured from the edge of the other place, which is as large as its own inner radius. What has taken up enough burns too. An extinguisher takes one degree a second for each unit of energy its command gives. So a fire runs along a hedge and from a bush to the tree beside it, and a burning house sets the hedge in front of it alight, but no hedge a house: a house sheds more heat each second than a hedge gives off.
 
-Places the files mark as unlinked take no part, a thing that is being cooled takes up no heat, and the mission hears of whatever catches fire. The manual of the editor says what each number means but not how the game adds them up, so how fast a fire spreads here is a guess.
+Places the files mark as unlinked take no part, a thing that is being cooled takes up no heat, and the mission hears of whatever catches fire. The manual of the editor says what each number means but not how the game adds them up. That was measured with materials of round numbers: sixteen places around five fires, nine of which caught fire within the time and at the distance this gives.
 
 ### Burnt out and blown up
 
-A place burns for as many seconds as its material says, or until somebody puts it out. What has burnt out on all its places shows the burnt model its prototype names, a charred trunk where a tree stood, and does not catch fire again; when the model for half burnt down shows is a guess too.
+A place burns for as many seconds at its hottest as its material says, longer while it is cooler, or until somebody puts it out. What has burnt out on all its places shows the burnt model its prototype names, a charred trunk where a tree stood, and does not catch fire again. The model for half burnt down comes after half of that time, as in the game.
 
 A gas bottle or an oil tank blows up instead of catching fire, unless the mission refuses, is a wreck at once and is hot enough for a moment to light what stands around it. Scripts blow things up as well, ask how far something is burnt and hear when a fire is out.
 
 ### Harm by heat and blast
 
-Heat hurts whoever stands in it, vehicles and a carrier's shoulder excepted. The material of a person says what it bears, 290 degrees for a civilian and 1500 to 5000 for a firefighter, and a fire hotter than that takes health from it until it falls.
+Heat hurts whoever stands in it, vehicles and a carrier's shoulder excepted. The material of a person says what it bears, 290 degrees for a civilian and 1500 to 5000 for a firefighter, and once four times that reaches somebody, each degree more takes one of 1000 a second. Who stands close to a large fire without the clothes for it falls within a second.
 
-An explosion hits everybody within the radius its material names, hardest in the middle. Whoever falls drops the hose and the person he carries, takes no more orders and waits for a paramedic, and the mission hears of it. How fast health goes is a guess that mission 9 narrows down, where bystanders have to outlast the drive to a burning bank, and how steeply a blast falls off is another. The walls of a house keep a blast and a contamination from who is on the other side, unless the house itself is their source; that is a guess too, and an open door changes nothing. Heat goes through walls.
+An explosion hits everybody within the radius its material names, hardest in the middle. Whoever falls drops the hose and the person he carries, takes no more orders and waits for a paramedic, and the mission hears of it. Three tenths of its force are lost right at it, and that falls with the square to nothing at the radius; this was measured with the explosion of a car only. The walls of a house keep a blast and a contamination from who is on the other side, unless the house itself is their source; that is a guess too, and an open door changes nothing. Heat goes through walls.
 
 Walls keep a blast and hazardous material in a house or out of it, until the door is broken open; then both reach as far as the way through the door is long. A blast throws the loose things around it, but breaks neither walls nor windows. A vehicle that blows up shows the explosion its prototype names but keeps its looks, and the smoke of a wreck that is out is not shown.
 
@@ -438,7 +442,7 @@ On mission 17 no ground was open to vehicles before, because the land beyond the
 
 ### Scenes
 
-In between the missions show scenes: black bars come in, the camera flies to what happens, follows it or shakes, and goes back to where you had it. While a scene runs you cannot move the camera, and some of them run in slow motion.
+In between the missions show scenes: black bars come in within three seconds, as the settings of the game say, the camera flies to what happens, follows it or shakes, and goes back to where you had it. While a scene runs you cannot move the camera, and some of them run in slow motion.
 
 The tower of mission 20 and the burnt house of mission 10 come down piece by piece. The pieces fall straight, neither tilt nor stop on each other, and go through the ground where the script says so. The two scenes with a falling wagon, in missions 8 and 14, wait for it to hit something, which nothing here notices yet; they let the camera go after 30 seconds.
 
@@ -614,7 +618,7 @@ The main menu has the two pages of the game for this. "Spiel stellen" asks for a
 
 Who opens a game waits in the waiting room of the game with the others. They write to each other there, each guest says when he is ready, the host can send somebody away, and begins once all are ready. Two, three and four players have their own budget, parking space and limits in `Specs/fp_params_*_mp.xml`. A mod that changes the rules for one player keeps them for several.
 
-Vehicles are called in turns. The window in the corner says whose turn it is and how long it lasts; he calls one or passes. Each player's first vehicle is free of turns. That a turn lasts 90 seconds is a guess, the texts of the game only mention the last 60. With `--serve` the game begins at once.
+Vehicles are called in turns. The window in the corner says whose turn it is and how long it lasts; he calls one or passes. Each player's first vehicle is free of turns. A turn lasts 60 seconds, as `freeplayparameters.xml` says. With `--serve` the game begins at once.
 
 Which map is played is told by the host, and the menu looks for the file with the same content among the maps and mods that are installed, so both sides need the same version of a mod.
 

@@ -716,7 +716,6 @@ impl Vehicle {
   for p in &mut self.parts{p.shown=thing.children.get(&p.name.to_lowercase()).copied().unwrap_or(true);}
   // What scripts took out of the way stops nobody, as if it were above them.
   (self.blue,self.switched,self.aloft)=(thing.blue,thing.lights,thing.aloft()||thing.passable);
-  self.unit.top_speed=thing.drives().map_or(crate::units::MAX_SPEED,|speed|speed as f32);
   if !placed{return;}
   let (x,y)=(thing.position[0] as f32,thing.position[1] as f32);
   let heading=(thing.rotation[3] as f32).atan2(thing.rotation[0] as f32);
@@ -1584,8 +1583,6 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
 const BUILD_TIME:Duration=Duration::from_millis(5);
 /// Most cars a spawn point keeps on its path, so that a jam does not fill the map with them.
 const LANE_CARS:usize=16;
-/// World units a second for each unit of speed a path gives: metres a second, at about 40 units a metre.
-const PATH_SPEED:f32=40.0;
 /// Nothing appears while something is this close to the start of a lane.
 const START_GAP:f32=300.0;
 /// How many seconds a called vehicle waits for whoever stands in the gate.
@@ -1667,7 +1664,7 @@ fn spawn_lanes(map:&Map)->Vec<Lane>{
   let behind=points.get(near+1).is_some_and(|next|(next[0]-points[near][0])*(start[0]-points[near][0])+(next[1]-points[near][1])*(start[1]-points[near][1])>0.0);
   let route=points.split_off(near+behind as usize);
   if route.is_empty(){return None;}
-  Some(Lane{name:s.name.clone(),number,path:path.id,start,route,line,heights,afloat:afloat(map,start),speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),chances:s.chances.clone(),pick:s.id})
+  Some(Lane{name:s.name.clone(),number,path:path.id,start,route,line,heights,afloat:afloat(map,start),speed:path.speed*scripts::STRIDE as f32,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),chances:s.chances.clone(),pick:s.id})
  }).collect()
 }
 /// The points of a line that are still ahead of somebody who is on it at a place, and how far off it that is.
@@ -1878,10 +1875,6 @@ fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str,animation:
 }
 /// Most persons of one prototype that scripts have standing in the world at a time.
 const FIGURES:usize=48;
-/// World units a second a person of scripts walks.
-pub(crate) const PERSON_SPEED:f32=70.0;
-/// How fast somebody runs who flees.
-const RUN_SPEED:f32=160.0;
 /// How near a corner of its path somebody goes on to the next one.
 const CORNER:f32=20.0;
 /// The box a click has to hit to select a person, wider than the person so that it can be hit from far away.
@@ -1929,7 +1922,7 @@ fn stand(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut Vec<Look>,fig
  if !(x.is_finite()&&y.is_finite()&&rotation.iter().all(|v|v.is_finite())){return false;}
  // In a house it stands on the floor the script or the map put it on, which the ground under the house is not. A bird is in the air.
  let position=[x,y,if thing.free||thing.house().is_some(){thing.position[2] as f32}else{ground(x,y,thing.position[2] as f32)}];
- let unit=||{let mut unit=Unit::new(position,rotation,position[2],PERSON_BOUNDS);unit.top_speed=PERSON_SPEED;unit};
+ let unit=||Unit::new(position,rotation,position[2],PERSON_BOUNDS);
  let at=known.or_else(||{
   let kind=looks.iter().position(|look|look.prototype==thing.prototype).unwrap_or_else(||{
    // A prototype that cannot be built is tried once, not for every person of it.
@@ -2147,7 +2140,7 @@ fn walk_figures(renderer:&mut WorldRenderer,loader:&mut Loader,looks:&mut [Look]
    let feet=f.unit.position[2];
    let free=stage.thing(f.thing).is_some_and(|thing|thing.free);
    let dives=stage.dives(f.thing);
-   f.unit.top_speed=if stage.thing(f.thing).is_some_and(Thing::flees){RUN_SPEED}else{stage.stride(f.thing).map_or(PERSON_SPEED,|speed|speed as f32)};
+   f.unit.top_speed=stage.haste(f.thing) as f32;
    if !led{f.unit.step(dt,|x,y|if free{feet}else if dives{ground(x,y,feet).max(water(x,y))}else{ground(x,y,feet)});}
    let walking=f.unit.moving();
    if !led{stage.place(f.thing,f.unit.position.map(f64::from),f.unit.rotation().map(f64::from));}
@@ -2572,6 +2565,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let new=mission.filter(|_|joined.is_none()).map_or_else(Vec::new,|mission|assets::new_units(&root,mission));
  let mut catalog=mission.map_or_else(||assets::units(&root),|mission|assets::mission_units(&root,mission));
  let schools=if mission.is_some(){assets::schools(&root)}else{Vec::new()};
+ if let Some(scripts)=&mut scripts{scripts.stage().rated=assets::speeds(&catalog);}
  if let Some(scripts)=&mut scripts{assets::train(&mut catalog,&schools,&scripts.stage().freeplay.levels);}
  // How many goals of the city were reached when it was last saved.
  let mut reached=scripts.as_mut().map_or(0,|scripts|scripts.stage().reached());
@@ -3336,6 +3330,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if joined.is_none(){give_way(&grid,&mut vehicles,&on_road,&walkers,&rails,dt);}
      for &i in &turns{vehicles[i].unit.hold=true;}
      for v in vehicles.iter_mut().filter(|_|joined.is_none()) {
+      if let Some((scripts,id))=scripts.as_mut().zip(v.thing){v.unit.top_speed=scripts.stage().haste(id) as f32;}
       if let Some(scripts)=scripts.as_mut().filter(|_|v.unit.moving()&&!v.boat&&!v.aloft){v.unit.pace=grounds.pace(&scripts.stage().areas,v.unit.place(),v.class);}
       let ground=v.ground(&grid);
       if v.unit.step(dt,|x,y|surface_z(&map,ground,x,y)){v.show(&mut renderer);}
@@ -4066,8 +4061,8 @@ mod tests {
    vehicles[0].unit=Unit::new([0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,vehicles[0].unit.bounds).wheeled();
    vehicles[0].unit.send(vec![[-1500.0,0.0]]);
    let mut slowest=0.0f32;
-   // A third of a second, before it has turned far enough to have room behind it.
-   for _ in 0..20 {give_way(grid,&mut vehicles,&[],walkers,&[],1.0/60.0);vehicles[0].unit.step(1.0/60.0,|_,_|0.0);slowest=slowest.min(vehicles[0].unit.speed);}
+   // A fifth of a second, before it has turned far enough to have room behind it.
+   for _ in 0..12 {give_way(grid,&mut vehicles,&[],walkers,&[],1.0/60.0);vehicles[0].unit.step(1.0/60.0,|_,_|0.0);slowest=slowest.min(vehicles[0].unit.speed);}
    slowest< -50.0
   };
   let mut grid=Grid::new([4000.0,4000.0]);
@@ -4117,7 +4112,7 @@ mod tests {
   let lanes=spawn_lanes(&map);
   // The path is driven from its last point; a car that appears past a point does not turn back to it. Persons have lanes of their own.
   assert_eq!(lanes.len(),2);
-  assert_eq!((lanes[0].start,lanes[0].route.clone(),lanes[0].speed,lanes[0].path),([1100.0,950.0],vec![[1000.0,900.0],[1000.0,0.0],[0.0,0.0]],240.0,7));
+  assert_eq!((lanes[0].start,lanes[0].route.clone(),lanes[0].speed,lanes[0].path),([1100.0,950.0],vec![[1000.0,900.0],[1000.0,0.0],[0.0,0.0]],300.0,7));
   assert_eq!(lanes[1].route,vec![[1000.0,0.0],[0.0,0.0]]);
   // Over water traffic floats at its level.
   map.liquids=vec![Liquid{name:String::new(),id:0,points:[[-50.0,-50.0],[50.0,-50.0],[50.0,50.0],[-50.0,50.0]].map(|p|[p[0],p[1],30.0]).to_vec(),half_width:None,material:String::new()}];
@@ -4180,15 +4175,15 @@ mod tests {
   // Along the road, the vehicle's height or far above it, and how long somebody walks there.
   let nearest=|height:f32,seconds:f32|{
    let mut vehicles=vec![truck([0.0,0.0])];
-   vehicles[0].unit.send(vec![[3000.0,0.0]]);
+   vehicles[0].unit.send(vec![[4000.0,0.0]]);
    let mut gap=f32::MAX;
    for step in 0..(seconds*60.0) as usize {
     // At 70 units a second from the kerb on one side, on the road as the vehicle comes, and on to the other.
-    let walker=[1000.0,step as f32/60.0*70.0-200.0,height];
+    let walker=[2000.0,step as f32/60.0*70.0-200.0,height];
     give_way(&grid,&mut vehicles,&[],&[walker],&[],1.0/60.0);
     let unit=&mut vehicles[0].unit;
     unit.step(1.0/60.0,|_,_|0.0);
-    if walker[1].abs()<unit.side()&&unit.position[0]<1000.0{gap=gap.min(1000.0-unit.position[0]-unit.bounds.1[0]);}
+    if walker[1].abs()<unit.side()&&unit.position[0]<2000.0{gap=gap.min(2000.0-unit.position[0]-unit.bounds.1[0]);}
     else if walker[1].abs()<unit.side(){gap=gap.min(0.0);}
    }
    (gap,vehicles[0].unit.moving())
@@ -4289,10 +4284,10 @@ mod tests {
   let mut ask=|name:&str,args:&[em4_script::interp::Value]|em4_script::interp::Host::call(&mut stage,Some(&em4_script::interp::Value::Native("Thing".into(),2)),name,args).unwrap().float();
   let usual=ask("GetSpeed",&[]);
   for (name,args) in [("SetSpeed",&[em4_script::interp::Value::Float(5.0)][..]),("RemoveFromRouter",&[])]{ask(name,args);}
-  assert_eq!((usual,ask("GetSpeed",&[])),(11.25,5.0));
+  assert_eq!((usual,ask("GetSpeed",&[])),(15.0,5.0));
   let mut slow=truck([0.0,0.0]);
   slow.follow(stage.thing(2).unwrap(),false,|_,_|0.0);
-  assert_eq!((slow.unit.top_speed,slow.aloft,vehicle.aloft),(200.0,true,false));
+  assert_eq!((slow.aloft,vehicle.aloft),(true,false));
   thing.rotation=[f64::NAN;9];
   thing.position=[900.0,900.0,0.0];
   vehicle.follow(&thing,true,|_,_|0.0);

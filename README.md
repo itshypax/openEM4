@@ -8,17 +8,17 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**95 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 8 of these 10 are done.
+**96 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 8 of these 10 are done.
 
 <img src="docs/progress/95.svg" width="640" alt="">
 
 | Area | Progress | |
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
-| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **92 %** |
-| [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **91 %** |
+| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **94 %** |
+| [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **93 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
-| [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **98 %** |
+| [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **99 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **99 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/90.svg" width="300" alt=""> | **94 %** |
 
@@ -57,7 +57,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Tow trucks, boats and helicopters, which climb over what is in their way | |
 | Doors, headlights, brake lights, indicators and light mast | |
 | Station gates and barriers of a map open for whoever drives up to them | |
-| Slower on soft ground, and as fast as a mod says: AUBPlus drives faster with its blue lights on | How fast the vehicles of the game itself drive is a guess |
+| Slower on soft ground, and as fast as a mod or the unit files of the game say: AUBPlus drives faster with its blue lights on | The game stops a vehicle on the spot, here it brakes |
 
 ### Persons
 
@@ -85,8 +85,8 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Fires that spread by the materials of the game; extinguisher, hose, hydrant, foam and cannon | How fast a fire spreads is a guess |
-| Treatment, triage, stretcher and the drive to hospital; who gets no help in time dies and can be brought back for a short while | How fast health goes outside the free play and how often that works are guesses |
+| Fires that spread by the materials of the game; extinguisher, hose, hydrant, foam and cannon. How they spread, hurt and go out was measured in the running game | |
+| Treatment, triage, stretcher and the drive to hospital; who gets no help in time dies and can be brought back for a short while | How often that works is a guess |
 | Trapped people, crashes, trees and derailed trams | A blast throws loose things but breaks no walls or windows |
 | Hazardous materials with suits and decontamination; walls of houses keep them and a blast out | They get through a door that was broken open, but not through windows |
 | Gangsters, marksmen, riots and water cannon; civilians in the line of fire are hit, and a road block cuts the tyres of whoever drives over it | Vehicles that blow up keep their looks |
@@ -117,7 +117,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 |---|---|
 | The pages of the game to open a game or join one, for two to four players, with a password if the host wants one, and its waiting room; a running game can be opened and joined too | What is sent is not encrypted |
 | Who calls a vehicle commands it and its crew, as in the original; what the map brought obeys everybody | |
-| Calling in turns, stars and medals for what is done, a ranking at the end | How long a turn lasts and what each deed counts are guesses |
+| Calling in turns, stars and medals for what is done, a ranking at the end | What each deed counts is a guess |
 | Writing to each other with T | Only the host saves and ends a pause |
 | A list of the games in the same network, and a notice when somebody has other files of the game or mod than the host | No list of games on the internet, those are joined by address. Nobody has tried it between two computers yet |
 | Calling, buying and selling vehicles for the money everybody shares | |

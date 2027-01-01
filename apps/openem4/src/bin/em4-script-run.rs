@@ -15,6 +15,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   let root=assets::data_root(path)?;
   let mut catalog=assets::mission_units(&root,chapter);
   let stage=scripts.stage();
+  stage.rated=assets::speeds(&catalog);
   assets::train(&mut catalog,&assets::schools(&root),&stage.freeplay.levels);
   for unit in &catalog{println!("vehicle: {}{} with {:?}, learnt {:?}",unit.name,if stage.freeplay.funds.as_ref().is_some_and(|funds|funds.has(unit)){""}else{", to be bought,"},unit.crew,unit.skills);}
  }

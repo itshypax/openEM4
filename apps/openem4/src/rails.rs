@@ -5,8 +5,7 @@ use crate::signals::{DARK,RED,YELLOW};
 use em4_formats::e4m::Map;
 use std::collections::BTreeMap;
 
-/// Map units to a metre; paths give their speed in metres a second.
-const METRE:f64=40.0;
+use crate::scripts::STRIDE;
 /// Seconds from one train to the next where no `TrainCycle` says it, and before the first, which is a guess.
 const PAUSE:[f64;2]=[240.0,20.0];
 /// Seconds before a train is there at which its crossing turns yellow, and red with the gates going down. Guesses as well.
@@ -85,7 +84,7 @@ impl Rails {
    }).collect()};
    let first=cars.iter().map(|car|car.behind).reduce(f64::max)?;
    for car in &mut cars{car.behind=first-car.behind;}
-   Some(Train{line,speed:f64::from(path.speed)*METRE,cars,at:first,wait:PAUSE[1]})
+   Some(Train{line,speed:f64::from(path.speed)*STRIDE,cars,at:first,wait:PAUSE[1]})
   }).collect();
   let mut found:BTreeMap<u32,(Crossing,usize)>=BTreeMap::new();
   for object in &map.objects {

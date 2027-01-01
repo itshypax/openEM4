@@ -2,10 +2,12 @@
 use std::f32::consts::{PI,TAU};
 use crate::rails;
 
-/// About 40 km/h at roughly 40 world units per metre.
-pub const MAX_SPEED:f32=450.0;
-const ACCELERATION:f32=300.0;
-const BRAKING:f32=700.0;
+/// How fast a vehicle is that nobody gave a speed, in units a second.
+pub const MAX_SPEED:f32=750.0;
+/// The seconds a vehicle takes to its full speed.
+const GAINS:f32=1.0;
+/// The game stops a vehicle at once; here it slows down hard, so that those behind see it coming.
+const BRAKING:f32=1500.0;
 const TURN_RATE:f32=1.5;
 /// How far out the bogies of a tram are, as a share of the way from its middle to its ends, and how many corners behind it it keeps.
 const BOGIES:f64=0.6;
@@ -308,7 +310,7 @@ impl Unit {
   let left=(rails::length(line)-*at).max(0.0) as f32;
   let wanted=if self.hold||self.route.is_empty(){0.0}else{self.top_speed.min((2.0*BRAKING*left).sqrt()+20.0)};
   self.braking=wanted+1.0<self.speed;
-  self.speed=(self.speed.max(0.0)+(wanted-self.speed.max(0.0)).clamp(-BRAKING*dt,ACCELERATION*dt)).max(0.0);
+  self.speed=(self.speed.max(0.0)+(wanted-self.speed.max(0.0)).clamp(-BRAKING*dt,self.top_speed/GAINS*dt)).max(0.0);
   *at+=f64::from(self.speed*dt);
   self.rolled+=self.speed*dt;
   while !self.route.is_empty()&&rails::length(&line[..=line.len()-self.route.len()])<=*at+1.0{self.route.pop();}
@@ -447,17 +449,17 @@ impl Unit {
   let wheels=self.backing.map_or(error,|side|-side).clamp(-MAX_STEER,MAX_STEER);
   self.steer+=(wheels-self.steer).clamp(-STEER_RATE*dt,STEER_RATE*dt);
   // Speed allowed at the next point: a crawl at the goal, less the sharper a corner is.
-  let at_point=match self.route.len() {
-   1=>0.2,
-   n=>{let after=self.route[n-2];wrap((after[1]-next[1]).atan2(after[0]-next[0])-dy.atan2(dx)).cos().clamp(0.25,1.0)},
+  let at_point=self.top_speed*match self.route.len() {
+   1=>0.12,
+   n=>{let after=self.route[n-2];wrap((after[1]-next[1]).atan2(after[0]-next[0])-dy.atan2(dx)).cos().clamp(0.15,1.0)},
   };
   // Crawling through sharp turns keeps the turning circle smaller than the radius a point is reached at.
-  let wanted=if self.hold{0.0}else{1.0}*self.top_speed*self.pace*error.cos().clamp(0.15,1.0)*(at_point+(1.0-at_point)*(distance/400.0).min(1.0));
+  let wanted=if self.hold{0.0}else{1.0}*self.pace*error.cos().max(0.0).powi(3).max(0.1)*self.top_speed.min((at_point*at_point+BRAKING*(distance-PASSING_RADIUS).max(0.0)).sqrt());
   let wanted=if self.backing.is_some()&&!self.hold{-BACKWARDS.0}else{wanted};
   self.braking=self.hold||wanted.max(0.0)+1.0<self.speed;
   let bend=wrap(self.bearing(SIGNAL_DISTANCE)-self.heading);
   self.turning=if bend.abs()>SIGNAL_ANGLE{bend}else{0.0};
-  self.speed+=(wanted-self.speed).clamp(-if self.speed>0.0{BRAKING}else{ACCELERATION}*dt,ACCELERATION*dt);
+  self.speed+=(wanted-self.speed).clamp(-if self.speed>0.0{BRAKING}else{self.top_speed/GAINS}*dt,self.top_speed/GAINS*dt);
   self.rolled+=self.speed*dt;
   self.position[0]+=self.heading.cos()*self.speed*dt;
   self.position[1]+=self.heading.sin()*self.speed*dt;
@@ -667,7 +669,7 @@ mod tests {
     let (heading,at)=(unit.heading,unit.place());
     unit.step(1.0/60.0,|_,_|0.0);
     let (turned,moved)=(wrap(unit.heading-heading).abs(),(unit.position[0]-at[0]).hypot(unit.position[1]-at[1]));
-    assert!(turned<=moved/unit.circle+0.003,"{turned} {moved}");
+    assert!(turned<=moved/unit.circle+0.006,"{turned} {moved}");
     back=back.min(unit.speed);
    }
    assert!(!unit.moving(),"never arrived at {turn} {far}");
@@ -723,7 +725,7 @@ mod tests {
   // Its own length is not part of it, or a unit could never leave one it stands in.
   assert!(!overlap(&unit.lane(),&parked(0.0,0.0)));
   unit.speed=MAX_SPEED;
-  assert!(overlap(&unit.lane(),&parked(600.0,0.0))&&!overlap(&unit.lane(),&parked(700.0,0.0)));
+  assert!(overlap(&unit.lane(),&parked(600.0,0.0))&&!overlap(&unit.lane(),&parked(740.0,0.0)));
   // Turned to the left it looks along +y.
   unit.heading=PI/2.0;
   assert!(overlap(&unit.lane(),&parked(0.0,400.0))&&!overlap(&unit.lane(),&parked(400.0,0.0)));
