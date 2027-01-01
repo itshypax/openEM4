@@ -20,6 +20,20 @@ struct Source{name:String,
 /// of the campaign.
 const LEFT_OUT:[&str;3]=["multiplayer","autosave","campaign"];
 
+/// Has a crash leave behind what happened and where, since a game started from the menu has no console to say it in.
+pub fn keep_crashes(){
+ let before=std::panic::take_hook();
+ std::panic::set_hook(Box::new(move |crash|{
+  if let Some(dir)=state_dir() {
+   let (year,month,day)=scripts::freeplay::today();
+   let asked=env::args().skip(1).collect::<Vec<_>>().join(" ");
+   let what=format!("openEM4 {}, {year}-{month:02}-{day:02}\n{asked}\n{crash}\n",env!("CARGO_PKG_VERSION"));
+   // Nothing better can be done here than to let the crash go on.
+   let _=fs::create_dir_all(&dir).and_then(|()|fs::write(dir.join("crash.txt"),what));
+  }
+  before(crash);
+ }));
+}
 /// The folder that keeps what openEM4 remembers of the player.
 pub(crate) fn state_dir()->Option<PathBuf>{
  #[cfg(windows)]

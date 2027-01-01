@@ -1,0 +1,23 @@
+name: Release
+# A tag such as v0.3.0 builds the game and puts it into a draft, which somebody has to publish by hand.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked -p openem4
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $name = "openEM4-$env:GITHUB_REF_NAME-windows"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target/release/openem4.exe, README.md, LICENSE* $name
+          Compress-Archive $name "$name.zip"
+          gh release create $env:GITHUB_REF_NAME "$name.zip" --draft --title "openEM4 $env:GITHUB_REF_NAME" --generate-notes
