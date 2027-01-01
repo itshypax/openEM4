@@ -84,7 +84,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Fires that spread by the materials of the game; extinguisher, hose, hydrant, foam and cannon | How fast a fire spreads is a guess |
-| Treatment, triage, stretcher and the drive to hospital | How fast health goes is a guess |
+| Treatment, triage, stretcher and the drive to hospital, on which too weak a patient dies | How fast health goes and how much the drive takes are guesses |
 | Trapped people, crashes, trees and derailed trams | A blast throws loose things but breaks no walls or windows |
 | Hazardous materials with suits and decontamination; walls of houses keep them and a blast out | Open doors and windows let nothing through |
 | Gangsters, marksmen, riots, road blocks and water cannon | Vehicles that blow up keep their looks |

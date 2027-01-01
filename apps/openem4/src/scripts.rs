@@ -116,6 +116,11 @@ const PERSON_TYPES:[(&str,&str);13]=[("doctor","PT_DOCTOR"),("paramedic","PT_PAR
 /// Life a treatment gives back each second.
 // shortcut: a guess that takes a badly hurt person half a minute, measure it in the game.
 const HEALING:f64=25.0;
+/// How much life a hurt person needs to outlive the way to hospital: on the road, and in the faster helicopter.
+// shortcut: the texts of the game have the rule but no numbers, so both are guesses; read them off the symbols in its info bar.
+const OUTLIVES:[f64;2]=[400.0,200.0];
+/// The vehicle that treats whom it carries, with no doctor aboard.
+const ITW:i64=20;
 /// How far ahead of its bearer the place of one carried over the shoulder is: the two animations of such a pair were
 /// made with the hurt person lying before the one who takes it up, and they keep that distance.
 // shortcut: read off the poses, where 55 puts the body on the bearer's shoulder; measure it in the game.
@@ -828,6 +833,9 @@ pub struct Thing {
  idle:String,
  /// Whether an action put it in its animation, which then lasts as long as its actions do.
  acting:bool,
+ /// The command it carries out.
+ #[serde(default)]
+ doing:String,
  /// Why a person is hurt, as the number scripts gave, and whether it died of it.
  hurt:Option<i64>,
  dead:bool,
@@ -946,7 +954,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -3332,8 +3340,24 @@ impl Stage {
   if let Some(vehicle)=vehicle.filter(|&v|self.thing(v).is_some()) {
    if let Some(p)=self.thing_mut(patient){p.inside=Some(vehicle);}
    if let Some(v)=self.thing_mut(vehicle){v.transports.push(patient);}
+   if self.endangered(vehicle).contains(&patient){self.tell("NEED_TREATMENT".into());}
   }
   self.changes.push(Change::Moved(patient));
+ }
+ /// Whether a person is well enough for the way to hospital, on the road and in a helicopter.
+ fn fit(&self,person:u64)->Option<[bool;2]>{self.thing(person).filter(|person|person.hurt.is_some()).map(|person|OUTLIVES.map(|least|!person.dead&&person.life>=least))}
+ /// Whether those who lie in a vehicle are looked after: by a doctor who sits in it, or because it is made for that.
+ fn nursed(&mut self,vehicle:u64)->bool{
+  let Some((prototype,service))=self.thing(vehicle).map(|thing|(thing.prototype.clone(),thing.service)) else{return false};
+  service.unwrap_or_else(||self.prototype(&prototype).kind)==ITW
+   ||self.riders(vehicle).into_iter().any(|rider|self.thing(rider).is_some_and(|rider|rider.commands.iter().any(|command|command.eq_ignore_ascii_case("Heal"))))
+ }
+ /// Those in a vehicle who would die on the way to hospital.
+ fn endangered(&mut self,vehicle:u64)->Vec<u64>{
+  let Some(prototype)=self.thing(vehicle).map(|thing|thing.prototype.clone()) else{return Vec::new()};
+  let way=usize::from(self.prototype(&prototype).flies);
+  let weak:Vec<u64>=self.patients(vehicle).into_iter().filter(|&patient|self.fit(patient).is_some_and(|fit|!fit[way])&&!self.thing(patient).is_some_and(|patient|patient.dead)).collect();
+  if weak.is_empty()||self.nursed(vehicle){Vec::new()}else{weak}
  }
  /// The hurt persons that lie in a vehicle and are still in the game.
  fn patients(&self,vehicle:u64)->Vec<u64>{
@@ -3380,7 +3404,12 @@ impl Stage {
    Some(hud::Rider{id,name:self.title(id),prototype,life:left})
   }).collect::<Vec<_>>();
   let (riders,patients)=(list(riders),list(patients));
-  Some(hud::Chosen{prototype,life:left,riders,patients})
+  let thing=self.thing(id)?;
+  let does=if thing.actions.is_empty(){String::new()}else if thing.doing.is_empty()&&matches!(thing.actions.front(),Some(Action::Move{..})){"MoveTo".into()}else{thing.doing.clone()};
+  let tool=thing.gear().filter(|_|thing.hurt.is_none()).map_or(String::new(),|gear|gear.0.trim_start_matches("EQUIP_").replace('_',""));
+  let known=|id:u64|self.fit(id).filter(|_|self.thing(id).is_some_and(|thing|thing.classified));
+  let patient=match thing.actions.front(){Some(&Action::Heal{patient,..})=>self.thing(patient).map(|thing|hud::Patient{prototype:thing.prototype.clone(),life:life(thing),fit:known(patient)}),_=>None};
+  Some(hud::Chosen{prototype,life:left,hurt:thing.hurt.is_some(),fit:known(id),does,tool,patient,riders,patients})
  }
  /// The vehicle somebody sits in, and the order to get out of it.
  pub fn seat(&self,person:u64)->Option<u64>{self.thing(person)?.inside.filter(|&vehicle|self.goal(vehicle).is_none())}
@@ -3503,7 +3532,7 @@ impl Stage {
   let dropped=held||order==NEW_LIST&&thing.actions.iter().any(|action|matches!(action,Action::Move{going:true,..}));
   let roped=match thing.actions.front(){Some(&(Action::Winch{person,..}|Action::LetDown{engineer:Some(person),..})) if order==NEW_LIST=>Some(person),_=>None};
   // What was on its way off or on lies on the bed again.
-  if order==NEW_LIST{thing.actions.clear();thing.slid=0.0;}
+  if order==NEW_LIST{thing.actions.clear();thing.slid=0.0;thing.doing.clear();}
   if order==INSERT{thing.actions.push_front(action);}else{thing.actions.push_back(action);}
   if dropped{self.changes.push(Change::Sent(id));}
   if let Some(person)=roped{self.unwinch(person);}
@@ -5546,7 +5575,11 @@ impl Scripts {
   // A hurt person gets worse while nobody treats it.
   // shortcut: nobody dies of waiting, life stops at nothing; let them die once the dead can be dealt with.
   let treated:Vec<u64>=self.interp.host.things().filter_map(|t|match t.actions.front(){Some(&Action::Heal{patient,..})=>Some(patient),_=>None}).collect();
-  for thing in self.interp.host.things.iter_mut().filter(|t|t.hurt.is_some()&&!t.gone&&!treated.contains(&t.id)){thing.life=(thing.life-thing.drain*f64::from(dt)).max(0.0);}
+  let stage=&mut self.interp.host;
+  let loaded:Vec<u64>=stage.things().filter(|t|t.kind==VEHICLE&&!t.transports.is_empty()).map(|t|t.id).collect();
+  let mut nursed=Vec::new();
+  for vehicle in loaded{if stage.nursed(vehicle){nursed.extend(stage.patients(vehicle));}}
+  for thing in stage.things.iter_mut().filter(|t|t.hurt.is_some()&&!t.gone&&!treated.contains(&t.id)&&!nursed.contains(&t.id)){thing.life=(thing.life-thing.drain*f64::from(dt)).max(0.0);}
   let stage=&mut self.interp.host;
   let mut died=Vec::new();
   for person in stage.things.iter().filter(|person|person.kind==PERSON&&!person.gone&&person.hurt.is_some()) {
@@ -6302,6 +6335,14 @@ impl Scripts {
       else if thing.path.is_some_and(|(on,_)|on==path){thing.path=None;}
      },
      Some(Action::Delete)=>{
+      // Whoever is too weak for the way dies on it, which counts from here on.
+      for patient in stage.endangered(id) {
+       let stage=&mut self.interp.host;
+       let Some(role)=stage.thing_mut(patient).map(|patient|{patient.dead=true;patient.life=0.0;patient.role}) else{continue};
+       if stage.killed.insert(patient,role).is_none(){self.ask_mission("OnPersonKilled",vec![handle(patient)]);}
+      }
+      let stage=&mut self.interp.host;
+      let Some(thing)=stage.thing_mut(id) else{break};
       // The mission hears who leaves while they are still there to be asked about.
       if matches!(thing.kind,PERSON|VEHICLE) {
        let leaving:Vec<u64>=thing.passengers.iter().chain(&thing.transports).chain(&thing.cargo).copied().chain([id]).collect();
@@ -6337,6 +6378,7 @@ impl Scripts {
       let target=if target==0{Value::Void}else{handle(target)};
       if let Err(error)=self.interp.call(&object,"PushActions",vec![handle(id),target,Value::Int(child)]){self.problems.insert(format!("{command}: {error}"));}
       if told{self.refuses("OnPostCommand",&command,id,aimed);}
+      if let Some(thing)=self.interp.host.thing_mut(id){thing.doing=command;}
      },
     }
    }
@@ -7394,6 +7436,28 @@ mod tests {
   // The hidden one is not counted, and the two from the water are not added on top of those added before.
   let log=&scripts.stage().log;
   assert!(log.len()>2&&log.iter().enumerate().all(|(at,line)|*line==format!("3 {}",at+1)),"{log:?}");
+ }
+ #[test] fn whoever_is_too_weak_for_the_way_to_hospital_dies_on_it(){
+  // How much life is left, who drives along, and whether the person is alive at the end.
+  let leaves=|life:f64,commands:&[&str]|{
+   let mut stage=stage();
+   stage.add(Thing::new(80,"man","",PERSON,[0.0;3]));
+   stage.method(80,"Injure",&[Value::Int(1),Value::Float(life)]);
+   stage.add(Thing::new(81,"rtw","",VEHICLE,[0.0;3]));
+   let mut rider=Thing::new(82,"rider","",PERSON,[0.0;3]);
+   rider.commands=commands.iter().map(|command|command.to_string()).collect();
+   stage.add(rider);
+   stage.transport(80,Some(81));
+   stage.board(82,81,true);
+   let warned=!stage.messages.is_empty();
+   stage.push(81,NEW_LIST,Action::Delete);
+   let mut scripts=Scripts::new(stage);
+   scripts.step(0.1);
+   (warned,scripts.stage().killed.contains_key(&80))
+  };
+  assert_eq!(leaves(OUTLIVES[0]-1.0,&["Lift"]),(true,true));
+  assert_eq!(leaves(OUTLIVES[0],&["Lift"]),(false,false));
+  assert!(!leaves(1.0,&["heal"]).1);
  }
  #[test] fn a_map_is_won_and_lost_by_the_goals_of_the_editor(){
   let play=|words:&str,change:&dyn Fn(&mut Stage)|{

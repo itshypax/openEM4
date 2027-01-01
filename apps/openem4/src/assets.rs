@@ -2,7 +2,7 @@
 use std::{collections::{HashMap,HashSet},fs,path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},Arc,RwLock},time::{Duration,Instant}};
 use em4_formats::{dds,e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Frame,Mesh,Shine,Vertex},v3o_packed};
 
-fn is_mod_root(root:&Path)->bool{
+pub fn is_mod_root(root:&Path)->bool{
  root.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods"))
 }
 /// The original game's `Data` directory that a mod falls back to.

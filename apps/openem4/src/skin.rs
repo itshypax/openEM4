@@ -157,7 +157,10 @@ impl Picture {
 
 /// How an item is to show now. What is left alone stays as the file has it.
 #[derive(Clone,Default)]
-pub struct Show{pub hidden:bool,pub on:bool,pub off:bool,pub text:Option<String>,pub tint:Option<Color32>,pub tip:Option<String>,pub glows:bool,
+pub struct Show{
+ /// For a plain field, how much of it is filled, from its foot, 0 to 1.
+ pub level:Option<f32>,
+ pub hidden:bool,pub on:bool,pub off:bool,pub text:Option<String>,pub tint:Option<Color32>,pub tip:Option<String>,pub glows:bool,
  /// A picture in place of its own, the one for when the pointer is on it and the one for when it is pressed or on.
  pub pictures:[Option<Picture>;3]}
 impl Show {
@@ -168,6 +171,8 @@ impl Show {
 /// What the player clicked, with the left button or the right.
 pub struct Click{pub path:String,pub right:bool}
 
+/// The window of the supervisor as the game has it, by the holes in its picture.
+const SCREEN:&str=r#"<dialog id="supervisor" width="222" height="161"><button id="btnOpenClose" x="0" y="42" width="13" height="77"><normal image="mod:UI/Game/openclose_right_small_on.dds"/><highlighted image="mod:UI/Game/openclose_right_small_ov.dds"/><pressed image="mod:UI/Game/openclose_right_small_cl.dds"/></button><staticbitmap id="supervisor" x="39" y="20" width="160" height="120"/><staticbitmap id="background" image="mod:UI/Game/Supervisor/background.dds" width="256" height="256"/></dialog>"#;
 #[derive(Default)]
 pub struct Skin{root:PathBuf,own:RefCell<HashMap<String,Option<Rc<Item>>>>,
  /// Where the windows of mods can be clicked. The map keeps the clicks between that, as some of them cover the whole screen.
@@ -178,6 +183,8 @@ pub struct Skin{root:PathBuf,own:RefCell<HashMap<String,Option<Rc<Item>>>>,
  faces:HashMap<String,PathBuf>,
  /// What lies in a vehicle, by its prototype: what the player reads and its picture.
  gear:HashMap<String,Vec<(String,PathBuf)>>,
+ /// What persons hold: the picture and the name of it.
+ tools:HashMap<String,(String,String)>,
  /// Which file shows whom, by the prototype and what is wanted of it.
  chosen:RefCell<HashMap<String,Option<String>>>}
 /// The folders two steps below one, in the order of the game.
@@ -218,6 +225,11 @@ impl Skin {
   let texts=Self::texts(root);
   let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
    ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),DEVICE[0],DEVICE[1]]);
+  // Installers of mods write their own frame over the one of the game, whose pictures they leave where they are.
+  if !assets::is_mod_root(root)&&dialogs.get("supervisor").and_then(|dialog|dialog.find("background")).is_some_and(|back|!back.look.image.to_lowercase().ends_with("/background.dds"))
+   &&assets::resolve_game_ref(root,"mod:UI/Game/Supervisor/background.dds").is_some() {
+   dialogs.extend(read(SCREEN,&file,&texts).map(|dialog|("supervisor",dialog)));
+  }
   // The game has the third camera button above the map and not beside the other two.
   if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {
    let row=buttons.inside.iter().find(|item|item.id=="radar_position1").map(|item|item.at.y);
@@ -241,7 +253,18 @@ impl Skin {
     }
    }
   }
-  Skin{root:root.into(),dialogs,faces,gear,words:texts,..Skin::default()}
+  let mut tools=HashMap::new();
+  for text in ["base:","mod:"].into_iter().filter_map(|from|file(&format!("{from}Specs/portraits.xml"))) {
+   for (at,_) in text.match_indices("<portrait ") {
+    let field=|name:&str|assets::attribute(&text,at,"portrait",name);
+    let Some((name,picture))=field("prototype").zip(field("big")).filter(|(_,picture)|picture.contains(':')) else{continue};
+    let (name,picture)=(name.to_uppercase(),picture.to_string());
+    let title=field("text").unwrap_or_default().to_lowercase();
+    let title=texts.get(&format!("id_portrait_{title}")).or(names.get(&format!("id_name_{title}"))).cloned().unwrap_or_else(||if name=="SHEARS"{"Rettungsschere".into()}else{String::new()});
+    tools.insert(name,(picture,title));
+   }
+  }
+  Skin{root:root.into(),dialogs,faces,gear,tools,words:texts,..Skin::default()}
  }
  /// A text of game or mod by its id in small letters, or another where there is none.
  pub fn word<'a>(&'a self,id:&str,other:&'a str)->&'a str{self.words.get(id).map_or(other,String::as_str)}
@@ -266,6 +289,8 @@ impl Skin {
  /// The three pictures of a button for a vehicle or a person.
  pub fn button(&self,ctx:&egui::Context,prototype:&str,kind:&str)->[Option<Picture>;3]{["on","ov","cl"].map(|state|self.face(ctx,prototype,kind,state))}
  pub fn gear(&self,prototype:&str)->&[(String,PathBuf)]{self.gear.get(&prototype.to_lowercase()).map_or(&[],Vec::as_slice)}
+ pub fn tool(&self,ctx:&egui::Context,name:&str)->Option<Picture>{self.picture(ctx,&self.tools.get(name)?.0)}
+ pub fn tool_name(&self,name:&str)->&str{self.tools.get(name).map_or("",|tool|&tool.1)}
  pub fn dialog(&self,name:&str)->Option<&Item>{self.dialogs.get(name)}
  /// How much of a dialog its picture named `background` fills.
  pub fn extent(&self,ctx:&egui::Context,name:&str)->Option<Vec2>{
@@ -357,7 +382,7 @@ impl Skin {
    let tint=wanted.tint.unwrap_or(look.tint);
    if let Some(picture)=given.clone().or_else(||picture(look)) {
     // White dots are stretched to a plain field, all else is as large as it was drawn.
-    if picture.handle.size_vec2().max_elem()<=8.0{ui.painter().rect_filled(field,0.0,tint);}
+    if picture.handle.size_vec2().max_elem()<=8.0{ui.painter().rect_filled(field.with_min_y(field.bottom()-field.height()*wanted.level.unwrap_or(1.0)),0.0,tint);}
     // Pictures of people are higher than their seats.
     else{picture.lay(ui.painter(),if given.is_some()&&button{field.expand2(vec2(1.0,5.0)*scale).with_min_x(field.left()).with_min_y(field.top())}else{Rect::from_min_size(at,Vec2::splat(4096.0))},scale,tint);}
    }else if button&&wanted.text.is_some(){ui.painter().rect_filled(field,2.0,Color32::from_rgb(20,85,175));}

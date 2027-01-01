@@ -321,6 +321,8 @@ A hurt person lies down and loses life until it is treated. A paramedic with the
 
 For the way to hospital the doctor triages the patient, the second paramedic fetches the stretcher from the ambulance and comes back as a team of two, a right click on the patient has the team take it up, and one on the ambulance loads it. Once its crew is back on board, and the doctor too for a patient in a bad state, the ambulance drives to hospital and the doctor's car follows. There the mod takes the patient in, reports the call as finished and puts a rested crew into a fresh ambulance, which drives back to its station about a minute later.
 
+Whoever has too little life left dies on the way, unless a doctor rides along or the vehicle is an ITW, which treats its patients by itself. A message warns when such a patient is loaded. The texts of the game have this rule without numbers; 40 % for the road and 20 % for the helicopter are guesses.
+
 ### Small fires
 
 Rubbish bags and camp fires burn until somebody puts them out: a firefighter takes an extinguisher from his engine, a right click on the fire has him walk there and spray it, and when nothing burns any more the mod reports the call as finished. One extinguisher is good for one fire.
@@ -509,7 +511,9 @@ The windows come from the dialog files of the game under `UI/Game`: where each b
 
 The bar has the four services, six groups, the speed of the game, the budget, the time, the number of hurt people, the countdown and the commands of what is selected. The time is that of the day, and in a mission of the campaign how long it has gone on. In the free play the points stand where a mission has its countdown. When there are more than 20 commands the last button turns the page. The speed goes up to three times the usual one and is left to nobody while others play along.
 
-The window about what is selected shows its picture, how it is and who sits or lies in it. A click on somebody on a seat has them get out once the vehicle stands.
+The window about what is selected shows its picture, how it is and who sits or lies in it. A click on somebody on a seat has them get out once the vehicle stands. Below stand its name, the command it carries out and what it holds, as in the manual: "Schütze - Bewegen - Waffe". On the right is the picture of what a person holds, or for a doctor at work the patient with the line of the heart, how much life is left and whether that is enough for the way to hospital by road or by helicopter. The window stays while nothing is selected; the manual does not say whether the game does the same.
+
+Installers of some mods, that of AUBPlus among them, write their windows over those of the game. The supervisor then speaks from a pager, also without a mod. Where the picture of his own window is still in the folder of the game, openEM4 shows that one unless a mod is being played. The films of the free play that were replaced along with it are gone and need the files of the game to be repaired.
 
 A service opens the list of its vehicles with what one costs to send and how many wait at the station. A left click opens the page about one, with its seats, its tools and who can come along; a right click sends it right away with the usual crew. Where a mod has no picture for the list, the large one stands in with the name below it. A list of more than nine can be searched.
 

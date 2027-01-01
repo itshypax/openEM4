@@ -132,9 +132,8 @@ impl Control {
     Tab::Briefing=>if let Some((title,text))=view.briefing {
      scroll(ui,skin,field,scale,"briefing",|ui|{
       ui.style_mut().override_font_id=Some(font.clone());
-      // Most begin with their title.
-      if !title.is_empty()&&!text.starts_with(title){ui.label(egui::RichText::new(title).font(bold(13.0*scale)).color(Color32::WHITE));ui.add_space(6.0*scale);}
-      ui.label(egui::RichText::new(text).color(Color32::WHITE));
+      let shown=if text.trim().is_empty(){title}else{text};
+      ui.label(egui::RichText::new(shown).font(bold(11.0*scale)).color(Color32::WHITE));
      });
     },
     Tab::Tips=>scroll(ui,skin,field,scale,"tips",|ui|{ui.label(egui::RichText::new(view.tips).font(bold(11.0*scale)).color(Color32::WHITE));}),

@@ -8,7 +8,18 @@ pub struct UnitRow<'a> {pub name:&'a str,pub status:u8}
 /// Somebody in the vehicle that is selected. `life` is what is left of it, from 0 to 1.
 pub struct Rider {pub id:u64,pub name:String,pub prototype:String,pub life:f32}
 /// What is selected, who sits in it and who lies in it.
-pub struct Chosen {pub prototype:String,pub life:f32,pub riders:Vec<Rider>,pub patients:Vec<Rider>}
+#[derive(Default)]
+pub struct Chosen {
+ pub prototype:String,pub life:f32,pub hurt:bool,
+ /// For somebody hurt whom a doctor has seen, whether the way to hospital can be made by road and by helicopter.
+ pub fit:Option<[bool;2]>,
+ /// The command it carries out and what it holds, by the names the game has for them.
+ pub does:String,pub tool:String,
+ /// Whom it treats.
+ pub patient:Option<Patient>,
+ pub riders:Vec<Rider>,pub patients:Vec<Rider>,
+}
+pub struct Patient {pub prototype:String,pub life:f32,pub fit:Option<[bool;2]>}
 /// The folders the units of the game are filed under, with their buttons. Missions ask about the first two.
 const FLEETS:[(&str,&str);4]=[("Fire Department","btnFireDept"),("Ambulance","btnAmbulance"),("Police","btnPolice"),("TEC","btnTHW")];
 /// How wide the two windows at the bottom are and how high, and how much of them is left when they are folded away.
@@ -514,19 +525,39 @@ impl Hud {
  fn selection(&mut self,ctx:&egui::Context,view:&View,scale:f32,actions:&mut Vec<Action>){
   if view.shut("infobar"){return;}
   let unit=view.selected.and_then(|i|Some((i,view.units.get(i)?)));
-  let Some(name)=unit.map(|(_,unit)|unit.name).or(view.person.map(|person|person.0)) else{return};
+  // With nothing selected the window stays, empty.
+  let name=unit.map(|(_,unit)|unit.name).or(view.person.map(|person|person.0));
+  let chosen=view.chosen.as_ref().filter(|_|name.is_some());
+  let patient=chosen.and_then(|chosen|chosen.patient.as_ref());
   let riders=|path:&str|{
    let (list,seat)=path.split_once("/seat").or_else(||path.split_once("/"))?;
    let list=match list{"passengers"=>&view.chosen.as_ref()?.riders,"transports"=>&view.chosen.as_ref()?.patients,_=>return None};
    list.get(seat.trim_end_matches("state").parse::<usize>().ok()?)
   };
+  let lit=|yes:bool,wanted:bool,word:&str|Show{hidden:yes!=wanted,tip:Some(self.skin.word(&format!("id_tooltip_{}{word}",if yes{""}else{"no_"}),"").to_string()),..Show::default()};
+  let bar=|life:f32,hurt:bool|Show{tint:Some(if hurt{Color32::RED}else{Color32::GREEN}),level:Some(life),..Show::default()};
   let health=|life:f32|Color32::from_rgb((255.0*(2.0-2.0*life).clamp(0.0,1.0)) as u8,(255.0*(2.0*life).clamp(0.0,1.0)) as u8,0);
   let show=|path:&str|match path {
    "btnClose"=>Show::hidden(self.folded[1]),"btnOpen"=>Show::hidden(!self.folded[1]),
-   "selection"|"passengers"|"transports"|"bg"=>Show::default(),
-   "selection/selected"=>match view.chosen.as_ref().and_then(|chosen|self.skin.face(ctx,&chosen.prototype,"big","")){Some(face)=>Show{pictures:[Some(face),None,None],..Show::default()},None=>Show::hidden(true)},
-   "selection/selstate"=>Show{hidden:unit.is_none()&&!view.person.is_some_and(|person|person.1),tint:view.chosen.as_ref().map(|chosen|health(chosen.life)),..Show::default()},
-   "infotext"=>Show::text(unit.map_or(name.to_string(),|(_,unit)|format!("{name}, Status {}",unit.status))),
+   "selection"|"passengers"|"transports"|"info"|"bg"=>Show::default(),
+   "selection/selected"=>match chosen.and_then(|chosen|self.skin.face(ctx,&chosen.prototype,"big","")){Some(face)=>Show{pictures:[Some(face),None,None],..Show::default()},None=>Show::hidden(true)},
+   "selection/selstate"=>match chosen.filter(|_|unit.is_some()||view.person.is_some_and(|person|person.1)){Some(chosen)=>bar(chosen.life,chosen.hurt),None=>Show::hidden(true)},
+   "info/selstate"=>patient.map_or(Show::hidden(true),|patient|bar(patient.life,true)),
+   "info/selectedinfo"=>match patient.map_or_else(||self.skin.tool(ctx,&chosen?.tool),|patient|self.skin.face(ctx,&patient.prototype,"big","")){Some(face)=>Show{pictures:[Some(face),None,None],..Show::default()},None=>Show::hidden(true)},
+   "infotext"=>{
+    let does=chosen.map_or("",|chosen|self.skin.word(&chosen.does.to_lowercase(),""));
+    let tool=chosen.map_or("",|chosen|self.skin.tool_name(&chosen.tool));
+    Show::text([name.unwrap_or(""),does,tool].into_iter().filter(|part|!part.is_empty()).collect::<Vec<_>>().join(" - "))
+   },
+   _ if path.contains("/transp")=>{
+    let fit=if path.starts_with("info/"){patient.and_then(|patient|patient.fit)}else{chosen.and_then(|chosen|chosen.fit)};
+    let Some([road,air])=fit else{return Show::hidden(true)};
+    match path.rsplit('/').next().unwrap_or(""){
+     "transprtw"=>lit(road,road,"transprtw"),"transprtwon"=>lit(road,true,""),"transprtwoff"=>lit(road,false,""),
+     "transprhc"=>lit(air,air,"transprhc"),"transprhcon"=>lit(air,true,""),"transprhcoff"=>lit(air,false,""),
+     _=>Show::hidden(true),
+    }
+   },
    _=>match riders(path) {
     Some(rider) if path.ends_with("state")=>Show{tint:Some(health(rider.life)),..Show::default()},
     Some(rider)=>{
@@ -545,7 +576,16 @@ impl Hud {
    let place=|path:&str|window.place(path).map(|place|Rect::from_min_size(corner+place.min.to_vec2()*scale,place.size()*scale));
    if let Some(field)=place("selection/selected") {
     let hint=if unit.is_some(){"Ein Klick zeigt das Fahrzeug. H schickt es zur Wache."}else{"Rechtsklick auf die Karte schickt die Person dorthin, Rechtsklick auf ein Fahrzeug lässt sie einsteigen."};
-    if ui.interact(field,ui.id().with("face"),egui::Sense::click()).on_hover_text(hint).clicked(){buttons.extend(unit.map(|(i,_)|Action::ShowUnit(i)));}
+    if name.is_some()&&ui.interact(field,ui.id().with("face"),egui::Sense::click()).on_hover_text(hint).clicked(){buttons.extend(unit.map(|(i,_)|Action::ShowUnit(i)));}
+   }
+   if let Some((patient,field))=patient.zip(place("info/ekg")) {
+    // The line of the heart runs from right to left, over the face.
+    let Some(line)=self.skin.picture(ctx,if patient.life>0.0{"mod:UI/Game/infobar/puls1.dds"}else{"mod:UI/Game/infobar/puls0.dds"}) else{return};
+    let size=vec2(512.0,87.0)*scale;
+    let along=(ui.input(|input|input.time) as f32*80.0*scale)%size.x;
+    let painter=ui.painter().with_clip_rect(field);
+    for left in [-along,size.x-along]{painter.image(line.id(),Rect::from_min_size(field.min+vec2(left,0.0),size),Rect::from_min_max(egui::Pos2::ZERO,pos2(1.0,1.0)),Color32::WHITE);}
+    ui.ctx().request_repaint();
    }
   });
   actions.append(&mut buttons);
@@ -733,7 +773,7 @@ mod tests {
   let catalog=[UnitSpec{name:"LF".into(),label:"Löschfahrzeug".into(),crew:vec!["fire.e4p".into()],choices:vec![("Feuerwehrmann".into(),"fire.e4p".into(),25),("Taucher".into(),"diver.e4p".into(),250)],places:[2,0],group:"Fire Department".into(),prototype:"mod:Prototypes/Vehicles/Fire/lf.e4p".into(),..UnitSpec::default()}];
   let outcome=Outcome{won:false,reason:"Zu viele Opfer!".into(),score:None};
   let view=View{settings:Settings{size:1.0,..Settings::default()},incidents:&incidents,finished:2,units:vec![UnitRow{name:"lf",status:3}],selected:Some(0),catalog:&catalog,funds:None,person:None,commands:&[("Rescue".into(),true)],faces:Vec::new(),desk:None,armed:None,objectives:vec![("Alle Brände löschen!",false)],countdown:Some((75.0,Some([1.0,0.0,0.0]))),tally:Some(("Not in car",3)),outcome:Some(&outcome),awards:&[],cinema:None,speaker:None,messages:vec!["Status 3"],
-   chosen:Some(Chosen{prototype:"mod:lf.e4p".into(),life:1.0,riders:vec![Rider{id:7,name:"Feuerwehrmann".into(),prototype:"fire.e4p".into(),life:1.0}],patients:Vec::new()}),hour:43200.0,victims:1,speed:Some(1),..View::default()};
+   chosen:Some(Chosen{prototype:"mod:lf.e4p".into(),life:1.0,riders:vec![Rider{id:7,name:"Feuerwehrmann".into(),prototype:"fire.e4p".into(),life:1.0}],patients:Vec::new(),..Chosen::default()}),hour:43200.0,victims:1,speed:Some(1),..View::default()};
   let mut hud=Hud::new(true);
   hud.skin=Skin::of(&[
    ("browser",r#"<dialog><list id="listVehicles"><element id="vehicle"><button id="btnSelect" x="14" width="112" height="60"/></element></list></dialog>"#),
