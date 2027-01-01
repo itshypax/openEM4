@@ -513,15 +513,23 @@ The bar has the four services, six groups, the speed of the game, the budget, th
 
 The window about what is selected shows its picture, how it is and who sits or lies in it. A click on somebody on a seat has them get out once the vehicle stands. Below stand its name, the command it carries out and what it holds, as in the manual: "Schütze - Bewegen - Waffe". On the right is the picture of what a person holds, or for a doctor at work the patient with the line of the heart, how much life is left and whether that is enough for the way to hospital by road or by helicopter. The window stays while nothing is selected; the manual does not say whether the game does the same.
 
-Installers of some mods, that of AUBPlus among them, write their windows over those of the game. The supervisor then speaks from a pager, also without a mod. Where the picture of his own window is still in the folder of the game, openEM4 shows that one unless a mod is being played. The films of the free play that were replaced along with it are gone and need the files of the game to be repaired.
-
 A service opens the list of its vehicles with what one costs to send and how many wait at the station. A left click opens the page about one, with its seats, its tools and who can come along; a right click sends it right away with the usual crew. Where a mod has no picture for the list, the large one stands in with the name below it. A list of more than nine can be searched.
 
 The control display hangs at the top edge, and its handle or Tab pulls it down. In a mission it has four pages: the orders, the tasks with a red or green light, the map of the region with the place of the mission, and the tips of the game. In the free play and with others it has the incidents, each with what it still waits for; a click shows the place. While it is shut, messages run through the line at its lower edge, one after the other. How fast they run is a guess.
 
 A text a script puts up with `ShowHelpTextWindow` stands above the bar for about eight seconds, which is a guess too, or until the script takes it away. The rating of a mission is still a window of openEM4 in the frame of the game.
 
-The city between the missions, `campaign.e4m`, with its goals, purchases and the missions on the map of the region, is missing. The original also has the game wait while the list of vehicles is open; openEM4 lets it go on.
+The original has the game wait while the list of vehicles is open; openEM4 lets it go on.
+
+### City between the missions
+
+From the second mission on the campaign leads through the city, `campaign.e4m`, before each mission. "Kampagne fortsetzen" in the menu goes there, and so does the button after a mission if the next one is not won yet. Otherwise that leads straight to the next one. What is to be done comes from `Specs/campaign_params.xml`: 19 chapters with their goals, the money at the start, what each event brings, the hour, the weather, the areas events happen in and how many may go on at a time.
+
+The control display has the goals in place of the orders, each with a red or green light and a button to buy it. A goal is a kind of vehicle, a course for a service, or three murderers, arsonists or bombers to be caught. Money comes for each event that is dealt with and for each hurt person taken away, and every vehicle that is sent costs some. A vehicle that is still to be bought is not in the list; once it is bought, any number of it can be called. When all is done a light blinks on the map of the region, and a click on it starts the mission.
+
+Courses last for the rest of the campaign. After the second and the third level others ride in the vehicles of that service, those the unit files name, and their files give paramedics the command to treat people after the third. What else a course does stands only in the words of the game. These are guesses: who is fit walks and treats a quarter faster, better clothes keep off 1500 of fire and 100 of a shot, shooters hit half as hard again after the third level, and a marksman kills until he has learnt not to. The engineers have the first level twice in the files and the third in the words; they get the third.
+
+After each goal, and with F5, the city is saved as "Kampagne" with the number of the mission, and the menu takes that up. Who joins the game of somebody else there sees no goals. The progress of the campaign is the list of missions that were won, so there is one campaign and no button to begin anew. All 19 chapters were run without a window for four minutes each. Nobody has played one through.
 
 ### Sound
 

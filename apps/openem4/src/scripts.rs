@@ -8,6 +8,7 @@ use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{funds::Funds,game::{word,Word},hud};
 use crate::{assets,daylight,goals,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
 mod bodies;
+pub mod city;
 mod crowd;
 mod desk;
 mod exists;
@@ -116,6 +117,12 @@ const PERSON_TYPES:[(&str,&str);13]=[("doctor","PT_DOCTOR"),("paramedic","PT_PAR
 /// Life a treatment gives back each second.
 // shortcut: a guess that takes a badly hurt person half a minute, measure it in the game.
 const HEALING:f64=25.0;
+/// What training does: how much faster who is fit walks and treats, what better clothes keep off of fire and shots, and how
+/// much harder somebody hits who has learnt to aim.
+// shortcut: all guesses, the game only has words for it; a firefighter withstands 3000 of fire and a pistol does 200. Measure them in the game.
+pub const FIT:f64=1.25;
+const CLOTHES:[(i64,f64);2]=[(FIRE,1500.0),(SHOT,100.0)];
+const SKILLED:f64=1.5;
 /// How much life a hurt person needs to outlive the way to hospital: on the road, and in the faster helicopter.
 // shortcut: the texts of the game have the rule but no numbers, so both are guesses; read them off the symbols in its info bar.
 const OUTLIVES:[f64;2]=[400.0,200.0];
@@ -923,6 +930,9 @@ pub struct Thing {
  flight:Option<Flight>,
  /// How fast it goes from thing to thing, in the steps of `PACE`, and by itself, in metres a second.
  speed:Option<f64>,
+ /// The levels of training somebody of the player's has had: to be fit, better clothes, and more of his own trade.
+ #[serde(default)]
+ pub skills:Vec<u32>,
  /// Whether vehicles drive through it.
  #[serde(default)]
  pub passable:bool,
@@ -954,7 +964,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,skills:Vec::new(),passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:0.0,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -1828,7 +1838,8 @@ impl Stage {
  fn weapon(&self,person:&Thing)->Option<Weapon>{
   let Weapon{power,reach,pause,shoots,muzzle}=WEAPONS[match person.equipment{PISTOL=>0,RIFLE=>1,GUN=>2,_=>return None}];
   let [own_power,own_reach,own_pause]=person.shots;
-  Some(Weapon{power:own_power.unwrap_or(power),reach:own_reach.unwrap_or(reach),pause:own_pause.unwrap_or(pause),shoots,muzzle})
+  let aims=if person.skills.contains(&3){SKILLED}else{1.0};
+  Some(Weapon{power:own_power.unwrap_or(power)*aims,reach:own_reach.unwrap_or(reach),pause:own_pause.unwrap_or(pause),shoots,muzzle})
  }
  /// The seconds since a person fired, while it shows that.
  pub fn since_shot(&self,id:u64)->Option<f64>{self.thing(id).filter(|person|WEAPONS.iter().any(|weapon|!weapon.shoots.is_empty()&&weapon.shoots==person.animation))?.fired.map(|at|self.seconds-at)}
@@ -2263,7 +2274,8 @@ impl Stage {
  }
  /// What a person withstands of a kind of harm.
  fn withstood(&self,person:&Thing,reason:i64)->f64{
-  person.resistance.get(&reason).copied().unwrap_or_else(||self.prototypes.get(&person.prototype)
+  let clothes=if person.skills.contains(&2){CLOTHES.iter().find(|kept|kept.0==reason).map_or(0.0,|kept|kept.1)}else{0.0};
+  clothes+person.resistance.get(&reason).copied().unwrap_or_else(||self.prototypes.get(&person.prototype)
    .and_then(|prototype|prototype.resistance.get(usize::try_from(reason).ok()?)).map_or(0.0,|&withstood|withstood.into()))
  }
  /// Contaminates a person that has nothing against it.
@@ -5186,6 +5198,7 @@ impl Scripts {
     scripts.interp.host.brief(&mission.name,&format!("ID_{:02}",mission.index));
     // shortcut: the missions with 0 place no vehicles, so 0 is taken as no limit; watch the game for it.
     if mission.budget>0{scripts.interp.host.freeplay.funds=Some(Funds::mission(mission.budget));}
+    scripts.interp.host.schooled(mission.index);
    }
   }
   let (clock,pace)=daylight::start(root,map_name,scripts.campaign||own.is_some(),map.hour);
@@ -5403,6 +5416,7 @@ impl Scripts {
    let person=stage.next_id;
    let mut rider=Thing::new(person,"Unnamed",prototype,PERSON,position);
    rider.inside=Some(id);
+   rider.skills=unit.skills.get(prototype).cloned().unwrap_or_default();
    stage.add(rider);
    if let Some(vehicle)=stage.thing_mut(id){vehicle.passengers.push(person);}
    if stage.handles_dogs(person) {
@@ -5750,7 +5764,14 @@ impl Scripts {
       self.ask_mission("OnHit",vec![handle(id),handle(target),Value::vector(at)]);
       let stage=&mut self.interp.host;
       match kind {
-       PERSON=>if stage.harm(target,SHOT,weapon.power,1.0){self.ask_mission("OnPersonInjured",vec![handle(target)]);},
+       PERSON=>{
+        // The game calls it the final shot, until marksmen have learnt to hit no more than an arm or a leg.
+        let last=stage.thing(id).is_some_and(|marksman|marksman.yours&&marksman.equipment==RIFLE&&!marksman.skills.contains(&3));
+        if stage.harm(target,SHOT,weapon.power,1.0) {
+         if let Some(mark)=stage.thing_mut(target).filter(|_|last){mark.dead=true;}
+         self.ask_mission("OnPersonInjured",vec![handle(target)]);
+        }
+       },
        _=>{
         let Some(mark)=stage.thing_mut(target) else{break};
         mark.health-=weapon.power;
@@ -6298,6 +6319,7 @@ impl Scripts {
      },
      // Missions hear of its beginning only: the tutorial would wait forever once it heard of the end while the supervisor still speaks.
      Some(&mut Action::Heal{patient,hold})=>{
+      let passed=if thing.skills.contains(&1){passed*FIT as f32}else{passed};
       if thing.animation!=TREATING{thing.animation=TREATING.into();}
       thing.acting=true;
       let fast=stage.held_fast(patient);

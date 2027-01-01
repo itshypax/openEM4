@@ -1834,7 +1834,7 @@ fn gait(renderer:&mut WorldRenderer,loader:&mut Loader,prototype:&str,animation:
 /// Most persons of one prototype that scripts have standing in the world at a time.
 const FIGURES:usize=48;
 /// World units a second a person of scripts walks.
-const PERSON_SPEED:f32=70.0;
+pub(crate) const PERSON_SPEED:f32=70.0;
 /// How fast somebody runs who flees.
 const RUN_SPEED:f32=160.0;
 /// How near a corner of its path somebody goes on to the next one.
@@ -2498,7 +2498,14 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  renderer.set_terrain(&vertices,&indices,map.half_extent(),
   FloorTiles{side:floor.side,cells:&floor.cells,tile_size:eft::TILE_SIZE,bc1:&floor.tiles,smaller:&floor.smaller()})?;
  if let Some((width,height,pixels))=assets::resolve_game_ref(&root,&format!("Textures/Lightmaps/{}",lamps::BEAM)).and_then(|file|assets::decode_image(&file).ok()){renderer.set_beam(width,height,&pixels);}
- let catalog=scripts.as_ref().filter(|scripts|scripts.campaign).and_then(|_|assets::mission(&root,&assets::map_name(map_path))).map_or_else(||assets::units(&root),|mission|assets::mission_units(&root,mission.index));
+ // In the city of the campaign there are those of the mission that is to come. Who joins somebody there has no goals of his own.
+ let chapter=scripts.as_mut().filter(|_|joined.is_none()).and_then(|scripts|scripts.stage().freeplay.city.as_ref().map(|city|city.mission));
+ let mission=chapter.or_else(||Some(assets::mission(&root,&assets::map_name(map_path)).filter(|_|scripts.as_ref().is_some_and(|scripts|scripts.campaign))?.index));
+ let mut catalog=mission.map_or_else(||assets::units(&root),|mission|assets::mission_units(&root,mission));
+ let schools=if mission.is_some(){assets::schools(&root)}else{Vec::new()};
+ if let Some(scripts)=&mut scripts{assets::train(&mut catalog,&schools,&scripts.stage().freeplay.levels);}
+ // How many goals of the city were reached when it was last saved.
+ let mut reached=scripts.as_mut().map_or(0,|scripts|scripts.stage().reached());
  // shortcut: a hose is a straight grey band on the ground; lay it around corners once it matters where it lies.
  let mut water=Vec::new();
  for (colour,half,lift) in [([150u8,150,140],4.0,[4.0,4.0])] {
@@ -2604,7 +2611,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  let mut pace=None;
  // What the control display says about a mission of the campaign, and since when the last hint of a script shows.
  let lesson=assets::mission(&loader.root,&name).filter(|_|scripts.as_ref().is_some_and(|scripts|scripts.campaign));
- let site=lesson.as_ref().and_then(|mission|assets::site(&loader.root,mission.index));
+ let mut site=lesson.as_ref().and_then(|mission|assets::site(&loader.root,mission.index));
  let tips=lesson.as_ref().map_or(String::new(),|mission|hud.skin.word(&format!("m{:02}_tips",mission.index),"").to_string());
  let mut hinted=None;
  // The command the player clicked that waits for a target on the map.
@@ -2740,7 +2747,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       return;
      }
      // The keys the game has for it.
-     if pressed&&code==KeyCode::F5&&joined.is_none(){messages.push((keep(&map_path,"",&scripts,&vehicles,&cars,&mut saved),0.0));}
+     if pressed&&code==KeyCode::F5&&joined.is_none(){messages.push((keep(&map_path,&chapter.map(menu::chapter).unwrap_or_default(),&scripts,&vehicles,&cars,&mut saved),0.0));}
      if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9&&joined.is_none()){match menu::take_up(&map_path,&last.file,host.as_ref()){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let digit=DIGITS.iter().position(|&key|key==code).filter(|_|pressed);
@@ -3401,6 +3408,17 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }
      let named=person.and_then(|id|scripts.as_mut()?.stage().thing(id).map(|thing|thing.kind==scripts::PERSON).map(|walks|(scripts.as_mut().map_or(String::new(),|scripts|scripts.stage().title(id)),walks)));
      if let Some(scripts)=&mut scripts{if std::mem::take(&mut scripts.stage().desk.close){hud.close();}}
+     // Once the goals of the city are reached its next mission shows on the map of the region. What was reached is saved.
+     if let Some(number)=chapter.filter(|_|following.is_none()&&scripts.as_mut().is_some_and(|scripts|scripts.stage().freeplay.city.as_ref().is_some_and(|city|city.done))) {
+      (following,site)=(menu::map_of(&loader.root,number),assets::site(&loader.root,number));
+     }
+     let now=scripts.as_mut().map_or(0,|scripts|scripts.stage().reached());
+     if let Some(number)=chapter.filter(|_|now>reached) {
+      reached=now;
+      let told=keep(&map_path,&menu::chapter(number),&scripts,&vehicles,&cars,&mut saved);
+      messages.push((told,0.0));
+     }
+     let goals=scripts.as_mut().map(|scripts|scripts.stage().goals()).filter(|_|chapter.is_some());
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
      let view=hud::View{joined:joined.is_some(),open:host.as_ref().map(|host|(&addresses[..],host.port,host.names())),chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|Some((stage.countdown()?,stage.alarm))),tally:mission.and_then(|stage|stage.tally()),outcome:outcome.as_ref(),next:following.is_some(),awards:&awards,
@@ -3412,7 +3430,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       cinema:theatre.as_ref().map(|theatre|(theatre.picture().id(),theatre.picture().aspect_ratio())),
       speaker:screen.as_ref().and_then(|screen|screen.as_ref().ok()).map(|screen|(screen.picture().id(),screen.picture().aspect_ratio())),
       messages:messages[first..].iter().map(|(text,_)|text.as_str()).collect(),problem:problem.as_deref(),
-      hint:mission.and_then(|stage|stage.hint.as_ref()).map(|hint|hint.0.as_str()),instruction:mission.and_then(|stage|stage.instruction.as_deref()),tips:&tips,site,
+      hint:mission.and_then(|stage|stage.hint.as_ref()).map(|hint|hint.0.as_str()),goals:goals.as_deref(),instruction:mission.and_then(|stage|stage.instruction.as_deref()),tips:&tips,site,
       units:vehicles.iter().map(|v|hud::UnitRow{name:&v.name,
        status:game::status(v.post(),v.unit.destination().map(|goal|v.job.unwrap_or(goal)),v.home,&incidents)}).collect()};
      let mut actions=Vec::new();
@@ -3462,9 +3480,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      actions.extend(called.take().into_iter().flat_map(|(i,crew,to)|std::iter::repeat_with(move ||hud::Action::Spawn(i,crew.clone(),Some(to)))).take(hud.many));
      if let Some(won)=outcome.as_ref().filter(|outcome|!noted&&outcome.won) {
       noted=true;
-      following=menu::next(&map_path);
       if let Some(scripts)=scripts.as_mut().filter(|_|assets::mission(&loader.root,&name).is_some_and(|mission|mission.last)){scripts.stage().cinema.push_back("base:Video/outro.mpg".into());}
       match menu::remember_won(&map_path,won.score.map_or(0,|score|score.percent())){Ok(new)=>awards=new,Err(error)=>eprintln!("the won mission is not remembered: {error}")}
+      following=menu::next(&map_path);
      }
      // The mission says which one follows, as the training does with the first.
      if let Some(next)=scripts.as_mut().and_then(|scripts|scripts.stage().desk.next.take()) {
@@ -3547,6 +3565,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         joined.ask(&Wish::Trade{name:catalog[i].name.clone(),prototype:catalog[i].prototype.clone(),buy:matches!(action,hud::Action::Buy(_))});
        },
        hud::Action::Buy(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){problem=funds.buy(&catalog[i]).err();},
+       hud::Action::Reach(goal)=>if let Some(scripts)=&mut scripts {
+        problem=scripts.stage().acquire(goal).err();
+        assets::train(&mut catalog,&schools,&scripts.stage().freeplay.levels);
+       },
        hud::Action::Sell(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){funds.sell(&catalog[i]);},
        hud::Action::Spawn(i,crew,to) if joined.is_some()=>if let Some(joined)=&mut joined {
         joined.ask(&Wish::Call{name:catalog[i].name.clone(),prototype:catalog[i].prototype.clone(),crew,near:[camera.target[0],camera.target[1]],to});

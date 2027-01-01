@@ -71,6 +71,8 @@ pub struct View<'a> {
  pub speaker:Option<(egui::TextureId,f32)>,
  /// What the mission wants done, each with whether it is, the seconds left of its countdown, and how it ended.
  pub objectives:Vec<(&'a str,bool)>,
+ /// What is to be done in the city of the campaign, each with whether it is and what it costs.
+ pub goals:Option<&'a [(String,bool,i64)]>,
  pub countdown:Option<(f64,Option<[f32;3]>)>,
  /// A count the mission shows, by its name in the scripts.
  pub tally:Option<(&'a str,i64)>,
@@ -113,6 +115,8 @@ pub enum Action {Skip,Pause,Menu,Quit,
  Host(String),Save(String),Load(PathBuf),Forget(PathBuf),Set(Settings),ShowUnit(usize),ShowIncident(usize),Look(Look),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
+ /// Buys what a goal of the city asks for.
+ Reach(usize),
  /// The answer to the question of the mission.
  Answer(bool),
  /// What the player did in a window a mod brought.
@@ -599,7 +603,7 @@ impl Hud {
   let (size,most,top,high)=LIST;
   let wanted=self.search.trim().to_lowercase();
   let fits=|unit:&UnitSpec|if wanted.is_empty(){unit.group==self.fleet}else{unit.name.to_lowercase().contains(&wanted)||unit.label.to_lowercase().contains(&wanted)};
-  let rows:Vec<usize>=(0..view.catalog.len()).filter(|&i|fits(&view.catalog[i])).collect();
+  let rows:Vec<usize>=(0..view.catalog.len()).filter(|&i|fits(&view.catalog[i])&&view.funds.is_none_or(|funds|funds.has(&view.catalog[i]))).collect();
   let last=rows.len().saturating_sub(most);
   self.first=self.first.min(last);
   let corner=ctx.screen_rect().min;

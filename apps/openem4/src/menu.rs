@@ -13,9 +13,11 @@ struct Source{name:String,
  root:PathBuf,
  /// The picture a mod shows itself with.
  icon:PathBuf,
- awards:Vec<String>,missions:Vec<Entry>,maps:Vec<Entry>}
-/// Maps nobody plays alone, by how their names begin: those of the multiplayer, what the editor saved and the picture behind
-/// the campaign.
+ awards:Vec<String>,missions:Vec<Entry>,maps:Vec<Entry>,
+ /// The city between the missions, which only the campaign leads to.
+ city:Option<Entry>}
+/// Maps nobody plays alone, by how their names begin: those of the multiplayer, what the editor saved and the city
+/// of the campaign.
 const LEFT_OUT:[&str;3]=["multiplayer","autosave","campaign"];
 
 /// The folder that keeps what openEM4 remembers of the player.
@@ -167,7 +169,7 @@ fn source(name:String,root:&Path)->Source{
  }).collect();
  // The training comes first, and the free play before maps that only have a file name.
  maps.sort_by_key(|entry|(entry.label!="Training",!entry.label.starts_with("Freies Spiel"),entry.label.to_lowercase()));
- Source{awards:awards(root,&won()),name,root:root.to_path_buf(),icon:root.join("e4mod.dds"),missions,maps}
+ Source{awards:awards(root,&won()),name,root:root.to_path_buf(),icon:root.join("e4mod.dds"),missions,maps,city:city(root).map(|map|Entry{label:"Ihre Stadt".into(),map})}
 }
 /// The game first, then its mods by name, each if it has something to play.
 fn sources(game:&Path)->Vec<Source>{
@@ -177,7 +179,7 @@ fn sources(game:&Path)->Vec<Source>{
  let mut own:Vec<Entry>=own_maps().and_then(|folder|fs::read_dir(folder).ok()).into_iter().flatten().flatten().map(|entry|entry.path()).filter(|map|map.extension().is_some_and(|kind|kind=="e4m"))
   .filter_map(|map|Some(Entry{label:map.file_stem()?.to_string_lossy().into_owned(),map})).collect();
  own.sort_by_key(|entry|entry.label.to_lowercase());
- let own=Source{name:OWN.into(),root:PathBuf::new(),icon:PathBuf::new(),awards:Vec::new(),missions:Vec::new(),maps:own};
+ let own=Source{name:OWN.into(),root:PathBuf::new(),icon:PathBuf::new(),awards:Vec::new(),missions:Vec::new(),maps:own,city:None};
  [source(GAME.into(),&game.join("Data")),own].into_iter().chain(mods).filter(|source|!source.missions.is_empty()||!source.maps.is_empty()).collect()
 }
 
@@ -186,7 +188,30 @@ pub fn next(map:&Path)->Option<PathBuf>{
  let (root,map)=(assets::data_root(map).ok()?,fs::canonicalize(map).ok()?);
  let mut missions=source(String::new(),&root).missions.into_iter().map(|mission|mission.map);
  missions.find(|mission|fs::canonicalize(mission).is_ok_and(|mission|mission==map))?;
- missions.next()
+ let next=missions.next()?;
+ // Who plays a mission again that he has won goes straight on.
+ Some(city(&root).filter(|_|ahead(&root).first().is_some_and(|first|scripts::city::leads_to(&root,first.index)&&map_of(&root,first.index).as_ref()==Some(&next))).unwrap_or(next))
+}
+/// The missions of the campaign that are not won yet.
+pub fn ahead(root:&Path)->Vec<assets::Mission>{
+ let won=won();
+ assets::campaign(root).into_iter().filter(|mission|!mission.tutorial&&assets::resolve_game_ref(root,&mission.map).and_then(|map|mark(&map)).is_none_or(|mark|!won.contains_key(&mark))).collect()
+}
+/// The map of a mission by its number.
+pub fn map_of(root:&Path,index:u32)->Option<PathBuf>{
+ let mission=assets::campaign(root).into_iter().find(|mission|!mission.tutorial&&mission.index==index)?;
+ assets::lookup_in_root(root,mission.map.rsplit_once(':').map_or(mission.map.as_str(),|(_,map)|map))
+}
+/// The map of the city between the missions, if the game or the mod has one.
+fn city(root:&Path)->Option<PathBuf>{assets::lookup_in_root(root,&format!("Maps/{}.e4m",scripts::city::CITY))}
+/// What the city before a mission is saved as.
+pub fn chapter(mission:u32)->String{format!("Kampagne {mission}")}
+/// Where the campaign goes on: in the city as it was saved, in the city before the next mission, or with the first mission.
+fn onward(root:&Path)->Option<(PathBuf,Option<PathBuf>)>{
+ let first=ahead(root).first().map(|mission|mission.index)?;
+ let Some(city)=city(root).filter(|_|scripts::city::leads_to(root,first)) else{return Some((map_of(root,first)?,None))};
+ let saved=games(&city).into_iter().find(|game|game.name==chapter(first)).map(|game|game.file);
+ Some((city,saved))
 }
 /// The arguments for a map or, without one, for the menu: those openEM4 was started with, less what belonged to the map before.
 pub(crate) fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:Option<&Path>)->Vec<String>{
@@ -358,11 +383,13 @@ struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Tog
  /// The map the player wants to change.
  edited:Option<PathBuf>,typed:String,sources:Vec<Source>,won:Won,settings:Settings,problem:Option<String>,
  /// The saved games of each map that was listed.
- kept:HashMap<PathBuf,Vec<Kept>>}
+ kept:HashMap<PathBuf,Vec<Kept>>,
+ /// Where the campaign goes on.
+ onward:Option<(PathBuf,Option<PathBuf>)>}
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
   let skin=Rc::new(game.as_deref().map_or_else(Skin::default,|game|Skin::menu(&game.join("Data"))));
-  Menu{page:Page::Main,quits:false,skin,behind:None,going:false,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
+  Menu{page:Page::Main,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"))),skin,behind:None,going:false,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
  /// Loads a map that is likely to be wanted. One at a time, as a large mod fills gigabytes of memory.
  fn prepare(&mut self,map:&Path,game:Option<&Path>){
@@ -487,7 +514,13 @@ impl Menu {
     ui.label("Quelltext: github.com/itshypax/openEM4");
    },
    page=>{egui::ScrollArea::vertical().auto_shrink([false;2]).id_source(format!("{page:?}")).show(ui,|ui|match page {
-    Page::Campaign=>if let Some(i)=game{self.entries(ui,i,true,wish);},
+    Page::Campaign=>if let Some(i)=game {
+     if self.onward.is_some() {
+      let button=self.skin.push(ui,"Kampagne fortsetzen").on_hover_text("Führt in deine Stadt, wo du die Ziele vor dem nächsten Einsatz erreichst, oder zum ersten Einsatz.");
+      if button.clicked(){wish.picked=self.onward.clone();}
+     }
+     self.entries(ui,i,true,wish);
+    },
     Page::Free=>{
      if let Some(i)=game{self.entries(ui,i,false,wish);}
      if let Some(i)=own{ui.strong(OWN);self.entries(ui,i,false,wish);}
@@ -546,7 +579,7 @@ impl Menu {
  /// The saved games of all maps.
  fn games(&mut self,ui:&mut egui::Ui,wish:&mut Wish){
   let mut none=true;
-  for source in &self.sources{for entry in source.missions.iter().chain(&source.maps) {
+  for source in &self.sources{for entry in source.missions.iter().chain(&source.maps).chain(&source.city) {
    let kept=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map));
    if kept.is_empty(){continue;}
    none=false;
@@ -701,7 +734,7 @@ mod tests {
  }
  #[test] fn the_buttons_of_the_game_lead_through_the_menu(){
   let entry=|name:&str|Entry{label:name.into(),map:format!("Maps/{name}.e4m").into()};
-  let source=|name:&str,missions:Vec<Entry>|Source{name:name.into(),root:PathBuf::new(),icon:PathBuf::new(),awards:Vec::new(),missions,maps:vec![entry("frei")]};
+  let source=|name:&str,missions:Vec<Entry>|Source{name:name.into(),root:PathBuf::new(),icon:PathBuf::new(),awards:Vec::new(),missions,maps:vec![entry("frei")],city:None};
   let skin=Skin::of(&[
    ("mainmenu",r#"<dialog><button id="startgame" x="259" y="251" width="156" height="43"/><button id="mods" x="259" y="440" width="156" height="43"/><button id="quit" x="604" y="440" width="156" height="43"/></dialog>"#),
    ("page",r#"<dialog><button id="btnCancel" x="649" y="502" width="145" height="35"/><button id="btnOk" x="234" y="502" width="145" height="35"/></dialog>"#)]);

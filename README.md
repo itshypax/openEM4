@@ -8,7 +8,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**90 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 8 of these 10 are done.
+**91 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 8 of these 10 are done.
 
 <img src="docs/progress/90.svg" width="640" alt="">
 
@@ -16,13 +16,13 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
-| [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **88 %** |
+| [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **89 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
-| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **95 %** |
+| [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
 
-- **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through. The city between the missions, with its goals and what can be bought there, is still missing.
+- **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through. Between them comes the city with its goals, purchases and courses; nobody has played that part through yet.
 - **Free play:** incidents happen by the lists of the game, on both maps.
 - **Multiplayer:** up to seven others join a running game over the network and command the same vehicles.
 - **Editor:** every map can be opened, changed and saved as a map of your own.
@@ -89,6 +89,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Hazardous materials with suits and decontamination; walls of houses keep them and a blast out | Open doors and windows let nothing through |
 | Gangsters, marksmen, riots, road blocks and water cannon | Vehicles that blow up keep their looks |
 | Scenes, budget, rating and awards of the campaign | |
+| City between the missions: goals, vehicles and courses to buy, missions started from the map of the region | What most courses do is a guess |
 
 ### Menus, sound, radio, saving
 

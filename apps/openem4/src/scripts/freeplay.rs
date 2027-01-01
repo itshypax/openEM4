@@ -1,6 +1,6 @@
 //! The events of the free play: which of those that `Specs/fp_params_endless.xml` lists happen when, what each does to the
 //! map and when it is over.
-use super::*;
+use super::{*,city::{self,City}};
 use crate::game::{Incident,FIRE as FIRE_SERVICE,POLICE,RESCUE,TECHNICAL};
 
 #[derive(Clone,Copy)]
@@ -146,6 +146,7 @@ const EVENTS:[(&str,&str,Kind);44]=[
  ("EFPZombie","Zombies",Kind::Zombies),
  ("EFPSylvester","Silvester",Kind::Fireworks),
 ];
+const TAME:[(&str,&str);3]=[("EFPRandomFireNoHouses","EFPRandomFire"),("EFPEventCigaretteNoHouses","EFPEventCigarette"),("EFPCarAccidentNoWater","EFPEventCarAccident")];
 const JAM:&str="Stau";
 const MISSED:&str="Vermisste Person";
 /// What the maps have ready for the events, by how the names begin. It is not to be seen before its event comes.
@@ -192,7 +193,7 @@ const HOURLY:[(&str,&str);11]=[("EFPRunningAmok","runningamok"),("EFPBomber","bo
  ("EFPDemonstration","demonstration"),("EFPPickpocketing","pickpocketing"),("EFPBecomingMurderer","murderer"),("EFPEventShopLifting","shoplifting"),("EFPBankRobbery","bankrobbery")];
 
 /// A file of parameters without what is commented out in it.
-fn plain(text:&str)->String{
+pub(super) fn plain(text:&str)->String{
  text.split("<!--").enumerate().map(|(i,part)|if i==0{part}else{part.split_once("-->").map_or("",|rest|rest.1)}).collect()
 }
 
@@ -262,13 +263,18 @@ pub struct FreePlay {
  /// Whether the map is one of the free play at all, also where no events are set.
  #[serde(default)]
  pub runs:bool,
+ /// What is to be done in the city of the campaign, and what its services have learnt so far.
+ #[serde(default)]
+ pub city:Option<City>,
+ #[serde(default)]
+ pub levels:Vec<(String,u32)>,
  /// How often events come, as a share of what the file says.
  #[serde(default)]
  haste:Option<f64>,
 }
 impl FreePlay {
  /// Reads the file of the events.
- fn read(text:&str)->FreePlay{
+ pub(super) fn read(text:&str)->FreePlay{
   let plain=plain(text);
   let value=|within:&str,key:&str|within.match_indices(&format!("<{key}")).map(|(at,start)|&within[at+start.len()..]).find(|rest|rest.starts_with(char::is_whitespace))
    .and_then(|rest|rest.split('>').next()?.split('"').nth(1).map(str::to_string));
@@ -277,7 +283,10 @@ impl FreePlay {
   play.last=play.between-number(&plain,"InitialEventWaitDuration").unwrap_or(5.0);
   let factor=number(&plain,"GlobalEventFrequencyFactor").unwrap_or(1.0);
   for (index,(name,..)) in EVENTS.iter().enumerate() {
-   let Some(block)=plain.split_once(&format!("<{name}>")).and_then(|(_,rest)|rest.split(&format!("</{name}>")).next()) else{continue};
+   // The city of the campaign has some that leave the houses or the water alone.
+   let tame=TAME.iter().find(|tame|tame.1==*name).map(|tame|tame.0);
+   let Some((at,block))=[Some(*name),tame].into_iter().flatten().find_map(|at|Some((at,plain.split_once(&format!("<{at}>"))?.1.split(&format!("</{at}>")).next()?))) else{continue};
+   if Some(at)==tame{play.facts.insert(format!("{name}.Tame"),1.0);}
    let rate=number(block,"AverageFrequency").unwrap_or(0.0)*factor;
    if number(block,"Enabled")==Some(0.0)||rate<=0.0{continue;}
    if let Some(drain)=number(block,"LifeDrain"){play.bleeding=drain;}
@@ -321,6 +330,7 @@ impl FreePlay {
 impl Stage {
  /// Gets a map ready for the free play.
  pub(super) fn freeplay(&mut self,map:&str){
+  if map.eq_ignore_ascii_case(city::CITY)&&self.city(){return;}
   let text=|file:&str|plain(&self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,file)).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default());
   let (own,common)=(text(&format!("Specs/fp_params_endless{}.xml",if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})),text("Specs/freeplayparameters.xml"));
   let funds=Funds::read(&own,&common,&text(&format!("Specs/freeplaybase{}.xml",if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})));
@@ -328,15 +338,20 @@ impl Stage {
   self.rails.cycle=[&own,&common].into_iter().find_map(|text|assets::attribute(text,0,"TrainCycle","value")?.trim().parse().ok());
   self.freeplay.funds=funds.filter(|_|!self.freeplay.rates.is_empty());
   self.freeplay.runs=true;
-  let seed=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|since|since.as_nanos() as u64);
-  // Spread over all bits: two starts a moment apart would else begin alike.
-  let seed=seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)|1;
-  self.freeplay.seed=seed;
+  let seed=self.sow();
   // What the file of this kind of game leaves out stands in the common one.
   self.freeplay.read_hours(if own.contains("<timezone "){&own}else{&common});
   if !self.weather.change(&own,seed){self.weather.change(&common,seed);}
  }
- fn play_events(&mut self,play:FreePlay){
+ /// Has the events come in another order each time.
+ pub(super) fn sow(&mut self)->u64{
+  let seed=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1,|since|since.as_nanos() as u64);
+  // Spread over all bits: two starts a moment apart would else begin alike.
+  let seed=seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)|1;
+  self.freeplay.seed=seed;
+  seed
+ }
+ pub(super) fn play_events(&mut self,play:FreePlay){
   // A script may have said how often they come before the file is read.
   self.freeplay=FreePlay{haste:self.freeplay.haste,..play};
   // Mods with calls of their own switch all of them off, and may use the names for something else.
@@ -368,12 +383,14 @@ impl Stage {
   let dt=std::mem::take(&mut self.freeplay.since);
   self.act();
   self.look_after();
+  self.strive();
   let (lightning,hour)=(self.weather.lightning(),self.hour());
   self.account(hour);
   let play=&mut self.freeplay;
   play.last+=dt;
   play.calm=if play.incidents.is_empty(){play.calm+dt}else{0.0};
-  let rates:Vec<f64>=play.rates.iter().map(|rate|if matches!(EVENTS[rate.0].2,Kind::Lightning){rate.1*lightning}else{rate.1*play.hourly(rate.0,hour)}*play.haste()).collect();
+  if play.city.as_ref().is_some_and(|city|play.incidents.len()>=city.most()){return;}
+  let rates:Vec<f64>=play.rates.iter().map(|rate|if play.city.as_ref().is_some_and(|city|city.had(EVENTS[rate.0].0)){0.0}else if matches!(EVENTS[rate.0].2,Kind::Lightning){rate.1*lightning}else{rate.1*play.hourly(rate.0,hour)}*play.haste()).collect();
   let all:f64=rates.iter().sum();
   if all<=0.0||play.last<play.between||play.calm<play.idle&&play.random()>=all*dt/600.0{return;}
   // Some cannot happen: every crash was had, or nobody is about.
@@ -403,7 +420,7 @@ impl Stage {
  }
  /// Passers-by who have nothing to do with any incident yet.
  fn passers(&self)->Vec<u64>{
-  self.standing().filter(|person|person.role==CIVILIAN&&!person.yours&&person.house.is_none()&&person.guard.is_none()&&!person.arrested&&!person.fleeing&&!self.freeplay.involved(person.id)).map(|person|person.id).collect()
+  self.standing().filter(|person|person.role==CIVILIAN&&!person.yours&&person.house.is_none()&&person.guard.is_none()&&!person.arrested&&!person.fleeing&&!self.freeplay.involved(person.id)&&self.about(person.position)).map(|person|person.id).collect()
  }
  fn strike(&mut self,id:u64,drain:f64){
   let Some(person)=self.thing_mut(id) else{return};
@@ -426,6 +443,16 @@ impl Stage {
  }
  /// Sets something on fire near a parked car.
  fn burn(&mut self,takes:impl Fn(&Thing)->bool)->Option<u64>{
+  if self.freeplay.city.as_ref().is_some_and(City::zoned) {
+   // Few cars of the whole city are near the areas, so what is in them is looked at first.
+   let cars:Vec<[f64;3]>=self.freeplay.cars.iter().filter_map(|&car|Some(self.thing(car)?.position)).collect();
+   let mut near:Vec<u64>=self.things().filter(|thing|!thing.hidden&&thing.burnt==0&&!thing.burning()&&takes(thing)&&self.about(thing.position)&&cars.iter().any(|&car|distance(car,thing.position)<NEAR)&&!self.freeplay.involved(thing.id)).map(|thing|thing.id).collect();
+   while !near.is_empty() {
+    let id=near.swap_remove((self.freeplay.random()*near.len() as f64) as usize);
+    if self.kindle(id){return Some(id);}
+   }
+   return None;
+  }
   for _ in 0..16 {
    let car=self.freeplay.pick(&self.freeplay.cars.clone())?;
    let Some(site)=self.thing(car).map(|car|car.position) else{continue};
@@ -435,6 +462,8 @@ impl Stage {
   }
   None
  }
+ /// Whether events may happen here.
+ fn about(&self,at:[f64;3])->bool{self.freeplay.city.as_ref().is_none_or(|city|city.covers(&self.areas,at))}
  fn kindle(&mut self,id:u64)->bool{
   // Cars have only places that hand no fire on.
   let Some((at,material))=self.fire_places(id).iter().enumerate().filter(|(_,place)|place.material.hottest>0.0).max_by_key(|(at,place)|(place.linked,std::cmp::Reverse(*at))).map(|(at,place)|(at,place.material)) else{return false};
@@ -519,7 +548,7 @@ impl Stage {
  /// Has a parked car smoke until it blows up.
  fn spoil(&mut self)->Option<u64>{
   let mut parked=self.freeplay.cars.clone();
-  parked.retain(|&id|self.thing(id).is_some_and(|car|!car.yours&&!car.hidden&&car.burnt==0&&car.smoking.is_none())&&!self.freeplay.involved(id)&&self.method(id,"IsCivilCar",&[]).is_some_and(|civil|civil.truth()));
+  parked.retain(|&id|self.thing(id).is_some_and(|car|!car.yours&&!car.hidden&&car.burnt==0&&car.smoking.is_none()&&self.about(car.position))&&!self.freeplay.involved(id)&&self.method(id,"IsCivilCar",&[]).is_some_and(|civil|civil.truth()));
   let car=self.freeplay.pick(&parked)?;
   let (now,fuse)=(self.seconds,self.freeplay.fuse*(0.5+self.freeplay.random()));
   let thing=self.thing_mut(car)?;
@@ -812,7 +841,8 @@ impl Stage {
     things.push(who);
    },
    Kind::Fire(kinds,inside)=>{
-    let what=self.burn(|thing|kinds.contains(&thing.kind))?;
+    let tame=self.freeplay.fact(&format!("{name}.Tame"),0.0)>0.0;
+    let what=self.burn(|thing|kinds.contains(&thing.kind)&&!(tame&&matches!(thing.kind,HOUSE|OPEN_HOUSE)))?;
     things.push(what);
     let within:Vec<u64>=self.standing().filter(|person|inside&&person.house==Some(what)).map(|person|person.id).collect();
     for person in within{if self.freeplay.random()<0.5{self.strike(person,self.freeplay.bleeding);things.push(person);}}
@@ -828,7 +858,8 @@ impl Stage {
      let (kind,rest)=name.split_once('_')?;
      matches!(kind,"ccar"|"ccard"|"ccarp").then(||rest.trim_end_matches(char::is_alphabetic).to_string())
     };
-    let mut ready:Vec<String>=self.things().filter(|thing|thing.hidden&&thing.begins("ccar_")).filter_map(number).collect();
+    let dry=self.freeplay.fact(&format!("{name}.Tame"),0.0)>0.0;
+    let mut ready:Vec<String>=self.things().filter(|thing|thing.hidden&&thing.begins("ccar_")&&self.about(thing.position)&&!(dry&&self.in_water(thing.position))).filter_map(number).collect();
     ready.sort();
     let chosen=ready.get((self.freeplay.random()*ready.len() as f64) as usize)?.clone();
     scene=self.things().filter(|thing|number(thing).as_deref()==Some(&chosen)).map(|thing|thing.id).collect();
@@ -867,7 +898,7 @@ impl Stage {
    },
    Kind::Theft(house)=>{
     let at=if house.is_empty(){let victim=self.freeplay.pick(&self.passers())?;self.thing(victim)?.position}else{
-     let robbed:Vec<u64>=self.things().filter(|thing|thing.is_named(house)).map(|thing|thing.id).collect();
+     let robbed:Vec<u64>=self.things().filter(|thing|thing.is_named(house)&&self.about(thing.position)).map(|thing|thing.id).collect();
      let robbed=self.freeplay.pick(&robbed)?;
      self.entrance(robbed,true,GRASP)?
     };
@@ -1243,6 +1274,15 @@ impl Stage {
   }
   if escaped{self.tell("Der Täter ist entkommen.".into());}
   for kind in solved {
+   if let Some(mut city)=self.freeplay.city.take() {
+    if let Some((event,worth))=EVENTS.iter().find(|event|event.1==kind).and_then(|event|Some((event.0,*self.freeplay.facts.get(&format!("{}.ResolveValue",event.0))? as i64))) {
+     city.dealt(event);
+     if let Some(funds)=&mut self.freeplay.funds{funds.earn(worth);}
+     self.tell_filled("ID_CAMP_CREDITS",&[&worth.to_string(),kind]);
+    }
+    self.freeplay.city=Some(city);
+    continue;
+   }
    let points=EVENTS.iter().find(|event|event.1==kind).and_then(|event|Some(self.freeplay.funds.as_mut()?.solved(event.0))).unwrap_or(0);
    if points>0{self.tell_filled("ID_FREEPLAY_POINTS",&[&points.to_string(),kind]);}
   }
@@ -1395,6 +1435,25 @@ mod tests {
   let (open,points,told)=ends(true,|person|person.dead=true);
   assert_eq!((open,points),(0,0));
   assert!(told.is_none_or(|told|!told.contains("Punkte")));
+ }
+ #[test] fn the_city_pays_for_what_is_dealt_with_and_has_events_in_its_areas_only(){
+  let mut stage=crowded();
+  stage.add(Thing::new(30,"stw","",VEHICLE,[0.0;3]));
+  stage.thing_mut(30).unwrap().yours=true;
+  stage.strings.insert("id_camp_credits".into(),"%d Credits: %s".into());
+  stage.freeplay.funds=Some(Funds::city(100,0,Vec::new()));
+  stage.freeplay.city=Some(City::default());
+  stage.freeplay.facts.insert("EFPRowdy.ResolveValue".into(),2500.0);
+  stage.happen(event("EFPRowdy")).unwrap();
+  let who=stage.freeplay.incidents[0].things[0];
+  stage.look_after();
+  stage.thing_mut(who).unwrap().arrested=true;
+  stage.thing_mut(who).unwrap().inside=Some(5);
+  stage.look_after();
+  assert_eq!((stage.freeplay.funds.as_ref().unwrap().budget,stage.messages.last().map(String::as_str)),(2600,Some("2500 Credits: Randalierer")));
+  assert!(!stage.passers().is_empty());
+  stage.freeplay.city=Some(City::nowhere());
+  assert!(stage.passers().is_empty());
  }
  #[test] fn a_bomb_ticks_until_somebody_sees_to_it(){
   let mut stage=crowded();

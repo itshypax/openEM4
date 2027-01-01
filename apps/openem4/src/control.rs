@@ -19,7 +19,7 @@ const POINTED:Color32=Color32::from_rgb(255,176,0);
 const SOLVED:Color32=Color32::from_rgb(80,255,80);
 
 #[derive(Clone,Copy,Debug,PartialEq)]
-enum Tab{Briefing,Tasks,Map,Tips}
+enum Tab{Briefing,Goals,Tasks,Map,Tips}
 struct Row{done:Option<bool>,text:String,state:String,colour:Color32,tip:String,incident:Option<usize>}
 #[derive(Default)]
 pub struct Control{open:bool,tab:Option<Tab>,
@@ -90,10 +90,11 @@ impl Control {
   if view.fresh!=self.waits{(self.waits,self.open,self.tab)=(view.fresh,view.fresh,Some(if view.fresh{Tab::Briefing}else{Tab::Tasks}));}
   let mut tabs=Vec::new();
   if view.briefing.is_some(){tabs.push((Tab::Briefing,"Einsatzbefehl"));}
+  if view.goals.is_some(){tabs.push((Tab::Goals,"Ziele"));}
   tabs.push((Tab::Tasks,if view.briefing.is_some()||!view.objectives.is_empty(){"Aufgaben"}else{"Ereignisse"}));
-  if view.site.is_some(){tabs.push((Tab::Map,"Landkarte"));}
+  if view.site.is_some()||view.goals.is_some(){tabs.push((Tab::Map,"Landkarte"));}
   if !view.tips.is_empty(){tabs.push((Tab::Tips,"Tipps"));}
-  let tab=self.tab.filter(|tab|tabs.iter().any(|known|known.0==*tab)).unwrap_or(Tab::Tasks);
+  let tab=self.tab.filter(|tab|tabs.iter().any(|known|known.0==*tab)).unwrap_or(if view.goals.is_some(){Tab::Goals}else{Tab::Tasks});
   let above=if self.open{0.0}else if self.line.is_empty(){EDGE}else{LINE};
   let above=ctx.animate_value_with_time(egui::Id::new("control display"),above,0.25);
   let screen=ctx.screen_rect();
@@ -106,7 +107,21 @@ impl Control {
    if let Some(number)=name.strip_prefix("btn").and_then(|number|number.parse::<usize>().ok()) {
     return tabs.get(number.wrapping_sub(1)).map_or(Show::hidden(true),|known|Show{on:known.0==tab,text:Some(known.1.into()),..Show::default()});
    }
+   if let Some((part,(text,done,price)))=name.strip_prefix("q_").filter(|_|tab==Tab::Goals).and_then(|name|{
+    let (part,number)=name.split_at(name.find(|c:char|c.is_ascii_digit())?);
+    Some((part,view.goals?.get(number.parse::<usize>().ok()?)?))
+   }) {
+    return match part {
+     "button"=>Show::on(*done),
+     "text"=>Show::text(text),
+     _=>{
+      let poor=view.funds.is_none_or(|funds|funds.budget<*price);
+      Show{hidden:*done||*price==0,off:poor,tip:poor.then(||skin.word("ID_CAMP_QUESTBUY_TIPP","Dafür reicht das Budget nicht.").to_string()),..Show::default()}
+     },
+    };
+   }
    match name {
+    "boxQuests"=>Show::hidden(tab!=Tab::Goals),
     "btnOpen"=>Show{hidden:open,glows:view.blinks("tasks"),..Show::default()},
     "btnClose"=>Show{hidden:!open,glows:view.fresh,..Show::default()},
     "map_Box"=>Show::hidden(tab!=Tab::Map),
@@ -136,10 +151,19 @@ impl Control {
       ui.label(egui::RichText::new(shown).font(bold(11.0*scale)).color(Color32::WHITE));
      });
     },
+    // The file has all of it.
+    Tab::Goals=>{},
     Tab::Tips=>scroll(ui,skin,field,scale,"tips",|ui|{ui.label(egui::RichText::new(view.tips).font(bold(11.0*scale)).color(Color32::WHITE));}),
     Tab::Map=>if let Some((site,area))=view.site.zip(place("map_Box")) {
      let at=area.min+Vec2::from(site)*scale;
-     if let Some(point)=skin.picture(ui.ctx(),"mod:UI/Game/Map/Point_nos3tc.dds"){point.lay(ui.painter(),Rect::from_min_size(at,Vec2::splat(4096.0)),scale,Color32::WHITE);}
+     // The mission that waits blinks until it is clicked.
+     let waits=view.goals.is_some();
+     let lit=waits&&ui.input(|input|input.time).fract()<0.5;
+     if let Some(point)=skin.picture(ui.ctx(),&format!("mod:UI/Game/Map/Point{}_nos3tc.dds",if lit{"_ov"}else{""})){point.lay(ui.painter(),Rect::from_min_size(at,Vec2::splat(4096.0)),scale,Color32::WHITE);}
+     if waits {
+      ui.ctx().request_repaint();
+      if ui.interact(Rect::from_min_size(at,Vec2::splat(16.0*scale)).expand(4.0*scale),egui::Id::new("mission ahead"),Sense::click()).on_hover_text("Ein Klick startet den Einsatz.").clicked(){actions.push(Action::Next);}
+     }
      let title=view.briefing.map_or("",|briefing|briefing.0);
      // A name near the right edge goes to the other side of its point.
      let (align,x)=if site[0]>380.0{(Align2::RIGHT_CENTER,-3.0)}else{(Align2::LEFT_CENTER,19.0)};
@@ -168,6 +192,7 @@ impl Control {
     "btnOpen"=>self.open=true,
     "btnClose" if view.fresh=>actions.push(Action::Pause),
     "btnClose"=>self.open=false,
+    path if path.contains("q_buy")=>if let Some(goal)=path.rsplit("q_buy").next().and_then(|number|number.parse().ok()){actions.push(Action::Reach(goal));},
     path=>if let Some(known)=path.strip_prefix("btn").and_then(|number|tabs.get(number.parse::<usize>().ok()?.checked_sub(1)?)){self.tab=Some(known.0);},
    }
   }

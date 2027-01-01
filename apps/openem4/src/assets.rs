@@ -2,7 +2,7 @@
 use std::{collections::{HashMap,HashSet},fs,path::{Path,PathBuf},sync::{atomic::{AtomicUsize,Ordering},Arc,RwLock},time::{Duration,Instant}};
 use em4_formats::{dds,e4p_assembly::{self,Attachment},skeletal,v3o_mesh::{self,Frame,Mesh,Shine,Vertex},v3o_packed};
 
-pub fn is_mod_root(root:&Path)->bool{
+fn is_mod_root(root:&Path)->bool{
  root.parent().and_then(|p|p.file_name()).is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("Mods"))
 }
 /// The original game's `Data` directory that a mod falls back to.
@@ -414,6 +414,30 @@ pub fn single_animations(root:&Path)->HashSet<String>{
 fn single(text:&str)->HashSet<String>{
  text.match_indices("<animation ").filter(|&(at,_)|attribute(text,at,"animation","mode")==Some("0")).filter_map(|(at,_)|attribute(text,at,"animation","name")).map(str::to_lowercase).collect()
 }
+/// A kind of person: the id of its unit, the folder that is under, and its prototypes for each level of training.
+pub struct School{id:String,group:String,ranks:Vec<String>}
+pub fn schools(root:&Path)->Vec<School>{
+ [Some(root.to_path_buf()),base_data(root)].into_iter().flatten().map(|data|sheets(&data,"Personnel").into_iter().filter_map(|(unit,text)|{
+  let text=text?;
+  let list=text.split_once("<prototypes>")?.1.split("</prototypes>").next()?;
+  let ranks:Vec<String>=list.match_indices("<prototype ").filter_map(|(at,_)|attribute(list,at,"prototype","name")).map(str::to_string).collect();
+  Some(School{id:attribute(&text,0,"unit","id")?.into(),group:unit.parent()?.file_name()?.to_string_lossy().into_owned(),ranks})
+ }).collect::<Vec<_>>()).find(|found|!found.is_empty()).unwrap_or_default()
+}
+/// The folders of the services that learn something together, by what the campaign calls them. All others are single units.
+const TRAINED:[(&str,&str);4]=[("FIRE DEPT","Fire Department"),("AMBULANCE","Ambulance"),("POLICE","Police"),("THW","TEC")];
+/// Has those who come with the vehicles be as well trained as their services are.
+pub fn train(catalog:&mut [UnitSpec],schools:&[School],levels:&[(String,u32)]){
+ let learned:Vec<(&School,Vec<u32>)>=schools.iter().map(|school|(school,levels.iter().filter(|(who,_)|who.eq_ignore_ascii_case(&school.id)
+  ||TRAINED.iter().any(|(name,group)|name==who&&group.eq_ignore_ascii_case(&school.group))).map(|known|known.1).collect::<Vec<u32>>())).filter(|known|!known.1.is_empty()).collect();
+ for UnitSpec{crew,choices,skills,..} in catalog {
+  for prototype in crew.iter_mut().chain(choices.iter_mut().map(|choice|&mut choice.1)) {
+   let Some((school,levels))=learned.iter().find(|(school,_)|school.ranks.iter().any(|rank|rank.eq_ignore_ascii_case(prototype))) else{continue};
+   if let Some(rank)=levels.iter().max().and_then(|&level|school.ranks.get(level as usize)){prototype.clone_from(rank);}
+   skills.insert(prototype.clone(),levels.clone());
+  }
+ }
+}
 /// A vehicle the player can call, as a unit file of the game describes it.
 #[derive(Clone,Debug,Default,PartialEq)]
 pub struct UnitSpec {pub name:String,
@@ -429,6 +453,8 @@ pub struct UnitSpec {pub name:String,
  pub price:i64,
  /// How many it seats and how many it carries besides them. The prototypes of the base game leave this to the unit file.
  pub places:[i64;2],
+ /// The levels of training of those who ride in it, by their prototypes.
+ pub skills:HashMap<String,Vec<u32>>,
  /// The prototype of the vehicle that rides on it, which the player does not call by itself, and the places of that.
  pub load:Option<(String,[i64;2])>}
 impl UnitSpec {
@@ -444,37 +470,48 @@ pub fn units(root:&Path)->Vec<UnitSpec>{units_of(root,None)}
 /// own in its prototypes, down to the call signs of its vehicles.
 pub fn labels(root:&Path)->HashMap<String,String>{
  if is_mod_root(root){return HashMap::new();}
- units(root).into_iter().flat_map(|unit|unit.choices.into_iter().map(|(label,prototype,_)|(prototype,label)).chain([(unit.prototype,unit.name)]))
-  .map(|(prototype,label)|(prototype.to_lowercase(),label)).collect()
+ let mut labels:HashMap<String,String>=units(root).into_iter().flat_map(|unit|unit.choices.into_iter().map(|(label,prototype,_)|(prototype,label)).chain([(unit.prototype,unit.name)]))
+  .map(|(prototype,label)|(prototype.to_lowercase(),label)).collect();
+ // Whoever has learnt something looks different but is called the same.
+ for school in schools(root) {
+  let Some(label)=school.ranks.iter().find_map(|rank|labels.get(&rank.to_lowercase())).cloned() else{continue};
+  for rank in &school.ranks{labels.entry(rank.to_lowercase()).or_insert_with(||label.clone());}
+ }
+ labels
 }
 /// The vehicles that can be had in the mission of this number. A mod whose units know no missions offers all of them.
 pub fn mission_units(root:&Path,index:u32)->Vec<UnitSpec>{
  let some=units_of(root,Some(index));
  if some.is_empty(){units(root)}else{some}
 }
-fn units_of(root:&Path,mission:Option<u32>)->Vec<UnitSpec>{
- fn folders(dir:&Path)->Vec<PathBuf>{
-  let mut found:Vec<PathBuf>=fs::read_dir(dir).into_iter().flatten().flatten().map(|e|e.path()).filter(|p|p.is_dir()).collect();
-  found.sort_by_key(|p|p.file_name().map(|n|n.to_string_lossy().to_lowercase()));
-  found
- }
- let sheet=|unit:&Path|fs::read_dir(unit).into_iter().flatten().flatten().map(|e|e.path())
-  .find(|p|p.file_name().is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("unit.xml"))).and_then(|p|read_text(&p).ok());
+fn folders(dir:&Path)->Vec<PathBuf>{
+ let mut found:Vec<PathBuf>=fs::read_dir(dir).into_iter().flatten().flatten().map(|e|e.path()).filter(|p|p.is_dir()).collect();
+ found.sort_by_key(|p|p.file_name().map(|n|n.to_string_lossy().to_lowercase()));
+ found
+}
+/// The units of a kind, each with its folder and what its file says.
+fn sheets(data:&Path,kind:&str)->Vec<(PathBuf,Option<String>)>{
  let child=|dir:&Path,name:&str|folders(dir).into_iter().find(|p|p.file_name().is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case(name)));
+ let Some(dir)=child(data,"Units").and_then(|units|child(&units,kind)) else{return Vec::new()};
+ let units:Vec<PathBuf>=folders(&dir).iter().flat_map(|group|folders(group)).collect();
+ // There are hundreds of these small files.
+ let read=on_all_cores(&units,|unit|fs::read_dir(unit).into_iter().flatten().flatten().map(|e|e.path())
+  .find(|p|p.file_name().is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("unit.xml"))).and_then(|p|read_text(&p).ok()));
+ units.into_iter().zip(read).collect()
+}
+fn units_of(root:&Path,mission:Option<u32>)->Vec<UnitSpec>{
  let texts=[base_data(root),Some(root.to_path_buf())].into_iter().flatten().filter_map(|data|resolve_game_ref(&data,"Lang/de/infotexts.xml"))
   .filter_map(|file|read_text(&file).ok()).flat_map(|text|crate::scripts::strings(&text)).collect::<HashMap<_,_>>();
  let label=|id:&str|texts.get(&format!("id_name_{}",id.to_lowercase())).cloned().unwrap_or_else(||id.to_string());
  for data in [Some(root.to_path_buf()),base_data(root).filter(|base|base!=root)].into_iter().flatten() {
-  let Some(vehicles)=child(&data,"Units").and_then(|units|child(&units,"Vehicles")) else{continue};
-  // There are hundreds of these small files.
-  let sheets=|dir:PathBuf|{let units:Vec<PathBuf>=folders(&dir).iter().flat_map(|group|folders(group)).collect();let read=on_all_cores(&units,|unit|sheet(unit));units.into_iter().zip(read)};
-  let persons=child(&data,"Units").and_then(|units|child(&units,"Personnel")).map_or(HashMap::new(),|dir|sheets(dir).filter_map(|(_,text)|{
+  let vehicles=sheets(&data,"Vehicles");
+  let persons=sheets(&data,"Personnel").into_iter().filter_map(|(_,text)|{
    let text=text?;
    let freeplay=text.find("<freeplay").unwrap_or(0);
    Some((attribute(&text,0,"unit","id")?.to_string(),(attribute(&text,freeplay,"prototype","name")?.to_string(),count(&text[freeplay..],"price"))))
-  }).collect::<HashMap<_,_>>());
+  }).collect::<HashMap<_,_>>();
   let mut found=Vec::new();
-  for (unit,text) in sheets(vehicles) {
+  for (unit,text) in vehicles {
    let (Some(text),Some(group))=(text,unit.parent()) else{continue};
    // Campaign and freeplay may name different prototypes and prices.
    let freeplay=text.find("<freeplay").unwrap_or(0);
@@ -491,7 +528,7 @@ fn units_of(root:&Path,mission:Option<u32>)->Vec<UnitSpec>{
     found.push(UnitSpec{name:name.to_string(),label:label(name),group:group.file_name().unwrap_or_default().to_string_lossy().into_owned(),prototype:prototype.to_string(),
      crew:usual.iter().filter_map(|id|Some(persons.get(*id)?.0.clone())).collect(),
      choices:all.iter().filter_map(|id|{let (prototype,price)=persons.get(*id)?.clone();Some((label(id),prototype,price))}).collect(),price:count(&text[from..],"price"),
-     places:["space","loadspace"].map(|tag|count(&text[from..],tag)),load:None});
+     places:["space","loadspace"].map(|tag|count(&text[from..],tag)),skills:HashMap::new(),load:None});
    }
   }
   let mut kinds:Vec<Option<i64>>=on_all_cores(&found,|unit|resolve_game_ref(root,&unit.prototype).and_then(|file|fs::read(file).ok()).and_then(|bytes|e4p_assembly::task_type(&bytes)).map(i64::from));
@@ -635,6 +672,18 @@ mod tests {
   assert_eq!([super::script_of(text,"m10"),super::script_of(text,"m1")],[Some("mod:Scripts/Game/Mission/10.script"),None]);
  }
  use super::*;
+ #[test] fn training_puts_others_into_the_vehicles_of_a_service(){
+  let school=|id:&str,group:&str|School{id:id.into(),group:group.into(),ranks:["plain","plain","coat","coat2"].map(|rank|format!("{id}_{rank}")).to_vec()};
+  let schools=[school("FM","Fire Department"),school("SHOOTER","Police")];
+  let mut catalog=[UnitSpec{crew:vec!["FM_plain".into(),"dog".into()],choices:vec![("Mann".into(),"FM_plain".into(),5)],..UnitSpec::default()},UnitSpec{crew:vec!["SHOOTER_plain".into()],..UnitSpec::default()}];
+  let learnt=[("FIRE DEPT".to_string(),1),("FIRE DEPT".to_string(),2)];
+  // Nothing changes when it is done again.
+  for _ in 0..2{train(&mut catalog,&schools,&learnt);}
+  assert_eq!((&catalog[0].crew[..],catalog[0].choices[0].1.as_str()),(&["FM_coat".to_string(),"dog".to_string()][..],"FM_coat"));
+  assert_eq!((catalog[0].skills.get("FM_coat"),catalog[1].crew[0].as_str()),(Some(&vec![1,2]),"SHOOTER_plain"));
+  train(&mut catalog,&schools,&[("SHOOTER".to_string(),3)]);
+  assert_eq!(catalog[1].crew[0],"SHOOTER_coat2");
+ }
  /// Builds Data/ and Mods/Test/ trees in a temp folder.
  fn tree(name:&str)->PathBuf{
   let base=std::env::temp_dir().join(format!("openem4_assets_{name}_{}",std::process::id()));

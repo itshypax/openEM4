@@ -10,6 +10,14 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  let started=Instant::now();
  let mut scripts=Scripts::load(&assets::data_root(path)?,&map,path);
  println!("{} commands and {} texts loaded in {:.1} s",scripts.commands(),scripts.stage().strings.len(),started.elapsed().as_secs_f32());
+ // The city of the campaign, before the mission of this number.
+ if let Some(chapter)=env::args().nth(3).and_then(|number|number.parse().ok()){if !scripts.stage().prepare(chapter){return Err("no such chapter".into());}
+  let root=assets::data_root(path)?;
+  let mut catalog=assets::mission_units(&root,chapter);
+  let stage=scripts.stage();
+  assets::train(&mut catalog,&assets::schools(&root),&stage.freeplay.levels);
+  for unit in &catalog{println!("vehicle: {}{} with {:?}, learnt {:?}",unit.name,if stage.freeplay.funds.as_ref().is_some_and(|funds|funds.has(unit)){""}else{", to be bought,"},unit.crew,unit.skills);}
+ }
  scripts.start();
  for _ in 0..(seconds*10.0) as usize {
   scripts.update();
@@ -22,6 +30,9 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  for line in &stage.log{println!("log: {line}");}
  for line in &stage.messages{println!("told the player: {line}");}
  for objective in &stage.objectives{println!("objective: {} ({})",objective.text,if objective.done{"done"}else{"open"});}
+ for (text,done,price) in stage.goals(){println!("goal: {text} ({}, {price})",if done{"done"}else{"open"});}
+ for incident in &stage.freeplay.incidents{println!("event: {} at {:.0?}",incident.kind,incident.at);}
+ if let Some(funds)=&stage.freeplay.funds{println!("budget: {}, learnt before: {:?}",funds.budget,stage.freeplay.levels);}
  let mut changes=BTreeMap::new();
  for change in &stage.changes {
   let kind=match change{Change::Created(_)=>"created",Change::Moved(_)=>"moved",Change::Water=>"waters",Change::Child(_)=>"parts switched",Change::Hidden(_)=>"hidden or shown",Change::Deleted(_)=>"deleted",Change::Sent(_)=>"sent",Change::Ground(_)=>"terrain changed"};

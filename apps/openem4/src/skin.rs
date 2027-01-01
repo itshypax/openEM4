@@ -171,8 +171,6 @@ impl Show {
 /// What the player clicked, with the left button or the right.
 pub struct Click{pub path:String,pub right:bool}
 
-/// The window of the supervisor as the game has it, by the holes in its picture.
-const SCREEN:&str=r#"<dialog id="supervisor" width="222" height="161"><button id="btnOpenClose" x="0" y="42" width="13" height="77"><normal image="mod:UI/Game/openclose_right_small_on.dds"/><highlighted image="mod:UI/Game/openclose_right_small_ov.dds"/><pressed image="mod:UI/Game/openclose_right_small_cl.dds"/></button><staticbitmap id="supervisor" x="39" y="20" width="160" height="120"/><staticbitmap id="background" image="mod:UI/Game/Supervisor/background.dds" width="256" height="256"/></dialog>"#;
 #[derive(Default)]
 pub struct Skin{root:PathBuf,own:RefCell<HashMap<String,Option<Rc<Item>>>>,
  /// Where the windows of mods can be clicked. The map keeps the clicks between that, as some of them cover the whole screen.
@@ -225,11 +223,6 @@ impl Skin {
   let texts=Self::texts(root);
   let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
    ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),DEVICE[0],DEVICE[1]]);
-  // Installers of mods write their own frame over the one of the game, whose pictures they leave where they are.
-  if !assets::is_mod_root(root)&&dialogs.get("supervisor").and_then(|dialog|dialog.find("background")).is_some_and(|back|!back.look.image.to_lowercase().ends_with("/background.dds"))
-   &&assets::resolve_game_ref(root,"mod:UI/Game/Supervisor/background.dds").is_some() {
-   dialogs.extend(read(SCREEN,&file,&texts).map(|dialog|("supervisor",dialog)));
-  }
   // The game has the third camera button above the map and not beside the other two.
   if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {
    let row=buttons.inside.iter().find(|item|item.id=="radar_position1").map(|item|item.at.y);
@@ -332,7 +325,9 @@ impl Skin {
  pub fn picture(&self,ctx:&egui::Context,path:&str)->Option<Picture>{
   if path.is_empty(){return None;}
   if let Some(known)=self.pictures.borrow().get(path){return known.clone();}
-  let file=assets::resolve_game_ref(&self.root,path).or_else(||Some(PathBuf::from(path)).filter(|file|file.is_absolute()));
+  // The window of the supervisor names the picture of its frame without the ending.
+  let bare=||(!path.rsplit('/').next().unwrap_or(path).contains('.')).then(||assets::resolve_game_ref(&self.root,&format!("{path}.dds"))).flatten();
+  let file=assets::resolve_game_ref(&self.root,path).or_else(bare).or_else(||Some(PathBuf::from(path)).filter(|file|file.is_absolute()));
   let picture=file.and_then(|file|assets::decode_image(&file).ok()).and_then(|(width,height,pixels)|{
    let seen=|(at,pixel):(usize,&[u8])|(pixel[3]>8).then_some((at as u32%width,at as u32/width));
    let used=pixels.chunks_exact(4).enumerate().filter_map(seen).fold(Rect::NOTHING,|used,(x,y)|used.union(Rect::from_min_size(pos2(x as f32,y as f32),vec2(1.0,1.0))));

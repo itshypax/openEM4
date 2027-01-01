@@ -80,6 +80,7 @@ impl Stage {
  }
  /// How fast somebody goes who is on a path, in units a second.
  pub fn stride(&self,id:u64)->Option<f64>{
+  if self.thing(id).is_some_and(|thing|thing.skills.contains(&1)){return Some(f64::from(crate::world::PERSON_SPEED)*super::FIT);}
   let path=self.thing(id).filter(|thing|!thing.fleeing)?.line()?;
   self.courses.get(path).map(|course|f64::from(course.1)*METRE).filter(|speed|*speed>0.0)
  }

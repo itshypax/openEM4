@@ -20,6 +20,9 @@ pub struct Funds {pub budget:i64,pub points:i64,
  /// In a mission there are as many as the money is for, and none are bought.
  owned:Option<HashMap<String,usize>>,
  pub out:HashMap<u64,String>,
+ /// The units that have to be bought before they can be called.
+ #[serde(default)]
+ locked:Vec<String>,
  hour:f64}
 
 /// What calling a vehicle comes to: how many wait at the station, what one with its usual crew costs to send,
@@ -39,9 +42,18 @@ impl Funds {
   let owned=base.match_indices("<vehicle ").filter_map(|(at,_)|Some((assets::attribute(base,at,"vehicle","prototype")?.to_lowercase(),assets::attribute(base,at,"vehicle","count")?.trim().parse().ok()?))).collect();
   let whole=|name:&str|value(name).map(|value|value as i64);
   Some(Funds{budget,points:0,most:whole("MaxBudget").unwrap_or(i64::MAX).max(budget),earnings:whole("Earnings").unwrap_or(0),buying:value("BuyFactor").unwrap_or(1.0),selling:value("SellFactor").unwrap_or(1.0),
-   room:whole("MaxParkingSpace").map_or(usize::MAX,|room|room.max(0) as usize),reward:whole("InjuredSavedReward").unwrap_or(0),worth,owned:Some(owned),out:HashMap::new(),hour:0.0})
+   room:whole("MaxParkingSpace").map_or(usize::MAX,|room|room.max(0) as usize),reward:whole("InjuredSavedReward").unwrap_or(0),worth,owned:Some(owned),out:HashMap::new(),locked:Vec::new(),hour:0.0})
  }
  pub fn mission(budget:u32)->Funds{Funds{budget:i64::from(budget),most:i64::from(budget),..Default::default()}}
+ /// In the city of the campaign there are as many as in a mission of those kinds that were bought, and money comes in.
+ pub fn city(budget:i64,reward:i64,locked:Vec<String>)->Funds{Funds{budget,most:i64::MAX,reward,locked,..Default::default()}}
+ pub fn has(&self,unit:&UnitSpec)->bool{!self.locked.contains(&unit.name)}
+ pub fn unlock(&mut self,unit:&str){self.locked.retain(|locked|locked!=unit);}
+ pub fn pay(&mut self,price:i64)->bool{
+  let can=price<=self.budget;
+  if can{self.budget-=price;}
+  can
+ }
  /// What a mission has cost so far.
  pub fn spent(&self)->i64{self.most-self.budget}
  pub fn trades(&self)->bool{self.owned.is_some()}
@@ -55,6 +67,7 @@ impl Funds {
  }
  /// Whether a vehicle can go out with this crew, or why not.
  pub fn sends(&self,unit:&UnitSpec,crew:&[String])->Result<(),String>{
+  if !self.has(unit){return Err(format!("{} muss erst gekauft werden.",unit.label));}
   if self.offer(unit).ready==0{return Err(format!("{} steht keins mehr auf der Wache.",unit.label));}
   let cost=unit.sending(crew);
   if cost>self.budget{return Err(format!("{} kostet {cost} Credits, das Budget reicht nicht.",unit.label));}
@@ -77,7 +90,7 @@ impl Funds {
   *count-=1;
   self.earn(offer.value);
  }
- fn earn(&mut self,money:i64){self.budget=self.budget.saturating_add(money).min(self.most);}
+ pub fn earn(&mut self,money:i64){self.budget=self.budget.saturating_add(money).min(self.most);}
  /// Somebody hurt was taken away.
  pub fn saved(&mut self){self.earn(self.reward);}
  /// Counts the points for an event by its name in the file.
