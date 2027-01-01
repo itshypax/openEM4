@@ -623,16 +623,17 @@ impl Hud {
  fn windows(&mut self,ctx:&egui::Context,view:&View,scale:f32)->Vec<Action>{
   let mut actions=Vec::new();
   if view.outcome.is_none(){self.control.draw(ctx,&self.skin,view,scale,&mut actions);}
-  if let Some((chart,signs,look))=view.chart {
+  let chart=view.chart.filter(|_|!view.shut("radar")&&!view.shut("map"));
+  if let Some((chart,signs,look))=chart {
    let incidents=view.incidents.iter().map(|incident|[incident.at[0],incident.at[1]]);
    actions.extend(self.marks.draw(ctx,&self.skin,scale,chart,signs,incidents,look).map(Action::Look));
   }
-  let below=if view.chart.is_none(){0.0}else if self.marks.folded{EDGE}else{chart::WINDOW.y}*scale;
+  let below=if chart.is_none(){0.0}else if self.marks.folded{EDGE}else{chart::WINDOW.y}*scale;
   if view.speaker.is_some(){self.supervisor(ctx,view,scale,below);}
   else if let Some(room)=view.room.filter(|room|room.seats.len()>1&&view.outcome.is_none()){actions.extend(self.team.turns(ctx,&self.skin,room,scale,below));}
   self.bar(ctx,view,scale,&mut actions);
   self.selection(ctx,view,scale,&mut actions);
-  if self.calling {
+  if self.calling&&!view.shut("browser") {
    self.list(ctx,view,scale,&mut actions);
    self.order(ctx,view,scale,&mut actions);
   }
@@ -656,15 +657,16 @@ impl Hud {
  /// The bar with the services, the groups, the speed, the counts and the commands.
  fn bar(&mut self,ctx:&egui::Context,view:&View,scale:f32,actions:&mut Vec<Action>){
   // More commands than buttons come page by page, with the last button for the next one.
-  let shown=if view.commands.len()>SLOTS{SLOTS-1}else{SLOTS};
-  if self.page*shown>=view.commands.len(){self.page=0;}
+  let commands=if view.shut("orders"){&[][..]}else{view.commands};
+  let shown=if commands.len()>SLOTS{SLOTS-1}else{SLOTS};
+  if self.page*shown>=commands.len(){self.page=0;}
   let first=self.page*shown;
   let show=|path:&str|{
    let name=path.rsplit('/').next().unwrap_or(path);
    let number=|kind:&str|name.strip_prefix(kind).and_then(|n|n.parse::<usize>().ok());
    if let Some(slot)=number("button") {
     if slot==shown{return Show{text:Some("Mehr".into()),tip:Some("Weitere Befehle".into()),..Show::default()};}
-    let Some((command,direct))=view.commands.get(first+slot) else{return Show::hidden(true)};
+    let Some((command,direct))=commands.get(first+slot) else{return Show::hidden(true)};
     let (title,file)=view.faces.get(first+slot).copied().unwrap_or((command,None));
     // The file is named after its state: `rescue_normal.dds` has `rescue_over.dds` and `rescue_mousedown.dds` beside it.
     let normal=file.and_then(|file|self.skin.picture(ctx,file));

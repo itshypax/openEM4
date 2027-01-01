@@ -21,14 +21,14 @@ impl Direct {
 }
 /// A place where persons appear one after the other to walk a path.
 #[derive(Debug,Clone,Serialize,Deserialize)]
-pub(super) struct Source {name:String,prototypes:Vec<String>,#[serde(default)] chances:Vec<f32>,path:usize,position:[f64;3],every:f64,due:f64,pick:u32,taxi:Option<bool>}
+pub(super) struct Source {name:String,prototypes:Vec<String>,#[serde(default)] chances:Vec<f32>,path:usize,position:[f64;3],every:f64,due:f64,pick:u32,taxi:Option<bool>,#[serde(default)] number:usize}
 
 /// Those of the map for persons.
 // shortcut: the ones without a path, 25 named `firecheck` in dfreeplay, are left out; add them once it is known what calls people there.
 pub(super) fn sources(map:&Map)->Vec<Source>{
- map.spawn_points.iter().filter(|point|!point.vehicles&&!point.prototypes.is_empty()&&point.interval>0.0).filter_map(|point|{
+ map.spawn_points.iter().enumerate().filter(|(_,point)|!point.vehicles&&!point.prototypes.is_empty()&&point.interval>0.0).filter_map(|(number,point)|{
   let path=map.paths.iter().position(|path|path.name.eq_ignore_ascii_case(&point.path)&&path.speed>0.0)?;
-  Some(Source{name:point.name.clone(),prototypes:point.prototypes.clone(),chances:point.chances.clone(),path,position:point.position.map(f64::from),every:point.interval.into(),due:0.0,pick:point.id,taxi:point.taxi})
+  Some(Source{name:point.name.clone(),prototypes:point.prototypes.clone(),chances:point.chances.clone(),path,position:point.position.map(f64::from),every:point.interval.into(),due:0.0,pick:point.id,taxi:point.taxi,number})
  }).collect()
 }
 /// The path of a vehicle of the map that spawn points send others down too, so that it is one car of the traffic.
@@ -90,6 +90,7 @@ impl Stage {
   for id in gone{self.passers.remove(&id);self.drive_out(id);}
   for at in 0..self.sources.len() {
    let source=&mut self.sources[at];
+   if self.resting.contains(&source.number){continue;}
    source.due-=dt;
    if source.due>0.0{continue;}
    source.due+=source.every;
@@ -280,7 +281,7 @@ mod tests {
  }
  #[test] fn passers_by_come_and_are_forgotten_once_they_are_gone(){
   let mut scripts=street(Course::Forward);
-  scripts.stage().sources.push(Source{name:"corner".into(),prototypes:vec!["civil".into()],chances:Vec::new(),path:0,position:[-300.0,50.0,0.0],every:10.0,due:0.0,pick:1,taxi:None});
+  scripts.stage().sources.push(Source{name:"corner".into(),number:0,prototypes:vec!["civil".into()],chances:Vec::new(),path:0,position:[-300.0,50.0,0.0],every:10.0,due:0.0,pick:1,taxi:None});
   scripts.step(0.1);
   let (&id,before)={let stage=scripts.stage();(stage.passers.keys().next().unwrap(),stage.things.len())};
   assert_eq!(scripts.stage().thing(id).unwrap().name,"corner");

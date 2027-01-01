@@ -490,6 +490,8 @@ fn strip(a:[f32;3],b:[f32;3],side:[f32;3])->Mat4{
 
 /// The keys scripts ask for, by the call they do it with.
 // shortcut: that Alt is the priority key is a guess, scripts only show that it is neither Ctrl nor Shift; correct it once somebody tries it in the game.
+/// The same for the buttons of the mouse.
+const BUTTONS:[(&str,MouseButton);3]=[("Input::LeftButtonPressed",MouseButton::Left),("Input::MiddleButtonPressed",MouseButton::Middle),("Input::RightButtonPressed",MouseButton::Right)];
 const KEYS:[(&str,KeyCode);6]=[("Input::LCtrlPressed",KeyCode::ControlLeft),("Input::RCtrlPressed",KeyCode::ControlRight),
  ("Input::LShiftPressed",KeyCode::ShiftLeft),("Input::RShiftPressed",KeyCode::ShiftRight),
  ("Input::PriorityKeyPressed",KeyCode::AltLeft),("Input::PriorityKeyPressed",KeyCode::AltRight)];
@@ -1582,8 +1584,9 @@ const GATE_WAIT:f32=10.0;
 
 /// The traffic one spawn point sends down its path.
 struct Lane {
- /// The name of the spawn point, which scripts know its cars by.
+ /// The name of the spawn point, which scripts know its cars by, and its number on the map.
  name:String,
+ number:usize,
  /// The path, which two spawn points can share.
  path:u32,
  /// Where a car appears.
@@ -1642,7 +1645,7 @@ impl Rounds {
 
 /// The lanes of a map: each spawn point for vehicles with the path it names.
 fn spawn_lanes(map:&Map)->Vec<Lane>{
- map.spawn_points.iter().filter(|s|s.vehicles&&!s.path.is_empty()&&!s.prototypes.is_empty()&&s.interval>0.0).filter_map(|s|{
+ map.spawn_points.iter().enumerate().filter(|(_,s)|s.vehicles&&!s.path.is_empty()&&!s.prototypes.is_empty()&&s.interval>0.0).filter_map(|(number,s)|{
   let path=map.paths.iter().find(|p|p.name.eq_ignore_ascii_case(&s.path)&&p.speed>0.0)?;
   let (mut points,mut beside):(Vec<[f64;3]>,_)=(path.points.iter().map(|p|p.map(f64::from)).collect(),path.beside.clone());
   if path.course==e4m::Course::Backward{beside=e4m::turned(&beside,points.len());points.reverse();}
@@ -1655,7 +1658,7 @@ fn spawn_lanes(map:&Map)->Vec<Lane>{
   let behind=points.get(near+1).is_some_and(|next|(next[0]-points[near][0])*(start[0]-points[near][0])+(next[1]-points[near][1])*(start[1]-points[near][1])>0.0);
   let route=points.split_off(near+behind as usize);
   if route.is_empty(){return None;}
-  Some(Lane{name:s.name.clone(),path:path.id,start,route,line,heights,afloat:afloat(map,start),speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),chances:s.chances.clone(),pick:s.id})
+  Some(Lane{name:s.name.clone(),number,path:path.id,start,route,line,heights,afloat:afloat(map,start),speed:path.speed*PATH_SPEED,interval:s.interval,due:0.0,prototypes:s.prototypes.clone(),chances:s.chances.clone(),pick:s.id})
  }).collect()
 }
 /// The points of a line that are still ahead of somebody who is on it at a place, and how far off it that is.
@@ -2717,6 +2720,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // What stands on the overview map, looked up anew four times a second.
  let (mut signs,mut sign_age)=(Vec::new(),f32::MAX);
  let mut held:HashSet<KeyCode>=HashSet::new();
+ let mut clicked:HashSet<MouseButton>=HashSet::new();
  let (mut rotating,mut cursor)=(false,(0.0f64,0.0f64));
  // The pointer moves the picture at its edges while the window has the keys and the pointer is in it.
  let (mut focused,mut within)=(window.has_focus(),false);
@@ -2769,6 +2773,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
    // Tab would have the interface go from button to button, which the space bar then presses.
    let tab=matches!(&event,WindowEvent::KeyboardInput{event,..} if event.physical_key==PhysicalKey::Code(KeyCode::Tab))&&!overlay.context.wants_keyboard_input();
    let used=!tab&&overlay.takes(&window,&event)||matches!(event,WindowEvent::MouseInput{..})&&{let scale=overlay.context.pixels_per_point();hud.skin.holds(egui::pos2(cursor.0 as f32/scale,cursor.1 as f32/scale))};
+   if let WindowEvent::MouseInput{state,button,..}=event{if state==ElementState::Released{clicked.remove(&button);}else if !used{clicked.insert(button);}}
    match event {
     WindowEvent::CloseRequested=>target.exit(),
     WindowEvent::Resized(size)=>renderer.resize(size.width,size.height),
@@ -2832,7 +2837,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if let Some(id)=grouped.pop(){(selected,person)=pick(&vehicles,id);also=grouped;}
      else if let Some(unit)=selected.filter(|_|pressed&&matches!(code,KeyCode::KeyH|KeyCode::Numpad0)){go_home(&mut joined,&mut scripts,&grid,&incidents,&mut vehicles,unit);}
     },
-    WindowEvent::Focused(on)=>{focused=on;if !on{held.clear();rotating=false;}},
+    WindowEvent::Focused(on)=>{focused=on;if !on{held.clear();clicked.clear();rotating=false;}},
     WindowEvent::CursorLeft{..}=>within=false,
     WindowEvent::MouseWheel{delta,..} if !used&&!shut(&mut scripts,"zoom")=>{
      let steps=match delta{MouseScrollDelta::LineDelta(_,y)=>y,MouseScrollDelta::PixelDelta(p)=>p.y as f32/40.0};
@@ -2997,7 +3002,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       let all:Vec<u64>=also.iter().copied().chain(chosen).collect();
       scripts.stage().select(&all);
       scripts.stage().desk.armed=armed.clone().unwrap_or_default();
-      scripts.stage().keys=KEYS.iter().filter(|(_,key)|held.contains(key)).map(|&(call,_)|call).collect();
+      scripts.stage().keys=KEYS.iter().filter(|(_,key)|held.contains(key)).map(|&(call,_)|call).chain(BUTTONS.iter().filter(|(_,button)|clicked.contains(button)).map(|&(call,_)|call)).collect();
+      scripts.stage().mouse=[cursor.0,cursor.1];
       if !scripts.stage().film.steers(){scripts.stage().film.view=viewed(&camera);}
       if let Some(joined)=&mut joined{joined.choose(&all);}else if editor.is_none(){
        if joined.is_none(){scripts.stage().freeplay.level=settings.level;}
@@ -3360,6 +3366,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      });
      // shortcut: how long the cars of the game wait for somebody was not seen, and nobody waits for the cars; let persons look before they cross once they are seen to walk into them.
      let persons:Vec<[f32;3]>=scripts.as_mut().map(|scripts|scripts.stage().things().filter(|thing|thing.kind==scripts::PERSON&&thing.visible()&&!thing.seated()).map(|thing|thing.position.map(|v|v as f32)).collect()).unwrap_or_default();
+     // One that a script keeps shut is never due.
+     if let Some(scripts)=&mut scripts{for lane in lanes.iter_mut().filter(|lane|scripts.stage().rests(lane.number)){lane.due=2.0*dt;}}
      drive_traffic(&mut renderer,&mut loader,&map,&grid,&mut lanes,&mut cars,&units,&persons,&closed,&tracks,&calls,&told,&mut reported,dt);
      if let Some(scripts)=&mut scripts {
       scripts.stage().boarding=cars.iter().filter(|car|car.vehicle.unit.moving()&&car.vehicle.unit.speed<1.0).filter_map(|car|car.rounds.at()).collect();
@@ -3581,6 +3589,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      }else{overlay.lay_out(&window,|ctx|{
       actions=hud.draw(ctx,&view);
       if let Some(fast)=pace.take().filter(|_|alone){actions.push(hud::Action::Speed(fast));}
+      if view.desk.is_some_and(|desk|desk.shut("pointer"))&&view.bars>0.0{ctx.set_cursor_icon(egui::CursorIcon::None);return;}
       // The game's own pointer takes the place of the system's, with its tip where that has it.
       let Some((picture,at))=picture.zip(ctx.pointer_latest_pos().filter(|_|!ctx.is_pointer_over_area())) else{return};
       ctx.set_cursor_icon(egui::CursorIcon::None);
@@ -4104,7 +4113,7 @@ mod tests {
   assert_eq!(lane.drives_at(&map,&grid,[60.0,0.0],0.0),200.0);
  }
  #[test] fn scripts_hear_of_a_car_while_it_drives_and_can_take_it_away(){
-  let lanes=[Lane{name:"CivilCar2".into(),path:1,start:[0.0;2],route:Vec::new(),line:Vec::new(),heights:Vec::new(),afloat:false,speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),chances:Vec::new(),pick:0}];
+  let lanes=[Lane{name:"CivilCar2".into(),number:0,path:1,start:[0.0;2],route:Vec::new(),line:Vec::new(),heights:Vec::new(),afloat:false,speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),chances:Vec::new(),pick:0}];
   let mut cars:Vec<Car>=[[0.0,0.0],[900.0,0.0]].into_iter().map(|at|{
    let mut vehicle=truck(at);
    vehicle.unit.send(vec![[at[0]+5000.0,at[1]]]);
@@ -4198,7 +4207,7 @@ mod tests {
   assert!(drive(&[line],0).0>3000.0);
  }
  #[test] fn cars_queue_and_give_way_where_paths_cross(){
-  let lane=|path:u32|Lane{name:String::new(),path,start:[0.0;2],route:Vec::new(),line:Vec::new(),heights:Vec::new(),afloat:false,speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),chances:Vec::new(),pick:0};
+  let lane=|path:u32|Lane{name:String::new(),number:0,path,start:[0.0;2],route:Vec::new(),line:Vec::new(),heights:Vec::new(),afloat:false,speed:240.0,interval:1.0,due:0.0,prototypes:Vec::new(),chances:Vec::new(),pick:0};
   let lanes=[lane(1),lane(2)];
   let car=|at:[f32;2],heading:f32,lane:usize|{
    let mut vehicle=truck(at);

@@ -7,6 +7,12 @@ pub struct Puff {name:String,at:[f64;3],since:f64}
 /// Where the numbers begin that the effects of puffs go by, above those of things.
 const PUFFS:u64=1<<62;
 /// How far a vehicle reaches with its cannon, and a person with the hose.
+/// How flat and how steep the camera looks down, in degrees.
+const CAMERA:(f64,f64)=(10.0,86.0);
+/// How many seconds it takes to go nearer when a script asks.
+const ZOOMS:f64=1.0;
+/// How hard and how far something pushes that a script gives a field of force, as a strong explosion of the game does.
+const FIELD:(f64,f64)=(1300.0,1000.0);
 const REACH:[f64;2]=[CANNON.0,JET.0];
 
 /// Puts numbers where a script wants them: into the vector it gave, or into one slot each.
@@ -35,6 +41,30 @@ impl Stage {
    "ScriptInterface::HideBriefing"=>{self.recap=false;Value::Void},
    "ScriptInterface::HideTips"=>{self.hint=None;Value::Void},
    "ScriptInterface::IsMessageTickerOpen"=>truth(!self.messages.is_empty()||self.reading),
+   "ScriptInterface::IsTutorialMessageOpen"=>truth(self.instruction.is_some()),
+   "ScriptInterface::GetMousePos"=>{let [x,y]=self.mouse;hand(args,[x,y,0.0],&mut self.handed)},
+   "Camera::GetMinCamPitch"=>Value::Float(CAMERA.0),
+   "Camera::GetMaxCamPitch"=>Value::Float(CAMERA.1),
+   "Camera::SetCameraRotationTo"=>{
+    let view=self.film.view;
+    let [yaw,pitch,lasts]=[(0,view.yaw.into()),(1,view.pitch.into()),(2,0.0)].map(|(i,now)|args.get(i).map_or(now,Value::float));
+    if yaw.is_finite()&&pitch.is_finite() {
+     let to=View{yaw:yaw as f32,pitch:pitch as f32,..view};
+     if lasts>0.0{self.film.fly(to,lasts,self.seconds);}else{self.film.jump(to);}
+    }
+    Value::Void
+   },
+   // It looks at the same place from so far away.
+   "Camera::ZoomInTo"=>{
+    let (view,far)=(self.film.view,args.first().map_or(0.0,Value::float));
+    let ground=self.floor_height(view.eye[0].into(),view.eye[1].into()).unwrap_or(0.0);
+    let (up,pitch)=(f64::from(view.eye[2])-ground,f64::from(view.pitch).clamp(CAMERA.0,CAMERA.1).to_radians());
+    let ahead=up/pitch.tan();
+    let yaw=f64::from(view.yaw).to_radians();
+    let aim=[f64::from(view.eye[0])+ahead*yaw.cos(),f64::from(view.eye[1])+ahead*yaw.sin(),ground];
+    if far>0.0{self.film.fly(crate::film::above(aim,far*pitch.sin(),view.yaw.into(),pitch.to_degrees()),ZOOMS,self.seconds);}
+    Value::Void
+   },
    "Input::GetFloorPos"=>{let at=self.command_pos;hand(args,at,&mut self.handed)},
    "Audio::StopSoundtrack"=>{self.music=None;Value::Void},
    "Mission::StopCountDown"=>{self.countdown=None;Value::Void},
@@ -117,6 +147,47 @@ impl Stage {
    "GetInhouseFires"=>{
     let fires:Vec<Value>=self.fire_places(id).iter().enumerate().filter(|(_,place)|place.inside).map(|(at,_)|Value::Native(Rc::from("Fire"),id*FIRES+at as u64)).collect();
     if let Some(Value::List(out))=args.first(){*out.borrow_mut()=fires;}
+    return Some(Value::Void);
+   },
+   // It is pushed away from by what lies about loose, as by a blast.
+   "AddExplosionForceField"=>{
+    let at=self.thing(id)?.position;
+    self.throw(id,at,FIELD.0,FIELD.1);
+    return Some(Value::Void);
+   },
+   // The transport plane of the tutorial keeps them until it is told to let them out.
+   "AddSquad"=>{
+    if let Some(who)=other.filter(|&who|self.thing(who).is_some_and(|who|who.kind==PERSON)){self.board(who,id,true);}
+    return Some(Value::Void);
+   },
+   "PushActionUnloadTransEvac"=>{
+    let first=args.first().map_or(NEW_LIST,Value::int);
+    for (n,who) in self.thing(id)?.passengers.clone().into_iter().enumerate() {
+     self.push(who,first,Action::Wait(n as f32));
+     self.push(who,APPEND,Action::Board(id,false));
+    }
+    return Some(Value::Void);
+   },
+   "HasHadContact"=>{
+    let all=[handle(id),Value::List(Rc::new(Vec::new().into())),Value::Float(0.0),Value::Int(OBJECT|PERSON|VEHICLE)];
+    return self.global("Game::GetPotentialCollisions",&all);
+   },
+   // All its flags in one number: those of its prototype, and what scripts made of them.
+   "GetFlags"=>{
+    let thing=self.thing(id)?;
+    let (said,marks,prototype)=(thing.flags.clone(),thing.marks,thing.prototype.clone());
+    let own=marks.unwrap_or_else(||self.prototype(&prototype).flags);
+    return Some(Value::Int(said.into_iter().fold(own,|all,(flag,on)|if on{all|flag}else{all&!flag})));
+   },
+   // The height of the ground below a place, which it puts where the script has its third number.
+   "ComputePlacement"=>{
+    let [x,y,z]=[0,1,2].map(|i|args.get(i).map_or(0.0,Value::float));
+    self.handed=Some([x,y,self.floor_height(x,y).unwrap_or(z)].map(Value::Float).to_vec());
+    return Some(Value::Void);
+   },
+   "PushActionLiftDown"=>{
+    let [by,pace]=[1,2].map(|i|args.get(i).map_or(0.0,Value::float));
+    self.push(id,args.first().map_or(APPEND,Value::int),Action::Slide{by,pace:pace.abs().max(1.0)});
     return Some(Value::Void);
    },
    "IsJumppad"=>return Some(truth(self.thing(id)?.kind==OBJECT&&self.marked(id,HAS_CUSHION))),
@@ -252,6 +323,9 @@ impl Stage {
    "IsCompletelyBurning"=>truth(!thing.fires.is_empty()&&thing.fires.iter().all(|fire|fire.0)),
    "GetContainerObjectID"=>Value::Int(thing.inside.or(thing.carrier).or(thing.house).map_or(0,|inside|inside as i64)),
    "ToggleFlag"=>{let flag=args.first().map_or(0,Value::int);let on=thing.flags.get(&flag)==Some(&true);thing.flags.insert(flag,!on);Value::Void},
+   "SetSirenFile"=>{thing.siren=args.first().map(Value::to_text);let before=std::mem::take(&mut thing.wail);self.sounds.remove(&before);Value::Void},
+   "SetWaterStreamEndWidth"=>{thing.spread=args.first().map(Value::float);Value::Void},
+   "GetWaterStreamEndWidth"=>Value::Float(thing.spread.unwrap_or(1.0)),
    "SetAutoHealDistance"=>{thing.tends=args.first().map(Value::float);Value::Void},
    "StopAnimation"=>{thing.animation.clear();self.changes.push(Change::Child(id));Value::Void},
    "SetAnimationTime"=>{thing.posed=now-args.first().map_or(0.0,Value::float);Value::Void},
@@ -284,7 +358,8 @@ impl Stage {
    "HasPhysicsCollision"=>truth(false),
    // What these change is not shown here, or needs no help: a hose finds its own connector, a house opens by who is in it.
    "PushActionCheckFreeConnector"|"UpdateOpenCloseState"|"SetDoorCollision"|"SetTraceAccuracy_NoCollision"|"SetTraceAccuracy_Polygons"|"ActivateOBBCollision"|"SetCeilingCollision"|"SetIgnoreUserData"|"CloseDoor"|"SetMaxLife"
-   |"SetTerrain"|"SetEffect"|"SetCollisionResponseByForces"|"EnableOnContactCallback"=>Value::Void,
+   // The box around it is for those who write scripts, its lamps go with its doors, and a dog finds whoever lies hurt.
+   |"DisableCollisionResponse"|"DrawOrientedBBox"|"SetLightEnabled"|"SetFoundByDog"|"SetTerrain"|"SetEffect"|"SetCollisionResponseByForces"|"EnableOnContactCallback"=>Value::Void,
    _=>return None,
   })
  }
@@ -322,6 +397,41 @@ mod tests {
   let out=Value::List(Rc::new(Vec::new().into()));
   assert!(!stage.global("Game::GetPotentialCollisions",&[handle(1),out.clone(),Value::Float(0.0),Value::Int(VEHICLE)]).unwrap().truth());
   assert!(stage.global("Game::GetPotentialCollisions",&[handle(1),out,Value::Float(400.0),Value::Int(VEHICLE)]).unwrap().truth());
+ }
+ #[test] fn a_rope_lets_somebody_down_and_flags_read_as_one_number(){
+  let mut scripts=Scripts::new(stage());
+  let stage=scripts.stage();
+  stage.thing_mut(1).unwrap().position[2]=700.0;
+  stage.method(1,"PushActionLiftDown",&[Value::Int(APPEND),Value::Float(-700.0),Value::Float(300.0),truth(true)]);
+  scripts.step(1.0);
+  assert_eq!(scripts.stage().thing(1).unwrap().position[2],400.0);
+  scripts.step(2.0);
+  let stage=scripts.stage();
+  assert_eq!((stage.thing(1).unwrap().position[2],stage.thing(1).unwrap().actions.len()),(0.0,0));
+  for (name,flags) in [("SetFlags",8448),("SetFlags",4),("ClearFlags",4)]{stage.method(1,name,&[Value::Int(flags)]);}
+  assert_eq!(stage.method(1,"GetFlags",&[]).unwrap().int(),8448);
+  stage.thing_mut(3).unwrap().blue=true;
+  stage.method(3,"SetSirenFile",&[Value::text("mod:Audio/own.wav")]);
+  assert_eq!(stage.thing(3).unwrap().siren.as_deref(),Some("mod:Audio/own.wav"));
+  for (call,shut) in [("ScriptInterface::HideRadar",true),("ScriptInterface::ShowRadar",false)]{stage.global(call,&[]);assert_eq!(stage.desk.shut("radar"),shut);}
+  for (on,shut) in [(1,true),(0,false)]{stage.global("ScriptInterface::DisableRadar",&[Value::Int(on)]);assert_eq!(stage.desk.shut("radar"),shut);}
+ }
+ #[test] fn scripts_shut_spawn_points_and_hand_in_whom_they_lead(){
+  let mut stage=stage();
+  stage.spawns=vec![("Ship".into(),[5.0,6.0,7.0]),("car".into(),[0.0;3])];
+  let list=stage.construct("ActorList",&[Value::Int(SPAWN)]).unwrap();
+  let Value::List(all)=&list else{panic!()};
+  assert_eq!(all.borrow().len(),2);
+  let Some(Value::List(ships))=stage.construct("SpawnPointList",&[Value::text("ship")]) else{panic!()};
+  let ship=ships.borrow()[0].clone();
+  assert_eq!(stage.call(Some(&ship),"GetPosition",&[]).unwrap().as_vector(),Some([5.0,6.0,7.0]));
+  stage.call(Some(&ship),"SetEnabled",&[truth(false)]);
+  assert_eq!([0,1].map(|n|stage.rests(n)),[true,false]);
+  stage.link(1,2);
+  stage.method(1,"PushActionPutInBase",&[Value::Int(NEW_LIST)]);
+  let mut scripts=Scripts::new(stage);
+  for _ in 0..3{scripts.step(0.1);}
+  assert!(scripts.stage().thing(2).is_none_or(|thing|thing.gone)&&scripts.stage().thing(1).unwrap().leads.is_none());
  }
  #[test] fn a_script_goes_on_with_a_map_that_is_there(){
   let root=std::env::temp_dir().join(format!("openem4-onward-{}",std::process::id()));

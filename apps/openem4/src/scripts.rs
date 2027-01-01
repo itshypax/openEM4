@@ -24,7 +24,7 @@ use crowd::Source;
 
 /// The kinds of things by the names scripts use, with the numbers the map stores for them.
 // Scripts ask for the kind of a thing as `ACTOR_` and for all things of a kind as `TYPE_`.
-const KINDS:[(&str,i64);14]=[("ACTOR_PATH",PATH),("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",OBJECT),("ACTOR_HOUSE",HOUSE),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",PERSON),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",OPEN_HOUSE),
+const KINDS:[(&str,i64);15]=[("ACTOR_PATH",PATH),("ACTOR_SPAWNPOINT",SPAWN),("ACTOR_FLOOR",FLOOR),("ACTOR_STREET",STREET),("ACTOR_OBJECT",OBJECT),("ACTOR_HOUSE",HOUSE),("ACTOR_VEHICLE",VEHICLE),("ACTOR_PERSON",PERSON),("ACTOR_VIRTUAL",VIRTUAL),("ACTOR_OPEN_HOUSE",OPEN_HOUSE),
  ("TYPE_OBJECT",OBJECT),("TYPE_HOUSE",HOUSE),("TYPE_VEHICLE",VEHICLE),("TYPE_PERSON",PERSON),("TYPE_OPEN_HOUSE",OPEN_HOUSE)];
 pub const OBJECT:i64=2;
 pub const VEHICLE:i64=8;
@@ -48,6 +48,7 @@ const VIRTUAL:i64=64;
 const LOOSE_FIRE:i64=128;
 /// The lines of a map are no things. The number is this engine's own.
 const PATH:i64=0x7005;
+const SPAWN:i64=0x7006;
 /// Where a new action goes in the list of a thing. Scripts only pass these names on, so the numbers are free.
 const ORDERS:[(&str,i64);3]=[("ACTION_NEWLIST",NEW_LIST),("ACTION_APPEND",APPEND),("ACTION_INSERT",INSERT)];
 const APPEND:i64=1;
@@ -59,6 +60,8 @@ const GANGSTER:i64=3;
 const FAILED:i64=1;
 const SUCCEEDED:i64=2;
 const STAY:i64=1;
+/// The ways a line of the map can be followed, as scripts call them.
+const COURSES:[(&str,Course);4]=[("PATH_FORWARD",Course::Forward),("PATH_BACKWARD",Course::Backward),("PATH_CIRCLE",Course::Circle),("PATH_PINGPONG",Course::Returns)];
 const ROLES:[(&str,i64);5]=[("ROLE_CIVILIAN",CIVILIAN),("ROLE_SQUAD",SQUAD),("ROLE_GANGSTER",3),("ROLE_DROWNING",4),("ROLE_ANIMAL",ANIMAL)];
 const NEW_LIST:i64=0;
 /// The bit in the restrictions of a command that makes a click run it at once, on the caller itself.
@@ -520,6 +523,8 @@ pub enum Action {
  Fish(u64),
  /// Goes in a straight line to where this thing is and turns as it is turned.
  Glide(Box<Glide>),
+ /// Goes this far up, or down a rope, at this speed.
+ Slide{by:f64,pace:f64},
  /// Tells the mission that the actions before it are done.
  Tag(String),
  /// Stands in this animation from now on.
@@ -536,6 +541,8 @@ pub enum Action {
  PutIn(u64),
  /// Lets go of whom it leads.
  Release,
+ /// Hands in whom it leads, who is not seen again.
+ HandIn,
  /// Looks for hurt people, as a dog does, and barks at the one it found: the seconds until it goes on, whom it found,
  /// where it began and at how many places it has been.
  Search{left:f32,found:Option<u64>,from:Option<[f64;3]>,places:u32},
@@ -767,6 +774,11 @@ pub struct Thing {
  /// Whether nobody shoots out of it, which scripts ask of getaway cars.
  #[serde(default)]
  holds_fire:bool,
+ /// The siren a script gave it in place of its own, and how wide it said its jet is at the end.
+ #[serde(default)]
+ siren:Option<String>,
+ #[serde(default)]
+ spread:Option<f64>,
  pub kind:i64,
  pub position:[f64;3],
  /// Row-major 3x3 as in the map file: world = rotation * local.
@@ -1013,7 +1025,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,skills:Vec::new(),passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,upgrade:0,tends:None,holds_fire:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:BLEEDING,lapsed:None,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,skills:Vec::new(),passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,upgrade:0,tends:None,holds_fire:false,siren:None,spread:None,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:BLEEDING,lapsed:None,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -1191,6 +1203,9 @@ pub struct Stage {
  /// The calls that ask for a key, `Input::LCtrlPressed`, whose key is down.
  #[serde(skip)]
  pub keys:Vec<&'static str>,
+ /// Where the mouse is in the window, in pixels.
+ #[serde(skip)]
+ pub mouse:[f64;2],
  /// What scripts wrote with `System::Log`.
  #[serde(skip)]
  pub log:Vec<String>,
@@ -1320,6 +1335,11 @@ pub struct Stage {
  dry:BTreeSet<String>,
  closed:BTreeSet<String>,
  lasting:BTreeSet<usize>,
+ /// The places where persons and vehicles of the map appear, by name, and those that scripts keep shut.
+ #[serde(default)]
+ spawns:Vec<(String,[f64;3])>,
+ #[serde(default)]
+ resting:BTreeSet<usize>,
  /// What the public answers, and how often somebody was asked.
  talk:Talk,
  asked_so_far:usize,
@@ -1701,7 +1721,7 @@ impl Stage {
   }
   for (id,prototype,before) in turned {
    if before!=0{self.sounds.remove(&before);continue;}
-   let Some(siren)=self.prototype(&prototype).siren.clone() else{continue};
+   let Some(siren)=self.thing(id).and_then(|thing|thing.siren.clone()).or_else(||self.prototype(&prototype).siren.clone()) else{continue};
    let wail=self.play(siren,None,true);
    if let Some(sound)=self.sounds.get_mut(&wail){sound.follows=Some(id);}
    if let Some(thing)=self.thing_mut(id){thing.wail=wail;}
@@ -2195,6 +2215,10 @@ impl Stage {
  }
  /// What scripts ask of a line of the map.
  fn path(&mut self,index:usize,name:&str,args:&[Value])->Option<Value>{
+  if name=="SetPathType" {
+   if let (Some(course),Some(to))=(self.courses.get_mut(index),usize::try_from(args.first()?.int()).ok().and_then(|n|COURSES.get(n))){course.0=to.1;}
+   return Some(Value::Void);
+  }
   if name=="SetOnFinishDeleteObject" {
    if args.first().is_some_and(Value::truth){self.lasting.remove(&index);}else{self.lasting.insert(index);}
    return Some(Value::Void);
@@ -2263,6 +2287,7 @@ impl Stage {
    "SetActive"=>{if args.first().is_none_or(Value::truth){thing.quiet.remove(&index);}else{thing.quiet.insert(index);fire.0=false;}Value::Void},
    "IsActive"=>truth(!thing.quiet.contains(&index)),
    "Stop"=>{fire.0=false;Value::Void},
+   "Large"=>{if fire.0{fire.1=fire.1.max(material.hottest);}Value::Void},
    "IsBurning"=>Value::Int(fire.0 as i64),
    "GetTemperature"=>Value::Float(fire.1),
    // Heat alone lights nothing here, scripts call `Burn` for that.
@@ -3614,8 +3639,31 @@ impl Stage {
   // A number asks for a kind, a text for a name.
   let (name,kind)=match which.map(Value::plain){Some(Value::Int(kind))=>(None,Some(kind)),other=>(other.as_ref().map(Value::to_text),None)};
   if actors&&kind==Some(PATH){return Value::List(Rc::new((0..self.paths.len() as u64).map(|path|Value::Native(Rc::from("Path"),path)).collect::<Vec<_>>().into()));}
+  let spawns=self.spawned(name.as_deref()).filter(|_|actors&&(kind==Some(SPAWN)||name.is_some()));
   Value::List(Rc::new(self.things().filter(|t|(actors||t.kind&(VIRTUAL|LOOSE_FIRE)==0)&&t.kind!=FLOOR&&name.as_ref().is_none_or(|n|t.is_named(n))&&kind.is_none_or(|k|t.kind==k))
-   .map(|t|handle(t.id)).collect::<Vec<_>>().into()))
+   .map(|t|handle(t.id)).chain(spawns).collect::<Vec<_>>().into()))
+ }
+ /// The places of this name where others appear, or all.
+ fn spawned<'a>(&'a self,name:Option<&'a str>)->impl Iterator<Item=Value>+'a{
+  self.spawns.iter().enumerate().filter(move |(_,spawn)|name.is_none_or(|name|spawn.0.eq_ignore_ascii_case(name))).map(|(i,_)|Value::Native(Rc::from("SpawnPoint"),i as u64))
+ }
+ /// Whether a script keeps the spawn point with this number of the map shut.
+ pub fn rests(&self,spawn:usize)->bool{self.resting.contains(&spawn)}
+ fn spawn_point(&mut self,index:usize,name:&str,args:&[Value])->Option<Value>{
+  let (label,at)=self.spawns.get(index)?;
+  let asked=args.first().map_or(String::new(),Value::to_text).to_lowercase();
+  Some(match name {
+   "IsValid"=>truth(true),
+   "GetName"=>Value::text(label),
+   "GetID"=>Value::Int(index as i64),
+   "GetType"=>Value::Int(SPAWN),
+   "HasName"=>truth(label.to_lowercase()==asked),
+   "HasNamePrefix"=>truth(label.to_lowercase().starts_with(&asked)),
+   "GetPosition"=>{self.handed=Some(at.map(Value::Float).to_vec());Value::vector(*at)},
+   "IsEnabled"=>truth(!self.rests(index)),
+   "SetEnabled"=>{if args.first().is_none_or(Value::truth){self.resting.remove(&index);}else{self.resting.insert(index);}Value::Void},
+   _=>return None,
+  })
  }
  /// Has a thing put water on another: until its fire is out, or with `cool` for as long as it is left to.
  fn fight(&mut self,id:u64,order:i64,target:u64,energy:f64,cool:bool){
@@ -4898,6 +4946,7 @@ impl Stage {
    },
    "IsRescueDog"=>truth(self.rescue_dog(id)),
    "SetDogPerceptionRange"=>{thing.scent=args.first().map(Value::float);Value::Void},
+   "PushActionPutInBase"=>{self.push(id,order,Action::HandIn);Value::Void},
    "PushActionRelease"=>{self.push(id,order,Action::Release);Value::Void},
    "IsEquipped"=>truth(thing.equipment!=0),
    "GetParentHouseID"=>Value::Int(thing.house.map_or(-1,|house|house as i64)),
@@ -5103,10 +5152,11 @@ impl Host for Stage {
    Some(Value::Native(kind,fire)) if &**kind=="Fire"=>self.fire(fire/FIRES,(fire%FIRES) as usize,name,args),
    Some(Value::Native(kind,dialog)) if &**kind=="Dialog"=>self.desk.dialogs.get_mut(*dialog as usize)?.ask(name,args),
    Some(Value::Native(kind,path)) if &**kind=="Path"=>self.path(*path as usize,name,args),
+   Some(Value::Native(kind,spawn)) if &**kind=="SpawnPoint"=>self.spawn_point(*spawn as usize,name,args),
    Some(Value::List(list))=>match name {
-    "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"|"GetNumPaths"|"GetNumOpenHouses"|"GetNumFireObjects"=>Some(Value::Int(list.borrow().len() as i64)),
+    "GetNumObjects"|"GetNumActors"|"GetNumVehicles"|"GetNumPersons"|"GetNumPaths"|"GetNumSpawnPoints"|"GetNumOpenHouses"|"GetNumFireObjects"=>Some(Value::Int(list.borrow().len() as i64)),
     "GetNumBurningObjects"=>Some(Value::Int(list.borrow().iter().filter(|value|id_of(Some(value)).and_then(|id|self.thing(id)).is_some_and(Thing::burning)).count() as i64)),
-    "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"|"GetPath"|"GetOpenHouse"|"GetFireObject"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
+    "GetObject"|"GetActor"|"GetVehicle"|"GetPerson"|"GetPath"|"GetSpawnPoint"|"GetOpenHouse"|"GetFireObject"=>Some(usize::try_from(args.first()?.int()).ok().and_then(|i|list.borrow().get(i).cloned()).unwrap_or(Value::Void)),
     "ContainsSquad"|"ContainsNonSquad"|"ContainsPoliceSquad"=>{
      let list=list.borrow();
      let mut things=list.iter().filter_map(|value|self.thing(id_of(Some(value))?)).filter(|thing|matches!(thing.kind,PERSON|VEHICLE));
@@ -5159,6 +5209,7 @@ impl Host for Stage {
   if let Some(bit)=restriction(name).or_else(||exists::bit(name)){return Some(Value::Int(bit));}
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
+  if let Some(at)=COURSES.iter().position(|course|course.0==name){return Some(Value::Int(at as i64));}
   if let Some(kind)=PERSON_TYPES.iter().position(|kind|kind.1==name){return Some(Value::Int(kind as i64+1));}
   KINDS.iter().chain(&PLACEMENTS).chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("RESTRICT2_ISHYDRANTORSELF",HYDRANT_OR_SELF),("RESTRICT2_ISHYDRANT",1),("RESTRICT2_CANBEPICKEDUP",2),("ACTOR_LIQUID",1<<21),("ACTOR_TRIGGER",1<<22),("OF_COOLABLE",0),("OF_SHOOTABLE",SHOOTABLE),("OF_FLOTSAM",FLOTSAM),("GENDER_MALE",0),("GENDER_FEMALE",1),("GENDER_CHILD",2),("Math::RANDMAX",0x7fff),("PT_NOSQUAD",0),("BEHAVIOUR_CIVILIAN_PANIC",PANIC),("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("HALT_PERSONS",1),("HALT_VEHICLES",crowd::HALT_VEHICLES),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("OF_LOCKED",LOCKED),("OF_PERSON_ENCLOSED",ENCLOSING),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
@@ -5174,9 +5225,10 @@ impl Host for Stage {
    // All of these are the same thing seen as what it is, as in `Vehicle v(Caller);`.
    "PathList"=>Some(Value::List(Rc::new(self.paths.iter().enumerate().filter(|(_,path)|args.first().is_some_and(|name|path.0.eq_ignore_ascii_case(&name.to_text())))
     .map(|(i,_)|Value::Native(Rc::from("Path"),i as u64)).collect::<Vec<_>>().into()))),
+   "SpawnPointList"=>{let name=args.first()?.to_text();Some(Value::List(Rc::new(self.spawned(Some(&name)).collect::<Vec<_>>().into())))},
    "FireObjectList"=>Some(Value::List(Rc::new(self.things().filter(|t|t.kind==LOOSE_FIRE&&args.first().is_some_and(|name|t.is_named(&name.to_text()))).map(|t|Value::Native(Rc::from("Fire"),t.id*FIRES)).collect::<Vec<_>>().into()))),
    "FireObject" if id_of(args.first()).and_then(|id|self.thing(id)).is_some_and(|thing|thing.kind==LOOSE_FIRE)=>Some(Value::Native(Rc::from("Fire"),id_of(args.first())?*FIRES)),
-   "GameObject"|"Actor"|"House"|"FireObject"|"Path"=>Some(args.first().map_or(Value::Void,Value::plain)),
+   "GameObject"|"Actor"|"House"|"FireObject"|"Path"|"SpawnPoint"=>Some(args.first().map_or(Value::Void,Value::plain)),
    // A thing seen as what it is not is no thing: scripts wrap all of a name as vehicles and go on with those that are valid.
    "Vehicle"|"Person"|"OpenHouse"=>{
     let kind=match ty{"Vehicle"=>VEHICLE,"Person"=>PERSON,_=>OPEN_HOUSE};
@@ -5325,6 +5377,7 @@ impl Scripts {
    stage.begin(object.id as u64,&object.animation,&object.condition);
   }
   stage.ground=Some((map.width,map.height,map.heights.clone()));
+  stage.spawns=map.spawn_points.iter().map(|point|(point.name.clone(),point.position.map(f64::from))).collect();
   stage.courses=map.paths.iter().map(|path|(path.course,path.speed)).collect();
   stage.besides=map.paths.iter().map(|path|path.beside.clone()).collect();
   (stage.sources,stage.talk)=(crowd::sources(map),map.talk.clone());
@@ -6267,6 +6320,16 @@ impl Scripts {
       passed=(gone-lasts) as f32;
       self.tell_with(id,[end,0.0,0.0,0.0],"EActionMoveToPoint");
      },
+     Some(&mut Action::Slide{by,pace})=>{
+      let goes=by.signum()*by.abs().min(pace*f64::from(passed));
+      thing.position[2]+=goes;
+      let left=by-goes;
+      if left==0.0{thing.actions.pop_front();}else{thing.actions[0]=Action::Slide{by:left,pace};}
+      stage.changes.push(Change::Moved(id));
+      if left!=0.0{break;}
+      passed-=(by.abs()/pace) as f32;
+      self.tell_done(id,0,"EActionLiftDown");
+     },
      Some(Action::Tag(_))=>{
       let Some(Action::Tag(tag))=thing.actions.pop_front() else{unreachable!()};
       self.ask_mission("OnActionTag",vec![Value::text(&tag)]);
@@ -6314,6 +6377,11 @@ impl Scripts {
       if stage.at_door(id,vehicle){break;}
       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
       if stage.thing(vehicle).is_some()&&stage.put_in(id,vehicle).is_some(){self.tell_done(id,vehicle,"EActionPutInCar");}
+     },
+     Some(Action::HandIn)=>{
+      let held=thing.leads;
+      thing.actions.pop_front();
+      if let Some(held)=held{stage.free(id);stage.push(held,NEW_LIST,Action::Delete);self.tell_done(id,held,"EActionPutInBase");}
      },
      Some(Action::Release)=>{
       thing.actions.pop_front();

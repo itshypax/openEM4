@@ -26,6 +26,12 @@ impl Dialog {
    "Show"=>self.show(&part,args.get(1).is_none_or(Value::truth)),
    "StaticText_SetText"|"TextEdit_SetText"=>self.write(&part,args.get(1).map(Value::to_text).unwrap_or_default()),
    "StaticText_GetText"|"TextEdit_GetText"=>return Some(Value::text(self.text(&part).unwrap_or(""))),
+   // A window of its own shows at once. What was clicked in it a command hears of, so nothing waits here.
+   "CheckboxSetChecked"=>self.switch(&part,args.get(1).is_some_and(Value::truth)),
+   "CheckboxIsChecked"=>return Some(truth(self.on(&part))),
+   "GetCaption"=>return Some(Value::text(self.text(&part).unwrap_or(""))),
+   "GetControl"=>return Some(Value::text(&part)),
+   "GetEvent"=>return Some(truth(false)),
    "Togglebutton_SetValue"=>self.switch(&part,args.get(1).is_some_and(Value::truth)),
    "Togglebutton_GetValue"=>return Some(truth(self.on(&part))),
    _=>return None,
@@ -115,11 +121,17 @@ impl Stage {
     if !desk.teaches{desk.blinks.clear();desk.shut.clear();}
     Value::Void
    },
-   "Camera::EnableCameraXYMovement"|"Camera::UnlockCameraMovement"|"Camera::DisableCameraXYMovement"=>{desk.keep("move",!name.contains("Disable"));Value::Void},
+   "Camera::EnableCameraXYMovement"|"Camera::UnlockCameraMovement"|"Camera::LockCameraMovement"|"Camera::DisableCameraXYMovement"=>{desk.keep("move",name.contains("Enable")||name.contains("Unlock"));Value::Void},
    "Camera::EnableCameraZMovement"|"Camera::UnlockCameraZoom"|"Camera::DisableCameraZMovement"=>{desk.keep("zoom",!name.contains("Disable"));Value::Void},
    "Camera::EnableCameraRotation"|"Camera::UnlockCameraRotation"|"Camera::DisableCameraRotation"=>{desk.keep("turn",!name.contains("Disable"));Value::Void},
    "ScriptInterface::HideNavigator"|"ScriptInterface::ShowNavigator"=>{desk.keep("windows",name.contains("Show"));Value::Void},
    "ScriptInterface::HideInfoBar"|"ScriptInterface::ShowInfoBar"=>{desk.keep("infobar",name.contains("Show"));Value::Void},
+   "ScriptInterface::HideRadar"|"ScriptInterface::ShowRadar"=>{desk.keep("radar",name.contains("Show"));Value::Void},
+   "ScriptInterface::DisableRadar"=>{desk.keep("radar",!on);Value::Void},
+   "ScriptInterface::HideMap"|"ScriptInterface::ShowMap"=>{desk.keep("map",name.contains("Show"));Value::Void},
+   "ScriptInterface::HideActionBar"|"ScriptInterface::ShowActionBar"|"ScriptInterface::OpenActionBar"=>{desk.keep("orders",!name.contains("Hide"));Value::Void},
+   "ScriptInterface::HideVehicleBrowser"|"ScriptInterface::ShowVehicleBrowser"=>{desk.keep("browser",name.contains("Show"));Value::Void},
+   "ScriptInterface::HideMouseCursor"|"ScriptInterface::ShowMouseCursor"=>{desk.keep("pointer",name.contains("Show")==on);Value::Void},
    "ScriptInterface::HideInterface"|"ScriptInterface::ShowInterface"=>{for what in ["windows","infobar"]{desk.keep(what,name.contains("Show"));}Value::Void},
    "ScriptInterface::BlinkActionButton"=>{desk.single("command:",args.first());Value::Void},
    "ScriptInterface::BlinkEquipmentButton"=>{desk.single("gear:",args.first());Value::Void},
@@ -144,9 +156,7 @@ impl Stage {
    "Game::ScheduleMissionStart"=>{desk.next=args.first().map(Value::int);Value::Void},
    // What the windows here do anyway, or have no counterpart for.
    "ScriptInterface::LockObjectivesWindow"|"ScriptInterface::UnlockObjectivesWindow"|"ScriptInterface::EnableOpenCloseBaseWindow"|"ScriptInterface::SetBaseWindowKeepOpen"
-   |"ScriptInterface::HideRadar"|"ScriptInterface::ShowRadar"|"ScriptInterface::HideMap"|"ScriptInterface::ShowMap"|"ScriptInterface::HideVehicleBrowser"
-   |"ScriptInterface::ShowVehicleBrowser"|"ScriptInterface::HideMouseCursor"|"ScriptInterface::ShowMouseCursor"|"ScriptInterface::OpenObjectives"
-   |"ScriptInterface::HideActionBar"|"ScriptInterface::ShowActionBar"|"ScriptInterface::OpenActionBar"|"ScriptInterface::OpenNavigator"
+   |"ScriptInterface::OpenObjectives"|"ScriptInterface::HideObjectives"|"ScriptInterface::OpenRadar"|"ScriptInterface::OpenNavigator"|"Camera::SynchronizeWithGame"
    |"ScriptInterface::OpenInfoBar"|"ScriptInterface::HideTutorialOverlay"|"ScriptInterface::SetEnableActionButtonsBlinking"|"ScriptInterface::SetMessageTickerSpeed"
    |"ScriptInterface::SetVehicleBrowserAutohide"|"ScriptInterface::SetShowVehiclePageAfterOrder"|"ScriptInterface::UnlockExit"|"Camera::EnableEntryPoint"
    |"Game::EnableUpdateMissionOnPause"|"Game::SetMapBoundsBlockCamera"=>Value::Void,

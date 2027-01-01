@@ -158,11 +158,12 @@ impl Stage {
   fall.wake();
  }
  /// Throws what lies about near an explosion and is not fixed.
- // shortcut: only what its prototype lets move from the start, and neither walls nor glass break; let them once a scene shows it.
+ // shortcut: only what its prototype or a script lets move, and neither walls nor glass break; let them once a scene shows it.
  pub(super) fn throw(&mut self,from:u64,centre:[f64;3],force:f64,radius:f64){
   let near:Vec<(u64,String)>=self.things.iter().filter(|thing|thing.id!=from&&thing.kind==OBJECT&&!thing.gone&&!thing.hidden&&!thing.carried()&&distance(centre,thing.position)<radius).map(|thing|(thing.id,thing.prototype.clone())).collect();
   for (id,prototype) in near {
-   if !self.prototype(&prototype).body.is_some_and(|body|body.movable){continue;}
+   let loose=self.thing(id).is_some_and(|thing|thing.fall.as_ref().is_some_and(|fall|!fall.held));
+   if !loose&&!self.prototype(&prototype).body.is_some_and(|body|body.movable){continue;}
    let shape=self.shape(&prototype);
    let Some(thing)=self.thing(id) else{continue};
    let middle=shape.centre(thing.position,&thing.rotation);
