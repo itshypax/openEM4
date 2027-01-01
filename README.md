@@ -73,7 +73,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| All 4882 scripts of the game and 42 mods parse and run | About 80 names that mods use do nothing yet, among them saving own data with the game and the sizes of the graphics card |
+| All 4882 scripts of the game and 42 mods parse; the free play of 46 mod maps ran a minute each without stopping | About 80 names that mods use do nothing yet, among them saving own data with the game and the sizes of the graphics card |
 | Commands with their icons, targets, priorities and pointers, and windows of a mod's own that can be clicked and written in | Several of the windows were seen in pictures only, nobody has played with them |
 | Several that are selected get the buttons they share; buttons in groups show one for the group | Whether the selection ends after every command is unclear |
 | Action lists, triggers, timers, objectives and briefings; things that show another model, such as a broken window | |

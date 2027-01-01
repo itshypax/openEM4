@@ -291,7 +291,8 @@ impl Parser {
    variables.push(Variable{ty,name,dims,init});
    if !self.eat(","){break;}
   }
-  self.expect(";")?;
+  // ROBMP forgot the semicolon in `VehicleList vl("04_73_01") if (...)`.
+  if !(matches!(variables.last(),Some(Variable{init:Init::Call(_),..}))&&self.is_word("if")){self.expect(";")?;}
   Ok(variables)
  }
 

@@ -460,6 +460,8 @@ impl Skin {
    if let Some(picture)=given.clone().or_else(||picture(look)) {
     // White dots are stretched to a plain field, all else is as large as it was drawn.
     if picture.handle.size_vec2().max_elem()<=8.0{ui.painter().rect_filled(field.with_min_y(field.bottom()-field.height()*wanted.level.unwrap_or(1.0)),0.0,tint);}
+    // A Dortmund mod draws its buttons twice as large as they are, which would cover what is beside them.
+    else if button&&given.is_none()&&item.size.x>1.0&&picture.used.size().min_elem()>0.0&&(picture.used.size()/item.size).min_elem()>=1.5{picture.fill(ui.painter(),field,tint);}
     // Pictures of people are higher than their seats.
     else{picture.lay(ui.painter(),if given.is_some()&&button{field.expand2(vec2(1.0,5.0)*scale).with_min_x(field.left()).with_min_y(field.top())}else{Rect::from_min_size(at,look.cut*scale)},scale,tint);}
    }else if button&&wanted.text.is_some(){ui.painter().rect_filled(field,2.0,Color32::from_rgb(20,85,175));}

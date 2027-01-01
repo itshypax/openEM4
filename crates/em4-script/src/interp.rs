@@ -118,6 +118,8 @@ pub struct Interp<H:Host> {
  pub instances:Vec<Value>,
  /// What scripts asked for that neither they nor the host know.
  pub unknown:BTreeSet<String>,
+ /// The names of the enumerations, which a script declares variables with.
+ enums:BTreeSet<String>,
  /// What went wrong while scripts were loaded.
  pub errors:Vec<String>,
  /// The scripts that were loaded, in their order.
@@ -223,7 +225,7 @@ pub fn format(pattern:&str,args:&[Value])->String{
 
 impl<H:Host> Interp<H> {
  pub fn new(host:H)->Self{
-  Interp{host,instances:Vec::new(),unknown:BTreeSet::new(),errors:Vec::new(),modules:Vec::new(),steps:0,depth:0,random:0x2545F4914F6CDD1D}
+  Interp{host,instances:Vec::new(),unknown:BTreeSet::new(),enums:BTreeSet::new(),errors:Vec::new(),modules:Vec::new(),steps:0,depth:0,random:0x2545F4914F6CDD1D}
  }
 
  /// Takes a script in: declares what it defines, creates its objects and runs the statements that
@@ -274,7 +276,7 @@ impl<H:Host> Interp<H> {
     let space=scope.spaces.borrow_mut().entry(name.clone()).or_insert_with(||Rc::new(Scope{parent:Some(scope.clone()),..Default::default()})).clone();
     self.declare(inner,&space);
    },
-   Item::Enum(_,values)=>self.enumerate(values,scope)?,
+   Item::Enum(name,values)=>{self.enums.extend(name.clone());self.enumerate(values,scope)?},
    Item::Function(function)=>{
     // `Class::name` defines a method outside of its class.
     match function.name.rsplit_once("::") {
@@ -305,7 +307,7 @@ impl<H:Host> Interp<H> {
      match item {
       Item::Function(f)=>methods.entry(f.name.clone()).or_default().push(Rc::new(f.clone())),
       Item::Variables(v)=>fields.extend(v.iter().cloned()),
-      Item::Enum(_,values)=>self.enumerate(values,&inner)?,
+      Item::Enum(name,values)=>{self.enums.extend(name.clone());self.enumerate(values,&inner)?},
       _=>{},
      }
     }
@@ -481,6 +483,11 @@ impl<H:Host> Interp<H> {
    match &variable.init {
     Init::Value(value)=>{
      let value=self.eval(value,frame)?;
+     // `char zero = "0"` is a slip for '0' that a mod takes from the digits of a text.
+     if let (Kind::Int,true,Value::Text(text))=(kind,character,&value) {
+      let mut signs=text.borrow().chars().collect::<Vec<_>>().into_iter();
+      if let (Some(sign),None)=(signs.next(),signs.next()){return Ok(shared(Var{kind,value:Value::Int(sign as i64)}));}
+     }
      match kind{Kind::Pointer=>value,Kind::Any=>value.plain().copied(),_=>value.plain()}
     },
     Init::List(values)=>Value::List(shared(values.iter().map(|v|self.eval(v,frame)).collect::<Run<Vec<Value>>>()?)),
@@ -505,6 +512,7 @@ impl<H:Host> Interp<H> {
  /// A new value of a type: an object of a script's class, or one of the game's types.
  fn create(&mut self,ty:&[String],args:Vec<Value>,frame:&Frame)->Run<Value>{
   if let Some(class)=Self::class(ty,&frame.scope){return self.instantiate(&class,args);}
+  if ty.last().is_some_and(|name|self.enums.contains(name)){return Ok(args.into_iter().next().unwrap_or(Value::Int(0)));}
   let name=ty.join("::");
   if name=="Vector"{return Ok(Value::vector([0,1,2].map(|i|args.get(i).map_or(0.0,Value::float))));}
   Ok(self.host.construct(&name,&args).unwrap_or_else(||{self.unknown.insert(name);Value::Void}))
@@ -1064,6 +1072,14 @@ mod tests {
   assert!(interp.function(&module,"OnLoad",vec![Value::Int(2)]).unwrap().unwrap().truth());
   assert!(interp.function(&module,"OnSave",Vec::new()).is_none());
   assert_eq!(interp.host.said,["GameObject#12.GetID()","GameObject#12.GetID()"]);
+ }
+ #[test] fn slips_and_enumerations_of_mods_are_read(){
+  let mut interp=Interp::new(Game::default());
+  interp.load(&parse("enum Ladder { SHORT, LONG = 5 }; class Truck { public: Ladder kind; Truck() {} };
+   void Run() { Truck t; int first = t.kind; t.kind = LONG; Ladder none; GameObjectList l(\"x\") if (none == SHORT) first += 100;
+    char zero = \"0\"; const char *digits = \"07\"; System::Log(\"%d %d %d\", first, t.kind, int(digits[1]) - int(zero)); } Run();").unwrap());
+  assert_eq!(interp.host.said,["100 5 7"]);
+  assert!(!interp.unknown.contains("Ladder"));
  }
  #[test] fn what_nobody_knows_is_nothing_and_is_listed(){
   let interp=run("GameObjectList all = Game::Game::GetGameObjects(); int n = 0;

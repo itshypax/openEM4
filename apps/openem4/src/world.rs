@@ -3050,6 +3050,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       }
       for line in scripts.stage().log.drain(..){println!("script: {line}");}
       for text in scripts.stage().messages.drain(..){if let Some(host)=&mut host{host.say(&text);}messages.push((text,0.0));}
+      if let Some(map)=scripts.stage().onward.take() {
+       // shortcut: others would be left behind, have them follow once a mod does this in a shared game.
+       if host.is_some(){problem=Some("Die Karte lässt sich nur wechseln, solange niemand mitspielt.".into());}
+       else{match menu::open(Some(&map)){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}}
+      }
       for problem in std::mem::take(&mut scripts.problems){if reported.insert(problem.clone()){eprintln!("script problem: {problem}");}}
       let changes_since=Instant::now();
       let changes=std::mem::take(&mut scripts.stage().changes);

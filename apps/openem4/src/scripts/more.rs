@@ -28,6 +28,8 @@ impl Stage {
    "System::GetEnvInt"=>Value::Int(if text(0)=="e4_detaillevel"{2}else{0}),
    "System::GetEnvFloat"=>Value::Float(0.0),
    "System::SetGFXFeatureFlag"|"Process::Boost"|"Game::EnableMultiSelection"=>Value::Void,
+   // A map that is not there is left alone, such as the one a mod names for a mission of its makers.
+   "Game::LoadMap"=>{self.onward=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,&text(0)));Value::Void},
    "Game::GetLastTickDuration"=>Value::Float(self.tick),
    "Game::ShowObjects"=>{
     if let Some(Value::List(all))=args.first(){for id in all.borrow().iter().filter_map(|thing|id_of(Some(thing))).collect::<Vec<_>>(){self.method(id,"Show",&[]);}}
@@ -234,6 +236,17 @@ mod tests {
   let out=Value::List(Rc::new(Vec::new().into()));
   assert!(!stage.global("Game::GetPotentialCollisions",&[handle(1),out.clone(),Value::Float(0.0),Value::Int(VEHICLE)]).unwrap().truth());
   assert!(stage.global("Game::GetPotentialCollisions",&[handle(1),out,Value::Float(400.0),Value::Int(VEHICLE)]).unwrap().truth());
+ }
+ #[test] fn a_script_goes_on_with_a_map_that_is_there(){
+  let root=std::env::temp_dir().join(format!("openem4-onward-{}",std::process::id()));
+  std::fs::create_dir_all(root.join("Maps")).unwrap();
+  std::fs::write(root.join("Maps/City.e4m"),"").unwrap();
+  let mut stage=Stage{root:Some(root.clone()),..Default::default()};
+  stage.more_of_game("Game::LoadMap",&[Value::text("mod:Maps/Nowhere.e4m")]);
+  assert_eq!(stage.onward,None);
+  stage.more_of_game("Game::LoadMap",&[Value::text("mod:Maps/City.e4m")]);
+  assert!(stage.onward.is_some_and(|map|map.ends_with("City.e4m")));
+  std::fs::remove_dir_all(root).unwrap();
  }
  #[test] fn a_timer_that_was_stopped_runs_on_with_what_it_had_left(){
   let mut stage=stage();

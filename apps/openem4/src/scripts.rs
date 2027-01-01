@@ -195,6 +195,8 @@ const CUTTABLE:i64=0x200;
 /// the maps those persons have it who are trapped in a vehicle or under rubble.
 const PULLABLE:i64=0x20;
 const TRAPPED:i64=1<<31;
+/// The flag of a vehicle somebody is trapped in. Its bit is not known, because the maps name who it is instead.
+const ENCLOSING:i64=1<<41;
 /// The bit of a house that can be entered; those that cannot be got at do not have it.
 const ACCESSIBLE:i64=0x40;
 /// The bit of a house that can be entered whose door is locked: six houses in the maps have it, that of the hostages for one.
@@ -1175,6 +1177,9 @@ pub struct Stage {
  pub log:Vec<String>,
  /// What scripts told the player in passing.
  pub messages:Vec<String>,
+ /// The map a script wants to go on with, as the buttons of a mod do that lead to other parts of its town.
+ #[serde(skip)]
+ pub onward:Option<PathBuf>,
  /// What they show him with `Game::ShowHelpTextWindow`, and since which second of the game.
  #[serde(skip)]
  pub hint:Option<(String,f64)>,
@@ -2390,6 +2395,7 @@ impl Stage {
   let Some(person)=self.trapped(id) else{return};
   let Some(thing)=self.thing_mut(id) else{return};
   thing.traps.clear();
+  thing.flags.remove(&ENCLOSING);
   let out=(thing.kind==VEHICLE).then(||beside(thing));
   let out=out.map(|at|self.free_spot(person,at,4.0*APART).unwrap_or(at));
   let Some(freed)=self.thing_mut(person) else{return};
@@ -4294,6 +4300,7 @@ impl Stage {
    self.thing(id)?;
    return Some(truth(self.marked(id,flag)));
   }
+  if name=="IsFlagSet"&&flag==ENCLOSING{return Some(truth(self.thing(id)?.flags.get(&flag).copied().unwrap_or_else(||self.trapped(id).is_some())));}
   if name=="HasEnclosedPerson"||name=="HasBlockedPerson"{return Some(truth(self.trapped(id).is_some()));}
   match name {
    "HasEngineerOnBoard"=>return Some(truth(self.engineer(id).is_some())),
@@ -5080,7 +5087,7 @@ impl Host for Stage {
   if let Some(gear)=GEAR.iter().find(|gear|gear.0==name){return Some(Value::Int(gear.1));}
   if let Some(kind)=CONTAMINATIONS.iter().find(|kind|kind.0==name||kind.1==name){return Some(Value::Int(kind.2));}
   if let Some(kind)=PERSON_TYPES.iter().position(|kind|kind.1==name){return Some(Value::Int(kind as i64+1));}
-  KINDS.iter().chain(&PLACEMENTS).chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("RESTRICT2_ISHYDRANTORSELF",HYDRANT_OR_SELF),("RESTRICT2_ISHYDRANT",1),("RESTRICT2_CANBEPICKEDUP",2),("ACTOR_LIQUID",1<<21),("ACTOR_TRIGGER",1<<22),("OF_COOLABLE",0),("OF_SHOOTABLE",SHOOTABLE),("OF_FLOTSAM",FLOTSAM),("GENDER_MALE",0),("GENDER_FEMALE",1),("GENDER_CHILD",2),("Math::RANDMAX",0x7fff),("PT_NOSQUAD",0),("BEHAVIOUR_CIVILIAN_PANIC",PANIC),("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("HALT_PERSONS",1),("HALT_VEHICLES",crowd::HALT_VEHICLES),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
+  KINDS.iter().chain(&PLACEMENTS).chain(&ORDERS).chain(&ROLES).chain(&VEHICLE_TYPES).chain(&CARRIED).chain(&BLINKERS).chain(&SIGNALS).chain(&THROUGH).chain(&[("RESTRICT2_ISHYDRANTORSELF",HYDRANT_OR_SELF),("RESTRICT2_ISHYDRANT",1),("RESTRICT2_CANBEPICKEDUP",2),("ACTOR_LIQUID",1<<21),("ACTOR_TRIGGER",1<<22),("OF_COOLABLE",0),("OF_SHOOTABLE",SHOOTABLE),("OF_FLOTSAM",FLOTSAM),("GENDER_MALE",0),("GENDER_FEMALE",1),("GENDER_CHILD",2),("Math::RANDMAX",0x7fff),("PT_NOSQUAD",0),("BEHAVIOUR_CIVILIAN_PANIC",PANIC),("MISSION_RUNNING",0),("MISSION_FAILED",FAILED),("MISSION_SUCCEEDED",SUCCEEDED),("PATH_DEFAULT",0),("INJUREREASON_DROWN",DROWNED),("TARGET_REARDOOR",REAR_DOOR),("TARGET_INSTALL_FGRB",BANK),("TARGET_MEGAPHONE_DISTANCE",MEGAPHONE),("TARGET_SHOOT",IN_RANGE),("TARGET_UNLOAD_TFMB",SLIP),("PATH_STOP",STAY),("HALT_PERSONS",1),("HALT_VEHICLES",crowd::HALT_VEHICLES),("ACTION_CONTINUE",0),("DAT_PERSON",DAT_PERSON),("DAT_SPECIAL",DAT_SPECIAL),("ACTION_SKIP",SKIP),("OF_TRANSPORTABLE",TRANSPORTABLE),("OF_RECOVERABLE",RECOVERABLE),("OF_CARRYABLE_BY_BULLDOZER",SHOVELABLE),("OF_CUTABLE",CUTTABLE),("OF_PULLABLE",PULLABLE),("OF_BLOCKED",TRAPPED),("OF_LOCKED",LOCKED),("OF_PERSON_ENCLOSED",ENCLOSING),("RANDMAX",0x7fff),("INJUREREASON_SHOT",2),("INJUREREASON_ENERGY",3),("INJUREREASON_DROWN",4),("TARGET_UNLOAD",UNLOAD_POINT),("TARGET_DLK_BASKET_BASE",BASKET_BASE),("TARGET_ENTRY_WINDOW_PARKING",WINDOW_PARKING),("OF_ACCESSIBLE",ACCESSIBLE),("OF_HIDDEN",HIDDEN),("CFN_NEEDED",COUPLED),("CFN_FAIL",UNCOUPLED),("MOVE_ABORT",0),("MOVE_TO_POSITION",1),("MOVE_INTO_HOUSE",2),("MOVE_HOUSE_TO_HOUSE",3),("MOVE_HOUSE_TO_POSITION",4),("TARGET_FREE_CONNECTOR",CONNECTOR),("EQUIP_NONE",0),("PERSONSTATE_NORMAL",NORMAL),("INJUREREASON_FIRE",FIRE),("INJUREREASON_UNKNOWN",BLAST),("OBS_HALFBURNED",HALF_BURNT),("OBS_FULLBURNED",BURNT)]).find(|(key,_)|*key==name).map(|&(_,number)|Value::Int(number))
  }
  fn handed_back(&mut self)->Option<Vec<Value>>{self.handed.take()}
  fn construct(&mut self,ty:&str,args:&[Value])->Option<Value>{
@@ -8563,6 +8570,8 @@ mod tests {
   let mut scripts=Scripts::new(stage);
   let says=|scripts:&mut Scripts,id:u64,what:&str|scripts.stage().method(id,what,&[]).unwrap().truth();
   assert!(says(&mut scripts,50,"HasEnclosedPerson")&&says(&mut scripts,51,"HasBlockedPerson"));
+  let enclosing=|scripts:&mut Scripts|{let flag=scripts.stage().constant("OF_PERSON_ENCLOSED").unwrap();[50,55].map(|id|scripts.stage().method(id,"IsFlagSet",&[flag.clone()]).unwrap().truth())};
+  assert_eq!(enclosing(&mut scripts),[true,false]);
   // Nobody can treat or lift one who is trapped.
   scripts.stage().push(55,NEW_LIST,Action::Heal{patient:53,hold:false});
   scripts.stage().push(55,APPEND,Action::Lift(53,false));
@@ -8575,7 +8584,7 @@ mod tests {
   scripts.step(0.5);
   assert!(says(&mut scripts,50,"HasEnclosedPerson")&&!says(&mut scripts,51,"HasBlockedPerson")&&says(&mut scripts,55,"IsPulling"));
   scripts.step(0.6);
-  assert!(!says(&mut scripts,50,"HasEnclosedPerson"));
+  assert!(!says(&mut scripts,50,"HasEnclosedPerson")&&enclosing(&mut scripts)==[false;2]);
   // What is dragged keeps its distance once the rope is tight.
   scripts.stage().thing_mut(55).unwrap().position[0]=1200.0;
   scripts.stage().push(55,NEW_LIST,Action::Heal{patient:53,hold:false});
