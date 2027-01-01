@@ -21,7 +21,7 @@ pub struct Chosen {
 }
 pub struct Patient {pub prototype:String,pub life:f32,pub fit:Option<[bool;2]>}
 /// The folders the units of the game are filed under, with their buttons. Missions ask about the first two.
-const FLEETS:[(&str,&str);4]=[("Fire Department","btnFireDept"),("Ambulance","btnAmbulance"),("Police","btnPolice"),("TEC","btnTHW")];
+pub(crate) const FLEETS:[(&str,&str);4]=[("Fire Department","btnFireDept"),("Ambulance","btnAmbulance"),("Police","btnPolice"),("TEC","btnTHW")];
 /// How wide the two windows at the bottom are and how high, and how much of them is left when they are folded away.
 const BAR:egui::Vec2=vec2(629.0,171.0);
 const INFO:f32=395.0;

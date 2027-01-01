@@ -9,7 +9,7 @@ use winit::{
  keyboard::{KeyCode,PhysicalKey},
  window::WindowBuilder,
 };
-use crate::{assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,daylight::{self,Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},ranking::Ranks,settings::{Level,Settings},signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit,HEADROOM},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
+use crate::{airlift::Freight,assets,chart::{self,Chart},editor::{Act,Editor},sketch::Eye,coop::{self,Host,Joined,Post,Wish},curtain::Held,daylight::{self,Daylight,NOON},game,hud::{self,Hud},ladder::{Ladder,Pose},lamps::{self,Lamps},menu,nav::{self,Covers,Footways,Grid},overlay::Overlay,scripts::{self,Change,Scripts,Stage,Thing},ranking::Ranks,settings::{Level,Settings},signals,units::{dodge,hinge_rotation,overlap,queue,wheel_rotation,Quad,Unit,HEADROOM},voices::{Placed,Reel,Side,Screen,Theatre},weather::Weather};
 
 /// How many incidents are ringed on the ground at once.
 const RINGS:usize=16;
@@ -42,6 +42,8 @@ pub struct Options {
  /// Lets others join from the start, on this port, and with `serve` shows nothing of the game here.
  pub host:Option<u16>,
  pub serve:bool,
+ /// What the transport plane of the mission brings. Without it that is the usual.
+ pub cargo:Option<Vec<String>>,
  /// Opens the map to change it instead of playing it.
  pub edit:bool,
  /// What others have to know to join.
@@ -1334,7 +1336,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
  // What a bridge can still be laid to is no closed off corner.
  let shut:Vec<[f32;2]>=map.bridge_points.iter().flat_map(crossing).filter(|&p|!report.grid.is_free(p)).collect();
  for &p in &shut{report.grid.open(p);}
- report.grid.keep_largest_region();
+ report.grid.keep_largest_region(map.bounds());
  for p in shut.into_iter().chain(barred){report.grid.block(p);bare.block(p);}
  report.grid.water=Some(water.into());
  for (id,cells) in wall_off(&mut report.feet,&walls,&things,map){covering.entry(id).or_default()[1]=cells;}
@@ -2487,8 +2489,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  }
  let mut host=options.host.filter(|_|joined.is_none()).map(|port|Host::open(map_path,port,&options.word)).transpose()?;
  if let Some(host)=&host{println!("others can join on port {}",host.port);}
+ let mut landed=false;
  if let Some(scripts)=&mut scripts {
   if !taken_up&&!options.edit {
+   if let Some(freight)=Freight::of(map_path).filter(|_|scripts.campaign) {
+    landed=true;
+    scripts.unload(&freight,options.cargo.as_ref().unwrap_or(&freight.usual),&map.areas);
+   }
    if options.settings.level==Level::Easy{scripts.ease();}
    scripts.start();
   }
@@ -3119,16 +3126,22 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          let mut title=scripts.stage().title(id);
          let Some(thing)=scripts.stage().thing(id) else{continue};
          // One the player had called before the game was saved comes back as what he called.
-         let called=catalog.iter().find(|unit|taken_up&&unit.name==thing.name&&unit.prototype.eq_ignore_ascii_case(&thing.prototype));
+         let called=catalog.iter().find(|unit|(taken_up||landed)&&unit.name==thing.name&&unit.prototype.eq_ignore_ascii_case(&thing.prototype));
          if let Some(unit)=called{title=unit.name.clone();}
          let spec=assets::UnitSpec{name:title.clone(),group:String::new(),prototype:thing.prototype.clone(),..Default::default()};
-         match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&spec,[thing.position[0] as f32,thing.position[1] as f32],true) {
+         match spawn(&mut renderer,&mut loader,&map,&grid,&vehicles,&spec,[thing.position[0] as f32,thing.position[1] as f32],!landed||called.is_none()) {
           Ok(mut vehicle)=>{
            vehicle.thing=Some(id);
            // Vehicles of one name are told apart by a number, such as the four dispatch desks of AUBPlus.
            let same=vehicles.iter().filter(|v|v.thing.is_some()&&(v.name==title||v.name.starts_with(&format!("{title} (")))).count();
-           if let Some(home)=thing.home.filter(|_|called.is_some()){vehicle.home=[home[0] as f32,home[1] as f32];}
+           if landed&&called.is_some(){vehicle.home=vehicle.unit.place();}
+           else if let Some(home)=thing.home.filter(|_|called.is_some()){vehicle.home=[home[0] as f32,home[1] as f32];}
            else if same>0{vehicle.name=format!("{title} ({})",same+1);}
+           // Several come out of a transport plane at the same place.
+           let moved=vehicle.unit.position.map(f64::from);
+           let turned=thing.rotation;
+           if landed&&called.is_some(){scripts.stage().place(id,moved,turned);}
+           let Some(thing)=scripts.stage().thing(id) else{continue};
            let ground=grid.under(vehicle.boat);
            vehicle.follow(thing,true,|x,y|surface_z(&map,ground,x,y));
            vehicle.show(&mut renderer);

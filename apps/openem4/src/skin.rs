@@ -221,7 +221,7 @@ impl Skin {
  pub fn load(root:&Path)->Skin{
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
   let texts=Self::texts(root);
-  let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
+  let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("airlift","TransevacMenu/TransEvacMenu.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
    ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),DEVICE[0],DEVICE[1]]);
   // The game has the third camera button above the map and not beside the other two.
   if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {

@@ -6,7 +6,7 @@ use std::{cell::RefCell,collections::{BTreeMap,BTreeSet,HashMap,VecDeque},fs,pat
 use em4_formats::{e4m::{self,Ambience,Area,BridgePoint,Condition,Course,Gate,Halt,Landing,Liquid,Map,Medium,Scoring,Stop,Talk,Trigger,View,Waits,EVERYONE},e4p_assembly::{self,FireChild,RigidBody},emitter};
 use em4_script::interp::{format,Host,Interp,Module,Value};
 use crate::{funds::Funds,game::{word,Word},hud};
-use crate::{assets,daylight,goals,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
+use crate::{airlift::Freight,assets,daylight,goals,film::{above,Film},ladder::{self,Ladder},music::Music,rails::{Event,Rails},signals::{self,Crossing},voices::{self,State},weather::Weather};
 mod bodies;
 pub mod city;
 mod crowd;
@@ -1502,6 +1502,21 @@ fn light(fire:&mut (bool,f64),material:&Material){
  if fire.1<=0.0&&material.charge<=0.0{fire.1=material.hottest;}
 }
 
+/// How far beside its leader a dog waits.
+const DOG_BESIDE:f64=25.0;
+/// Where somebody stands on an area beside a transport plane, looking along its longer side: a vehicle in the middle, and the
+/// persons in rows of four.
+// shortcut: a second vehicle of a service begins where the first does, and the world looks for free ground beside it.
+fn berth(area:&Area,person:Option<usize>)->([f64;3],[f64;9]){
+ let (low,high)=(area.min,area.max);
+ let edge=if let [a,b,c,d]=area.points[..]{[a,b,c,d]}else{[low,[high[0],low[1],low[2]],[high[0],high[1],low[2]],[low[0],high[1],low[2]]]};
+ let corner=|i:usize|edge[i].map(f64::from);
+ let (from,mut along,mut across)=(corner(0),corner(1),corner(3));
+ if distance(from,along)<distance(from,across){std::mem::swap(&mut along,&mut across);}
+ let (s,t)=person.map_or((0.5,0.5),|i|(((i%4) as f64+0.5)/4.0,((i/4%3) as f64+0.5)/3.0));
+ let turn=(along[1]-from[1]).atan2(along[0]-from[0]);
+ (std::array::from_fn(|k|from[k]+(along[k]-from[k])*s+(across[k]-from[k])*t),[turn.cos(),-turn.sin(),0.0,turn.sin(),turn.cos(),0.0,0.0,0.0,1.0])
+}
 impl Stage {
  pub fn seconds(&self)->f64{self.seconds}
  fn prototype(&mut self,path:&str)->&Prototype{
@@ -3227,6 +3242,37 @@ impl Stage {
  }
  /// What a vehicle has loaded.
  fn cargo(&self,id:u64)->Option<u64>{self.thing(id)?.cargo.filter(|&load|self.thing(load).is_some())}
+ /// Puts a vehicle on the map with its crew on its seats.
+ fn bring(&mut self,unit:&assets::UnitSpec,position:[f64;3],rotation:[f64;9])->u64{
+  let id=self.next_id;
+  let seats=self.prototype(&unit.prototype);
+  let places=[unit.places[0].max(seats.passengers),unit.places[1].max(seats.transports)].map(Some);
+  let mut vehicle=Thing::new(id,&unit.name,&unit.prototype,VEHICLE,position);
+  vehicle.places=places;
+  (vehicle.rotation,vehicle.home,vehicle.blue)=(rotation,Some(position),true);
+  self.add(vehicle);
+  for prototype in &unit.crew {
+   let person=self.next_id;
+   let mut rider=Thing::new(person,"Unnamed",prototype,PERSON,position);
+   rider.inside=Some(id);
+   rider.skills=unit.skills.get(prototype).cloned().unwrap_or_default();
+   self.add(rider);
+   if let Some(vehicle)=self.thing_mut(id){vehicle.passengers.push(person);}
+   if self.handles_dogs(person) {
+    let dog=self.next_id;
+    self.add(Thing::new(dog,"Unnamed",RESCUE_DOG,PERSON,position));
+    self.transport(dog,Some(id));
+   }
+  }
+  if let Some((prototype,places))=&unit.load {
+   let load=self.next_id;
+   let mut riding=Thing::new(load,"Unnamed",prototype,VEHICLE,position);
+   riding.places=places.map(|count|(count>0).then_some(count));
+   self.add(riding);
+   self.haul(id,load);
+  }
+  id
+ }
  // shortcut: the load is out of sight until it comes off, though it lies in the open on some trucks; show it there once the place for it is known.
  fn haul(&mut self,truck:u64,load:u64){
   if self.cargo(truck).is_some()||self.thing(truck).is_none(){return;}
@@ -5440,41 +5486,51 @@ impl Scripts {
  pub fn enlist(&mut self,unit:&assets::UnitSpec,position:[f64;3],rotation:[f64;9])->u64{self.send_in(unit,position,rotation,&[])}
  /// The same for one that drives on to other places. Missions ask how many those are when they hear of it.
  pub fn send_in(&mut self,unit:&assets::UnitSpec,position:[f64;3],rotation:[f64;9],way:&[[f64;3]])->u64{
-  let stage=self.stage();
-  let id=stage.next_id;
-  let seats=stage.prototype(&unit.prototype);
-  let places=[unit.places[0].max(seats.passengers),unit.places[1].max(seats.transports)].map(Some);
-  let mut vehicle=Thing::new(id,&unit.name,&unit.prototype,VEHICLE,position);
-  vehicle.places=places;
-  (vehicle.rotation,vehicle.home,vehicle.blue)=(rotation,Some(position),true);
-  stage.add(vehicle);
-  for prototype in &unit.crew {
-   let person=stage.next_id;
-   let mut rider=Thing::new(person,"Unnamed",prototype,PERSON,position);
-   rider.inside=Some(id);
-   rider.skills=unit.skills.get(prototype).cloned().unwrap_or_default();
-   stage.add(rider);
-   if let Some(vehicle)=stage.thing_mut(id){vehicle.passengers.push(person);}
-   if stage.handles_dogs(person) {
-    let dog=stage.next_id;
-    stage.add(Thing::new(dog,"Unnamed",RESCUE_DOG,PERSON,position));
-    stage.transport(dog,Some(id));
-   }
-  }
-  if let Some((prototype,places))=&unit.load {
-   let load=stage.next_id;
-   let mut riding=Thing::new(load,"Unnamed",prototype,VEHICLE,position);
-   riding.places=places.map(|count|(count>0).then_some(count));
-   stage.add(riding);
-   stage.haul(id,load);
-  }
-  for &to in way{stage.push(id,APPEND,Action::Move{to,going:false});}
+  let id=self.stage().bring(unit,position,rotation);
+  for &to in way{self.stage().push(id,APPEND,Action::Move{to,going:false});}
   self.ask_mission("OnSquadVehicleArrived",vec![handle(id)]);
   for person in self.interp.host.riders(id){self.ask_mission("OnSquadArrived",vec![handle(person)]);}
   // Only now, since missions count what it has to do.
   let stage=self.stage();
   if stage.triggers.iter().any(|trigger|trigger.area.name.to_lowercase().starts_with(GATE)&&trigger.area.contains(position.map(|v|v as f32))){stage.push(id,INSERT,Action::Wait(GATE_TIME));}
   id
+ }
+ /// Puts what came with the transport plane where the map has it unloaded, each service in its own areas. Nobody else can be
+ /// called after that. This comes before the mission begins, which looks then who is there.
+ pub fn unload(&mut self,freight:&Freight,names:&[String],areas:&[Area]){
+  let stage=self.stage();
+  stage.freeplay.funds=Some(Funds::mission(0));
+  let (mut units,levels)=(freight.units.clone(),stage.freeplay.levels.clone());
+  if let Some(root)=&stage.root{assets::train(&mut units,&assets::schools(root),&levels);}
+  let mut there:HashMap<&str,usize>=HashMap::new();
+  for name in names {
+   let Some(i)=units.iter().position(|unit|unit.name==*name) else{continue};
+   let (unit,vehicle)=(&units[i],freight.vehicle(i));
+   let kind=if vehicle{"area_vehicle_"}else{"area_person_"};
+   let own=format!("{kind}{}",unit.group.get(..3).unwrap_or_default().to_lowercase());
+   let Some(area)=areas.iter().find(|area|area.name.eq_ignore_ascii_case(&own)).or_else(||areas.iter().find(|area|area.name.to_lowercase().starts_with(kind))) else{continue};
+   let count=there.entry(&area.name).or_default();
+   let (position,rotation)=berth(area,if vehicle{None}else{Some(*count)});
+   *count+=1;
+   let id=if vehicle {
+    let id=stage.bring(&assets::UnitSpec{crew:Vec::new(),..unit.clone()},position,rotation);
+    if let Some(parked)=stage.thing_mut(id){parked.blue=false;}
+    id
+   }else{
+    let id=stage.next_id;
+    let prototype=unit.crew.first().unwrap_or(&unit.prototype);
+    let mut person=Thing::new(id,"Unnamed",prototype,PERSON,position);
+    (person.rotation,person.skills)=(rotation,unit.skills.get(prototype).cloned().unwrap_or_default());
+    stage.add(person);
+    if stage.handles_dogs(id) {
+     let dog=stage.next_id;
+     stage.add(Thing::new(dog,"Unnamed",RESCUE_DOG,PERSON,[position[0]+DOG_BESIDE,position[1],position[2]]));
+     stage.changes.push(Change::Created(dog));
+    }
+    id
+   };
+   stage.changes.push(Change::Created(id));
+  }
  }
  /// What a right click means to a thing, as in the game: of its commands that take a target, the one with the
  /// highest priority that takes this one. Of equal ones the command a script gave it last comes first.
@@ -7467,6 +7523,20 @@ mod tests {
   scripts.mission=Some(scripts.add("bool OnExplode(GameObject *o) { return !o->HasName(\"safe\"); }
    void OnPersonInjured(Person *p) { Person t(p); t.SetUserData(t.GetUserData() + 1 + 10 * (t.GetInjuryReason() == INJUREREASON_FIRE)); }").unwrap());
   scripts
+ }
+ #[test] fn who_came_by_plane_stands_in_the_areas_of_his_service(){
+  let area=|name:&str,x:f32|Area{name:name.into(),id:1,min:[x,0.0,0.0],max:[x+120.0,240.0,9.0],terrain:String::new(),points:vec![[x,0.0,5.0],[x+120.0,0.0,5.0],[x+120.0,240.0,5.0],[x,240.0,5.0]]};
+  let areas=[area("area_vehicle_amb",0.0),area("area_person_amb",500.0),area("area_person_pol",1000.0)];
+  let unit=|name:&str,group:&str,crew:&[&str]|assets::UnitSpec{name:name.into(),group:group.into(),prototype:format!("{name}.e4p"),crew:crew.iter().map(|one|one.to_string()).collect(),price:50,..Default::default()};
+  let freight=Freight::new(vec![unit("RTW","Ambulance",&["driver.e4p"])],vec![unit("DOCTOR","Ambulance",&["DOCTOR.e4p"]),unit("SCOUT","Police",&["SCOUT.e4p"])],1000);
+  let mut scripts=Scripts::new(Stage::default());
+  scripts.unload(&freight,&["RTW","DOCTOR","DOCTOR","SCOUT","NOBODY"].map(String::from),&areas);
+  let there:Vec<(String,[f64;3],bool)>=scripts.stage().things().map(|thing|(thing.prototype.clone(),thing.position.map(f64::round),thing.inside.is_some())).collect();
+  // The vehicle comes without a crew, and they look along the longer side.
+  assert_eq!(there,[("RTW.e4p".into(),[60.0,120.0,5.0],false),("DOCTOR.e4p".into(),[520.0,30.0,5.0],false),("DOCTOR.e4p".into(),[520.0,90.0,5.0],false),("SCOUT.e4p".into(),[1020.0,30.0,5.0],false)]);
+  assert!(scripts.stage().things().all(|thing|(thing.rotation[3]-1.0).abs()<1e-6));
+  assert_eq!(scripts.stage().changes.iter().filter(|change|matches!(change,Change::Created(_))).count(),4);
+  assert_eq!(scripts.stage().freeplay.funds.as_ref().unwrap().budget,0);
  }
  #[test] fn a_mission_is_told_what_happens_and_says_when_it_is_over(){
   let mut stage=stage();

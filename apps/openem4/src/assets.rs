@@ -382,14 +382,17 @@ fn script_of<'a>(text:&'a str,map:&str)->Option<&'a str>{
 #[derive(Clone,Debug,PartialEq)]
 pub struct Mission{pub name:String,pub index:u32,pub map:String,pub tutorial:bool,
  /// Whether the campaign is over with it.
- pub last:bool,pub budget:u32,pub video:Option<String>}
+ pub last:bool,pub budget:u32,pub video:Option<String>,
+ /// The money for what comes with a transport plane, if the mission begins with one.
+ pub airlift:Option<u32>}
 /// The missions of the game or a mod in the order they are played.
 pub fn campaign(root:&Path)->Vec<Mission>{
  let text=resolve_game_ref(root,"Specs/campaign.xml").and_then(|file|read_text(&file).ok()).unwrap_or_default();
  let mut found:Vec<(u32,Mission)>=text.match_indices("<mission ").filter_map(|(at,_)|{
   let field=|name|attribute(&text,at,"mission",name);
   let number=|name|field(name).and_then(|value|value.parse().ok()).unwrap_or(0);
-  Some((number("order"),Mission{name:field("name")?.into(),index:number("index"),map:field("map")?.into(),tutorial:field("tutorial")==Some("1"),last:field("final")==Some("1"),budget:number("budget"),video:field("video").map(str::to_owned)}))
+  Some((number("order"),Mission{name:field("name")?.into(),index:number("index"),map:field("map")?.into(),tutorial:field("tutorial")==Some("1"),last:field("final")==Some("1"),budget:number("budget"),video:field("video").map(str::to_owned),
+   airlift:(field("transevac")==Some("1")).then(||number("transevacBudget"))}))
  }).collect();
  found.sort_by_key(|(order,_)|*order);
  found.into_iter().map(|(_,mission)|mission).collect()
@@ -499,10 +502,36 @@ fn sheets(data:&Path,kind:&str)->Vec<(PathBuf,Option<String>)>{
   .find(|p|p.file_name().is_some_and(|n|n.to_string_lossy().eq_ignore_ascii_case("unit.xml"))).and_then(|p|read_text(&p).ok()));
  units.into_iter().zip(read).collect()
 }
-fn units_of(root:&Path,mission:Option<u32>)->Vec<UnitSpec>{
+/// What the player reads for a unit by its id.
+fn unit_names(root:&Path)->impl Fn(&str)->String{
  let texts=[base_data(root),Some(root.to_path_buf())].into_iter().flatten().filter_map(|data|resolve_game_ref(&data,"Lang/de/infotexts.xml"))
   .filter_map(|file|read_text(&file).ok()).flat_map(|text|crate::scripts::strings(&text)).collect::<HashMap<_,_>>();
- let label=|id:&str|texts.get(&format!("id_name_{}",id.to_lowercase())).cloned().unwrap_or_else(||id.to_string());
+ move |id|texts.get(&format!("id_name_{}",id.to_lowercase())).cloned().unwrap_or_else(||id.to_string())
+}
+/// Where a unit file says what the unit is in the mission of this number, if it is there in it.
+fn chapter(text:&str,mission:u32)->Option<usize>{
+ let campaign=text.find("<freeplay").unwrap_or(text.len());
+ text[..campaign].match_indices("<missions ").map(|(at,_)|at).find(|&at|attribute(text,at,"missions","value").is_some_and(|list|list.split_whitespace().any(|number|number.parse()==Ok(mission))))
+}
+/// The persons that can be had by themselves in the mission of this number. Each is all of its own crew.
+pub fn mission_persons(root:&Path,mission:u32)->Vec<UnitSpec>{
+ let label=unit_names(root);
+ [Some(root.to_path_buf()),base_data(root).filter(|base|base!=root)].into_iter().flatten().map(|data|sheets(&data,"Personnel").into_iter().filter_map(|(folder,text)|{
+  let text=text?;
+  let from=chapter(&text,mission)?;
+  let (name,prototype)=(attribute(&text,0,"unit","id")?,attribute(&text,from,"prototype","name")?.to_string());
+  Some(UnitSpec{name:name.into(),label:label(name),group:folder.parent()?.file_name()?.to_string_lossy().into_owned(),crew:vec![prototype.clone()],prototype,price:count(&text[from..],"price"),..UnitSpec::default()})
+ }).collect::<Vec<_>>()).find(|found|!found.is_empty()).unwrap_or_default()
+}
+/// How many of each unit `Specs/transaid.xml` has for the mission of this number.
+pub fn airlift_counts(root:&Path,mission:u32)->Vec<(String,i32)>{
+ let text=resolve_game_ref(root,"Specs/transaid.xml").and_then(|file|read_text(&file).ok()).unwrap_or_default();
+ let Some(at)=text.match_indices("<mission ").map(|(at,_)|at).find(|&at|attribute(&text,at,"mission","id").and_then(|id|id.parse().ok())==Some(mission)) else{return Vec::new()};
+ let part=text[at..].split("</mission>").next().unwrap_or("");
+ ["vehicle","person"].into_iter().flat_map(|kind|part.match_indices(&format!("<{kind} ")).filter_map(|(at,_)|Some((attribute(part,at,kind,"id")?.to_string(),attribute(part,at,kind,"count")?.trim().parse().ok()?))).collect::<Vec<_>>()).collect()
+}
+fn units_of(root:&Path,mission:Option<u32>)->Vec<UnitSpec>{
+ let label=unit_names(root);
  for data in [Some(root.to_path_buf()),base_data(root).filter(|base|base!=root)].into_iter().flatten() {
   let vehicles=sheets(&data,"Vehicles");
   let persons=sheets(&data,"Personnel").into_iter().filter_map(|(_,text)|{
@@ -517,11 +546,7 @@ fn units_of(root:&Path,mission:Option<u32>)->Vec<UnitSpec>{
    let freeplay=text.find("<freeplay").unwrap_or(0);
    let from=match mission {
     None=>freeplay,
-    Some(index)=>{
-     let named=|&at:&usize|attribute(&text,at,"missions","value").is_some_and(|list|list.split_whitespace().any(|number|number.parse()==Ok(index)));
-     let Some(at)=text[..freeplay].match_indices("<missions ").map(|(at,_)|at).find(named) else{continue};
-     at
-    },
+    Some(index)=>{let Some(at)=chapter(&text,index) else{continue};at},
    };
    if let (Some(name),Some(prototype))=(attribute(&text,0,"unit","id"),attribute(&text,from,"prototype","name")) {
     let (usual,all)=crew(&text[from..]);

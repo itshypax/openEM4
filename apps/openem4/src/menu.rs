@@ -2,7 +2,7 @@
 use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,rc::Rc,sync::Arc,time::{Duration,Instant,SystemTime}};
 use egui::Color32;
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
-use crate::{assets,coop,curtain::Behind,hud,music,overlay::Overlay,scripts,settings::Settings,skin::{bold,Show,Skin},voices::{Screen,Theatre}};
+use crate::{airlift::{Done,Freight,Hold},assets,coop,curtain::Behind,hud,music,overlay::Overlay,scripts,settings::Settings,skin::{bold,Show,Skin},voices::{Screen,Theatre}};
 
 /// A map to play, with the name the player reads.
 #[derive(Clone,Debug,PartialEq)]
@@ -218,7 +218,7 @@ pub(crate) fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:
  let mut out=Vec::new();
  let mut given=given;
  while let Some(argument)=given.next() {
-  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name","--held"].contains(&argument.as_str()){given.next();}else if !["--challenge","--load","--no-intro","--serve","--edit"].contains(&argument.as_str()){out.push(argument);}
+  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name","--held","--cargo"].contains(&argument.as_str()){given.next();}else if !["--challenge","--load","--no-intro","--serve","--edit"].contains(&argument.as_str()){out.push(argument);}
  }
  // Who comes back from a map has seen the intro.
  match map{Some(map)=>out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]),None=>out.push("--no-intro".into())}
@@ -383,6 +383,8 @@ struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Tog
  behind:Option<Behind>,going:bool,
  /// Whether the free play is to be the challenge.
  challenge:bool,
+ /// The transport plane the player loads before his mission.
+ hold:Option<Hold>,
  /// The map the pointer is on and since when.
  aimed:Option<(PathBuf,Instant)>,
  /// The search for the map of a game that is to be joined, which would hold up the picture.
@@ -396,17 +398,31 @@ struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Tog
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
   let skin=Rc::new(game.as_deref().map_or_else(Skin::default,|game|Skin::menu(&game.join("Data"))));
-  Menu{page:Page::Main,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"))),skin,behind:None,going:false,challenge:false,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
+  Menu{page:Page::Main,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"))),skin,behind:None,going:false,challenge:false,hold:None,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
  /// Loads a map that is likely to be wanted. One at a time, as a large mod fills gigabytes of memory.
  fn prepare(&mut self,map:&Path,game:Option<&Path>){
   let challenge=self.challenge&&game.is_none()&&dares(map);
   if self.behind.as_ref().is_some_and(|behind|behind.map==map&&behind.game.as_deref()==game&&behind.challenge==challenge){return;}
   self.behind=None;
-  match Behind::load(map,game,challenge) {
+  // What comes with the plane is not known yet.
+  if game.is_none()&&Freight::of(map).is_some(){return;}
+  self.load(map,game,challenge,None);
+ }
+ fn load(&mut self,map:&Path,game:Option<&Path>,challenge:bool,cargo:Option<&[String]>){
+  match Behind::load(map,game,challenge,cargo) {
    Ok(behind)=>self.behind=Some(behind),
    Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error}).")),
   }
+ }
+ /// Opens a map, after the player has loaded the plane if its mission begins with one.
+ fn open(&mut self,map:&Path,game:Option<&Path>){
+  self.hold=Hold::of(map).filter(|_|game.is_none());
+  if self.hold.is_some(){self.behind=None;return;}
+  self.prepare(map,game);
+  // A plane whose window cannot be shown brings the usual.
+  if self.behind.is_none()&&self.problem.is_none(){self.load(map,game,false,None);}
+  self.going=true;
  }
  /// Whether the map that was clicked shows now, which ends the menu.
  fn gone(&mut self)->bool{
@@ -422,6 +438,15 @@ impl Menu {
  }
  /// The map the player clicked, and the saved game to take up. What is behind the menu shows through it.
  fn draw(&mut self,ctx:&egui::Context,behind:Option<&egui::TextureHandle>)->Option<(PathBuf,Option<PathBuf>)>{
+  if let Some(hold)=self.hold.as_mut() {
+   match hold.draw(ctx).filter(|_|!self.going) {
+    Some(Done::Sent(cargo))=>{let map=hold.map.clone();self.load(&map,None,false,Some(&cargo));self.going=self.behind.is_some();},
+    Some(Done::Back)=>self.hold=None,
+    None=>{},
+   }
+   if self.going{wait(ctx);}
+   return None;
+  }
   if self.game.is_none() {
    egui::CentralPanel::default().show(ctx,|ui|{
     ui.heading("openEM4");
@@ -459,13 +484,7 @@ impl Menu {
    });
   }
   let Wish{picked,dropped,aimed,mut likely}=wish;
-  if self.going {
-   egui::Area::new("loading".into()).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER,[0.0,0.0]).show(ctx,|ui|egui::Frame::window(ui.style()).inner_margin(20.0).show(ui,|ui|ui.horizontal(|ui|{
-    ui.spinner();
-    ui.label("Die Karte wird geladen ...");
-   })));
-   return None;
-  }
+  if self.going{wait(ctx);return None;}
   match (aimed,&self.aimed) {
    (Some(map),Some((before,since))) if map==*before=>if since.elapsed()>AIMED{likely=Some(map);},
    (map,_)=>self.aimed=map.map(|map|(map,Instant::now())),
@@ -629,10 +648,19 @@ impl Menu {
  }
 }
 
-/// Shows the menu until the player has chosen a map or closed it.
-pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,problem:Option<String>)->Result<(),Box<dyn Error>>{
+/// Says that a map is loading.
+fn wait(ctx:&egui::Context){
+ egui::Area::new("loading".into()).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER,[0.0,0.0]).show(ctx,|ui|egui::Frame::window(ui.style()).inner_margin(20.0).show(ui,|ui|ui.horizontal(|ui|{
+  ui.spinner();
+  ui.label("Die Karte wird geladen ...");
+ })));
+}
+
+/// Shows the menu until the player has chosen a map or closed it. With a `mission` it begins with that one.
+pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,problem:Option<String>,mission:Option<&Path>)->Result<(),Box<dyn Error>>{
  if let Some(folder)=&game{if !is_game(folder){return Err(format!("{} has no Data/Maps and Data/Specs",folder.display()).into());}}
  let mut menu=Menu{problem,..Menu::new(game.or_else(find_game),settings)};
+ if let Some(map)=mission{menu.open(map,None);}
  let event_loop=EventLoop::new()?;
  let window=Arc::new(WindowBuilder::new().with_title("openEM4").with_inner_size(winit::dpi::LogicalSize::new(1200.0,720.0)).with_active(!background).build(&event_loop)?);
  let mut renderer=pollster::block_on(em4_render::Renderer::new(window.clone()))?;
@@ -678,8 +706,7 @@ pub fn run(game:Option<PathBuf>,settings:Settings,intro:bool,background:bool,pro
     }
     if let Some(map)=menu.edited.take(){match edit(&map){Ok(())=>target.exit(),Err(error)=>menu.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error})."))}}
     if let Some((map,game))=picked {
-     menu.prepare(&map,game.as_deref());
-     menu.going=true;
+     menu.open(&map,game.as_deref());
     }
     if menu.gone()||menu.quits{target.exit();}
     let size=renderer.size();

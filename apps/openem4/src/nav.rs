@@ -138,9 +138,12 @@ impl Grid {
  }
  pub fn deck(&self,p:[f32;2])->Option<f32>{self.at(p).map(|c|self.decks[c]).filter(|&z|z>f32::MIN)}
  /// Blocks every free cell that cannot be reached from the largest connected free area,
- /// such as the inside of buildings and river beds.
- pub fn keep_largest_region(&mut self){
-  let (region,sizes)=self.regions();
+ /// such as the inside of buildings and river beds. Only what lies between these corners counts: on a map with cliffs round
+ /// where it is played the land beyond them can be larger.
+ pub fn keep_largest_region(&mut self,[low,high]:[[f32;2];2]){
+  let (region,mut sizes)=self.regions();
+  sizes.fill(0);
+  for (p,&region) in self.centres().zip(&region){if region>0&&(0..2).all(|i|(low[i]..=high[i]).contains(&p[i])){sizes[region as usize]+=1;}}
   let best=(0..sizes.len()).rev().max_by_key(|&at|sizes[at]).unwrap_or(0) as u32;
   for (blocked,region) in self.blocked.iter_mut().zip(region) {if region!=best{*blocked=true;}}
  }
@@ -451,8 +454,12 @@ mod tests {
    for p in [[t,-100.0],[t,100.0],[-100.0,t],[100.0,t]] {grid.block(p);}
   }
   assert!(grid.is_free([0.0,0.0]));
-  grid.keep_largest_region();
+  let mut inner=grid.clone();
+  grid.keep_largest_region([[-400.0;2],[400.0;2]]);
   assert!(!grid.is_free([0.0,0.0])&&grid.is_free([250.0,250.0]));
+  // Where the map is only played within the ring, that is what stays open.
+  inner.keep_largest_region([[-100.0;2],[100.0;2]]);
+  assert!(inner.is_free([0.0,0.0])&&!inner.is_free([250.0,250.0]));
   assert_eq!(grid.deck([10.0,10.0]),None);
   grid.raise([10.0,10.0],5.0);
   grid.raise([12.0,12.0],-3.0);
@@ -526,7 +533,7 @@ mod tests {
   grid.block([300.0,0.0]);
   grid.inflate(CLEARANCE);
   bare.inflate(CLEARANCE);
-  grid.keep_largest_region();
+  grid.keep_largest_region([[-1e6;2],[1e6;2]]);
   let mut covers=Covers::new(things,bare,of,&feet);
   let (left,right)=([-400.0,300.0],[400.0,300.0]);
   assert!(!(grid.is_free(left)&&grid.is_free(right))&&feet.path(left,right).unwrap().iter().all(|p|p[1].abs()>=280.0));

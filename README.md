@@ -89,6 +89,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Hazardous materials with suits and decontamination; walls of houses keep them and a blast out | Open doors and windows let nothing through |
 | Gangsters, marksmen, riots, road blocks and water cannon | Vehicles that blow up keep their looks |
 | Scenes, budget, rating and awards of the campaign | |
+| Transport plane the player loads before missions 17, 18 and `d01` to `d03` | What is on board at first is a guess |
 | City between the missions: goals, vehicles and courses to buy, missions started from the map of the region | What most courses do is a guess |
 
 ### Menus, sound, radio, saving

@@ -5,12 +5,13 @@ use std::{env,io::{self,ErrorKind,Read,Write},net::{Ipv4Addr,TcpListener,TcpStre
 /// The side of the menu.
 pub struct Behind {pub map:PathBuf,pub game:Option<PathBuf>,pub challenge:bool,child:Child,listener:TcpListener,line:Option<TcpStream>,shown:bool}
 impl Behind {
- /// Starts to load a map, with a saved game of it if there is one.
- pub fn load(map:&Path,game:Option<&Path>,challenge:bool)->io::Result<Self>{
+ /// Starts to load a map, with a saved game of it if there is one, and what comes with a transport plane.
+ pub fn load(map:&Path,game:Option<&Path>,challenge:bool,cargo:Option<&[String]>)->io::Result<Self>{
   let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0))?;
   listener.set_nonblocking(true)?;
   let port=listener.local_addr()?.port().to_string();
-  let child=Command::new(env::current_exe()?).args(crate::menu::arguments(env::args().skip(1),Some(map),game)).args(["--held",&port]).args(challenge.then_some("--challenge")).spawn()?;
+  let child=Command::new(env::current_exe()?).args(crate::menu::arguments(env::args().skip(1),Some(map),game)).args(["--held",&port]).args(challenge.then_some("--challenge"))
+   .args(cargo.into_iter().flat_map(|cargo|["--cargo".to_string(),cargo.join(",")])).spawn()?;
   Ok(Behind{map:map.into(),game:game.map(Path::to_path_buf),challenge,child,listener,line:None,shown:false})
  }
  /// Shows the map if it is loaded. An error means that it never will be.

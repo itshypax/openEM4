@@ -415,6 +415,10 @@ The 20 missions of the campaign and the three on the maps `d01` to `d03` start t
 
 The window lists what the mission wants done and says when it is won or lost and why.
 
+Missions 17 and 18 and the maps `d01` to `d03` begin with a transport plane. Before the map opens the player fills it in the window of the game with up to twelve persons and eight vehicles for a fixed sum, and nobody else can be called later. `Specs/transaid.xml` says what there is for each mission. The counts in it are taken for what is on board at first and -1 for what cannot be had, which is a guess; all five come out below the sum the mission gives. On the map each service stands in the areas named after it, and a second vehicle looks for free ground beside the first. `--cargo` starts such a mission without the window.
+
+On mission 17 no ground was open to vehicles before, because the land beyond the cliffs is larger than the base. Only the part inside the outline of the map counts now when closed off corners are blocked.
+
 ### Scenes
 
 In between the missions show scenes: black bars come in, the camera flies to what happens, follows it or shakes, and goes back to where you had it. While a scene runs you cannot move the camera, and some of them run in slow motion.
