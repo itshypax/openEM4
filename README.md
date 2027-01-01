@@ -201,7 +201,7 @@ In the editor:
 | `--credits` | Open the menu with those who made the game |
 | `--through` | Open `--map` from the menu, which shows how far it is |
 | `--volume <0 to 1>`, `--music <0 to 1>` | How loud everything is, and the music in it |
-| `--background` | Open the window without taking the focus |
+| `--background` | Open the window without taking the focus, and without sound |
 | `--nav-image <file.png>` | Save the grid of obstacles as a picture |
 | `--scan <folder> --headless` | List the files of an installation as JSON |
 

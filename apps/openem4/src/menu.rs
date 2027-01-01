@@ -851,8 +851,8 @@ pub fn run(game:Option<PathBuf>,settings:Settings,background:bool,problem:Option
  let window=Arc::new(WindowBuilder::new().with_title("openEM4").with_inner_size(winit::dpi::LogicalSize::new(1200.0,720.0)).with_active(!background).build(&event_loop)?);
  let mut renderer=pollster::block_on(em4_render::Renderer::new(window.clone()))?;
  let mut overlay=Overlay::new(&window,renderer.device(),renderer.format());
- // Without a sound device the menu is silent.
- let device=rodio::DeviceSinkBuilder::open_default_sink().ok().map(|mut device|{device.log_on_drop(false);device});
+ // Without a sound device the menu is silent, and so is a window nobody asked to see.
+ let device=(!background).then(rodio::DeviceSinkBuilder::open_default_sink).and_then(Result::ok).map(|mut device|{device.log_on_drop(false);device});
  let mixer=||device.as_ref().map(|device|device.mixer());
  let data=menu.game.as_ref().map(|game|game.join("Data"));
  let find=|file:&str|data.as_deref().and_then(|data|assets::resolve_game_ref(data,file));

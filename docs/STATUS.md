@@ -566,7 +566,7 @@ The control display has the goals in place of the orders, each with a red or gre
 
 Courses last for the rest of the campaign. After the second and the third level others ride in the vehicles of that service, those the unit files name, and their files give paramedics the command to treat people after the third. What else a course does stands only in the words of the game. These are guesses: who is fit walks and treats a quarter faster, better clothes keep off 1500 of fire and 100 of a shot, shooters hit half as hard again after the third level, and a marksman kills until he has learnt not to. The engineers have the first level twice in the files and the third in the words; they get the third.
 
-After each goal, and with F5, the city is saved as "Kampagne" with the number of the mission, and the menu takes that up. Who joins the game of somebody else there sees no goals. The progress of the campaign is the list of missions that were won, so there is one campaign and no button to begin anew. All 19 chapters were run without a window for four minutes each. Nobody has played one through.
+After each goal, and with F5, the city is saved as "Kampagne" with the number of the mission, and the menu takes that up. Who joins the game of somebody else there sees no goals. The progress of the campaign is the list of missions that were won, so there is one campaign which `Neue Kampagne` empties. All 19 chapters were run without a window for four minutes each. Nobody has played one through.
 
 ### Sound
 
