@@ -192,7 +192,7 @@ A crew that scripts put into a vehicle gets out at its doors. A click selects on
 
 ### Ways on foot
 
-Persons walk into vehicles that stand, but round each other: your people make way for whoever stands or walks in front of them, except inside houses and on the last five metres to where they are sent. They go round walls, fences and furniture and through doors and gates, also inside the houses that can be entered. Out of a place that is closed all round, or into one, they go straight through the wall, because the maps put people there. Which house a person is in follows from the floor it stands on. Whoever the map puts on a roof, a stair or an oil rig stands up there, swimmers stay at the surface and gulls fly. Up there a person walks straight to where it is sent, over the edge too, and then stands on the ground below.
+Your people walk round vehicles that stand on their way, also round a whole row with no gap to pass; who finds no free side goes straight on through. Persons walk round each other too: your people make way for whoever stands or walks in front of them, except inside houses and on the last five metres to where they are sent. They go round walls, fences and furniture and through doors and gates, also inside the houses that can be entered. Out of a place that is closed all round, or into one, they go straight through the wall, because the maps put people there. Which house a person is in follows from the floor it stands on. Whoever the map puts on a roof, a stair or an oil rig stands up there, swimmers stay at the surface and gulls fly. Up there a person walks straight to where it is sent, over the edge too, and then stands on the ground below.
 
 ### At work
 

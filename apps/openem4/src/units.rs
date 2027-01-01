@@ -15,6 +15,8 @@ const COMES:f32=2.5;
 const ARRIVAL_RADIUS:f32=40.0;
 /// Corners of a route count as reached from this far away, which rounds them off.
 const PASSING_RADIUS:f32=90.0;
+/// The same for who walks close round a vehicle, whose corner he would cut otherwise.
+const CLOSE_RADIUS:f32=20.0;
 /// How far the steered wheels turn, about 35 degrees, and how fast.
 const MAX_STEER:f32=0.6;
 const STEER_RATE:f32=2.0;
@@ -58,12 +60,34 @@ pub fn dodge<'a>(me:&Unit,others:impl IntoIterator<Item=&'a Unit>)->f32{
 const ROUND:(f32,f32,f32)=(300.0,28.0,10.0);
 /// How far from the vehicle the way round it has to be free. Beyond that it is no worse than the one he was sent on.
 const BESIDE:f32=60.0;
+/// How many vehicles one way round is looked for at once. Nobody has to see further in a full yard.
+const TOGETHER:usize=8;
 /// Whether a straight line on the ground crosses a rectangle.
 fn crosses(quad:&Quad,[a,b]:[[f32;2];2])->bool{
  let (dx,dy)=(b[0]-a[0],b[1]-a[1]);
  let length=dx.hypot(dy).max(1.0);
  let (x,y)=(-dy/length,dx/length);
  overlap(&[[a[0]-x,a[1]-y],[b[0]-x,b[1]-y],[b[0]+x,b[1]+y],[a[0]+x,a[1]+y]],quad)
+}
+/// The shortest way from the first of these points to the second over any of the others, along lines that are open.
+fn shortest(points:&[[f32;2]],open:impl Fn([f32;2],[f32;2])->bool)->Option<Vec<[f32;2]>>{
+ let mut reached=vec![(f32::INFINITY,0);points.len()];
+ let mut left:Vec<usize>=(0..points.len()).collect();
+ reached[0].0=0.0;
+ while let Some(next)=(0..left.len()).min_by(|&a,&b|reached[left[a]].0.total_cmp(&reached[left[b]].0)) {
+  let at=left.swap_remove(next);
+  if reached[at].0.is_infinite(){return None;}
+  if at==1 {
+   let mut way=vec![1];
+   while let Some(&last)=way.last().filter(|&&last|last!=0){way.push(reached[last].1);}
+   return Some(way.into_iter().rev().map(|i|points[i]).collect());
+  }
+  for &to in &left {
+   let length=reached[at].0+(points[to][0]-points[at][0]).hypot(points[to][1]-points[at][1]);
+   if length<reached[to].0&&open(points[at],points[to]){reached[to]=(length,at);}
+  }
+ }
+ None
 }
 /// Which of these have to wait at a laid bridge, as only one at a time may be on it. The nearest goes next. Each bridge comes
 /// with its height: a motorway may lead over it.
@@ -337,7 +361,8 @@ impl Unit {
   let (from,length)=(self.place(),|way:&[[f32;2]]|way.windows(2).map(|leg|(leg[1][0]-leg[0][0]).hypot(leg[1][1]-leg[0][1])).sum::<f32>());
   let ahead=self.ahead(ROUND.0);
   if ahead.len()<2{return 0;}
-  for other in standing.into_iter().filter(|other|(other.underside()-self.underside()).abs()<HEADROOM) {
+  let standing:Vec<&Unit>=standing.into_iter().filter(|other|(other.underside()-self.underside()).abs()<HEADROOM).collect();
+  for &other in &standing {
    let near=other.body(ROUND.2);
    // What stands behind the next corner waits until he is there.
    if !crosses(&near,[ahead[0],ahead[1]]){continue;}
@@ -345,12 +370,18 @@ impl Unit {
    // Corners under the vehicle give way to those round it.
    let Some(last)=(0..self.route.len()).rev().find(|&i|!inside(self.route[i])) else{continue};
    if inside(from){continue;}
-   let (to,corners)=(self.route[last],other.body(ROUND.1));
-   let ways=(0..4).flat_map(|first|[1,3].into_iter().flat_map(move |turn|(1..=3).map(move |count|(0..count).map(|i|corners[(first+i*turn)%4]).collect::<Vec<_>>())));
-   let best=ways.map(|round|[&[from][..],&round,&[to]].concat()).filter(|way|way.windows(2).all(|leg|{
-    let steps=(length(leg)/16.0).ceil().max(1.0);
-    !crosses(&near,[leg[0],leg[1]])&&(1..steps as usize).all(|i|{let t=i as f32/steps;let p=[leg[0][0]+(leg[1][0]-leg[0][0])*t,leg[0][1]+(leg[1][1]-leg[0][1])*t];other.clearance(p)>BESIDE||free(p)})
-   })).min_by(|a,b|length(a).total_cmp(&length(b)));
+   let to=self.route[last];
+   // Where others stand close by, the way round this one must not lead through them.
+   let away=|unit:&Unit|(unit.place()[0]-other.place()[0]).hypot(unit.place()[1]-other.place()[1]);
+   let mut close=standing.clone();
+   close.sort_by(|a,b|away(a).total_cmp(&away(b)));
+   close.truncate(TOGETHER);
+   close.retain(|unit|{let body=unit.body(ROUND.2);![from,to].iter().any(|&p|crosses(&body,[p,[p[0]+1.0,p[1]]]))});
+   let bodies:Vec<Quad>=close.iter().map(|unit|unit.body(ROUND.2)).collect();
+   let best=shortest(&[&[from,to][..],&close.iter().flat_map(|unit|unit.body(ROUND.1)).collect::<Vec<_>>()].concat(),|a,b|{
+    let steps=(length(&[a,b])/16.0).ceil().max(1.0);
+    !bodies.iter().any(|body|crosses(body,[a,b]))&&(1..steps as usize).all(|i|{let t=i as f32/steps;let p=[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];close.iter().all(|unit|unit.clearance(p)>BESIDE)||free(p)})
+   });
    if let Some(way)=best {
     let gone=self.route.len()-last-1;
     let left_out=gone.saturating_sub(self.detour);
@@ -393,7 +424,7 @@ impl Unit {
   let beside=|p:[f32;2]|[p[0]+s*shifted,p[1]-c*shifted];
   while let Some(&next)=self.route.last() {
    let (dx,dy)=ahead(beside(next),&self.position);
-   if dx.hypot(dy)>=if self.route.len()==1{ARRIVAL_RADIUS}else{PASSING_RADIUS}{break;}
+   if dx.hypot(dy)>=if self.route.len()==1{ARRIVAL_RADIUS}else if self.detour>0{CLOSE_RADIUS}else{PASSING_RADIUS}{break;}
    self.route.pop();
    self.detour=self.detour.saturating_sub(1);
   }
@@ -482,6 +513,31 @@ mod tests {
  }
  const IDENTITY:[f32;9]=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
  const BOX:([f32;3],[f32;3])=([-150.0,-60.0,0.0],[150.0,60.0,120.0]);
+ #[test] fn somebody_walks_round_all_that_are_parked_close_together(){
+  let body=([-100.0,-40.0,0.0],[100.0,40.0,100.0]);
+  // Twenty units are between two of them, too few for anybody.
+  let row:Vec<Unit>=[-180.0,-80.0,20.0,120.0].map(|y|Unit::new([300.0,y,0.0],IDENTITY,0.0,body)).into();
+  let walks=|free:&dyn Fn([f32;2])->bool|{
+   let mut person=Unit::new([0.0;3],IDENTITY,0.0,([-20.0,-20.0,0.0],[20.0,20.0,80.0]));
+   person.top_speed=80.0;
+   person.send(vec![[600.0,0.0]]);
+   let (mut closest,mut side)=(f32::MAX,0.0f32);
+   for _ in 0..4000 {
+    person.round(&row,free);
+    if !person.step(0.02,|_,_|0.0){break;}
+    closest=row.iter().map(|unit|unit.clearance(person.place())).fold(closest,f32::min);
+    if person.position[1].abs()>side.abs(){side=person.position[1];}
+   }
+   assert!((person.position[0]-600.0).abs()<60.0,"{:?}",person.position);
+   (closest,side)
+  };
+  let (closest,side)=walks(&|_|true);
+  assert!(closest>0.0&&side>160.0,"{closest} {side}");
+  let (closest,side)=walks(&|p|p[1]<100.0);
+  assert!(closest>0.0&&side< -220.0,"{closest} {side}");
+  // With a wall at both ends nobody has to stand there for good.
+  assert_eq!(walks(&|p|p[1].abs()<100.0).0,0.0);
+ }
  #[test] fn somebody_walks_round_what_is_parked_on_his_way(){
   let level=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
   let truck=Unit::new([300.0,20.0,0.0],level,0.0,([-100.0,-40.0,0.0],[100.0,40.0,100.0]));
