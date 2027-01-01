@@ -258,6 +258,8 @@ pub struct WorldRenderer {
  pub flow:f32,
  /// How bright the picture is under the windows, of 1 and between a half and one and a half.
  pub brightness:f32,
+ /// Whether the next picture is wanted as a small one as well, and the last of those, without what the window puts over the map.
+ pub glimpses:bool,pub glimpse:Option<Vec<u8>>,
  /// Whether paint and glass mirror the sky, and whether the shadows of the newer look fall on things and on the ground.
  pub shine:bool,
  pub shaded:[bool;2],
@@ -538,7 +540,7 @@ impl WorldRenderer {
   let (depth,behind)=(screen_view(device,&gpu.config,DEPTH,1),behind(device,&gpu.config,false));
   let pipes=pipelines(device,gpu.config.format,[&camera_layout,&texture_layout,&shiny_layout,&floor_layout],1).0;
   Ok(Self{pipes,modern:None,shadow,above,high,night_buffer,sources:Vec::new(),flames:Vec::new(),airy:false,sun:(SUN,0.0),ground:0.0,gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   night:0.0,flow:0.0,brightness:1.0,shine:true,shaded:[true;2],evener:None,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),air:None,runs:Vec::new(),terrain:None,uploads:Uploads::default()})
+   night:0.0,flow:0.0,brightness:1.0,glimpses:false,glimpse:None,shine:true,shaded:[true;2],evener:None,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),air:None,runs:Vec::new(),terrain:None,uploads:Uploads::default()})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -1024,15 +1026,59 @@ impl WorldRenderer {
    pass.set_blend_constant(wgpu::Color{r:rest,g:rest,b:rest,a:rest});
    pass.draw(0..3,0..1);
   }
+  let wants=std::mem::take(&mut self.glimpses)&&self.gpu.config.usage.contains(wgpu::TextureUsages::COPY_SRC);
+  let size=frame.texture.size();
+  let pitch=(size.width*4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+  let taken=wants.then(||self.gpu.device.create_buffer(&wgpu::BufferDescriptor{label:Some("glimpse"),size:u64::from(pitch)*u64::from(size.height),usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false}));
+  if let Some(taken)=&taken {
+   let layout=wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(pitch),rows_per_image:None};
+   encoder.copy_texture_to_buffer(frame.texture.as_image_copy(),wgpu::ImageCopyBuffer{buffer:taken,layout},size);
+  }
   overlay(&self.gpu.device,&self.gpu.queue,&mut encoder,&view);
   self.gpu.queue.submit([copies,encoder.finish()]);
   frame.present();
+  if let Some(taken)=taken {
+   taken.slice(..).map_async(wgpu::MapMode::Read,|_|{});
+   if self.gpu.device.poll(wgpu::Maintain::Wait).is_queue_empty() {
+    let blue=matches!(self.gpu.config.format,wgpu::TextureFormat::Bgra8Unorm|wgpu::TextureFormat::Bgra8UnormSrgb);
+    self.glimpse=Some(small(&taken.slice(..).get_mapped_range(),pitch as usize,[size.width as usize,size.height as usize],blue));
+   }
+  }
   Ok(())
  }
+}
+/// How wide and high a small picture of the map is.
+pub const GLIMPSE:[usize;2]=[128,96];
+/// The middle of a picture as a small one of `GLIMPSE`, three bytes for each dot. `blue` tells that blue comes first in the large one.
+fn small(pixels:&[u8],pitch:usize,[wide,high]:[usize;2],blue:bool)->Vec<u8>{
+ const LOOKS:usize=4;
+ let part=(wide as f32/GLIMPSE[0] as f32).min(high as f32/GLIMPSE[1] as f32);
+ let corner=[(wide as f32-GLIMPSE[0] as f32*part)/2.0,(high as f32-GLIMPSE[1] as f32*part)/2.0];
+ let mut out=Vec::with_capacity(GLIMPSE[0]*GLIMPSE[1]*3);
+ for y in 0..GLIMPSE[1] {for x in 0..GLIMPSE[0] {
+  let mut sum=[0usize;3];
+  for look in 0..LOOKS*LOOKS {
+   let at=|from:f32,n:usize,step:usize,end:usize|((from+(n as f32+(step as f32+0.5)/LOOKS as f32)*part) as usize).min(end-1);
+   let first=at(corner[1],y,look/LOOKS,high)*pitch+at(corner[0],x,look%LOOKS,wide)*4;
+   for (sum,part) in sum.iter_mut().zip(&pixels[first..first+3]){*sum+=usize::from(*part);}
+  }
+  if blue{sum.reverse();}
+  out.extend(sum.map(|sum|(sum/(LOOKS*LOOKS)) as u8));
+ }}
+ out
 }
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test] fn a_small_picture_shows_the_middle(){
+  // Twice as wide as high: red on the left half, blue on the right, with room at the end of each row.
+  let (wide,high,pitch)=(384,192,384*4+64);
+  let mut pixels=vec![0u8;pitch*high];
+  for y in 0..high{for x in 0..wide{pixels[y*pitch+x*4+if x<wide/2{2}else{0}]=200;}}
+  let small=small(&pixels,pitch,[wide,high],true);
+  assert_eq!((small.len(),&small[..3],&small[small.len()-3..]),(128*96*3,&[200,0,0][..],&[0,0,200][..]));
+  assert_eq!((&small[63*3..63*3+3],&small[64*3..64*3+3]),(&[200,0,0][..],&[0,0,200][..]));
+ }
  #[test] fn the_shader_is_valid(){
   let module=wgpu::naga::front::wgsl::parse_str(include_str!("world.wgsl")).unwrap_or_else(|e|panic!("{}",e.emit_to_string(include_str!("world.wgsl"))));
   wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(),wgpu::naga::valid::Capabilities::empty()).validate(&module).unwrap();

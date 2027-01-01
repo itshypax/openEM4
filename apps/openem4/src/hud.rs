@@ -1,7 +1,7 @@
 //! The windows drawn over the map: what is selected and its commands, the vehicles that can be called and the menu of a game that waits.
 use std::path::PathBuf;
 use egui::{pos2,vec2,Align2,Color32,Rect};
-use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},control::Control,funds::Funds,game::Incident,manual::Manual,menu::{self,choose,Choice,Device,Kept},options::Options,scripts::{Desk,Outcome,Score},ranking::{Rank,Ranks},settings::{Level,Settings},skin::{bold,Click,Show,Skin,HIGH}};
+use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},control::Control,funds::Funds,game::Incident,manual::Manual,menu::{self,choose,Device,Kept},pages::{Choice,Shelf},options::Options,scripts::{Desk,Outcome,Score},ranking::{Rank,Ranks},settings::{Level,Settings},skin::{bold,Click,Show,Skin,HIGH}};
 
 /// A vehicle of the world.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8}
@@ -118,7 +118,9 @@ const SPEAKER:f32=150.0;
 pub enum Action {Skip,Pause,Menu,Quit,
  /// The same map from the beginning, or the mission after it.
  Again,Next,
- Host(String),Save(String),Load(PathBuf),Forget(PathBuf),Set(Settings),ShowUnit(usize),ShowIncident(usize),Look(Look),Command(usize),
+ Host(String),
+ /// Saves under a name, in place of another game if one is given.
+ Save(String,Option<PathBuf>),Load(PathBuf),Forget(PathBuf),Set(Settings),ShowUnit(usize),ShowIncident(usize),Look(Look),Command(usize),
  /// A vehicle of the catalog, with the prototypes of its crew and the place on the map it is to drive to.
  Spawn(usize,Vec<String>,Option<[f32;2]>),Buy(usize),Sell(usize),
  /// The player has read what came in.
@@ -138,7 +140,7 @@ pub enum Action {Skip,Pause,Menu,Quit,
 
 /// The list of saved games, to take one up or to be rid of it.
 fn load(ui:&mut egui::Ui,skin:&Skin,saved:&[Kept],actions:&mut Vec<Action>){
- actions.extend(choose(ui,skin,saved).map(|choice|match choice{Choice::Load(file)=>Action::Load(file),Choice::Delete(file)=>Action::Forget(file)}));
+ actions.extend(choose(ui,skin,saved).and_then(|choice|match choice{Choice::Load(file)=>Some(Action::Load(file)),Choice::Delete(file)=>Some(Action::Forget(file)),_=>None}));
 }
 /// A page of the menu that shows while the game waits: the first one or what one of its buttons leads to.
 /// The windows at the end of a challenge: what came of it, the name for the list of the best, and the list with the new row.
@@ -166,6 +168,8 @@ pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec
  /// The page of the menu while that is open.
  sheet:Option<Sheet>,
  options:Option<Options>,
+ /// The page with the saved games while that is open.
+ shelf:Option<Shelf>,
  /// The new vehicles whose page the player has opened.
  known:Vec<String>,
  /// The vehicle the player is asked about, and whether he would buy it or sell it.
@@ -189,7 +193,7 @@ pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{
-  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,options:None,known:Vec::new(),trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),skin:Skin::default(),manual:Manual::default()}
+  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,options:None,shelf:None,known:Vec::new(),trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),skin:Skin::default(),manual:Manual::default()}
  }
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
@@ -327,7 +331,7 @@ fn verdict(ctx:&egui::Context,skin:&Skin,view:&View,scale:f32,actions:&mut Vec<A
   if !won {
    // The game has no such button here. It goes between the two it has.
    if let Some((left,right))=place("btnMainMenu").zip(place("btnRepeat")).filter(|_|!view.joined) {
-    ui.allocate_ui_at_rect(Rect::from_min_max(left.right_top()+vec2(24.0,4.0)*scale,right.left_bottom()),|ui|if !view.saved.is_empty(){skin.plate(ui,|ui|ui.menu_button("Spielstand laden",|ui|load(ui,skin,view.saved,actions)).response);});
+    ui.allocate_ui_at_rect(Rect::from_min_max(left.right_top()+vec2(24.0,4.0)*scale,right.left_bottom()),|ui|if !view.saved.is_empty(){skin.plate(ui,|ui|ui.menu_button(egui::RichText::new("Spielstand laden").font(bold(11.0*scale)),|ui|load(ui,skin,view.saved,actions)).response);});
    }
   }else if let Some(field)=place("boxMessageTicker") {
    let words=ui.painter().layout_no_wrap(reason.clone(),bold(11.0*scale),Color32::WHITE);
@@ -502,7 +506,7 @@ impl Hud {
  fn device(&mut self,ctx:&egui::Context,view:&View,sheet:Sheet,scale:f32)->Vec<Action>{
   let mut actions=Vec::new();
   ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.screen_rect(),0.0,Color32::from_black_alpha(if view.settings.level==Level::Hard{255}else{120}));
-  let (device,skin)=(Device::new(ctx,sheet!=Sheet::Front),&self.skin);
+  let (device,skin)=(Device::new(ctx),&self.skin);
   if sheet==Sheet::Leave {
    let clicks=modal(ctx,skin,"leave",scale,&|path|Show::hidden(path.contains("btnFinishMP")));
    match clicks.first().and_then(|click|click.path.rsplit('/').next()) {
@@ -543,21 +547,34 @@ impl Hud {
    }
    return actions;
   }
+  if sheet==Sheet::Saves&&skin.dialog("saves").is_some() {
+   let can=view.outcome.is_none();
+   let shelf=self.shelf.get_or_insert_with(||Shelf::new(can));
+   let kept:Vec<(String,Kept)>=view.saved.iter().map(|game|(skin.word("id_quicksave","Schnell gespeichert").to_string(),game.clone())).collect();
+   match shelf.draw(ctx,skin,&device,&kept,can) {
+    Some(Choice::Back)=>(self.shelf,self.sheet)=(None,Some(Sheet::Front)),
+    Some(Choice::Load(file))=>actions.push(Action::Load(file)),
+    Some(Choice::Delete(file))=>actions.push(Action::Forget(file)),
+    Some(Choice::Save(name,before))=>{actions.push(Action::Save(name,before));self.shelf=None;},
+    None=>{},
+   }
+   return actions;
+  }
   let title=SHEETS.iter().filter_map(|known|known.1).find(|known|known.0==sheet).map_or("",|known|known.1);
   let name=&mut self.title;
-  let back=device.page(ctx,skin,title,|ui|match sheet {
+  let back=device.page(ctx,skin,title,false,None,|ui|match sheet {
    Sheet::Others=>others(ui,skin,view,&mut actions),
    _=>{
     if view.outcome.is_none(){ui.horizontal(|ui|{
      let field=ui.add(egui::TextEdit::singleline(name).hint_text("Name des Spielstands").char_limit(menu::NAME).desired_width(220.0)).on_hover_text("Ein Spielstand gleichen Namens wird ersetzt. Ohne Namen bleiben die letzten zehn.");
      let entered=field.lost_focus()&&ui.input(|input|input.key_pressed(egui::Key::Enter));
-     if skin.push(ui,"Speichern").on_hover_text("F5 speichert ohne Namen, F9 lädt den letzten.").clicked()||entered{actions.push(Action::Save(std::mem::take(name)));}
+     if skin.push(ui,"Speichern").on_hover_text("F5 speichert ohne Namen, F9 lädt den letzten.").clicked()||entered{actions.push(Action::Save(std::mem::take(name),None));}
     });}
     if view.saved.is_empty(){ui.label("Von dieser Karte ist noch kein Spiel gespeichert.");}
     load(ui,skin,view.saved,&mut actions);
    },
   });
-  if back{self.sheet=Some(Sheet::Front);}
+  if back.is_some(){self.sheet=Some(Sheet::Front);}
   actions
  }
  /// What scripts put up to read: an instruction below the control display, and a hint without a window above the lower edge.

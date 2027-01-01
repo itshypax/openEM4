@@ -199,10 +199,27 @@ pub(super) fn plain(text:&str)->String{
 }
 
 /// The year, the month and the day it is.
-// shortcut: by the time of Greenwich, as the standard library knows no other; take a crate for it if the hours around midnight matter.
-pub fn today()->(u64,u32,u32){
- let days=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|since|since.as_secs()/86_400);
- date(days)
+pub fn today()->(u64,u32,u32){date(local(std::time::SystemTime::now())/86_400)}
+/// A day and a time of day as the player reads them.
+pub fn stamp(time:std::time::SystemTime)->(String,String){
+ let seconds=local(time);
+ let (year,month,day)=date(seconds/86_400);
+ (format!("{day:02}.{month:02}.{year}"),format!("{:02}:{:02}",seconds/3600%24,seconds/60%60))
+}
+/// The seconds since 1970 by the clock on the wall.
+// shortcut: on other systems than Windows by the time of Greenwich, as the standard library knows no other; take a crate once somebody plays there.
+fn local(time:std::time::SystemTime)->u64{
+ let since=time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+ #[cfg(windows)] {
+  #[link(name="kernel32")] extern "system" {fn FileTimeToLocalFileTime(from:*const [u32;2],to:*mut [u32;2])->i32;}
+  // Windows counts tenths of a millionth of a second from the year 1601 on.
+  const SINCE_1601:u64=11_644_473_600;
+  let ticks=(since+SINCE_1601)*10_000_000;
+  let mut here=[0u32;2];
+  // SAFETY: both point to two numbers of 32 bits, as the function asks for.
+  if unsafe{FileTimeToLocalFileTime(&[ticks as u32,(ticks>>32) as u32],&mut here)}!=0{return ((u64::from(here[1])<<32|u64::from(here[0]))/10_000_000).saturating_sub(SINCE_1601);}
+ }
+ since
 }
 /// The day so many days after the first of January 1970.
 fn date(days:u64)->(u64,u32,u32){

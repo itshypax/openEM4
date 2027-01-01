@@ -8,8 +8,8 @@ pub struct Loading{skin:Skin,
  /// What is written on the device: what loads, its name and how old it is.
  lines:[String;3]}
 impl Loading {
- /// For a map, with a saved game of it if there is one.
- pub fn new(map:&Path,game:Option<&Path>,challenge:bool)->Self{
+ /// For a map, with a saved game of it if there is one. `joins` tells that somebody else plays on it.
+ pub fn new(map:&Path,game:Option<&Path>,challenge:bool,joins:bool)->Self{
   let root=assets::data_root(map).unwrap_or_default();
   let (skin,name)=(Skin::loading(&root),assets::map_name(map).to_lowercase());
   let mission=assets::mission(&root,&name);
@@ -26,7 +26,7 @@ impl Loading {
     [skin.word("id_game_is_loading","").to_string(),if name.is_empty(){title}else{name},age]
    },
   };
-  let around=pictures(mission.map(|mission|mission.index),&name).into_iter().map(|picture|format!("mod:UI/Game/Loading/bg_{picture}.dds")).find(|picture|assets::resolve_game_ref(&root,picture).is_some());
+  let around=joins.then(||"multiplayer".to_string()).into_iter().chain(pictures(mission.map(|mission|mission.index),&name)).map(|picture|format!("mod:UI/Game/Loading/bg_{picture}.dds")).find(|picture|assets::resolve_game_ref(&root,picture).is_some());
   Loading{skin,around,lines}
  }
  /// `share` is how much is loaded, from 0 to 1.

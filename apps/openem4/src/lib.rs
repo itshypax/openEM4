@@ -20,6 +20,7 @@ pub mod menu;
 pub mod music;
 pub mod nav;
 pub mod options;
+pub mod pages;
 pub mod overlay;
 pub mod rails;
 pub mod ranking;

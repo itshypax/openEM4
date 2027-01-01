@@ -3,28 +3,37 @@
 use std::{env,io::{self,ErrorKind,Read,Write},net::{Ipv4Addr,TcpListener,TcpStream},path::{Path,PathBuf},process::{Child,Command}};
 
 /// The side of the menu.
-pub struct Behind {pub map:PathBuf,pub game:Option<PathBuf>,pub challenge:bool,child:Child,listener:TcpListener,line:Option<TcpStream>,shown:bool,
+pub struct Behind {pub map:PathBuf,pub game:Option<PathBuf>,pub challenge:bool,
+ /// Whether it is the game of somebody else.
+ pub joins:bool,child:Child,listener:TcpListener,line:Option<TcpStream>,shown:bool,
  /// How much of it is loaded, in percent.
  pub far:u8}
 impl Behind {
- /// Starts to load a map, with a saved game of it if there is one, and what comes with a transport plane.
- pub fn load(map:&Path,game:Option<&Path>,challenge:bool,cargo:Option<&[String]>)->io::Result<Self>{
+ /// Starts to load a map, with a saved game of it if there is one, and what comes with a transport plane. `joins` has the address of
+ /// a host, the name of the player and the password.
+ pub fn load(map:&Path,game:Option<&Path>,challenge:bool,cargo:Option<&[String]>,joins:Option<[&str;3]>)->io::Result<Self>{
   let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0))?;
   listener.set_nonblocking(true)?;
   let port=listener.local_addr()?.port().to_string();
   let child=Command::new(env::current_exe()?).args(crate::menu::arguments(env::args().skip(1),Some(map),game)).args(["--held",&port]).args(challenge.then_some("--challenge"))
+   .args(joins.into_iter().flat_map(|[address,name,_]|["--join",address,"--name",name])).envs(joins.map(|[_,_,word]|(crate::coop::PASSWORD,word)))
    .args(cargo.into_iter().flat_map(|cargo|["--cargo".to_string(),cargo.join(",")])).spawn()?;
-  Ok(Behind{map:map.into(),game:game.map(Path::to_path_buf),challenge,child,listener,line:None,shown:false,far:0})
+  Ok(Behind{map:map.into(),game:game.map(Path::to_path_buf),challenge,joins:joins.is_some(),child,listener,line:None,shown:false,far:0})
  }
  /// Shows the map if it is loaded. An error means that it never will be.
  pub fn show(&mut self)->io::Result<bool>{
-  if let Some(status)=self.child.try_wait()?{return Err(io::Error::other(status.to_string()));}
+  let over=self.child.try_wait()?;
   if self.line.is_none(){self.line=answered(self.listener.accept().and_then(|(line,_)|line.set_nonblocking(true).map(|()|line)))?;}
   if let Some(line)=&mut self.line {
-   let mut said=[0;128];
-   if let Some(count)=answered(line.read(&mut said))?{self.far=said[..count].last().copied().unwrap_or(self.far);}
-   if self.far>=DONE{line.write_all(&[1])?;self.shown=true;}
+   let mut said=[0;512];
+   if let Some(count)=answered(line.read(&mut said))? {
+    let said=&said[..count];
+    if let Some(at)=said.iter().position(|&byte|byte==REFUSED){return Err(io::Error::other(String::from_utf8_lossy(&said[at+1..]).into_owned()));}
+    self.far=said.last().copied().unwrap_or(self.far);
+   }
+   if self.far>=DONE&&over.is_none(){line.write_all(&[1])?;self.shown=true;}
   }
+  if let Some(status)=over{return Err(io::Error::other(status.to_string()));}
   Ok(self.shown)
  }
 }
@@ -38,6 +47,8 @@ fn answered<T>(came:io::Result<T>)->io::Result<Option<T>>{
 
 /// What the map says once all of it is there.
 const DONE:u8=100;
+/// What comes before the reason why there will be none.
+const REFUSED:u8=101;
 /// The side of the map.
 pub struct Held(TcpStream);
 impl Held {
@@ -47,6 +58,8 @@ impl Held {
   line.set_nodelay(true)?;
   Ok(Held(line))
  }
+ /// Tells the menu why the map does not open.
+ pub fn refuse(mut self,why:&str)->io::Result<()>{self.0.write_all(&[&[REFUSED],why.as_bytes()].concat())}
  /// Gives what tells the menu how much is loaded, from 0 to 1.
  pub fn teller(&self)->io::Result<impl FnMut(f32)+Send>{
   let (mut line,mut told)=(self.0.try_clone()?,0);

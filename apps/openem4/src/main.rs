@@ -36,16 +36,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let word = env::var(openem4::coop::PASSWORD).unwrap_or_default();
         let background = args.iter().any(|a| a == "--background");
         let name = value("--name").cloned().unwrap_or_default();
+        let held = value("--held").map(|port| port.parse::<u16>().map_err(|_| "--held needs the number of a port")).transpose()?;
         let join = match value("--join").map(|host| openem4::coop::Joined::join(host, &name, &word, &PathBuf::from(map))).transpose() {
             Ok(join) => join,
             Err(why) => {
                 eprintln!("the game cannot be joined: {why}");
+                if let Some(port) = held {
+                    return Ok(openem4::curtain::Held::new(port)?.refuse(&why)?);
+                }
                 return openem4::menu::run(value("--game").map(PathBuf::from), settings, background, Some(why), First::Page);
             }
         };
         let edit = args.iter().any(|a| a == "--edit");
         let cargo = value("--cargo").map(|names| names.split(',').map(str::to_string).collect());
-        let held = value("--held").map(|port| port.parse::<u16>().map_err(|_| "--held needs the number of a port")).transpose()?;
         // The menu shows how far the map is, and there the player loads the transport plane first.
         if args.iter().any(|a| a == "--through") {
             return openem4::menu::run(value("--game").map(PathBuf::from), settings, background, None, First::Map(&PathBuf::from(map), load.as_deref()));

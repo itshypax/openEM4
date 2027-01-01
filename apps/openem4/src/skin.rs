@@ -10,19 +10,73 @@ const FOLDER:&str="mod:UI/Game/";
 /// The frame for windows the game has none for, and how much of it is its corners.
 const FRAME:(&str,f32)=("mod:UI/Game/Notice/background_nobtn.dds",26.0);
 /// The first page of the main menu, the one for what its buttons lead to, and two that have one of their own.
-const DEVICE:[(&str,&str);4]=[("mainmenu","MainMenu/mainmenu.xml"),("page","MainMenu/Freeplay/freeplaymenu.xml"),("options","MainMenu/Options/optionsmenu.xml"),("credits","MainMenu/Credits/credits.xml")];
+const DEVICE:[(&str,&str);8]=[("mainmenu","MainMenu/mainmenu.xml"),("page","MainMenu/Freeplay/freeplaymenu.xml"),("options","MainMenu/Options/optionsmenu.xml"),("credits","MainMenu/Credits/credits.xml"),
+ ("campaign","MainMenu/Campaign/campaignmenu.xml"),("mods","MainMenu/Mods/modsmenu.xml"),("saves","MainMenu/LoadSave/loadsavemenu.xml"),("question","MainMenu/notice.xml")];
 /// The font for headings and buttons.
 pub fn bold(size:f32)->FontId{FontId::new(size,FontFamily::Name("bold".into()))}
 
+/// The letters of a font of the game, in the units of the dialogs.
+#[derive(Clone,Copy,Debug,PartialEq)]
+struct Type{face:&'static str,shadow:bool,
+ /// How high a capital is, how much of the line is free above it, how high the line is and how far apart two lines are.
+ capital:f32,above:f32,line:f32,pitch:f32,
+ /// How much is free before the first letter.
+ before:f32}
+impl Type {
+ /// `height` scales the letters, `gap` is what a file adds between two lines.
+ fn of(font:&str,height:f32,gap:f32)->Type{
+  let name=font.rsplit('/').next().unwrap_or("");
+  // Measured in the pictures of the fonts and the files beside them that tell where each letter is.
+  let (capital,above,line)=match name {
+   "arial_7"=>(7.0,5.0,18.0),"arial_7_noshadow"=>(7.0,2.0,12.0),"arial_8"|"arial_8_bold"|""=>(8.0,6.0,20.0),"arial_8_noshadow"|"arial_8_bold_noshadow"=>(8.0,3.0,14.0),
+   "arial_10"|"arial_10_bold"=>(10.0,6.0,22.0),"arial_11"=>(17.0,4.0,27.0),"arial_12_bold"=>(12.0,6.0,25.0),"arial_black_9"=>(14.0,7.0,27.0),"arial_black_11"=>(17.0,9.0,33.0),
+   "arial_black_12_bold"=>(12.0,9.0,29.0),"arial_black_13"=>(21.0,11.0,41.0),"arial_black_16"=>(25.0,14.0,50.0),"mainfont"|"mainfont_noshadow"=>(9.0,4.0,17.0),"mainmenu"=>(20.0,6.0,34.0),
+   "small"=>(10.0,5.0,20.0),"default"=>(7.0,3.0,13.0),"frank_med_14_bold_stretch"=>(13.0,9.0,32.0),
+   // A font of a mod: a point is four thirds of a unit, and the lines are like those of the game.
+   other=>{let points=other.split(|c:char|!c.is_ascii_digit()).find_map(|part|part.parse::<f32>().ok()).unwrap_or(8.0);(points,points*0.5,points*2.0)},
+  };
+  Type{face:if name.contains("black"){"black"}else if name.contains("bold")||name.starts_with("main")||name.starts_with("frank"){"bold"}else{""},shadow:!name.contains("noshadow"),
+   capital:capital*height,above:above*height,line:line*height,pitch:(line+gap/10.0).max(capital)*height,
+   before:capital*height*if name.contains("noshadow")||name.starts_with("main"){0.1}else{0.36}}
+ }
+ fn font(&self,scale:f32)->FontId{
+  // Capitals of Arial are this much of its size.
+  let size=self.capital/0.716*scale;
+  if self.face.is_empty(){FontId::proportional(size)}else{FontId::new(size,FontFamily::Name(self.face.into()))}
+ }
+ /// Writes a text into a field as the game does.
+ fn write(&self,painter:&egui::Painter,text:&str,field:Rect,align:Align2,wraps:bool,scale:f32,colour:Color32){
+  let (mut font,field)=(self.font(scale),if align.x()==Align::Min{field.with_min_x(field.left()+self.before*scale)}else{field});
+  let lay=|font:&FontId,wraps:bool|{
+   let format=egui::TextFormat{font_id:font.clone(),color:colour,line_height:Some(self.pitch*scale),..Default::default()};
+   let mut job=egui::text::LayoutJob::single_section(text.into(),format);
+   job.halign=align.x();
+   job.wrap.max_width=if wraps{field.width()}else{f32::INFINITY};
+   painter.layout_job(job)
+  };
+  let mut words=lay(&font,wraps);
+  // The letters of the game stand closer together than ours, so a line that fits there is made to fit here.
+  if field.width()>1.0&&words.size().x>field.width(){font.size*=(field.width()/words.size().x).max(0.6);words=lay(&font,wraps);}
+  let Some(base)=words.rows.iter().find_map(|row|row.glyphs.first()).map(|glyph|glyph.pos.y) else{return};
+  let high=(self.pitch*words.rows.len().saturating_sub(1) as f32+self.line)*scale;
+  let top=match align.y(){Align::Min=>field.top(),Align::Center=>field.center().y-high/2.0,Align::Max=>field.bottom()-high};
+  let at=pos2(match align.x(){Align::Min=>field.left(),Align::Center=>field.center().x,Align::Max=>field.right()},top+(self.above+self.capital)*scale-base);
+  if self.shadow{painter.galley_with_override_text_color(at+Vec2::splat(scale*0.8),words.clone(),Color32::from_black_alpha((colour.a() as u32*3/5) as u8));}
+  painter.galley(at,words,colour);
+ }
+}
+/// Writes as the game does in its lists.
+pub fn write(painter:&egui::Painter,text:&str,field:Rect,align:Align2,scale:f32){Type::of("arial_8_bold",1.0,0.0).write(painter,text,field,align,false,scale,Color32::WHITE);}
 /// How an item looks, by itself or in one of the states of a button.
 #[derive(Clone,Debug,PartialEq)]
-struct Look{image:String,tint:Color32,text:String,align:Align2,size:f32,bold:bool,colour:Color32,
+struct Look{image:String,tint:Color32,text:String,align:Align2,letters:Type,colour:Color32,
  /// How much of the field stays free of text: left, top, right and bottom.
  margin:[f32;4]}
 /// One entry of a dialog file. Its place is that inside the one it lies in.
 #[derive(Clone,Debug)]
 pub struct Item{pub id:String,kind:String,pub at:Vec2,pub size:Vec2,look:Look,states:Vec<(String,Look)>,tip:String,pub inside:Vec<Item>}
 impl Item {
+ pub fn kind(&self)->&str{&self.kind}
  /// The item a path such as `passengers/seat0` leads to. Steps in between may be left out.
  pub fn find(&self,path:&str)->Option<&Item>{
   let (step,rest)=path.split_once('/').map_or((path,None),|(step,rest)|(step,Some(rest)));
@@ -90,18 +144,15 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
   all.extend(fields.iter().map(|(key,value)|(key.clone(),value.clone())));
   all
  }
- // What is written on a button is in its middle, unless the file wants it elsewhere.
- let look=|fields:&Fields,middle:bool|{
+ let look=|fields:&Fields|{
   let has=|key:&str|fields.get(key).map_or("",String::as_str);
   let font=has("font").to_lowercase();
-  // The size is the number in the name of the font, in points of a screen with 96 to the inch.
-  let points=font.split(|c:char|!c.is_ascii_digit()).filter_map(|part|part.parse::<f32>().ok()).next().unwrap_or(8.0);
   let written=has("text");
   let margin=["left","top","right","bottom"].map(|side|has(&format!("textmargin{side}")).parse().unwrap_or(0.0));
   Look{image:has("image").into(),tint:colour(has("imagecolor")).unwrap_or(Color32::WHITE),
    text:if let Some(text)=texts.get(&written.to_lowercase()){text.clone()}else if written.starts_with("ID_")||written.starts_with('('){String::new()}else{written.into()},
-   align:Align2([match has("texthalign"){"right"=>Align::Max,"center"|""=>Align::Center,_=>Align::Min},match has("textvalign"){"bottom"=>Align::Max,"center"=>Align::Center,"" if middle=>Align::Center,_=>Align::Min}]),
-   size:points*96.0/72.0,bold:font.contains("bold"),colour:colour(has("textcolor")).or_else(||colour(has("color"))).unwrap_or(Color32::WHITE),margin}
+   align:Align2([match has("texthalign"){"right"=>Align::Max,"center"|""=>Align::Center,_=>Align::Min},match has("textvalign"){"bottom"=>Align::Max,"center"|""=>Align::Center,_=>Align::Min}]),
+   letters:Type::of(&font,has("textheight").parse().unwrap_or(1.0),has("charspacev").parse().unwrap_or(0.0)),colour:colour(has("textcolor")).or_else(||colour(has("color"))).unwrap_or(Color32::WHITE),margin}
  };
  const STATES:[&str;6]=["normal","highlighted","pressed","true","false","disabled"];
  let mut styles=HashMap::new();
@@ -113,7 +164,7 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
    let all=whole(&fields,&styles,0);
    let number=|key:&str|all.get(key).and_then(|value|value.parse::<f32>().ok()).unwrap_or(0.0);
    let tip=all.get("tooltip").and_then(|id|texts.get(&id.to_lowercase())).cloned().unwrap_or_default();
-   stack.push(Item{id:all.get("id").cloned().unwrap_or_default(),kind:name.clone(),at:vec2(number("x"),number("y")),size:vec2(number("width"),number("height")),look:look(&all,STATES.contains(&name.as_str())),states:Vec::new(),tip,inside:Vec::new()});
+   stack.push(Item{id:all.get("id").cloned().unwrap_or_default(),kind:name.clone(),at:vec2(number("x"),number("y")),size:vec2(number("width"),number("height")),look:look(&all),states:Vec::new(),tip,inside:Vec::new()});
    if opens{continue;}
   }
   // Whatever was left open inside ends with it.
@@ -217,8 +268,9 @@ impl Skin {
  }
  /// The pages of the main menu.
  pub fn menu(root:&Path)->Skin{
-  let dialogs=Self::dialogs(root,&Self::texts(root),&DEVICE);
-  Skin{root:root.into(),dialogs,..Skin::default()}
+  let words=Self::texts(root);
+  let dialogs=Self::dialogs(root,&words,&DEVICE);
+  Skin{root:root.into(),dialogs,words,..Skin::default()}
  }
  /// The page with the settings without the rows for the voice of the player, which openEM4 does not listen to. The last row moves up to them.
  fn mute(dialogs:&mut HashMap<&'static str,Item>){
@@ -244,7 +296,7 @@ impl Skin {
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
   let texts=Self::texts(root);
   let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("airlift","TransevacMenu/TransEvacMenu.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
-   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),("trade","Freeplay/FreeplayBuySell.xml"),("earning","Freeplay/Earning.xml"),("leave","Freeplay/FreeplayQuit.xml"),DEVICE[0],DEVICE[1],DEVICE[2]]);
+   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),("trade","Freeplay/FreeplayBuySell.xml"),("earning","Freeplay/Earning.xml"),("leave","Freeplay/FreeplayQuit.xml"),DEVICE[0],DEVICE[1],DEVICE[2],DEVICE[6],DEVICE[7]]);
   // The game has the third camera button above the map and not beside the other two.
   if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {
    let row=buttons.inside.iter().find(|item|item.id=="radar_position1").map(|item|item.at.y);
@@ -339,7 +391,7 @@ impl Skin {
    }
    for (field,edit) in reached.iter().filter(|(_,item)|item.kind=="textedit") {
     let mut words=dialog.text(&edit.id).unwrap_or_default().to_owned();
-    let look=egui::TextEdit::singleline(&mut words).frame(false).font(FontId::proportional(edit.look.size*scale)).text_color(edit.look.colour);
+    let look=egui::TextEdit::singleline(&mut words).frame(false).font(edit.look.letters.font(scale)).text_color(edit.look.colour);
     if ui.put(*field,look).changed(){told.push(Told{number,window:item.id.clone(),part:edit.id.clone(),toggles:false,typed:Some(words)});}
    }
   });
@@ -410,25 +462,11 @@ impl Skin {
    // Most files write what is on a button only with its normal state.
    let text=wanted.text.as_deref().unwrap_or(if look.text.is_empty(){&idle.text}else{&look.text});
    if !text.is_empty()&&!matches!(item.kind.as_str(),"box"|"textedit") {
-    let font=if look.bold{bold(look.size*scale)}else{FontId::proportional(look.size*scale)};
     let (painter,colour)=(ui.painter().with_clip_rect(field.expand(2.0*scale)),wanted.tint.unwrap_or(look.colour));
-    let mut inner=field.shrink2(vec2(2.0*scale,0.0));
-    // What the game writes on the tabs of a window goes where their file has room for it.
-    let middle=look.align==Align2::CENTER_CENTER;
-    if wanted.text.is_none()||button&&!middle{let [left,top,right,bottom]=look.margin;
-     // The letters of the game begin this much below the upper edge of their line, judged by where its buttons have room for them.
-     let top=if look.margin==[0.0;4]{0.0}else{top+look.size*0.35};
-     inner=Rect::from_min_max(inner.min+vec2(left,top)*scale,inner.max-vec2(right,bottom)*scale);
-    }
-    if button&&middle&&wanted.text.is_some(){let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(Align2::CENTER_CENTER.anchor_size(inner.center(),words.size()).min,words,colour);}
-    // What has room for several lines fills them.
-    else if item.size.y>look.size*2.5{let words=painter.layout(text.into(),font,colour,inner.width());painter.galley(look.align.align_size_within_rect(words.size(),inner).min,words,colour);}
-    else{
-     // The letters of the game stand closer together than ours, so a line that fits there is made to fit here.
-     let wide=painter.layout_no_wrap(text.into(),font.clone(),colour).size().x;
-     let font=if inner.width()>1.0&&wide>inner.width(){FontId::new(font.size*(inner.width()/wide).max(0.7),font.family)}else{font};
-     painter.text(look.align.pos_in_rect(&inner),look.align,text,font,colour);
-    }
+    let [left,top,right,bottom]=look.margin;
+    let inner=Rect::from_min_max(field.min+vec2(left,top)*scale,field.max-vec2(right,bottom)*scale);
+    let room=inner.height()>(look.letters.pitch+look.letters.line)*scale;
+    look.letters.write(&painter,text,inner,look.align,room||button&&wanted.text.is_some(),scale,colour);
    }
    if wanted.glows{glow(ui.painter(),field);}
    self.items(ui,&item.inside,at,scale,&format!("{path}/"),show,clicks);
@@ -519,13 +557,15 @@ pub fn dress(ctx:&egui::Context){
  // The game is written in Arial. Where that is missing the letters of egui do.
  let folder=std::env::var_os("WINDIR").map(|dir|PathBuf::from(dir).join("Fonts"));
  let mut heavy=fonts.families[&FontFamily::Proportional].clone();
- for (name,file) in [("arial","arial.ttf"),("arial bold","arialbd.ttf")] {
+ for (name,file) in [("arial","arial.ttf"),("arial bold","arialbd.ttf"),("arial black","ariblk.ttf")] {
   let Some(bytes)=folder.as_ref().and_then(|dir|std::fs::read(dir.join(file)).ok()) else{continue};
   fonts.font_data.insert(name.into(),egui::FontData::from_owned(bytes));
   if name=="arial"{fonts.families.get_mut(&FontFamily::Proportional).into_iter().for_each(|family|family.insert(0,name.into()));}
   heavy.insert(0,name.into());
+  if name=="arial bold"{fonts.families.insert(FontFamily::Name("bold".into()),heavy.clone());}
  }
- fonts.families.insert(FontFamily::Name("bold".into()),heavy);
+ fonts.families.entry(FontFamily::Name("bold".into())).or_insert_with(||heavy.clone());
+ fonts.families.insert(FontFamily::Name("black".into()),heavy);
  ctx.set_fonts(fonts);
  let mut look=egui::Visuals::dark();
  let (deep,edge,blue)=(Color32::from_rgb(38,84,96),Color32::from_rgb(120,170,180),Color32::from_rgb(20,85,175));
@@ -573,6 +613,20 @@ mod tests {
   click(20.0,310.0);
   assert_eq!(frame(vec![egui::Event::Text("K".into())]),[Told{number:3,window:"Pager".into(),part:"Name".into(),toggles:false,typed:Some("K".into())}]);
  }
+ #[test] fn a_text_stands_where_the_letters_of_the_game_do(){
+  let ctx=egui::Context::default();
+  dress(&ctx);
+  let _=ctx.run(egui::RawInput::default(),|ctx|{
+   let painter=ctx.layer_painter(egui::LayerId::background());
+   let letters=Type::of("base:fonts/arial_8_bold",1.0,0.0);
+   letters.write(&painter,"H",Rect::from_min_size(pos2(100.0,50.0),vec2(80.0,40.0)),Align2::CENTER_TOP,false,4.0,Color32::WHITE);
+   let mut drawn=Vec::new();
+   ctx.graphics(|all|drawn.extend(all.get(egui::LayerId::background()).into_iter().flat_map(|list|list.all_entries()).filter_map(|shape|if let egui::Shape::Text(text)=&shape.shape{Some(text.galley.mesh_bounds.translate(text.pos.to_vec2()))}else{None})));
+   let &[_,letter]=&drawn[..] else{panic!("{drawn:?}")};
+   // Six units of the line are free, then the capital has eight.
+   assert!((letter.top()-74.0).abs()<2.5&&(letter.bottom()-106.0).abs()<2.5&&(letter.center().x-140.0).abs()<2.0,"{letter:?}");
+  });
+ }
  #[test] fn a_window_of_a_mod_keeps_to_the_nearer_edge_of_a_wide_screen(){
   let wide=Rect::from_min_size(pos2(0.0,0.0),vec2(1920.0,1080.0));
   let scale=1080.0/HIGH;
@@ -590,7 +644,7 @@ mod tests {
   assert_eq!((dialog.size,dialog.inside.len()),(vec2(300.0,200.0),2));
   assert!(dialog.find("old").is_none());
   let go=dialog.find("left/go").unwrap();
-  assert_eq!((go.tip.as_str(),go.states.len(),go.states[1].1.text.as_str(),go.states[1].1.size,go.states[1].1.bold),("Hinweis",2,"7",16.0,true));
+  assert_eq!((go.tip.as_str(),go.states.len(),go.states[1].1.text.as_str(),go.states[1].1.letters.capital,go.states[1].1.letters.face),("Hinweis",2,"7",12.0,"bold"));
   assert_eq!(go.states[1].1.colour,Color32::from_rgba_unmultiplied(255,128,0,128));
   assert_eq!(dialog.place("left/go"),Some(Rect::from_min_size(pos2(15.0,26.0),vec2(45.0,30.0))));
   assert_eq!(dialog.find("right/go").unwrap().at.x,1.0);

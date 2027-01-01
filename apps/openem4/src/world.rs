@@ -2436,7 +2436,8 @@ fn resume(paused:&mut bool,fresh:&mut bool,scripts:&mut Option<Scripts>){
  if std::mem::take(fresh){if let Some(scripts)=scripts{scripts.stage().hush();}}
 }
 /// Saves the game and gives what the player is told about it.
-fn keep(map:&Path,name:&str,scripts:&Option<Scripts>,vehicles:&[Vehicle],cars:&[Car],saved:&mut Vec<menu::Kept>)->String{
+/// `shot` gets the file the next picture of the map belongs to, and how long the game was played.
+fn keep(map:&Path,name:&str,scripts:&Option<Scripts>,vehicles:&[Vehicle],cars:&[Car],saved:&mut Vec<menu::Kept>,shot:&mut Option<(PathBuf,u32)>)->String{
  let Some(scripts)=scripts else{return "Ohne Skripte gibt es nichts zu speichern.".into()};
  if scripts.challenged(){return "In der Herausforderung gibt es keine Spielstände.".into();}
  if scripts.outcome.is_some(){return "Der Einsatz ist vorbei und lässt sich nicht mehr speichern.".into();}
@@ -2444,7 +2445,7 @@ fn keep(map:&Path,name:&str,scripts:&Option<Scripts>,vehicles:&[Vehicle],cars:&[
  let driving=vehicles.iter().filter(|v|!v.sent).filter_map(|v|{let to=v.unit.destination()?;Some((v.thing?,[to[0],to[1],v.unit.position[2]].map(f64::from)))}).collect();
  let on_road=cars.iter().filter(|car|car.vehicle.unit.moving()).map(|car|(car.lane,car.prototype.clone(),car.vehicle.unit.position,car.vehicle.unit.heading)).collect();
  match scripts.save(driving,Some(on_road)).and_then(|game|menu::keep_game(map,name,&game).map_err(|error|error.to_string())) {
-  Ok(())=>{*saved=menu::games(map);"Spielstand gespeichert.".into()},
+  Ok(())=>{*saved=menu::games(map);*shot=saved.first().map(|game|(game.file.clone(),scripts.seconds() as u32));"Spielstand gespeichert.".into()},
   Err(error)=>format!("Der Spielstand lässt sich nicht speichern ({error})."),
  }
 }
@@ -2633,6 +2634,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // The film of the one who speaks; nothing for one that cannot be read.
  let mut screen:Option<Result<Screen,i64>>=None;
  let mut saved=menu::games(map_path);
+ let mut shot:Option<(PathBuf,u32)>=None;
  // What scripts offer the selected vehicle, asked anew twice a second.
  let (mut offers,mut offered,mut offer_age)=(Vec::<(String,bool)>::new(),None::<u64>,0.0f32);
  // What the player reads of the commands seen so far, by the name of the command, and their pictures; `None` where there is no file to read.
@@ -2784,7 +2786,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       return;
      }
      // The keys the game has for it.
-     if pressed&&code==KeyCode::F5&&joined.is_none(){messages.push((keep(&map_path,&chapter.map(menu::chapter).unwrap_or_default(),&scripts,&vehicles,&cars,&mut saved),0.0));}
+     if pressed&&code==KeyCode::F5&&joined.is_none(){messages.push((keep(&map_path,&chapter.map(menu::chapter).unwrap_or_default(),&scripts,&vehicles,&cars,&mut saved,&mut shot),0.0));}
      if let Some(last)=saved.first().filter(|_|pressed&&code==KeyCode::F9&&joined.is_none()&&!scripts.as_ref().is_some_and(Scripts::challenged)){match menu::take_up(&map_path,&last.file,host.as_ref()){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))}}
      // A number key selects what scripts put on it, as AUBPlus puts its dispatch desks on 4 and 5.
      let digit=DIGITS.iter().position(|&key|key==code).filter(|_|pressed);
@@ -3468,7 +3470,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let now=scripts.as_mut().map_or(0,|scripts|scripts.stage().reached());
      if let Some(number)=chapter.filter(|_|now>reached) {
       reached=now;
-      let told=keep(&map_path,&menu::chapter(number),&scripts,&vehicles,&cars,&mut saved);
+      let told=keep(&map_path,&menu::chapter(number),&scripts,&vehicles,&cars,&mut saved,&mut shot);
       messages.push((told,0.0));
      }
      let goals=scripts.as_mut().map(|scripts|scripts.stage().goals()).filter(|_|chapter.is_some());
@@ -3592,10 +3594,15 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        // The campaign ends with those who made it.
        hud::Action::Menu=>match if ended{menu::finale()}else{menu::open(None)}{Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
        hud::Action::Host(word)=>match Host::open(&map_path,coop::PORT,&word){Ok(open)=>host=Some(open),Err(error)=>problem=Some(format!("Das Spiel lässt sich nicht öffnen ({error})."))},
-       hud::Action::Save(name)=>messages.push((keep(&map_path,&name,&scripts,&vehicles,&cars,&mut saved),0.0)),
+       hud::Action::Save(name,before)=>{
+        let told=keep(&map_path,&name,&scripts,&vehicles,&cars,&mut saved,&mut shot);
+        // The one before goes only once there is another in its place.
+        if let Some(before)=before.filter(|before|shot.as_ref().is_some_and(|(new,_)|new!=before)&&before.exists()){let _=menu::forget(&before);saved=menu::games(&map_path);}
+        messages.push((told,0.0));
+       },
        hud::Action::Load(game)=>match menu::take_up(&map_path,&game,host.as_ref()){Ok(())=>target.exit(),Err(error)=>messages.push((format!("Der Spielstand lässt sich nicht laden ({error})."),0.0))},
        hud::Action::Forget(game)=>{
-        if let Err(error)=fs::remove_file(&game){problem=Some(format!("Der Spielstand lässt sich nicht löschen ({error})."));}
+        if let Err(error)=menu::forget(&game){problem=Some(format!("Der Spielstand lässt sich nicht löschen ({error})."));}
         saved=menu::games(&map_path);
        },
        hud::Action::Command(c)=>if let (Some(scripts),Some(id),Some((command,direct)))=(&mut scripts,offered,offers.get(c)) {
@@ -3706,7 +3713,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      // In a scene the camera has it already. What the player looks at stays, so that nothing is clicked beside.
      let mut camera=camera;
      if let Some(stage)=scripts.as_mut().map(|scripts|scripts.stage()).filter(|stage|!stage.film.steers()){for (at,off) in camera.target.iter_mut().zip(stage.film.tremor(stage.seconds())){*at+=off;}}
+     renderer.glimpses=shot.is_some();
      let shown=renderer.render(camera.view_proj(renderer.aspect()),camera.eye(),camera.ahead(),|device,queue,encoder,frame|overlay.paint(&drawn,size,device,queue,encoder,frame));
+     if let Some((picture,(file,seconds)))=renderer.glimpse.take().zip(shot.take()){if let Err(error)=menu::remember(&file,seconds,picture){eprintln!("the picture of the saved game is not kept: {error}");}}
      match shown {
       Ok(())=>{},
       Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{let s=window.inner_size();renderer.resize(s.width,s.height);},

@@ -5354,6 +5354,8 @@ impl Scripts {
    self.interp.host.film.end(false,None,now);
   }
  }
+ /// How long the game has been played, in seconds.
+ pub fn seconds(&self)->f64{self.interp.host.seconds}
  pub fn challenged(&self)->bool{self.interp.host.freeplay.challenge}
  /// Ends a challenge and tells the player why, in the text of the game under this key.
  pub fn finish(&mut self,key:&str){

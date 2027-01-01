@@ -382,7 +382,9 @@ fn script_of<'a>(text:&'a str,map:&str)->Option<&'a str>{
 #[derive(Clone,Debug,PartialEq)]
 pub struct Mission{pub name:String,pub index:u32,pub map:String,pub tutorial:bool,
  /// Whether the campaign is over with it.
- pub last:bool,pub budget:u32,pub video:Option<String>,
+ pub last:bool,
+ /// Whether it came with the Deluxe edition and has nothing to do with the city.
+ pub extra:bool,pub budget:u32,pub video:Option<String>,
  /// The money for what comes with a transport plane, if the mission begins with one.
  pub airlift:Option<u32>}
 /// The missions of the game or a mod in the order they are played.
@@ -391,7 +393,7 @@ pub fn campaign(root:&Path)->Vec<Mission>{
  let mut found:Vec<(u32,Mission)>=text.match_indices("<mission ").filter_map(|(at,_)|{
   let field=|name|attribute(&text,at,"mission",name);
   let number=|name|field(name).and_then(|value|value.parse().ok()).unwrap_or(0);
-  Some((number("order"),Mission{name:field("name")?.into(),index:number("index"),map:field("map")?.into(),tutorial:field("tutorial")==Some("1"),last:field("final")==Some("1"),budget:number("budget"),video:field("video").map(str::to_owned),
+  Some((number("order"),Mission{name:field("name")?.into(),index:number("index"),map:field("map")?.into(),tutorial:field("tutorial")==Some("1"),last:field("final")==Some("1"),extra:field("specialMission")==Some("1"),budget:number("budget"),video:field("video").map(str::to_owned),
    airlift:(field("transevac")==Some("1")).then(||number("transevacBudget"))}))
  }).collect();
  found.sort_by_key(|(order,_)|*order);

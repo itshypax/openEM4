@@ -96,7 +96,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| Main menu of the game with campaign, maps, mods and training; maps load behind it before the click | |
+| Main menu of the game with its pages for campaign, mods, saved games, settings and credits; maps load behind it before the click | |
 | Windows of the game, drawn from its own files or those of the mod: the control display with orders, tasks or incidents, buying and selling, the town's money, leaving the free play, the map of the region and tips, the line messages run through, commands, crew, vehicle lists, overview map and the main menu over a game that waits | The rating of a mission has a window of openEM4 in the frame of the game. Where the windows go on a wide screen is a guess |
 | Game speed up to three times, and six groups of units; the game waits while the list of vehicles is open | |
 | Three levels of difficulty | How much more money the easy one gives is a guess |
@@ -105,7 +105,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | The credits of the game, which also end the campaign | The page for the end that the files name has no picture in the Deluxe edition |
 | The challenge of the free play, which gets harder with time and ends with the ten best results | How fast it gets harder rests on a guess. No list on the internet |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
-| Saved games with a name, and the last ten without one; the menu deletes them | |
+| Saved games with a name, a small picture, play time and date, and the last ten without a name | |
 | Music, voices, sirens, films and the sounds of a place, from the side they come from | |
 | Sounds of fire, tools and buttons | Which sample belongs to what is told by its name |
 

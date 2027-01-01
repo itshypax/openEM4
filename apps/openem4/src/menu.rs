@@ -1,19 +1,23 @@
 //! What starts without a map: the missions and maps of the game and its mods to choose from.
 use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process::Command,rc::Rc,sync::Arc,time::{Duration,Instant,SystemTime}};
 use egui::Color32;
+use em4_render::world::GLIMPSE;
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
-use crate::{airlift::{Done,Freight,Hold},assets,coop,credits::Credits,curtain::Behind,hud,loading::Loading,music,options::Options,overlay::Overlay,scripts,settings::Settings,skin::{bold,Show,Skin},voices::{Screen,Theatre}};
+use crate::{airlift::{Done,Freight,Hold},assets,coop,credits::Credits,curtain::Behind,hud,loading::Loading,music,options::Options,overlay::Overlay,pages::{self,About,Campaign,Choice,Course,Line,Rows,Shelf},scripts,settings::Settings,skin::{self,Show,Skin},voices::{Screen,Theatre}};
 
 /// A map to play, with the name the player reads.
-#[derive(Clone,Debug,PartialEq)]
-struct Entry{label:String,map:PathBuf}
+#[derive(Clone,Debug,Default,PartialEq)]
+struct Entry{label:String,map:PathBuf,
+ /// Whether it is a mission of the Deluxe edition.
+ extra:bool}
 /// The game or a mod with its missions in the order of the campaign and its other maps.
 struct Source{name:String,
  /// Its folder, which only the maps of the player do not have.
  root:PathBuf,
- /// The picture a mod shows itself with.
- icon:PathBuf,
- awards:Vec<String>,missions:Vec<Entry>,maps:Vec<Entry>,
+ /// What a mod says about itself.
+ about:About,
+ /// What each award is called in the files, and what the player reads.
+ awards:Vec<(String,String)>,missions:Vec<Entry>,maps:Vec<Entry>,
  /// The city between the missions, which only the campaign leads to.
  city:Option<Entry>}
 /// Maps nobody plays alone, by how their names begin: those of the multiplayer, what the editor saved and the city
@@ -117,12 +121,35 @@ fn keep_in(folder:&Path,map:&str,name:&str,game:&[u8],now:SystemTime)->std::io::
  let file=folder.join(if name.is_empty(){format!("{map}.{time}.save")}else{format!("{map}.{time}.{name}.save")});
  fs::rename(new,&file)?;
  let alike=games_in(folder,map).into_iter().filter(|old|old.file!=file&&old.name.to_lowercase()==name.to_lowercase());
- for old in alike.skip(if name.is_empty(){KEPT-1}else{0}){fs::remove_file(old.file)?;}
+ for old in alike.skip(if name.is_empty(){KEPT-1}else{0}){forget(&old.file)?;}
  Ok(())
 }
 pub fn keep_game(map:&Path,name:&str,game:&[u8])->std::io::Result<()>{
  let (folder,shelf)=shelf(map).ok_or(std::io::ErrorKind::NotFound)?;
  keep_in(&folder,&shelf,name,game,SystemTime::now())
+}
+/// The file beside a saved game with how long it was played, in seconds, and the small picture of it.
+fn beside(game:&Path)->PathBuf{let mut name=game.as_os_str().to_owned();name.push(".seen");name.into()}
+/// Puts a picture of `GLIMPSE` beside a saved game.
+pub fn remember(game:&Path,seconds:u32,pixels:Vec<u8>)->std::io::Result<()>{
+ let [wide,high]=GLIMPSE;
+ let Some(picture)=image::RgbImage::from_raw(wide as u32,high as u32,pixels) else{return Ok(())};
+ let mut bytes=std::io::Cursor::new(seconds.to_le_bytes().to_vec());
+ bytes.set_position(4);
+ picture.write_to(&mut bytes,image::ImageFormat::Png).map_err(std::io::Error::other)?;
+ fs::write(beside(game),bytes.into_inner())
+}
+/// How long a saved game was played, and its picture with how large that is.
+pub fn glimpse(game:&Path)->Option<(u32,[usize;2],Vec<u8>)>{
+ let bytes=fs::read(beside(game)).ok()?;
+ let (seconds,picture)=bytes.split_first_chunk::<4>()?;
+ let picture=image::load_from_memory_with_format(picture,image::ImageFormat::Png).ok()?.to_rgb8();
+ Some((u32::from_le_bytes(*seconds),[picture.width() as usize,picture.height() as usize],picture.into_raw()))
+}
+/// Deletes a saved game with what lies beside it.
+pub fn forget(game:&Path)->std::io::Result<()>{
+ fs::remove_file(game)?;
+ match fs::remove_file(beside(game)){Err(error) if error.kind()!=std::io::ErrorKind::NotFound=>Err(error),_=>Ok(())}
 }
 /// The missions that were won, each with how well in percent, 0 where nobody knows.
 type Won=HashMap<String,u32>;
@@ -137,15 +164,28 @@ pub fn remember_won(map:&Path,percent:u32)->std::io::Result<Vec<String>>{
  if marks.get(&mark).is_some_and(|before|*before>=percent){return Ok(Vec::new());}
  let had=awards(&root,&marks);
  marks.insert(mark,percent);
+ write_won(&dir,&marks)?;
+ Ok(awards(&root,&marks).into_iter().filter(|award|!had.contains(award)).map(|(_,name)|name).collect())
+}
+fn write_won(dir:&Path,marks:&Won)->std::io::Result<()>{
  let mut lines:Vec<String>=marks.iter().map(|(mark,percent)|format!("{mark}\t{percent}")).collect();
  lines.sort();
- fs::create_dir_all(&dir)?;
- fs::write(dir.join("won.txt"),lines.join("\n"))?;
- Ok(awards(&root,&marks).into_iter().filter(|award|!had.contains(award)).collect())
+ fs::create_dir_all(dir)?;
+ fs::write(dir.join("won.txt"),lines.join("\n"))
+}
+/// Forgets which missions of the campaign were won, and the city between them. What was won before stays in `won.before.txt`.
+fn anew(dir:&Path,root:&Path)->std::io::Result<()>{
+ let missions:Vec<String>=assets::campaign(root).iter().filter_map(|mission|mark(&assets::resolve_game_ref(root,&mission.map)?)).collect();
+ let text=fs::read_to_string(dir.join("won.txt")).unwrap_or_default();
+ if !text.is_empty(){fs::write(dir.join("won.before.txt"),&text)?;}
+ write_won(dir,&read_won(&text).into_iter().filter(|(mark,_)|!missions.contains(mark)).collect())?;
+ let chapters:Vec<String>=assets::campaign(root).iter().map(|mission|chapter(mission.index)).collect();
+ for game in city(root).map(|city|games(&city)).unwrap_or_default().into_iter().filter(|game|chapters.contains(&game.name)){forget(&game.file)?;}
+ Ok(())
 }
 /// The awards the player has earned: each names the missions it takes and how well they have to go.
 // shortcut: the last one names none and is taken to need all the others, as its words say; watch the game for it.
-fn awards(root:&Path,won:&Won)->Vec<String>{
+fn awards(root:&Path,won:&Won)->Vec<(String,String)>{
  let read=|file:&str|assets::resolve_game_ref(root,file).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default();
  let (text,names)=(read("Specs/awards.xml"),scripts::strings(&read("Lang/de/score.xml")).into_iter().collect::<HashMap<_,_>>());
  let missions=assets::campaign(root);
@@ -162,7 +202,7 @@ fn awards(root:&Path,won:&Won)->Vec<String>{
   }).peekable();
   let all=if asks.peek().is_some(){asks.all(|met|met)}else{earned.len()==i};
   if let Some(key)=assets::attribute(own,0,"award","text").filter(|_|all) {
-   earned.push(names.get(&key.to_lowercase()).map_or(key,|name|name).trim_end_matches('!').to_string());
+   earned.push((assets::attribute(own,0,"award","id").unwrap_or_default().into(),names.get(&key.to_lowercase()).map_or(key,|name|name).trim_end_matches('!').to_string()));
   }
  }
  earned
@@ -174,16 +214,19 @@ fn source(name:String,root:&Path)->Source{
   .filter_map(|file|assets::read_text(&file).ok()).flat_map(|text|scripts::strings(&text)).collect();
  // Many mods have copied the campaign of the game without its maps; only what they bring themselves is theirs.
  let missions:Vec<Entry>=assets::campaign(root).into_iter().filter(|mission|!mission.tutorial).filter_map(|mission|Some(Entry{
-  label:texts.get(&mission.name.to_lowercase()).cloned().unwrap_or(mission.name),map:assets::lookup_in_root(root,mission.map.rsplit_once(':').map_or(mission.map.as_str(),|(_,map)|map))?})).collect();
+  extra:mission.extra,label:texts.get(&mission.name.to_lowercase()).cloned().unwrap_or(mission.name),map:assets::lookup_in_root(root,mission.map.rsplit_once(':').map_or(mission.map.as_str(),|(_,map)|map))?})).collect();
  let mut maps:Vec<Entry>=fs::read_dir(root.join("Maps")).into_iter().flatten().flatten().map(|entry|entry.path()).filter_map(|map|{
   let stem=map.file_stem()?.to_string_lossy().into_owned();
   let lower=stem.to_lowercase();
   if !map.extension()?.eq_ignore_ascii_case("e4m")||LEFT_OUT.iter().any(|name|lower.starts_with(name))||missions.iter().any(|mission|mission.map==map){return None;}
-  Some(Entry{label:match lower.as_str(){"freeplay"=>"Freies Spiel".into(),"dfreeplay"=>"Freies Spiel Deluxe".into(),"tutorial"=>"Training".into(),_=>stem},map})
+  Some(Entry{label:match lower.as_str(){"freeplay"=>"Freies Spiel".into(),"dfreeplay"=>"Freies Spiel Deluxe".into(),"tutorial"=>"Training".into(),_=>stem},map,extra:false})
  }).collect();
  // The training comes first, and the free play before maps that only have a file name.
  maps.sort_by_key(|entry|(entry.label!="Training",!entry.label.starts_with("Freies Spiel"),entry.label.to_lowercase()));
- Source{awards:awards(root,&won()),name,root:root.to_path_buf(),icon:root.join("e4mod.dds"),missions,maps,city:city(root).map(|map|Entry{label:"Ihre Stadt".into(),map})}
+ let text=assets::read_text(&root.join("e4mod.info")).unwrap_or_default();
+ let said=|what:&str|text.find("<mod ").and_then(|at|assets::attribute(&text,at,"mod",what)).unwrap_or_default().trim().to_string();
+ let about=About{name:Some(said("name")).filter(|name|!name.is_empty()).unwrap_or(name.clone()),author:said("author"),comment:said("comment"),icon:root.join("e4mod.dds")};
+ Source{awards:awards(root,&won()),name,root:root.to_path_buf(),about,missions,maps,city:city(root).map(|map|Entry{label:"Ihre Stadt".into(),map,extra:false})}
 }
 /// The game first, then its mods by name, each if it has something to play.
 fn sources(game:&Path)->Vec<Source>{
@@ -191,9 +234,9 @@ fn sources(game:&Path)->Vec<Source>{
   .map(|entry|source(entry.file_name().to_string_lossy().into_owned(),&entry.path())).collect();
  mods.sort_by_key(|source|source.name.to_lowercase());
  let mut own:Vec<Entry>=own_maps().and_then(|folder|fs::read_dir(folder).ok()).into_iter().flatten().flatten().map(|entry|entry.path()).filter(|map|map.extension().is_some_and(|kind|kind=="e4m"))
-  .filter_map(|map|Some(Entry{label:map.file_stem()?.to_string_lossy().into_owned(),map})).collect();
+  .filter_map(|map|Some(Entry{label:map.file_stem()?.to_string_lossy().into_owned(),map,extra:false})).collect();
  own.sort_by_key(|entry|entry.label.to_lowercase());
- let own=Source{name:OWN.into(),root:PathBuf::new(),icon:PathBuf::new(),awards:Vec::new(),missions:Vec::new(),maps:own,city:None};
+ let own=Source{name:OWN.into(),root:PathBuf::new(),about:About::default(),awards:Vec::new(),missions:Vec::new(),maps:own,city:None};
  [source(GAME.into(),&game.join("Data")),own].into_iter().chain(mods).filter(|source|!source.missions.is_empty()||!source.maps.is_empty()).collect()
 }
 
@@ -293,8 +336,6 @@ impl Backdrop {
  }
 }
 
-/// What the player wants with a saved game: to take it up, or to be rid of it.
-pub enum Choice {Load(PathBuf),Delete(PathBuf)}
 /// Lists saved games.
 pub fn choose(ui:&mut egui::Ui,skin:&Skin,kept:&[Kept])->Option<Choice>{
  let mut choice=None;
@@ -351,13 +392,11 @@ const PAGES:[(&str,Page,&str,&str);7]=[
 /// The device of the main menu: where its upper left corner is and how large it is drawn.
 pub struct Device{pub corner:egui::Pos2,pub scale:f32}
 impl Device {
- /// It comes closer for a page one of its buttons leads to.
- pub fn new(ctx:&egui::Context,page:bool)->Self{
+ /// As large as the window has room for.
+ pub fn new(ctx:&egui::Context)->Self{
   let whole=ctx.screen_rect();
-  let near=ctx.animate_bool_with_time("near".into(),page,0.2);
-  let fit=|size:egui::Vec2|(whole.width()/size.x).min(whole.height()/size.y);
-  let scale=egui::lerp(fit(DEVICE[1])..=fit(SCREEN[1]),near);
-  Device{corner:whole.center()-(DEVICE[0]+(SCREEN[0]-DEVICE[0])*near)*scale,scale}
+  let scale=(whole.width()/DEVICE[1].x).min(whole.height()/DEVICE[1].y);
+  Device{corner:whole.center()-DEVICE[0]*scale,scale}
  }
  /// Its first page, with what `say` has about the button the pointer is on. Gives the button that was clicked.
  pub fn front(&self,ctx:&egui::Context,skin:&Skin,show:&dyn Fn(&str)->Show,say:&dyn Fn(Option<&str>)->String)->Option<String>{
@@ -365,12 +404,19 @@ impl Device {
   let show=|path:&str|if path=="helpText"{Show::text(say(on))}else{show(path)};
   skin.draw(ctx,"mainmenu","",self.corner,egui::vec2(1024.0,768.0),self.scale,&show,|_,_|{}).into_iter().next().map(|click|click.path)
  }
- /// A page with a title. Gives whether the player wants to go back.
- pub fn page(&self,ctx:&egui::Context,skin:&Skin,title:&str,add:impl FnOnce(&mut egui::Ui))->bool{
+ /// A page with a title. Gives whether the player goes on with what is on it, which not every page has him do, or back.
+ /// `challenge` has it show the tabs for the two kinds of free play.
+ pub fn page(&self,ctx:&egui::Context,skin:&Skin,title:&str,goes:bool,challenge:Option<&mut bool>,add:impl FnOnce(&mut egui::Ui))->Option<bool>{
   let &Device{corner,scale}=self;
-  let show=|path:&str|Show::hidden(!["btnCancel","bmpPdaBackground"].contains(&path));
+  let on=challenge.as_deref().copied();
+  let show=|path:&str|match path {
+   KINDS if on.is_some()=>Show::on(on==Some(false)),
+   "btnSelectChallenge" if on.is_some()=>Show::on(on==Some(true)),
+   "btnOk"=>Show::hidden(!goes),
+   _=>Show::hidden(!["btnCancel","bmpPdaBackground"].contains(&path)),
+  };
   let clicks=skin.draw(ctx,"page","",corner,egui::vec2(1024.0,768.0),scale,&show,|ui,_|{
-   ui.painter().text(corner+egui::vec2(FIELD.min.x,273.0)*scale,egui::Align2::LEFT_CENTER,title,bold(11.0*scale),Color32::WHITE);
+   skin::write(ui.painter(),title,egui::Rect::from_min_size(corner+egui::vec2(FIELD.min.x,263.0)*scale,egui::vec2(FIELD.width(),20.0)*scale),egui::Align2::LEFT_CENTER,scale*1.2);
    let field=egui::Rect::from_min_size(corner+FIELD.min.to_vec2()*scale,FIELD.size()*scale);
    ui.allocate_ui_at_rect(field,|ui|{
     ui.set_clip_rect(field);
@@ -383,15 +429,17 @@ impl Device {
     add(ui);
    });
   });
-  clicks.iter().any(|click|click.path=="btnCancel")
+  if let Some(challenge)=challenge{for click in &clicks{if click.path==KINDS{*challenge=false;}else if click.path=="btnSelectChallenge"{*challenge=true;}}}
+  clicks.iter().find_map(|click|match click.path.as_str(){"btnOk"=>Some(true),"btnCancel"=>Some(false),_=>None})
  }
 }
-/// The part of a page of the game that is empty, in the units of its file, and the device around the screen and the screen itself: middle and size.
+/// The tab for the endless game, beside which there is one for the challenge.
+const KINDS:&str="btnSelectNeverending";
+/// The part of a page of the game that is empty, in the units of its file, and the device around it: middle and size.
 const FIELD:egui::Rect=egui::Rect{min:egui::pos2(255.0,301.0),max:egui::pos2(776.0,473.0)};
 const DEVICE:[egui::Vec2;2]=[egui::vec2(513.0,385.0),egui::vec2(890.0,535.0)];
-const SCREEN:[egui::Vec2;2]=[egui::vec2(513.0,363.0),egui::vec2(600.0,385.0)];
 /// How large the page of the game is drawn where the text on it has its usual size.
-const USUAL:f32=1.5;
+const USUAL:f32=1.1;
 /// Whether a map can be played as the challenge: it is one of the free play, and there are rules for it beside it.
 fn dares(map:&Path)->bool{
  let rules=match assets::map_name(map).to_lowercase().as_str(){"freeplay"=>"fp_params_challenge.xml","dfreeplay"=>"fp_params_challenge_d.xml",_=>return false};
@@ -407,9 +455,11 @@ const AIMED:Duration=Duration::from_millis(250);
 struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Together,
  /// The map that loads while the player still looks around, and whether it was clicked.
  behind:Option<Behind>,going:Option<Loading>,
- options:Option<Options>,credits:Option<Credits>,
+ options:Option<Options>,credits:Option<Credits>,campaign:Campaign,mods:Rows,shelf:Shelf,
  /// Whether the free play is to be the challenge.
  challenge:bool,
+ /// The map that is picked in a list.
+ row:Option<PathBuf>,
  /// The transport plane the player loads before his mission.
  hold:Option<Hold>,
  /// The map the pointer is on and since when.
@@ -425,7 +475,7 @@ struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Tog
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
   let skin=Rc::new(game.as_deref().map_or_else(Skin::default,|game|Skin::menu(&game.join("Data"))));
-  Menu{page:Page::Main,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"),settings.training)),skin,behind:None,going:None,options:None,credits:None,challenge:false,hold:None,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
+  Menu{page:Page::Main,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"),settings.training)),skin,behind:None,going:None,options:None,credits:None,campaign:Campaign::default(),mods:Rows::default(),shelf:Shelf::default(),challenge:false,row:None,hold:None,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
  /// Loads a map that is likely to be wanted. One at a time, as a large mod fills gigabytes of memory.
  fn prepare(&mut self,map:&Path,game:Option<&Path>){
@@ -437,7 +487,7 @@ impl Menu {
   self.load(map,game,challenge,None);
  }
  fn load(&mut self,map:&Path,game:Option<&Path>,challenge:bool,cargo:Option<&[String]>){
-  match Behind::load(map,game,challenge,cargo) {
+  match Behind::load(map,game,challenge,cargo,None) {
    Ok(behind)=>self.behind=Some(behind),
    Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error}).")),
   }
@@ -452,7 +502,7 @@ impl Menu {
   self.go();
  }
  /// The player waits for the map that loads from now on.
- fn go(&mut self){self.going=self.behind.as_ref().map(|behind|Loading::new(&behind.map,behind.game.as_deref(),behind.challenge));}
+ fn go(&mut self){self.going=self.behind.as_ref().map(|behind|Loading::new(&behind.map,behind.game.as_deref(),behind.challenge,behind.joins));}
  /// Whether the map that was clicked shows now, which ends the menu.
  fn gone(&mut self)->bool{
   if self.going.is_none(){return false;}
@@ -552,7 +602,7 @@ impl Menu {
  }
  /// The menu on the device of the game, which comes closer for what one of its buttons leads to.
  fn device(&mut self,ctx:&egui::Context,wish:&mut Wish){
-  let (skin,device)=(self.skin.clone(),Device::new(ctx,self.page!=Page::Main));
+  let (skin,device)=(self.skin.clone(),Device::new(ctx));
   if self.page==Page::Main {
    let say=|on:Option<&str>|match (&self.problem,PAGES.iter().find(|page|on==Some(page.0))) {
     (_,Some(page))=>page.3,
@@ -579,9 +629,71 @@ impl Menu {
    if self.credits.get_or_insert_with(||Credits::new(&game.join("Data"))).draw(ctx,&skin,&device){self.back();}
    return;
   }
+  match self.page {
+   Page::Campaign if skin.dialog("campaign").is_some()=>return self.campaign(ctx,&skin,&device,wish),
+   Page::Mods if skin.dialog("mods").is_some()=>{
+    let found:Vec<usize>=self.sources.iter().enumerate().filter(|(_,source)|![GAME,OWN].contains(&source.name.as_str())).map(|(i,_)|i).collect();
+    let all:Vec<About>=found.iter().map(|&i|self.sources[i].about.clone()).collect();
+    match pages::mods(&mut self.mods,ctx,&skin,&device,&all) {
+     Some(Some(row))=>{self.page=Page::Mod(found[row]);wish.likely=self.sources[found[row]].maps.first().map(|entry|entry.map.clone());},
+     Some(None)=>self.back(),
+     None=>{},
+    }
+    return;
+   },
+   Page::Games if skin.dialog("saves").is_some()=>return self.shelf(ctx,&skin,&device,wish),
+   _=>{},
+  }
   let title=self.title().to_string();
-  if device.page(ctx,&skin,&title,|ui|self.content(ui,wish)){self.back();}
+  let mut challenge=self.challenge;
+  let source=match self.page{Page::Free=>self.sources.iter().position(|source|source.name==GAME),Page::Mod(i)=>Some(i),_=>None};
+  let tabs=self.dared(source).then_some(&mut challenge);
+  let maps=matches!(self.page,Page::Campaign|Page::Free|Page::Mod(_));
+  let done=device.page(ctx,&skin,&title,maps,tabs,|ui|self.content(ui,wish));
+  self.challenge=challenge;
+  match done{Some(true)=>wish.picked=self.row.clone().map(|map|(map,None)),Some(false)=>self.back(),None=>{},}
  }
+ fn campaign(&mut self,ctx:&egui::Context,skin:&Skin,device:&Device,wish:&mut Wish){
+  let Some(source)=self.sources.iter().find(|source|source.name==GAME) else{return self.back()};
+  let lines:Vec<Line>=source.missions.iter().map(|entry|Line{title:entry.label.clone(),won:mark(&entry.map).and_then(|mark|self.won.get(&mark).copied()),extra:entry.extra}).collect();
+  match self.campaign.draw(ctx,skin,device,&lines,&source.awards,self.onward.is_some()) {
+   Some(Course::Back)=>self.back(),
+   Some(Course::Onward)=>wish.picked=self.onward.clone(),
+   Some(Course::Play(i))=>wish.picked=Some((source.missions[i].map.clone(),None)),
+   Some(Course::Edit(i))=>self.edited=Some(source.missions[i].map.clone()),
+   Some(Course::Anew)=>{
+    let root=source.root.clone();
+    if let Err(error)=state_dir().ok_or_else(||std::io::ErrorKind::NotFound.into()).and_then(|dir|anew(&dir,&root)) {
+     (self.problem,self.page)=(Some(format!("Die neue Kampagne lässt sich nicht beginnen ({error}).")),Page::Main);
+     return;
+    }
+    (self.won,self.kept,self.sources)=(won(),HashMap::new(),self.game.as_deref().map(sources).unwrap_or_default());
+    self.onward=onward(&root,self.settings.training);
+    wish.picked=self.onward.clone();
+   },
+   None=>{},
+  }
+ }
+ fn shelf(&mut self,ctx:&egui::Context,skin:&Skin,device:&Device,wish:&mut Wish){
+  let mut all:Vec<(String,Kept)>=Vec::new();
+  for source in &self.sources{for entry in source.missions.iter().chain(&source.maps).chain(&source.city) {
+   let title=if source.name==GAME{entry.label.clone()}else{format!("{}: {}",source.name,entry.label)};
+   all.extend(self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map)).iter().map(|game|(title.clone(),game.clone())));
+  }}
+  all.sort_by(|a,b|b.1.since.cmp(&a.1.since));
+  let map=|file:&Path|self.kept.iter().find(|(_,games)|games.iter().any(|game|game.file==file)).map(|(map,_)|map.clone());
+  match self.shelf.draw(ctx,skin,device,&all,false) {
+   Some(Choice::Back)=>self.back(),
+   Some(Choice::Load(file))=>wish.picked=map(&file).map(|map|(map,Some(file))),
+   Some(Choice::Delete(file))=>{
+    if let Err(error)=forget(&file){(self.problem,self.page)=(Some(format!("Der Spielstand lässt sich nicht löschen ({error}).")),Page::Main);}
+    self.kept.clear();
+   },
+   Some(Choice::Save(..))|None=>{},
+  }
+ }
+ /// Whether there is a challenge beside the endless game.
+ fn dared(&self,source:Option<usize>)->bool{source.and_then(|i|self.sources.get(i)).is_some_and(|source|source.maps.iter().any(|entry|dares(&entry.map)))}
  fn content(&mut self,ui:&mut egui::Ui,wish:&mut Wish){
   if let Some(problem)=&self.problem{ui.colored_label(Color32::from_rgb(255,170,150),problem);}
   let [game,own]=[GAME,OWN].map(|name|self.sources.iter().position(|source|source.name==name));
@@ -594,22 +706,23 @@ impl Menu {
     ui.label("Bilder, Töne, Karten und Regeln liest openEM4 aus deiner Installation von EMERGENCY 4 Deluxe und aus deinen Mods. Es ändert dort nichts und bringt selbst nichts davon mit.");
     ui.label("Quelltext: github.com/itshypax/openEM4");
    },
+   Page::Free=>{
+    self.kinds(ui,game);
+    let groups:Vec<_>=[game,own].into_iter().flatten().map(|i|(i,false)).collect();
+    self.entries(ui,&groups,wish);
+   },
+   Page::Mod(i)=>{
+    self.kinds(ui,Some(i));
+    if let Some(source)=self.sources.get(i).filter(|source|!source.awards.is_empty()){ui.label(source.awards.iter().map(|(_,award)|award.as_str()).collect::<Vec<_>>().join(", "));}
+    self.entries(ui,&[(i,true),(i,false)],wish);
+   },
    page=>{egui::ScrollArea::vertical().auto_shrink([false;2]).id_source(format!("{page:?}")).show(ui,|ui|match page {
     Page::Campaign=>if let Some(i)=game {
      if self.onward.is_some() {
       let button=self.skin.push(ui,"Kampagne fortsetzen").on_hover_text("Führt in deine Stadt, wo du die Ziele vor dem nächsten Einsatz erreichst, oder zum ersten Einsatz.");
       if button.clicked(){wish.picked=self.onward.clone();}
      }
-     self.entries(ui,i,true,wish);
-    },
-    Page::Free=>{
-     self.kinds(ui,game);
-     if let Some(i)=game{self.entries(ui,i,false,wish);}
-     if let Some(i)=own{ui.strong(OWN);self.entries(ui,i,false,wish);}
-    },
-    Page::Mod(i)=>{
-     self.kinds(ui,Some(i));
-     for missions in [false,true]{self.entries(ui,i,missions,wish);}
+     self.entries(ui,&[(i,true)],wish);
     },
     Page::Mods=>self.mods(ui,wish),
     _=>self.games(ui,wish),
@@ -618,8 +731,8 @@ impl Menu {
  }
  /// The two kinds of free play, where a source has both.
  fn kinds(&mut self,ui:&mut egui::Ui,source:Option<usize>){
-  if !source.and_then(|i|self.sources.get(i)).is_some_and(|source|source.maps.iter().any(|entry|dares(&entry.map))){return;}
-  ui.horizontal(|ui|for (challenge,name) in [(false,"Endlosspiel"),(true,"Herausforderung")]{ui.selectable_value(&mut self.challenge,challenge,name);});
+  if !self.dared(source){return;}
+  if self.skin.dialog("page").is_none_or(|page|page.find(KINDS).is_none()){ui.horizontal(|ui|for (challenge,name) in [(false,"Endlosspiel"),(true,"Herausforderung")]{ui.selectable_value(&mut self.challenge,challenge,name);});}
   ui.label(if self.challenge{"Das freie Spiel wird mit der Zeit immer schwerer. Je länger du durchhältst, desto mehr Punkte bekommst du. Speichern geht hier nicht."}else{"Das freie Spiel dauert, so lange du willst."});
  }
  fn mods(&mut self,ui:&mut egui::Ui,wish:&mut Wish){
@@ -631,41 +744,61 @@ impl Menu {
    if !ui.is_rect_visible(row.rect){continue;}
    if row.hovered(){ui.painter().rect_filled(row.rect,3.0,Color32::from_white_alpha(30));}
    let icon=egui::Rect::from_min_size(row.rect.min,egui::Vec2::splat(high)).shrink(2.0);
-   if let Some(picture)=self.skin.picture(ui.ctx(),&source.icon.to_string_lossy()){picture.fill(ui.painter(),icon,Color32::WHITE);}
+   if let Some(picture)=self.skin.picture(ui.ctx(),&source.about.icon.to_string_lossy()){picture.fill(ui.painter(),icon,Color32::WHITE);}
    let font=egui::TextStyle::Button.resolve(ui.style());
    ui.painter().text(egui::pos2(icon.right()+high*0.3,row.rect.center().y),egui::Align2::LEFT_CENTER,&source.name,font,Color32::WHITE);
    if row.clicked(){self.page=Page::Mod(i);wish.likely=source.maps.first().map(|entry|entry.map.clone());}
   }
  }
- /// The maps of a source, or its missions.
- fn entries(&mut self,ui:&mut egui::Ui,i:usize,missions:bool,wish:&mut Wish){
-  let Some(source)=self.sources.get(i) else{return};
-  let entries=if missions{&source.missions}else{&source.maps};
-  if missions{for award in &source.awards{ui.colored_label(Color32::from_rgb(235,200,90),award);}}
-  if !missions&&!source.root.as_os_str().is_empty()&&self.skin.push(ui,"Neue Karte").on_hover_text("Beginnt im Editor mit einer leeren Karte. Sie kann alles benutzen, was hier mitkommt.").clicked() {
-   match own_maps().ok_or_else(||std::io::ErrorKind::NotFound.into()).and_then(|folder|begin(&source.root,&folder)) {
-    Ok(map)=>self.edited=Some(map),
+ /// The maps and missions of some sources. One is picked with a click and starts with two, and below is what else can be done with it.
+ fn entries(&mut self,ui:&mut egui::Ui,groups:&[(usize,bool)],wish:&mut Wish){
+  let scale=ui.spacing().interact_size.y/18.0*USUAL;
+  let rows:Vec<(usize,bool,usize)>=groups.iter().filter_map(|&(i,missions)|Some((i,missions,self.sources.get(i)?))).flat_map(|(i,missions,source)|(0..if missions{source.missions.len()}else{source.maps.len()}).map(move |n|(i,missions,n))).collect();
+  let sources=&self.sources;
+  let entry=|&(i,missions,n):&(usize,bool,usize)|if missions{&sources[i].missions[n]}else{&sources[i].maps[n]};
+  if !rows.iter().any(|row|Some(&entry(row).map)==self.row.as_ref()){self.row=rows.first().map(|row|entry(row).map.clone());}
+  let row=rows.iter().find(|row|Some(&entry(row).map)==self.row.as_ref()).copied();
+  let root=groups.iter().filter_map(|&(i,_)|sources.get(i)).map(|source|&source.root).find(|root|!root.as_os_str().is_empty()).cloned();
+  let (mut edited,mut begins)=(None,false);
+  ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{
+   ui.horizontal(|ui|{
+    if let Some(row)=row {
+     let entry=entry(&row);
+     if let Some(last)=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map)).first() {
+      if self.skin.push(ui,"Fortsetzen").on_hover_text(format!("Spielstand laden: {}",last.label(SystemTime::now()))).clicked(){wish.picked=Some((entry.map.clone(),Some(last.file.clone())));}
+     }
+     if self.skin.push(ui,"Bearbeiten").on_hover_text("Objekte setzen, verschieben und entfernen. Gespeichert wird eine eigene Karte, das Spiel bleibt, wie es ist.").clicked(){edited=Some(entry.map.clone());}
+     if sources[row.0].name==OWN&&delete(ui,&self.skin){wish.dropped=Some(entry.map.clone());}
+    }
+    if root.is_some(){begins=self.skin.push(ui,"Neue Karte").on_hover_text("Beginnt im Editor mit einer leeren Karte. Sie kann alles benutzen, was hier mitkommt.").clicked();}
+   });
+   ui.with_layout(egui::Layout::top_down(egui::Align::Min),|ui|egui::ScrollArea::vertical().auto_shrink([false;2]).show(ui,|ui|{
+    ui.spacing_mut().item_spacing.y=scale;
+    for row in &rows {
+     let entry=entry(row);
+     let (field,press)=ui.allocate_exact_size(egui::vec2(ui.available_width(),20.0*scale),egui::Sense::click());
+     if !ui.is_rect_visible(field){continue;}
+     let picked=self.row.as_ref()==Some(&entry.map);
+     if picked||press.hovered(){ui.painter().rect_filled(field,0.0,Color32::from_rgba_unmultiplied(0,24,70,if picked{190}else{90}));}
+     if press.hovered(){wish.aimed=Some(entry.map.clone());}
+     if press.clicked(){self.row=Some(entry.map.clone());}
+     if press.double_clicked(){wish.picked=Some((entry.map.clone(),None));}
+     let inner=field.shrink2(egui::vec2(8.0*scale,0.0));
+     let label=if row.1{format!("{}. {}",row.2+1,entry.label)}else{entry.label.clone()};
+     skin::write(ui.painter(),&label,inner,egui::Align2::LEFT_CENTER,scale);
+     let done=mark(&entry.map).filter(|_|row.1).and_then(|mark|self.won.get(&mark));
+     let note=match done{Some(0)=>"Gewonnen".into(),Some(percent)=>format!("{percent} %"),None if sources[row.0].name==OWN=>"Eigene Karte".into(),None=>String::new()};
+     skin::write(ui.painter(),&note,inner,egui::Align2::RIGHT_CENTER,scale);
+    }
+   }));
+  });
+  if let Some(root)=root.filter(|_|begins) {
+   match own_maps().ok_or_else(||std::io::ErrorKind::NotFound.into()).and_then(|folder|begin(&root,&folder)) {
+    Ok(map)=>edited=Some(map),
     Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht anlegen ({error}).")),
    }
   }
-  let wide=ui.spacing().interact_size.x*8.5;
-  for (i,entry) in entries.iter().enumerate() {
-   let done=mark(&entry.map).filter(|_|missions).and_then(|mark|self.won.get(&mark));
-   let label=if missions{format!("{}. {}",i+1,entry.label)}else{entry.label.clone()};
-   ui.horizontal(|ui|{
-    if ui.allocate_ui_with_layout(egui::vec2(wide,ui.spacing().interact_size.y),egui::Layout::top_down_justified(egui::Align::LEFT),|ui|{
-     let button=self.skin.push(ui,label);
-     if button.hovered(){wish.aimed=Some(entry.map.clone());}
-     button
-    }).inner.clicked(){wish.picked=Some((entry.map.clone(),None));}
-    if self.skin.push(ui,"Bearbeiten").on_hover_text("Objekte setzen, verschieben und entfernen. Gespeichert wird eine eigene Karte, das Spiel bleibt, wie es ist.").clicked(){self.edited=Some(entry.map.clone());}
-    if let Some(last)=self.kept.entry(entry.map.clone()).or_insert_with(||games(&entry.map)).first() {
-     if self.skin.push(ui,"Fortsetzen").on_hover_text(format!("Spielstand laden: {}",last.label(SystemTime::now()))).clicked(){wish.picked=Some((entry.map.clone(),Some(last.file.clone())));}
-    }
-    if source.name==OWN&&delete(ui,&self.skin){wish.dropped=Some(entry.map.clone());}
-    if let Some(percent)=done{ui.colored_label(Color32::from_rgb(150,235,150),if *percent>0{format!("☑ Erfüllt, {percent} %")}else{"☑ Erfüllt".into()});}
-   });
-  }
+  if edited.is_some(){self.edited=edited;}
  }
  /// The saved games of all maps.
  fn games(&mut self,ui:&mut egui::Ui,wish:&mut Wish){
@@ -678,10 +811,10 @@ impl Menu {
    match ui.push_id(&entry.map,|ui|choose(ui,&self.skin,kept)).inner {
     Some(Choice::Load(file))=>wish.picked=Some((entry.map.clone(),Some(file))),
     Some(Choice::Delete(file))=>{
-     if let Err(error)=fs::remove_file(&file){self.problem=Some(format!("Der Spielstand lässt sich nicht löschen ({error})."));}
+     if let Err(error)=forget(&file){self.problem=Some(format!("Der Spielstand lässt sich nicht löschen ({error})."));}
      *kept=games(&entry.map);
     },
-    None=>{},
+    _=>{},
    }
   }}
   if none{ui.label("Noch ist kein Spiel gespeichert. Das geht im Spiel mit F5 oder unter Esc, Spielstände.");}
@@ -757,8 +890,11 @@ pub fn run(game:Option<PathBuf>,settings:Settings,background:bool,problem:Option
     if let Some((data,mixer))=data.as_deref().zip(mixer()).filter(|_|drawn.clicked){music::click(data,mixer,menu.settings.volume);}
     if let Some(found)=menu.looking.as_ref().and_then(|looking|looking.try_recv().ok()) {
      menu.looking=None;
-     match found.and_then(|map|join(&map,&menu.together.address,&menu.together.name,&menu.together.word,None).map_err(|error|format!("Die Karte lässt sich nicht öffnen ({error})."))) {
-      Ok(())=>target.exit(),
+     let Together{address,name,word}=menu.together.clone();
+     // What loaded while the player looked around gives way.
+     menu.behind=None;
+     match found.and_then(|map|Behind::load(&map,None,false,None,Some([address.trim(),name.trim(),&word])).map_err(|error|format!("Die Karte lässt sich nicht öffnen ({error})."))) {
+      Ok(behind)=>{menu.behind=Some(behind);menu.go();},
       Err(problem)=>menu.problem=Some(problem),
      }
     }
@@ -802,6 +938,13 @@ mod tests {
   assert_eq!(named("Größe/..\\x",13),[("Größe_.._x".to_string(),at(13)),("Vor dem Brand_ 1. Versuch".to_string(),at(0))]);
   assert_eq!(named("größe/../x",12),[("größe_.._x".to_string(),at(12)),("Vor dem Brand_ 1. Versuch".to_string(),at(0))]);
   assert_eq!((games_in(&folder,"m01").len(),games_in(&folder,"m01")[0].label(at(15))),(12,"größe_.._x, vor 3 Minuten".into()));
+  // A picture goes with its game.
+  let last=games_in(&folder,"m01").remove(0).file;
+  remember(&last,3725,[[7,8,9];GLIMPSE[0]*GLIMPSE[1]].concat()).unwrap();
+  let (seconds,size,pixels)=glimpse(&last).unwrap();
+  assert_eq!((seconds,size,&pixels[..3]),(3725,GLIMPSE,&[7,8,9][..]));
+  forget(&last).unwrap();
+  assert!(glimpse(&last).is_none()&&!beside(&last).exists());
   // The one from when there was one for each map counts too.
   fs::write(folder.join("m01.save"),"").unwrap();
   assert_eq!(games_in(&folder,"m01")[0].file,folder.join("m01.save"));
@@ -836,8 +979,8 @@ mod tests {
   fs::remove_dir_all(&game).unwrap();
  }
  #[test] fn the_buttons_of_the_game_lead_through_the_menu(){
-  let entry=|name:&str|Entry{label:name.into(),map:format!("Maps/{name}.e4m").into()};
-  let source=|name:&str,missions:Vec<Entry>|Source{name:name.into(),root:PathBuf::new(),icon:PathBuf::new(),awards:Vec::new(),missions,maps:vec![entry("frei")],city:None};
+  let entry=|name:&str|Entry{label:name.into(),map:format!("Maps/{name}.e4m").into(),extra:false};
+  let source=|name:&str,missions:Vec<Entry>|Source{name:name.into(),root:PathBuf::new(),about:About::default(),awards:Vec::new(),missions,maps:vec![entry("frei")],city:None};
   let skin=Skin::of(&[
    ("mainmenu",r#"<dialog><button id="startgame" x="259" y="251" width="156" height="43"/><button id="mods" x="259" y="440" width="156" height="43"/><button id="quit" x="604" y="440" width="156" height="43"/></dialog>"#),
    ("page",r#"<dialog><button id="btnCancel" x="649" y="502" width="145" height="35"/><button id="btnOk" x="234" y="502" width="145" height="35"/></dialog>"#)]);
@@ -848,10 +991,8 @@ mod tests {
   let mut click=|menu:&mut Menu,x:f32,y:f32|{
    let mut picked=None;
    for step in 0..6 {
-    // Between the pages the device takes a moment to come closer.
     time+=0.3;
-    let (scale,middle)=if menu.page==Page::Main{((1200.0f32/890.0).min(720.0/535.0),DEVICE[0])}else{((1200.0f32/600.0).min(720.0/385.0),SCREEN[0])};
-    let pos=egui::pos2(600.0,360.0)+(egui::vec2(x,y)-middle)*scale;
+    let pos=egui::pos2(600.0,360.0)+(egui::vec2(x,y)-DEVICE[0])*(1200.0f32/890.0).min(720.0/535.0);
     let press=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
     let events=match step{2=>vec![egui::Event::PointerMoved(pos)],3=>vec![press(true)],4=>vec![press(false)],_=>Vec::new()};
     let input=egui::RawInput{time:Some(time),screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,720.0))),events,..Default::default()};
@@ -864,8 +1005,8 @@ mod tests {
   };
   assert!(click(&mut menu,300.0,270.0).is_none());
   assert_eq!(menu.page,Page::Campaign);
-  assert_eq!(click(&mut menu,FIELD.min.x+20.0,FIELD.min.y+6.0),Some(("Maps/m01.e4m".into(),None)));
-  assert!(click(&mut menu,300.0,520.0).is_none());
+  assert!(click(&mut menu,FIELD.min.x+20.0,FIELD.min.y+6.0).is_none());
+  assert_eq!(click(&mut menu,300.0,520.0),Some(("Maps/m01.e4m".into(),None)));
   assert_eq!(menu.page,Page::Campaign);
   assert!(click(&mut menu,700.0,520.0).is_none());
   assert_eq!(menu.page,Page::Main);
@@ -885,10 +1026,15 @@ mod tests {
    ("Data/Maps/m01.e4m",String::new()),("Data/Maps/m02.e4m",String::new())] {
    fs::create_dir_all(game.join(file).parent().unwrap()).unwrap();fs::write(game.join(file),text).unwrap();
   }
-  let has=|text:&str|awards(&game.join("Data"),&read_won(text));
+  let has=|text:&str|awards(&game.join("Data"),&read_won(text)).into_iter().map(|(_,name)|name).collect::<Vec<_>>();
   // Missions that were won before anybody counted have no percent.
   assert_eq!([has("data/m01\ndata/m02\t95"),has("data/m01\t89\ndata/m02\t10")],[vec!["ID_dog".to_string()],vec![]]);
   assert_eq!(has("data/m01\t90\ndata/m02\t100"),["Feuer","ID_dog","ID_gold"]);
+  // A new campaign forgets its missions and nothing else, and what was known before is still to be found.
+  let won="data/fest\t80\ndata/m01\t90\ndata/m02\t100";
+  fs::write(game.join("won.txt"),won).unwrap();
+  anew(&game,&game.join("Data")).unwrap();
+  assert_eq!(["won.txt","won.before.txt"].map(|file|fs::read_to_string(game.join(file)).unwrap()),["data/fest\t80",won]);
   fs::remove_dir_all(&game).unwrap();
  }
  #[test] fn the_arguments_of_the_map_before_are_left_out(){
