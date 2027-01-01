@@ -319,32 +319,46 @@ pub const OPEN:[&str;3]=["Freely accessible","Road","RailCrossing"];
 /// The kinds of ground that are closed to all vehicles on the road, and those that slow them down with the share of their
 /// speed that is left, by their names in small letters.
 #[derive(Clone,Debug,PartialEq)]
-pub struct Grounds {closed:std::collections::HashSet<String>,slow:std::collections::HashMap<String,f32>}
-impl Default for Grounds {fn default()->Self{Grounds{closed:["barricade".to_string()].into(),slow:Default::default()}}}
+pub struct Grounds {closed:std::collections::HashSet<String>,rails:std::collections::HashSet<String>,afoot:std::collections::HashSet<String>,slow:std::collections::HashMap<String,[f32;3]>}
+/// What a vehicle on the road is to the ground, as the `TerrainClass` of its prototype has it: the columns of
+/// `Specs/terrain.xml` counted from 1. Hardly any of them is for rough ground.
+const CLASSES:[&str;3]=["car","truck","offroad"];
+pub const ROUGH:u32=3;
+impl Default for Grounds {fn default()->Self{Grounds{closed:["barricade".to_string()].into(),rails:Default::default(),afoot:["barricade".to_string()].into(),slow:Default::default()}}}
 impl Grounds {
  pub fn load(root:&Path)->Self{lookup_in_root(root,"Specs/terrain.xml").and_then(|file|read_text(&file).ok()).map(|text|Grounds::read(&text)).unwrap_or_default()}
  /// Reads how well each kind of vehicle gets on. What boats go on is water, which the liquids of a map tell better.
- // shortcut: rails, which only vehicles for rough ground may cross, are open to all; close them once each vehicle has a grid of its own.
+ // shortcut: what is closed to cars is closed to trucks; look at both once a map has ground for only one of them, which two mods name and no map uses.
  fn read(text:&str)->Self{
   let mut grounds=Grounds::default();
   for part in text.split("<terrain ").skip(1) {
    let part=format!("<terrain {part}");
    let share=|kind:&str|part.find(&format!("<{kind} ")).and_then(|at|attribute(&part,at,kind,"value")).and_then(|value|value.trim().parse::<f32>().ok());
    let Some(name)=attribute(&part,0,"terrain","name").map(str::to_lowercase) else{continue};
+   // Who walks into water is told by how deep it is.
+   if ["squad","civilian","boat"].into_iter().all(|kind|share(kind)==Some(0.0)){grounds.afoot.insert(name.clone());}
    if ["car","truck","offroad","boat"].into_iter().all(|kind|share(kind)==Some(0.0)){grounds.closed.insert(name);}
-   // shortcut: what holds for cars holds for all on the road, which the files of the game and AUBPlus bear out; ask each kind once a mod tells them apart.
-   else if let Some(share)=share("car").filter(|share|*share>0.0&&*share<1.0){grounds.slow.insert(name,share);}
+   else {
+    // Water is closed by where it stands.
+    if share("car")==Some(0.0)&&share("offroad").is_some_and(|share|share>0.0){grounds.rails.insert(name.clone());}
+    let shares=CLASSES.map(|kind|share(kind).filter(|share|*share>0.0).unwrap_or(1.0));
+    if shares.iter().any(|share|*share<1.0){grounds.slow.insert(name,shares);}
+   }
   }
   grounds
  }
  pub fn bars(&self,area:&em4_formats::e4m::Area)->bool{self.closed.contains(&area.terrain.to_lowercase())}
- /// The share of its speed a vehicle has here. A road over soft ground is a road.
- pub fn pace(&self,areas:&[em4_formats::e4m::Area],p:[f32;2])->f32{
+ /// Whether nobody may walk there.
+ pub fn afoot(&self,area:&em4_formats::e4m::Area)->bool{self.afoot.contains(&area.terrain.to_lowercase())}
+ /// Whether only vehicles for rough ground may go there.
+ pub fn rails(&self,area:&em4_formats::e4m::Area)->bool{self.rails.contains(&area.terrain.to_lowercase())}
+ /// The share of its speed a vehicle of this class has here. A road over soft ground is a road.
+ pub fn pace(&self,areas:&[em4_formats::e4m::Area],p:[f32;2],class:u32)->f32{
   if self.slow.is_empty(){return 1.0;}
   let mut pace=1.0f32;
   for area in areas.iter().filter(|area|(0..2).all(|i|(area.min[i]..=area.max[i]).contains(&p[i]))&&area.contains([p[0],p[1],area.min[2]])) {
    if OPEN.iter().any(|open|area.terrain.eq_ignore_ascii_case(open)){return 1.0;}
-   pace=pace.min(self.slow.get(&area.terrain.to_lowercase()).copied().unwrap_or(1.0));
+   pace=pace.min(self.slow.get(&area.terrain.to_lowercase()).map_or(1.0,|shares|shares[class.clamp(1,3) as usize-1]));
   }
   pace
  }
@@ -947,12 +961,18 @@ mod tests {
   let grounds=Grounds::read(&format!("<terrains>{}{}{}{}</terrains>",ground("No vehicles",["0.0";3]),ground("Rails",["0.0","0.3","0.0"]),ground("Deep Water",["0.0","0.0","1.0"]),ground("Odd",["x","0.0","0.0"])));
   let bars=|terrain:&str|grounds.bars(&em4_formats::e4m::Area{name:String::new(),id:1,min:[0.0;3],max:[1.0;3],terrain:terrain.into(),points:Vec::new()});
   assert_eq!(["no Vehicles","Barricade","Rails","Deep Water","Odd","Road"].map(bars),[true,true,false,false,false,false]);
+  let rails=|terrain:&str|grounds.rails(&em4_formats::e4m::Area{name:String::new(),id:1,min:[0.0;3],max:[1.0;3],terrain:terrain.into(),points:Vec::new()});
+  assert_eq!(["No vehicles","rails","Deep Water"].map(rails),[false,true,false]);
+  let tracks=Grounds::read("<terrain name=\"Rails\"><boat value=\"0.0\" /><civilian value=\"0.0\" /><squad value=\"0.0\" /></terrain><terrain name=\"Puddle\"><boat value=\"0.0\" /><civilian value=\"0.0\" /><squad value=\"1.0\" /></terrain>");
+  let afoot=|terrain:&str|tracks.afoot(&em4_formats::e4m::Area{name:String::new(),id:1,min:[0.0;3],max:[1.0;3],terrain:terrain.into(),points:Vec::new()});
+  assert_eq!(["Rails","Puddle","Barricade","Road"].map(afoot),[true,false,true,false]);
  }
  #[test] fn soft_ground_slows_down_but_for_the_roads_over_it(){
-  let grounds=Grounds::read("<terrain name=\"Land\"><car value=\"0.5\" /></terrain><terrain name=\"Road\"><car value=\"1.0\" /></terrain>");
+  let grounds=Grounds::read("<terrain name=\"Land\"><car value=\"0.5\" /><offroad value=\"0.8\" /></terrain><terrain name=\"Road\"><car value=\"1.0\" /></terrain>");
   let area=|terrain:&str,to:f32|em4_formats::e4m::Area{name:String::new(),id:1,min:[0.0;3],max:[to,to,1.0],terrain:terrain.into(),points:[[0.0,0.0,0.0],[to,0.0,0.0],[to,to,0.0],[0.0,to,0.0]].to_vec()};
   let areas=[area("LAND",90.0),area("No animals",90.0),area("Road",30.0)];
-  assert_eq!([[60.0,60.0],[20.0,20.0],[95.0,20.0]].map(|p|grounds.pace(&areas,p)),[0.5,1.0,1.0]);
+  assert_eq!([[60.0,60.0],[20.0,20.0],[95.0,20.0]].map(|p|grounds.pace(&areas,p,1)),[0.5,1.0,1.0]);
+  assert_eq!([0,2,ROUGH].map(|class|grounds.pace(&areas,[60.0,60.0],class)),[0.5,1.0,0.8]);
  }
  #[test] fn a_child_brings_its_own_children(){
   let base=tree("nested");

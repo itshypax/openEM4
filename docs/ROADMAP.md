@@ -11,6 +11,12 @@
 - **v0.9:** Modern editor and optional enhanced rendering: shadows, anti-aliasing and newer shaders. The player can switch between the look of the original game and the newer one while playing; the newer one has shadows, smooth edges, a sun that moves and lamps, blue lights and fires that light what is around them so far. It counts as up to 10 % on top of the 100 % that are the original game. The editor changes nearly all of a map already; new ones can be begun and given goals.
 - **v1.0:** Playable release gated by tested compatibility.
 - **After that, as an experiment:** a HUD of our own that mods can change by the same means as the one of the game. It stands beside the original HUD and does not replace it. Whether it stays is decided once it has been tried.
+- **Also after that**, seen in what OpenEmergency and Emergency 4 Revive say they can do, and to be written anew without their code:
+  - joining with a code, so that nobody has to open a port at the router
+  - an installer, and updates from within the program
+  - a limit for the frame rate, and frame times written to a file
+  - incidents of the free play that the player sets off himself
+  - a crew that goes on to the next fire by itself
 
 Version milestones are goals and not fixed release commitments.
 

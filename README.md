@@ -52,7 +52,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Called vehicles drive in where the map says, in the free play through the opening gate of their garage, and leave the map again when sent home | In AUBPlus, which takes that command away, they drive back to where they came in |
 | Vehicles find their way, back up to turn round, give way to each other and park | Cars of the traffic never go backwards |
 | Cars, ships, trams and trains follow the map, buses and taxis stop for those who wait, trams at their stops | How long a car waits at a blocked crossing before it drives on is a guess |
-| Traffic lights, level crossings, making way for blue lights | A train does no harm to a vehicle on the rails |
+| Traffic lights, level crossings, making way for blue lights; rails stop all but the vehicles for rough ground | A train does no harm to a vehicle on the rails |
 | Turntable ladder, crane, bridge layer and bulldozer | |
 | Tow trucks, boats and helicopters, which climb over what is in their way | |
 | Doors, headlights, brake lights, indicators and light mast | |
@@ -64,7 +64,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Passers-by appear at spawn points, walk the paths of the map, stop at its waiting points, sit on benches, make way for each other and walk round parked vehicles | Only where no side is free somebody still walks through a vehicle |
-| Ways round walls and through doors, also inside houses | |
+| Ways round walls and through doors, also inside houses, and round ground the map closes to them | |
 | Work with the tool in hand, in the animations of the game; women and children walk their own way, who is hurt falls, who treats kneels down and gets up | How tools lie in the hand was not compared |
 | Carrying the hurt on a stretcher, over the shoulder or by the hand | The stretcher vanishes at the door of the ambulance, the game has no animation for loading it |
 | Arrests, questioning, stopping and sending off civilians | On a roof they walk round what stands there, but straight and over the edge where they find no way |
@@ -101,7 +101,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Game speed up to three times, and six groups of units; the game waits while the list of vehicles is open | |
 | Three levels of difficulty | How much more money the easy one gives is a guess |
 | The settings of the game with its four tabs, for the game, the picture, the sound and the name in a game together | The rows for voice control are left out |
-| The loading page with the picture of the mission or the mod and a bar that follows what is loaded | Joining somebody still opens a window without it |
+| The loading page with the picture of the mission or the mod and a bar that follows what is loaded, also for who joins somebody | |
 | The credits of the game, which also end the campaign | The page for the end that the files name has no picture in the Deluxe edition |
 | The challenge of the free play, which gets harder with time and ends with the ten best results | How fast it gets harder rests on a guess. No list on the internet |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |

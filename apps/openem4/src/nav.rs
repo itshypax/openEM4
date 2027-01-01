@@ -21,7 +21,9 @@ pub struct Grid {cell:f32,width:usize,height:usize,half:[f32;2],blocked:Vec<bool
  /// Heights in a cell where somebody can stand on a thing, such as a roof or a platform.
  storeys:Arc<HashMap<usize,Vec<f32>>>,
  /// The same map for boats, for which everything but the water is in the way.
- pub water:Option<Arc<Grid>>}
+ pub water:Option<Arc<Grid>>,
+ /// The same map for vehicles made for rough ground, where there are rails that nobody else may cross.
+ pub rough:Option<Arc<Grid>>}
 
 impl Grid {
  pub fn new(half:[f32;2])->Self{
@@ -29,7 +31,7 @@ impl Grid {
  }
  fn of(half:[f32;2],cell:f32)->Self{
   let (width,height)=((half[0]*2.0/cell).ceil() as usize,(half[1]*2.0/cell).ceil() as usize);
-  Grid{cell,width,height,half,blocked:vec![false;width*height],decks:vec![f32::MIN;width*height],storeys:Arc::default(),water:None}
+  Grid{cell,width,height,half,blocked:vec![false;width*height],decks:vec![f32::MIN;width*height],storeys:Arc::default(),water:None,rough:None}
  }
  /// The ground a vehicle moves on, which for a boat is the water.
  pub fn under(&self,boat:bool)->&Grid{self.water.as_deref().filter(|_|boat).unwrap_or(self)}
@@ -41,11 +43,21 @@ impl Grid {
   [((cell%self.width) as f32+0.5)*self.cell-self.half[0],((cell/self.width) as f32+0.5)*self.cell-self.half[1]]
  }
  pub fn centres(&self)->impl Iterator<Item=[f32;2]>+'_{(0..self.blocked.len()).map(|c|self.centre(c))}
- pub fn block(&mut self,p:[f32;2]){if let Some(c)=self.at(p){self.blocked[c]=true;}}
- pub fn open(&mut self,p:[f32;2]){if let Some(c)=self.at(p){self.blocked[c]=false;}}
- pub fn fill(&mut self,cells:&[usize]){for &cell in cells{self.blocked[cell]=true;}}
+ fn set(&mut self,cell:usize,blocked:bool){
+  self.blocked[cell]=blocked;
+  if let Some(rough)=&mut self.rough{Arc::make_mut(rough).blocked[cell]=blocked;}
+ }
+ pub fn block(&mut self,p:[f32;2]){if let Some(c)=self.at(p){self.set(c,true);}}
+ pub fn open(&mut self,p:[f32;2]){if let Some(c)=self.at(p){self.set(c,false);}}
+ pub fn fill(&mut self,cells:&[usize]){for &cell in cells{self.set(cell,true);}}
+ /// Closes the rails here to all but the vehicles for rough ground.
+ pub fn rail(&mut self,cells:&[[f32;2]]){
+  if cells.is_empty(){return;}
+  if self.rough.is_none(){self.rough=Some(Arc::new(Grid{water:None,..self.clone()}));}
+  for &p in cells{if let Some(c)=self.at(p){self.blocked[c]=true;}}
+ }
  /// The same ground with nothing on it.
- pub fn emptied(&self)->Grid{Grid{blocked:vec![false;self.blocked.len()],water:None,..self.clone()}}
+ pub fn emptied(&self)->Grid{Grid{blocked:vec![false;self.blocked.len()],water:None,rough:None,..self.clone()}}
  pub fn block_disc(&mut self,p:[f32;2],radius:f32){
   let steps=(radius/self.cell).ceil() as i32;
   for dy in -steps..=steps {for dx in -steps..=steps {
@@ -56,7 +68,10 @@ impl Grid {
  /// Cells per row and the blocked flag of every cell, rows running towards +y.
  pub fn cells(&self)->(usize,&[bool]){(self.width,&self.blocked)}
  /// Records a drivable surface above the terrain; the highest one per cell wins.
- pub fn raise(&mut self,p:[f32;2],z:f32){if let Some(c)=self.at(p){self.decks[c]=self.decks[c].max(z);}}
+ pub fn raise(&mut self,p:[f32;2],z:f32){
+  if let Some(c)=self.at(p){self.decks[c]=self.decks[c].max(z);}
+  if let Some(rough)=&mut self.rough{Arc::make_mut(rough).raise(p,z);}
+ }
  /// Records a surface of a thing to stand on. Ones closer together than a step count as one.
  pub fn floor(&mut self,p:[f32;2],z:f32){
   let Some(cell)=self.at(p) else{return};
@@ -374,6 +389,12 @@ impl Covers {
  pub fn holds(&self,id:u64)->bool{self.of.contains_key(&id)}
  /// Gives back the ground of a thing that is gone, as far as nothing else stands there and it is not `wet`.
  // shortcut: things that come later or stand in a new place cover nothing; lay them once one is seen that should stop somebody.
+ /// Opens the ground of an area for persons again, but for what stands on it.
+ pub fn walkable(&self,feet:&mut Footways,p:[f32;2]){
+  for (dx,dy) in [(-1.0,-1.0),(1.0,-1.0),(-1.0,1.0),(1.0,1.0)] {
+   if let Some(cell)=feet.ground.at([p[0]+dx*FOOT_CELL/2.0,p[1]+dy*FOOT_CELL/2.0]).filter(|&cell|self.counts[1][cell]==0){feet.clear(cell);}
+  }
+ }
  pub fn lift(&mut self,id:u64,grid:&mut Grid,feet:&mut Footways,wet:impl Fn(&Grid,[f32;2])->bool){
   let Some([wide,fine])=self.of.remove(&id) else{return};
   let left=|counts:&mut Vec<u16>,cells:Vec<usize>|->Vec<usize>{cells.into_iter().filter(|&cell|{counts[cell]-=1;counts[cell]==0}).collect()};
@@ -392,7 +413,7 @@ impl Covers {
   while let Some(cell)=stack.pop() {
    if opened.insert(cell){stack.extend(grid.beside(cell).filter(|next|grid.blocked[*next]&&!opened.contains(next)&&free(*next)));}
   }
-  for cell in opened{grid.blocked[cell]=false;}
+  for cell in opened{grid.set(cell,false);}
  }
 }
 
@@ -464,6 +485,31 @@ mod tests {
   grid.raise([10.0,10.0],5.0);
   grid.raise([12.0,12.0],-3.0);
   assert_eq!(grid.deck([10.0,10.0]),Some(5.0));
+ }
+ #[test] fn ground_that_is_closed_to_persons_opens_again_but_for_what_stands_on_it(){
+  let mut feet=Footways::new([320.0,320.0]);
+  let strip:Vec<[f32;2]>=Grid::new([320.0,320.0]).centres().filter(|p|p[0].abs()<CELL).collect();
+  let wall:Vec<usize>=(0..feet.ground.blocked.len()).filter(|&cell|{let p=feet.ground.centre(cell);p[0].abs()<CELL&&p[1]>0.0}).collect();
+  let covers=Covers::new(Grid::new([320.0,320.0]),Grid::new([320.0,320.0]),[(1,[Vec::new(),wall.clone()])].into(),&feet);
+  feet.ground.fill(&wall);
+  for &p in &strip{feet.set(p,true);}
+  feet.join();
+  assert_ne!(feet.region(feet.ground.at([-200.0,0.0]).unwrap()),feet.region(feet.ground.at([200.0,0.0]).unwrap()));
+  for &p in &strip{covers.walkable(&mut feet,p);}
+  assert_eq!(feet.region(feet.ground.at([-200.0,0.0]).unwrap()),feet.region(feet.ground.at([200.0,0.0]).unwrap()));
+  assert!(feet.ground.is_free([0.0,-200.0])&&!feet.ground.is_free([0.0,200.0]));
+ }
+ #[test] fn rails_stop_all_but_the_vehicles_for_rough_ground(){
+  let mut grid=Grid::new([320.0,320.0]);
+  let line:Vec<[f32;2]>=grid.centres().filter(|p|p[0].abs()<CELL).collect();
+  grid.rail(&line);
+  let crosses=|grid:&Grid|(grid.path([-200.0,0.0],[200.0,0.0]).is_some(),grid.rough.as_ref().unwrap().path([-200.0,0.0],[200.0,0.0]).is_some());
+  assert_eq!(crosses(&grid),(false,true));
+  // What else closes the way, closes it to them too.
+  for &p in &line{grid.block(p);}
+  assert_eq!(crosses(&grid),(false,false));
+  for &p in &line{grid.open(p);}
+  assert_eq!(crosses(&grid),(true,true));
  }
  #[test] fn a_person_on_a_roof_walks_round_its_edge_and_down_the_stairs(){
   let mut grid=Grid::new([CELL*20.0;2]);

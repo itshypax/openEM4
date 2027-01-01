@@ -498,6 +498,8 @@ fn pick(vehicles:&[Vehicle],id:u64)->(Option<usize>,Option<u64>){
 }
 
 /// A unit and the model instances that show it.
+/// The ground for a boat, for a vehicle that gets over rails and for all others.
+fn drivable(grid:&Grid,boat:bool,class:u32)->&Grid{grid.rough.as_deref().filter(|_|!boat&&class==assets::ROUGH).unwrap_or(grid.under(boat))}
 struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacons:Vec<Beacon>,
  /// Its lights as the prototype has them, and what of its body shines with those of a kind.
  lights:Vec<e4p_lights::Light>,panes:Vec<(u32,ModelId)>,
@@ -526,6 +528,8 @@ struct Vehicle {unit:Unit,model:ModelId,wheels:Vec<Wheel>,parts:Vec<Part>,beacon
  switched:scripts::Lights,
  /// Whether it goes on water, and there only.
  boat:bool,
+ /// What it is to the ground: a car, a truck or something for rough ground.
+ class:u32,
  /// Whether it flies, over whatever is on the ground.
  aloft:bool,
  /// Its turntable ladder and how that stands, once it has been moved.
@@ -595,6 +599,7 @@ fn sliding(places:&[([f32;3],[f32;9])],slid:f32)->Option<([f32;3],[f32;9])>{
  Some((std::array::from_fn(|i|from.0[i]+(to.0[i]-from.0[i])*part),std::array::from_fn(|i|from.1[i]+(to.1[i]-from.1[i])*part)))
 }
 impl Vehicle {
+ fn ground<'a>(&self,grid:&'a Grid)->&'a Grid{drivable(grid,self.boat,self.class)}
  /// The places on a truck of the load it shows with this part.
  fn bed(&self,part:&Part)->Vec<([f32;3],[f32;9])>{
   let Some(names)=[scripts::ON_TRUCK,scripts::BOAT_ON_TRUCK].into_iter().find(|names|part.name.eq_ignore_ascii_case(names[0])) else{return Vec::new()};
@@ -1224,6 +1229,8 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
  renderer.sources.clear();
  let mut lamps=Lamps::new(map.half_extent());
  let mut pictures:HashMap<String,Option<(u32,u32,Vec<u8>)>>=HashMap::new();
+ // Where the houses are that can be entered: the ground a map closes there is not that of their rooms.
+ let mut indoors:Vec<[[f32;2];2]>=Vec::new();
  let (mut walls,mut entries,mut covering)=(Vec::new(),Vec::new(),HashMap::<u64,[Vec<usize>;2]>::new());
  let mut solids:Vec<(&str,Vec<ModelVertex>,Vec<u32>,Vec<(u64,Mat4)>)>=Vec::new();
  for (done,key) in order.iter().enumerate() {
@@ -1324,6 +1331,7 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
   if !stands(key){continue;}
   if key.contains("/openhouses/") {
    let ways=assets::resolve_game_ref(&loader.root,&instances[key].0).and_then(|file|fs::read(file).ok()).map(|bytes|e4p_assembly::entrances(&bytes)).unwrap_or_default();
+   indoors.extend(places.iter().map(|&(_,place)|vertices.iter().map(|v|transform_point(place,v.pos)).fold([[f32::MAX;2],[f32::MIN;2]],|[low,high],p|[[low[0].min(p[0]),low[1].min(p[1])],[high[0].max(p[0]),high[1].max(p[1])]])));
    entries.extend(places.iter().flat_map(|&(_,place)|ways.iter().map(move |&door|transform_point(place,door))));
   }
   walls.push((vertices,indices,places,(nav::BODY.0,nav::BODY.1.min(band(key).1))));
@@ -1337,20 +1345,27 @@ fn load_objects(renderer:&mut WorldRenderer,loader:&mut Loader,mut built:HashMap
  for grid in [&mut bare,&mut report.grid]{grid.inflate(nav::CLEARANCE);}
  for p in bare.centres().filter(|&p|!bare.is_free(p)){report.grid.block(p);}
  // Scripts open some of the barred places, so what lies behind one is no closed off corner either.
- let barred:Vec<[f32;2]>=map.areas.iter().filter(|area|grounds.bars(area)).flat_map(|area|{
+ let closed=|grid:&Grid,closes:&dyn Fn(&Area)->bool|->Vec<[f32;2]>{map.areas.iter().filter(|area|closes(area)).flat_map(|area|{
   // Roads of AUBPlus lie as open areas over ground that is closed to vehicles. A barricade closes them all the same.
   let over:Vec<&Area>=map.areas.iter().filter(|other|!area.terrain.eq_ignore_ascii_case("Barricade")&&assets::OPEN.iter().any(|open|other.terrain.eq_ignore_ascii_case(open))).collect();
-  ground_of(&report.grid,area).into_iter().filter(|&p|!bridged(&report.grid,area,p)&&!over.iter().any(|open|open.contains([p[0],p[1],open.min[2]]))).collect::<Vec<_>>()
- }).collect();
+  ground_of(grid,area).into_iter().filter(|&p|!bridged(grid,area,p)&&!over.iter().any(|open|open.contains([p[0],p[1],open.min[2]]))).collect::<Vec<_>>()
+ }).collect()};
+ let barred=closed(&report.grid,&|area|grounds.bars(area));
  for &p in &barred{report.grid.open(p);}
  // What a bridge can still be laid to is no closed off corner.
  let shut:Vec<[f32;2]>=map.bridge_points.iter().flat_map(crossing).filter(|&p|!report.grid.is_free(p)).collect();
  for &p in &shut{report.grid.open(p);}
  report.grid.keep_largest_region(map.bounds());
  for p in shut.into_iter().chain(barred){report.grid.block(p);bare.block(p);}
+ let rails=closed(&report.grid,&|area|grounds.rails(area));
+ report.grid.rail(&rails);
+ for p in rails{bare.block(p);}
  report.grid.water=Some(water.into());
  for (id,cells) in wall_off(&mut report.feet,&walls,&things,map){covering.entry(id).or_default()[1]=cells;}
  report.covers=Covers::new(things,bare,covering,&report.feet);
+ for p in closed(&report.covers.things,&|area|grounds.afoot(area)) {
+  if !indoors.iter().any(|[low,high]|(0..2).all(|i|(low[i]..=high[i]).contains(&p[i]))){report.feet.set(p,true);}
+ }
  // Some doors have a sill or a frame that is too narrow for the grid. A flat upstairs has its door up there.
  for door in entries.iter().filter(|door|door[2]<surface_z(map,&report.grid,door[0],door[1])+nav::STAIR) {
   for dx in -1..=1 {for dy in -1..=1 {report.feet.ground.open([door[0]+dx as f32*nav::FOOT_CELL,door[1]+dy as f32*nav::FOOT_CELL]);}}
@@ -1419,7 +1434,7 @@ fn stop_short(grid:&Grid,route:&mut [[f32;2]],from:[f32;2],nose:f32){
 /// Sends a vehicle to the parking spot closest to `goal`, if there is a way there. A goal inside the ring of
 /// an incident sends it to that incident.
 fn order(grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:usize,goal:[f32;2]){
- let grid=grid.under(vehicles[index].boat);
+ let grid=vehicles[index].ground(grid);
  let unit=&vehicles[index].unit;
  let (from,nose,radius)=(unit.place(),unit.bounds.1[0],unit.radius());
  let route=parking(grid,vehicles,Some(index),goal,radius).and_then(|spot|route(grid,vehicles,&[],index,spot));
@@ -1459,7 +1474,7 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[&Unit],walkers:&[[f32;3
   let gate=!vehicles[i].aloft&&!vehicles[i].boat&&!vehicles[i].unit.on_rails()&&vehicles[i].unit.at_gate(rails);
   if vehicles[i].unit.slow() {
    let person=|p:&[f32;3]|[[-1.0,-1.0],[1.0,-1.0],[1.0,1.0],[-1.0,1.0]].map(|[x,y]:[f32;2]|[p[0]+x*PERSON_BOUNDS.1[0],p[1]+y*PERSON_BOUNDS.1[0]]);
-   let (unit,ground)=(&vehicles[i].unit,grid.under(vehicles[i].boat));
+   let (unit,ground)=(&vehicles[i].unit,vehicles[i].ground(grid));
    let rear=unit.rear();
    let penned=unit.behind().iter().any(|&p|!ground.is_free(p))||bodies.iter().enumerate().any(|(j,body)|j!=i&&overlap(&rear,body))
     ||traffic.iter().any(|car|overlap(&rear,&car.body(0.0)))||walkers.iter().any(|p|overlap(&rear,&person(p)));
@@ -1471,7 +1486,7 @@ fn give_way(grid:&Grid,vehicles:&mut [Vehicle],traffic:&[&Unit],walkers:&[[f32;3
   let turn_out=!queued&&!vehicles[i].unit.on_rails()&&(jam||ahead.iter().any(|&j|j<i||!vehicles[j].unit.moving()));
   // Again and again, since what stands in the way may only just have come to a stop.
   if turn_out&&(waited/DETOUR_AFTER).floor()<(vehicles[i].wait/DETOUR_AFTER).floor() {
-   let way=vehicles[i].unit.destination().and_then(|goal|route(grid.under(vehicles[i].boat),vehicles,traffic,i,goal));
+   let way=vehicles[i].unit.destination().and_then(|goal|route(vehicles[i].ground(grid),vehicles,traffic,i,goal));
    if let Some(way)=way{vehicles[i].unit.send(way);}
   }
  }
@@ -1515,7 +1530,8 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  let bytes=assets::resolve_game_ref(&loader.root,&spec.prototype).and_then(|p|fs::read(p).ok()).unwrap_or_default();
  let kind=e4p_assembly::task_type(&bytes);
  let boat=kind.is_some_and(|kind|scripts::BOATS.contains(&kind));
- let grid=grid.under(boat);
+ let class=e4p_assembly::terrain(&bytes).unwrap_or(1);
+ let grid=drivable(grid,boat,class);
  let lights=e4p_lights::parse(&bytes);
  let mut coronas:HashMap<String,Vec<usize>>=HashMap::new();
  for (n,light) in lights.iter().enumerate().filter(|(_,light)|light.corona&&light.light_type!=lamps::PLAIN){coronas.entry(light.corona_texture.to_lowercase()).or_default().push(n);}
@@ -1543,7 +1559,7 @@ fn spawn(renderer:&mut WorldRenderer,loader:&mut Loader,map:&Map,grid:&Grid,othe
  loader.sways.extend(Sway::of(body).map(|sway|Swaying::new(model,sway)));
  supports.extend(Supports::of(loader,&spec.prototype,&SUPPORTS[..2],model,vertices.len()));
  if scripts::HELICOPTERS.iter().any(|heli|kind.map(i64::from)==Some(heli.0)){rotors.extend(Rotor::of(loader,&spec.prototype,model,vertices.len()));}
- let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,lights,panes,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat,aloft:false,ladder:None,cannon:0.0,slid:0.0,act:String::new(),count:vertices.len(),supports,rotors,acting:None};
+ let mut vehicle=Vehicle{unit,model,wheels,parts:named,beacons,lights,panes,thing:None,own:true,lit:false,name:spec.name.clone(),services:game::services(&spec.name),home,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat,class,aloft:false,ladder:None,cannon:0.0,slid:0.0,act:String::new(),count:vertices.len(),supports,rotors,acting:None};
  vehicle.unit.position=[home[0],home[1],surface_z(map,grid,home[0],home[1])-vehicle.keel()];
  renderer.set_instance(model,0,model_matrix(vehicle.unit.position,&vehicle.unit.rotation()));
  vehicle.show(renderer);
@@ -3034,7 +3050,13 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
        let (Change::Created(id)|Change::Moved(id)|Change::Child(id)|Change::Hidden(id)|Change::Deleted(id)|Change::Sent(id)|Change::Ground(id))=change else{continue};
        if let Change::Ground(_)=change {
-        if let Some(area)=scripts.stage().areas.iter().find(|area|u64::from(area.id)==id){for grid in [&mut grid,&mut covers.bare]{reshape(grid,area,&grounds);}}
+        if let Some(area)=scripts.stage().areas.iter().find(|area|u64::from(area.id)==id){
+         for grid in [&mut grid,&mut covers.bare]{reshape(grid,area,&grounds);}
+         let shut=grounds.afoot(area);
+         for p in ground_of(&grid,area).into_iter().filter(|&p|!bridged(&grid,area,p)){if shut{feet.set(p,true);}else if !self::wet(&grid,&map,p){covers.walkable(&mut feet,p);}}
+         // All ways are joined anew only where one may have been cut, as that takes a tenth of a second.
+         if shut{feet.join();}
+        }
         continue;
        }
        if scripts.stage().thing(id).is_some_and(|thing|thing.passable)&&covers.holds(id){lift(&mut covers,id,&mut grid,&mut feet,&map);}
@@ -3138,7 +3160,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          selected=selected.filter(|&s|s!=i).map(|s|if s>i{s-1}else{s});
         },
         (Some(i),Some(thing))=>{
-         let ground=grid.under(vehicles[i].boat);
+         let ground=vehicles[i].ground(&grid);
          vehicles[i].follow(thing,matches!(change,Change::Moved(_)),|x,y|surface_z(&map,ground,x,y));
          vehicles[i].show(&mut renderer);
          vehicles[i].own=scripts.stage().unit(id);
@@ -3170,7 +3192,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
            let turned=thing.rotation;
            if landed&&called.is_some(){scripts.stage().place(id,moved,turned);}
            let Some(thing)=scripts.stage().thing(id) else{continue};
-           let ground=grid.under(vehicle.boat);
+           let ground=vehicle.ground(&grid);
            vehicle.follow(thing,true,|x,y|surface_z(&map,ground,x,y));
            vehicle.show(&mut renderer);
            vehicle.own=scripts.stage().unit(id);
@@ -3258,8 +3280,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      if joined.is_none(){give_way(&grid,&mut vehicles,&on_road,&walkers,&rails,dt);}
      for &i in &turns{vehicles[i].unit.hold=true;}
      for v in vehicles.iter_mut().filter(|_|joined.is_none()) {
-      if let Some(scripts)=scripts.as_mut().filter(|_|v.unit.moving()&&!v.boat&&!v.aloft){v.unit.pace=grounds.pace(&scripts.stage().areas,v.unit.place());}
-      let ground=grid.under(v.boat);
+      if let Some(scripts)=scripts.as_mut().filter(|_|v.unit.moving()&&!v.boat&&!v.aloft){v.unit.pace=grounds.pace(&scripts.stage().areas,v.unit.place(),v.class);}
+      let ground=v.ground(&grid);
       if v.unit.step(dt,|x,y|surface_z(&map,ground,x,y)){v.show(&mut renderer);}
      }
      let units:Vec<(Quad,f32)>=vehicles.iter().map(|v|(v.body(),v.unit.underside())).collect();
@@ -3945,7 +3967,7 @@ mod tests {
  }
  fn truck(at:[f32;2])->Vehicle{
   let unit=Unit::new([at[0],at[1],0.0],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],0.0,([-150.0,-50.0,0.0],[150.0,50.0,120.0]));
-  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),lights:Vec::new(),panes:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat:false,aloft:false,ladder:None,cannon:0.0,slid:0.0,act:String::new(),count:0,supports:Vec::new(),rotors:Vec::new(),acting:None}
+  Vehicle{unit,model:ModelId::default(),wheels:Vec::new(),parts:Vec::new(),beacons:Vec::new(),lights:Vec::new(),panes:Vec::new(),thing:None,own:true,lit:false,name:String::new(),services:0,home:at,job:None,wait:0.0,sent:false,line:None,blue:false,switched:Default::default(),boat:false,class:1,aloft:false,ladder:None,cannon:0.0,slid:0.0,act:String::new(),count:0,supports:Vec::new(),rotors:Vec::new(),acting:None}
  }
  #[test] fn a_load_slides_by_its_places_on_the_truck(){
   let turn=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
