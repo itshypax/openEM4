@@ -31,7 +31,7 @@ impl Stage {
    "CPE_ASKABLE_PERSON"=>return person&&thing.role!=GANGSTER&&!self.answers(thing).is_empty(),
    "CPE_CAR_W_ENCLOSED_PERSON"=>return kind==VEHICLE&&self.trapped(id).is_some(),
    "CPE_DROWNING_PERSONS"=>return self.count("drowning")>0,
-   "CPE_INJURED_PERSON"=>return person&&thing.hurt.is_some()&&thing.role!=SQUAD,
+   "CPE_INJURED_PERSON"=>return kind==PERSON&&thing.hurt.is_some()&&thing.role!=SQUAD,
    "CPE_WOUNDED_SQUAD"=>return person&&thing.hurt.is_some()&&thing.role==SQUAD,
    "CPE_NONIJURED_PERSON"=>return person&&thing.hurt.is_none()&&thing.role!=SQUAD&&thing.role!=ANIMAL,
    "CPE_EXTINGUISHABLE_OBJECTS"=>return thing.burning(),

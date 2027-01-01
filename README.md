@@ -16,7 +16,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
-| [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **89 %** |
+| [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
 | [Script API for mods](#script-api-for-mods) | <img src="docs/progress/85.svg" width="300" alt=""> | **87 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
@@ -84,7 +84,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Fires that spread by the materials of the game; extinguisher, hose, hydrant, foam and cannon | How fast a fire spreads is a guess |
-| Treatment, triage, stretcher and the drive to hospital, on which too weak a patient dies | How fast health goes and how much the drive takes are guesses |
+| Treatment, triage, stretcher and the drive to hospital; who gets no help in time dies and can be brought back for a short while | How fast health goes outside the free play and how often that works are guesses |
 | Trapped people, crashes, trees and derailed trams | A blast throws loose things but breaks no walls or windows |
 | Hazardous materials with suits and decontamination; walls of houses keep them and a blast out | Open doors and windows let nothing through |
 | Gangsters, marksmen, riots, road blocks and water cannon | Vehicles that blow up keep their looks |
@@ -97,7 +97,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 |---|---|
 | Main menu of the game with campaign, maps, mods and training; maps load behind it before the click | |
 | Windows of the game, drawn from its own files or those of the mod: the control display with orders, tasks or incidents, the map of the region and tips, the line messages run through, commands, crew, vehicle lists, overview map and the main menu over a game that waits | The rating of a mission has a window of openEM4 in the frame of the game. Where the windows go on a wide screen is a guess |
-| Game speed up to three times, and six groups of units | |
+| Game speed up to three times, and six groups of units; the game waits while the list of vehicles is open | No choice of difficulty |
 | Handbook with the help texts of the game for vehicles, persons and tools | Mods bring no texts of their own for it |
 | Saved games with a name, and the last ten without one; the menu deletes them | |
 | Music, voices, sirens, films and the sounds of a place, from the side they come from | |

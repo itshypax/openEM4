@@ -248,7 +248,7 @@ pub struct FreePlay {
  seen:HashMap<u64,[f64;3]>,
  /// The houses with a cushion in front of them.
  cushions:Vec<u64>,
- seed:u64,
+ pub(super) seed:u64,
  /// The vehicles the map has standing about.
  cars:Vec<u64>,
  litter:Vec<(f64,Vec<u64>)>,
@@ -320,6 +320,8 @@ impl FreePlay {
  }
  /// A number from 0 up to but not with 1.
  pub(super) fn random(&mut self)->f64{
+  // From nothing nothing else would ever come, which is what a mission starts with.
+  if self.seed==0{self.seed=0x9E37_79B9_7F4A_7C15;}
   self.seed^=self.seed<<13;self.seed^=self.seed>>7;self.seed^=self.seed<<17;
   (self.seed>>11) as f64/(1u64<<53) as f64
  }

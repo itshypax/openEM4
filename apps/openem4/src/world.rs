@@ -2873,9 +2873,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      // The world stands still in the editor, but not who works in it.
      let real=dt;
      // Slow motion is for the world and not for the player: the missions reckon their timers in it.
-     let waits=paused||theatre.is_some()||editor.is_some()||serve&&host.as_ref().is_some_and(|host|host.names().is_empty());
      // With others in the game nobody decides for them how fast it runs.
      let alone=joined.is_none()&&host.as_ref().is_none_or(|host|host.names().is_empty());
+     // The training goes on while its pupil looks for the vehicle it speaks of.
+     let chooses=alone&&hud.lists()&&scripts.as_mut().is_some_and(|scripts|!scripts.stage().desk.teaches);
+     let waits=paused||chooses||theatre.is_some()||editor.is_some()||serve&&host.as_ref().is_some_and(|host|host.names().is_empty());
      let dt=if joined.as_ref().map_or(waits,|joined|joined.held){0.0}else{scripts.as_mut().map_or(dt,|scripts|(dt*scripts.stage().film.pace() as f32*if alone{f32::from(haste)}else{1.0}).min(0.1))};
      let mut summons:Vec<Called>=Vec::new();
      if let Some(scripts)=&mut scripts {

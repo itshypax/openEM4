@@ -323,6 +323,8 @@ For the way to hospital the doctor triages the patient, the second paramedic fet
 
 Whoever has too little life left dies on the way, unless a doctor rides along or the vehicle is an ITW, which treats its patients by itself. A message warns when such a patient is loaded. The texts of the game have this rule without numbers; 40 % for the road and 20 % for the helicopter are guesses.
 
+Whose life runs out dies, as in the manual. For 30 seconds after that a doctor can still try to bring the person back, with the same command as for any treatment. He tries for 8 seconds; half the time it works and he goes on treating, else he stops and the person is dead, which is when the mission hears of it. To scripts the dead are hurt as well, so they can be carried away, and AUBPlus has them covered. In the free play the hurt lose 2 of 1000 a second, as its files say, and missions set it for some persons. For everybody else it is 0.5, which is a guess, as are the times and the chance. With that the first die after 7 to 14 minutes in most missions if nobody comes at all.
+
 ### Small fires
 
 Rubbish bags and camp fires burn until somebody puts them out: a firefighter takes an extinguisher from his engine, a right click on the fire has him walk there and spray it, and when nothing burns any more the mod reports the call as finished. One extinguisher is good for one fire.
@@ -519,7 +521,7 @@ The control display hangs at the top edge, and its handle or Tab pulls it down. 
 
 A text a script puts up with `ShowHelpTextWindow` stands above the bar for about eight seconds, which is a guess too, or until the script takes it away. The rating of a mission is still a window of openEM4 in the frame of the game.
 
-The original has the game wait while the list of vehicles is open; openEM4 lets it go on.
+While the list of vehicles is open the game waits, as the manual says, but not in the training and not while others play along. In the original it also goes on at the highest difficulty of the campaign; openEM4 has no choice of difficulty.
 
 ### City between the missions
 

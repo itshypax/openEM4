@@ -148,7 +148,7 @@ const SHEETS:[(&str,Option<(Sheet,&str)>,&str);8]=[
 /// `staffed` is the vehicle of the catalog whose crew the player puts together, with how many he wants of each he can choose,
 /// `fleet` the folder whose units are listed.
 /// While he `aims`, that vehicle comes with a right click on the place it is to go to.
-pub struct Hud {calling:bool,search:String,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,marks:Marks,
+pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,marks:Marks,
  /// How many of a vehicle are to come at once.
  pub many:usize,
  pub control:Control,
@@ -170,7 +170,7 @@ pub struct Hud {calling:bool,search:String,staffed:Option<(usize,Vec<usize>)>,fl
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{
-  Hud{calling,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),title:String::new(),skin:Skin::default(),manual:Manual::default()}
+  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,control:Control::default(),sheet:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),title:String::new(),skin:Skin::default(),manual:Manual::default()}
  }
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
@@ -190,6 +190,8 @@ impl Hud {
   Some((*i,crew(catalog.get(*i)?,counts)))
  }
  pub fn sent(&mut self){self.aims=false;}
+ /// Whether the list of vehicles is on the screen, which has the game wait. A scene hides it and has to go on.
+ pub fn lists(&self)->bool{self.listed}
  /// Opens the menu, for a game that waits from now on.
  pub fn menu(&mut self){self.sheet=Some(Sheet::Front);}
  /// Lists the vehicles of the service of this number, or closes the list if it has them already.
@@ -374,6 +376,7 @@ impl Hud {
    for (number,dialog) in view.desk.iter().flat_map(|desk|desk.dialogs.iter().enumerate()){self.skin.foreign(ctx,number,dialog,scale,&mut told);}
    actions.extend(told.into_iter().map(Action::Told));
   }
+  self.listed=windows&&self.calling;
   verdict(ctx,&self.skin,view,scale,&mut actions);
   if view.paused&&!view.fresh{pause(ctx,&self.skin,scale,&mut actions);}
   actions
