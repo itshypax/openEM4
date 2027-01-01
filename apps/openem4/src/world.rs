@@ -41,6 +41,9 @@ pub struct Options {
  pub challenge:bool,
  /// Lets others join from the start, on this port, and with `serve` shows nothing of the game here.
  pub host:Option<u16>,
+ /// For how many players, and what others read of the game.
+ pub players:usize,
+ pub title:String,
  pub serve:bool,
  /// What the transport plane of the mission brings. Without it that is the usual.
  pub cargo:Option<Vec<String>>,
@@ -2377,7 +2380,7 @@ fn obey(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&mu
 /// The last is the number of who called it.
 type Called=(usize,Vec<String>,[f32;2],Option<[f32;2]>,u32);
 /// Does what those who play along ask for, as far as the player could do it too. Gives the vehicles they call.
-fn grant(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],catalog:&[assets::UnitSpec],host:&Host,wishes:Vec<(u32,Wish)>,said:&mut Vec<String>)->Vec<Called>{
+fn grant(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],catalog:&[assets::UnitSpec],host:&mut Host,wishes:Vec<(u32,Wish)>,said:&mut Vec<String>)->Vec<Called>{
  let mut calls=Vec::new();
  let place=|name:&str,prototype:&str|catalog.iter().position(|unit|unit.name==name&&unit.prototype==prototype);
  for (by,wish) in wishes {
@@ -2399,6 +2402,7 @@ fn grant(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&m
     let goal=Goal{at,vehicles:hit,other:other.filter(|&id|scripts.stage().thing(id).is_some())};
     obey(scripts,grid,incidents,vehicles,&who,command.as_deref(),&goal);
    },
+   Wish::Call{..}|Wish::Trade{buy:true,..} if !host.may(by)=>{let waits=host.waits();host.inform(by,&waits);},
    Wish::Call{name,prototype,crew,near,to}=>if near.iter().chain(to.iter().flatten()).all(|v|v.is_finite())&&crew.len()<=32 {
     let rides=|unit:&assets::UnitSpec|crew.iter().all(|person|unit.crew.contains(person)||unit.choices.iter().any(|choice|choice.1==*person));
     if let Some(i)=place(&name,&prototype).filter(|&i|rides(&catalog[i])){calls.push((i,crew,near,to,by));}
@@ -2411,7 +2415,7 @@ fn grant(scripts:&mut Scripts,grid:&Grid,incidents:&[game::Incident],vehicles:&m
     else if funds.offer(unit).ready>0{funds.sell(unit);said.push(format!("{} hat {} verkauft.",host.called(by),unit.label));}
    },
    Wish::Out(who)=>for who in obeying(scripts.stage(),&[who]){alight(scripts,vehicles,who);},
-   Wish::Look(_)|Wish::Prove(_)|Wish::Join(_)|Wish::Choose(_)|Wish::Say(_)=>{},
+   Wish::Look(_)|Wish::Prove(_)|Wish::Join(_)|Wish::Choose(_)|Wish::Say(_)|Wish::Ready(_)|Wish::Pass=>{},
   }
   scripts.stage().selected=before;
  }
@@ -2522,7 +2526,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  // What belongs to somebody else in the game, and to whom.
  let mut theirs:BTreeMap<u64,String>=BTreeMap::new();
  let mut host=options.host.filter(|_|joined.is_none()).map(|port|Host::open(map_path,port,&options.word)).transpose()?;
- if let Some(host)=&mut host{host.name=menu::Together::load().name;}
+ if let Some(host)=&mut host{host.name=menu::Together::load().name;host.started=options.serve;host.most=options.players.clamp(2,4);host.title=options.title.clone();}
+ // What was said and told last, for the waiting room.
+ let mut talk:Vec<String>=Vec::new();
  if let Some(host)=&host{println!("others can join on port {}",host.port);}
  let mut landed=false;
  if let Some(scripts)=&mut scripts {
@@ -2949,17 +2955,18 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let alone=joined.is_none()&&host.as_ref().is_none_or(|host|host.names().is_empty());
      // The training goes on while its pupil looks for the vehicle it speaks of.
      let chooses=alone&&settings.level!=Level::Hard&&hud.lists()&&scripts.as_mut().is_some_and(|scripts|!scripts.stage().desk.teaches);
-     let waits=paused||chooses||theatre.is_some()||editor.is_some()||serve&&host.as_ref().is_some_and(|host|host.names().is_empty());
+     let waits=paused||chooses||theatre.is_some()||editor.is_some()||host.as_ref().is_some_and(|host|!host.started||serve&&host.names().is_empty());
      let dt=if joined.as_ref().map_or(waits,|joined|joined.held){0.0}else{scripts.as_mut().map_or(dt,|scripts|(dt*scripts.stage().film.pace() as f32*if alone{f32::from(haste)}else{1.0}).min(0.1))};
      let mut summons:Vec<Called>=Vec::new();
      if let Some(scripts)=&mut scripts {
       let mut said=Vec::new();
-      if let Some(joined)=joined.as_mut().filter(|joined|!joined.lost){if let Err(error)=joined.follow(scripts,&mut said,dt){(joined.lost,joined.held)=(true,true);seeking=Some(joined.seek(&map_path));problem=Some(format!("Die Verbindung zum Gastgeber ist abgerissen ({error}). Ich suche ihn wieder."));}}
+      if let Some(joined)=joined.as_mut().filter(|joined|!joined.lost){if let Err(error)=joined.follow(scripts,&mut said,dt){(joined.lost,joined.held,joined.room.started)=(true,true,true);if joined.expelled{problem=Some(error);}else{seeking=Some(joined.seek(&map_path));problem=Some(format!("Die Verbindung zum Gastgeber ist abgerissen ({error}). Ich suche ihn wieder."));}}}
       if let Some(host)=&mut host {
        let wishes=host.wishes(scripts,&mut said);
        summons=grant(scripts,&grid,&incidents,&mut vehicles,&catalog,host,wishes,&mut said);
        for text in &said{host.say(text);}
       }
+      talk.extend(said.iter().cloned());
       messages.extend(said.into_iter().map(|text|(text,0.0)));
       for v in vehicles.iter_mut().filter(|_|joined.is_none()&&editor.is_none()) {
        let Some(id)=v.thing else{continue};
@@ -3049,6 +3056,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
       }
       for line in scripts.stage().log.drain(..){println!("script: {line}");}
+      scripts.stage().reading=!messages.is_empty();
       for text in scripts.stage().messages.drain(..){if let Some(host)=&mut host{host.say(&text);}messages.push((text,0.0));}
       if let Some(map)=scripts.stage().onward.take() {
        // shortcut: others would be left behind, have them follow once a mod does this in a shared game.
@@ -3521,7 +3529,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let goals=scripts.as_mut().map(|scripts|scripts.stage().goals()).filter(|_|chapter.is_some());
      let (outcome,mission)=scripts.as_mut().map_or((None,None),|scripts|(scripts.outcome.clone(),Some(&*scripts.stage())));
      let labels:Vec<Option<String>>=vehicles.iter().map(|v|Some(format!("{} ({})",v.name,theirs.get(&v.thing?)?))).collect();
-     let view=hud::View{grant:mission.and_then(|stage|stage.freeplay.grant.as_deref()),joined:joined.is_some(),open:host.as_ref().map(|host|(&addresses[..],host.port,host.names())),chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,new:&new,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
+     if talk.len()>20{talk.drain(..talk.len()-20);}
+     let room=match (&joined,&host){(Some(joined),_)=>Some(&joined.room).filter(|room|!room.seats.is_empty()).cloned(),(None,Some(host))=>(!host.started||!host.names().is_empty()).then(||host.room(0)),_=>None};
+     let view=hud::View{room:room.as_ref(),talk:&talk,grant:mission.and_then(|stage|stage.freeplay.grant.as_deref()),joined:joined.is_some(),open:host.as_ref().map(|host|(&addresses[..],host.port,host.names())),chart:Some((&chart,&signs,chart::Look::of(&camera))),paused,fresh,new:&new,saved:&saved,settings,briefing:mission.and_then(|stage|stage.briefing.as_ref()).map(|(title,text)|(title.as_str(),text.as_str())),bars:mission.map_or(0.0,|stage|stage.film.bars(stage.seconds()) as f32),incidents:&incidents,objectives:mission.map_or(Vec::new(),|stage|stage.objectives.iter().map(|objective|(objective.text.as_str(),objective.done)).collect()),
       countdown:mission.and_then(|stage|Some((stage.countdown()?,stage.alarm))),tally:mission.and_then(|stage|stage.tally()),outcome:outcome.as_ref(),challenge:mission.map(|stage|&stage.freeplay).filter(|play|play.challenge).map(|play|(play.funds.as_ref().map_or(0,|funds|funds.points),play.played)),next:following.is_some(),awards:&awards,
       finished,selected,catalog:&catalog,funds:mission.and_then(|stage|stage.freeplay.funds.as_ref()),person:named.as_ref().map(|(name,walks)|(name.as_str(),*walks)),commands:&offers,armed:armed.as_deref(),
       faces:offers.iter().map(|(name,_)|faces.get(name).map_or((name.as_str(),None),|(title,picture)|(title.as_str(),picture.as_deref()))).collect(),
@@ -3645,8 +3655,21 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
         let text=coop::line(&text);
         if text.is_empty(){}
         else if let Some(joined)=&mut joined{joined.ask(&Wish::Say(text));}
-        else if let Some(host)=&mut host{let text=format!("{}: {text}",host.called(0));host.say(&text);messages.push((text,0.0));}
+        else if let Some(host)=&mut host{let text=format!("{}: {text}",host.called(0));host.say(&text);talk.push(text.clone());messages.push((text,0.0));}
        },
+       hud::Action::Ready(ready)=>if let Some(joined)=&mut joined{joined.ask(&Wish::Ready(ready));},
+       hud::Action::Pass=>match (&mut joined,&mut host){(Some(joined),_)=>joined.ask(&Wish::Pass),(None,Some(host))=>host.pass(),_=>{}},
+       hud::Action::Expel(seat)=>if let Some(name)=host.as_mut().and_then(|host|host.expel(seat)){talk.push(format!("{name} wurde ausgeschlossen."));},
+       hud::Action::Begin=>if let Some(host)=&mut host {
+        (host.started,paused)=(true,false);
+        // The game has rules of its own for two, three and four. What has already begun keeps those it has.
+        if let Some(stage)=scripts.as_mut().filter(|scripts|!scripts.campaign).map(Scripts::stage).filter(|stage|stage.freeplay.runs&&stage.freeplay.city.is_none()&&stage.freeplay.played==0.0) {
+         stage.freeplay_for(&assets::map_name(&map_path),host.names().len()+1);
+        }
+       },
+       // Who opened a game that already ran goes on with it, and others can still join.
+       hud::Action::Alone if options.host.is_none()&&joined.is_none()=>if let Some(host)=&mut host{host.started=true;},
+       hud::Action::Alone=>match menu::open(None){Ok(())=>target.exit(),Err(error)=>problem=Some(format!("Das Hauptmenü lässt sich nicht öffnen ({error})."))},
        hud::Action::Host(word)=>match Host::open(&map_path,coop::PORT,&word){Ok(mut open)=>{open.name=menu::Together::load().name;host=Some(open);},Err(error)=>problem=Some(format!("Das Spiel lässt sich nicht öffnen ({error})."))},
        hud::Action::Save(name,before)=>{
         let told=keep(&map_path,&name,&scripts,&vehicles,&cars,&mut saved,&mut shot);
@@ -3686,6 +3709,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        hud::Action::Buy(i)|hud::Action::Sell(i) if joined.is_some()=>if let Some(joined)=&mut joined {
         joined.ask(&Wish::Trade{name:catalog[i].name.clone(),prototype:catalog[i].prototype.clone(),buy:matches!(action,hud::Action::Buy(_))});
        },
+       hud::Action::Buy(_)|hud::Action::Spawn(..) if by.is_none()&&host.as_ref().is_some_and(|host|!host.may(0))=>problem=host.as_ref().map(Host::waits),
        hud::Action::Buy(i)=>if let Some(funds)=scripts.as_mut().and_then(|scripts|scripts.stage().freeplay.funds.as_mut()){problem=funds.buy(&catalog[i]).err();},
        hud::Action::Noted=>if let Some(scripts)=&mut scripts{scripts.stage().freeplay.grant=None;},
        hud::Action::Reach(goal)=>if let Some(scripts)=&mut scripts {
@@ -3713,7 +3737,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          let way:Vec<[f64;3]>=gate.map(|_|gathering).into_iter().chain(to).map(|to|sight(&map,&grid,to).map(f64::from)).collect();
          enlist(&mut scripts,&mut vehicle,&assets::UnitSpec{crew,..catalog[i].clone()},&way);
          if let Some((scripts,id))=scripts.as_mut().zip(vehicle.thing){
-          if let Some(host)=&mut host{host.give(by.map_or(0,|by|by.1),scripts.stage().riders(id).into_iter().chain([id]));}
+          if let Some(host)=&mut host{host.calls(by.map_or(0,|by|by.1));host.give(by.map_or(0,|by|by.1),scripts.stage().riders(id).into_iter().chain([id]));}
           scripts.stage().answer(id,"Spawn");if let Some(funds)=&mut scripts.stage().freeplay.funds{funds.sent(id,&catalog[i],&sent);}}
          if by.is_none(){(gathers,problem)=(Some(gathering),None);}
          vehicles.push(vehicle);

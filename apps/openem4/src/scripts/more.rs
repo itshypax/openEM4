@@ -29,6 +29,23 @@ impl Stage {
    "System::GetEnvFloat"=>Value::Float(0.0),
    "System::SetGFXFeatureFlag"|"Process::Boost"|"Game::EnableMultiSelection"=>Value::Void,
    // A map that is not there is left alone, such as the one a mod names for a mission of its makers.
+   // What a graphics card can do is for openEM4 to find out, not for the scripts of the game.
+   "System::GetGFXVendorString"|"System::GetGFXRendererString"|"System::GetGFXExtensionsString"=>Value::text(""),
+   "Game::ActivateSceneLens"=>Value::Void,
+   "ScriptInterface::HideBriefing"=>{self.recap=false;Value::Void},
+   "ScriptInterface::HideTips"=>{self.hint=None;Value::Void},
+   "ScriptInterface::IsMessageTickerOpen"=>truth(!self.messages.is_empty()||self.reading),
+   "Input::GetFloorPos"=>{let at=self.command_pos;hand(args,at,&mut self.handed)},
+   "Audio::StopSoundtrack"=>{self.music=None;Value::Void},
+   "Mission::StopCountDown"=>{self.countdown=None;Value::Void},
+   "Camera::IsCameraTransitioning"=>truth(self.film.flies()),
+   "Game::CollectObstaclesOnPath"=>{
+    let lines:Vec<&Vec<[f64;3]>>=self.paths.iter().filter(|path|path.0.eq_ignore_ascii_case(&text(0))).map(|path|&path.1).collect();
+    let hit:Vec<u64>=self.things().filter(|thing|matches!(thing.kind,OBJECT|PERSON|VEHICLE)&&!thing.hidden&&!thing.seated()&&!thing.passable
+     &&lines.iter().any(|line|nearest(line,thing.position).is_some_and(|(_,spot)|(spot[0]-thing.position[0]).hypot(spot[1]-thing.position[1])<radius(thing.kind)))).map(|thing|thing.id).collect();
+    if let Some(Value::List(out))=args.get(1){*out.borrow_mut()=hit.iter().copied().map(handle).collect();}
+    truth(!hit.is_empty())
+   },
    "Game::LoadMap"=>{self.onward=self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,&text(0)));Value::Void},
    "Game::GetLastTickDuration"=>Value::Float(self.tick),
    "Game::ShowObjects"=>{
@@ -124,6 +141,57 @@ impl Stage {
     let (at,range,kinds)=(self.thing(id)?.position,args.first().map_or(0.0,Value::float),args.get(2).map_or(!0,Value::int));
     return Some(listed(self.things().filter(|thing|thing.kind&kinds!=0&&thing.name.eq_ignore_ascii_case(&text(1))&&(thing.position[0]-at[0]).hypot(thing.position[1]-at[1])<=range).map(|thing|thing.id)));
    },
+   // Puts a thing in somebody's hand, or with `false` takes it out again. It is the model in the hand that shows it from then on.
+   "SetObjectToEquipmentLocation"=>{
+    let what=other.filter(|&what|self.thing(what).is_some())?;
+    let holds=args.get(1).is_none_or(Value::truth);
+    let model=self.method(what,"GetModelFileName",&[])?.to_text();
+    self.thing_mut(id)?.held=if holds{model}else{String::new()};
+    self.thing_mut(what)?.hidden=true;
+    self.changes.push(Change::Hidden(what));
+    return Some(truth(true));
+   },
+   // A corner of the box around it. The mods take 0, 1 and 2 for the corners from front left round to the back and add 4 for those above.
+   // shortcut: which corner has which number is a guess from the two mods that park by them; compare once the original can be asked.
+   "GetOrientedBBoxPoint"=>{
+    let (corner,prototype)=(args.first().map_or(0,Value::int),self.thing(id)?.prototype.clone());
+    let [rear,right,front,left]=self.extent(&prototype).unwrap_or([-BODY,-BODY,BODY,BODY]);
+    let [x,y]=[[front,left],[rear,left],[rear,right],[front,right]][corner.rem_euclid(4) as usize];
+    let thing=self.thing(id)?;
+    let up=if corner&4==0{0.0}else{TALL};
+    let at=world(thing.position,&thing.rotation,[x as f32,y as f32,up]);
+    return Some(hand(&args[1..],at,&mut self.handed));
+   },
+   "IsTriggering"=>{let at=self.thing(id)?.position;return Some(truth(self.triggers.iter().any(|trigger|trigger.area.name.eq_ignore_ascii_case(&text(0))&&trigger.area.contains(at.map(|v|v as f32)))));},
+   // Turns it to face that way, on the ground it stands on.
+   "SetLookatDir"=>{
+    let [x,y,_]=args.first().and_then(Value::as_vector)?;
+    let long=x.hypot(y);
+    if long>0.0 {
+     let (x,y)=(x/long,y/long);
+     self.thing_mut(id)?.rotation=[x,-y,0.0,y,x,0.0,0.0,0.0,1.0];
+     self.changes.push(Change::Moved(id));
+    }
+    return Some(Value::Void);
+   },
+   "EnableChild"|"DisableChild"=>return self.method(id,"SetChildEnabled",&[Value::text(&text(0)),truth(name=="EnableChild")]),
+   "PutObjectInRightHand"=>return self.method(id,"SetEquipment",args),
+   "PushActionFlyToLanding"=>{
+    let all=[args.first()?.clone(),args.get(1)?.clone(),Value::Int(1)];
+    return self.method(id,"PushActionFlyTo",&all);
+   },
+   "PushActionExamineVehicle"=>{
+    self.push(id,args.first().map_or(APPEND,Value::int),Action::Work{name:"EActionExamineVehicle",target:id_of(args.get(1))?,left:EXAMINING});
+    return Some(Value::Void);
+   },
+   // The bulldozer drives what lies there into the ground.
+   "PushActionPlanate"=>{
+    self.push(id,args.first().map_or(APPEND,Value::int),Action::Work{name:PLANATE,target:id_of(args.get(1))?,left:SHOVELING});
+    return Some(Value::Void);
+   },
+   "PauseParticleEffectChild"=>return self.method(id,"SetChildEnabled",&[Value::text(&text(0)),truth(false)]),
+   "IsDriveByShooting"=>return Some(truth(self.freeplay.runs_amok(id))),
+   "ShootOutOfGetawayCar"=>{let thing=self.thing_mut(id)?;(thing.favours,thing.holds_fire)=(other,false);return Some(Value::Void);},
    "RemoveRouterObject"=>return self.method(id,"RemoveFromRouter",args),
    "EnablePhysics"=>return self.method(id,"EnablePhysicsSimulation",args),
    "DisablePhysics"=>return self.method(id,"FreezePhysics",args),
@@ -166,10 +234,27 @@ impl Stage {
    let prototype=thing.prototype.clone();
    return Some(Value::text(&self.prototype(&prototype).model));
   }
+  let now=self.seconds;
   let thing=self.thing_mut(id)?;
   let (position,rotation)=(thing.position,thing.rotation);
   Some(match name {
    "IsOpen"=>truth(thing.bare),
+   // Whether those in a getaway car shoot at the squad out of its windows, and that one of them has a rifle for it.
+   "SetAutoShoot"=>{thing.holds_fire=!args.first().is_none_or(Value::truth);Value::Void},
+   "AddRifleToGetawayCar"=>{thing.equipment=RIFLE;Value::Void},
+   "DisableAllCommands"=>{thing.disabled=thing.commands.iter().map(|command|command.to_lowercase()).collect();Value::Void},
+   "Revive"=>{
+    (thing.hurt,thing.dead,thing.lapsed,thing.life)=(None,false,None,WHOLE);
+    thing.animation.clear();
+    self.changes.push(Change::Child(id));
+    Value::Void
+   },
+   "IsCompletelyBurning"=>truth(!thing.fires.is_empty()&&thing.fires.iter().all(|fire|fire.0)),
+   "GetContainerObjectID"=>Value::Int(thing.inside.or(thing.carrier).or(thing.house).map_or(0,|inside|inside as i64)),
+   "ToggleFlag"=>{let flag=args.first().map_or(0,Value::int);let on=thing.flags.get(&flag)==Some(&true);thing.flags.insert(flag,!on);Value::Void},
+   "SetAutoHealDistance"=>{thing.tends=args.first().map(Value::float);Value::Void},
+   "StopAnimation"=>{thing.animation.clear();self.changes.push(Change::Child(id));Value::Void},
+   "SetAnimationTime"=>{thing.posed=now-args.first().map_or(0.0,Value::float);Value::Void},
    "IsComatose"=>truth(thing.lapsed.is_some()&&!thing.dead),
    "IsWoundedSquad"=>truth(thing.role==SQUAD&&thing.kind==PERSON&&thing.hurt.is_some()&&!thing.dead),
    "IsDoctor"=>truth(thing.trade().starts_with("doctor")),
@@ -198,7 +283,8 @@ impl Stage {
    "GetOBBCollision"=>truth(true),
    "HasPhysicsCollision"=>truth(false),
    // What these change is not shown here, or needs no help: a hose finds its own connector, a house opens by who is in it.
-   "PushActionCheckFreeConnector"|"UpdateOpenCloseState"|"SetDoorCollision"|"SetTraceAccuracy_NoCollision"|"SetTraceAccuracy_Polygons"|"ActivateOBBCollision"|"SetCeilingCollision"|"SetIgnoreUserData"|"CloseDoor"|"SetMaxLife"=>Value::Void,
+   "PushActionCheckFreeConnector"|"UpdateOpenCloseState"|"SetDoorCollision"|"SetTraceAccuracy_NoCollision"|"SetTraceAccuracy_Polygons"|"ActivateOBBCollision"|"SetCeilingCollision"|"SetIgnoreUserData"|"CloseDoor"|"SetMaxLife"
+   |"SetTerrain"|"SetEffect"|"SetCollisionResponseByForces"|"EnableOnContactCallback"=>Value::Void,
    _=>return None,
   })
  }

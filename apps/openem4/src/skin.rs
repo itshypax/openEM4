@@ -10,8 +10,8 @@ const FOLDER:&str="mod:UI/Game/";
 /// The frame for windows the game has none for, and how much of it is its corners.
 const FRAME:(&str,f32)=("mod:UI/Game/Notice/background_nobtn.dds",26.0);
 /// The first page of the main menu, the one for what its buttons lead to, and two that have one of their own.
-const DEVICE:[(&str,&str);8]=[("mainmenu","MainMenu/mainmenu.xml"),("page","MainMenu/Freeplay/freeplaymenu.xml"),("options","MainMenu/Options/optionsmenu.xml"),("credits","MainMenu/Credits/credits.xml"),
- ("campaign","MainMenu/Campaign/campaignmenu.xml"),("mods","MainMenu/Mods/modsmenu.xml"),("saves","MainMenu/LoadSave/loadsavemenu.xml"),("question","MainMenu/notice.xml")];
+const DEVICE:[(&str,&str);10]=[("mainmenu","MainMenu/mainmenu.xml"),("page","MainMenu/Freeplay/freeplaymenu.xml"),("options","MainMenu/Options/optionsmenu.xml"),("credits","MainMenu/Credits/credits.xml"),
+ ("campaign","MainMenu/Campaign/campaignmenu.xml"),("mods","MainMenu/Mods/modsmenu.xml"),("saves","MainMenu/LoadSave/loadsavemenu.xml"),("question","MainMenu/notice.xml"),("meet","Multiplayer/matchmaking.xml"),("create","Multiplayer/createserver.xml")];
 /// The font for headings and buttons.
 pub fn bold(size:f32)->FontId{FontId::new(size,FontFamily::Name("bold".into()))}
 
@@ -266,7 +266,12 @@ impl Skin {
  fn texts(root:&Path)->HashMap<String,String>{
   // A mod often brings only the texts it changes.
   [assets::base_data(root),Some(root.to_path_buf())].into_iter().flatten()
-   .flat_map(|data|scripts::files(&data.join(assets::language(&data)),"xml")).filter_map(|file|assets::read_text(&file).ok())
+   .flat_map(|data|{
+    // It has some names twice, and what stands in the file for the window is meant there.
+    let mut files=scripts::files(&data.join(assets::language(&data)),"xml");
+    files.sort_by_key(|file|!file.ends_with("strings.xml"));
+    files
+   }).filter_map(|file|assets::read_text(&file).ok())
    .flat_map(|text|scripts::strings(&text)).map(|(key,text)|(key,text.replace("\\n","\n"))).collect()
  }
  /// The pages of the main menu.
@@ -299,7 +304,7 @@ impl Skin {
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
   let texts=Self::texts(root);
   let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("airlift","TransevacMenu/TransEvacMenu.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
-   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),("trade","Freeplay/FreeplayBuySell.xml"),("earning","Freeplay/Earning.xml"),("leave","Freeplay/FreeplayQuit.xml"),DEVICE[0],DEVICE[1],DEVICE[2],DEVICE[6],DEVICE[7]]);
+   ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),("trade","Freeplay/FreeplayBuySell.xml"),("earning","Freeplay/Earning.xml"),("leave","Freeplay/FreeplayQuit.xml"),("lobby","Multiplayer/lobby.xml"),("turn","Supervisor/mpalarm.xml"),("players","MissionResult/FreeplayMPScore.xml"),("award","Notice/NoticeAwardMP.xml"),DEVICE[0],DEVICE[1],DEVICE[2],DEVICE[6],DEVICE[7]]);
   // The game has the third camera button above the map and not beside the other two.
   if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {
    let row=buttons.inside.iter().find(|item|item.id=="radar_position1").map(|item|item.at.y);
@@ -460,8 +465,8 @@ impl Skin {
    if let Some(picture)=given.clone().or_else(||picture(look)) {
     // White dots are stretched to a plain field, all else is as large as it was drawn.
     if picture.handle.size_vec2().max_elem()<=8.0{ui.painter().rect_filled(field.with_min_y(field.bottom()-field.height()*wanted.level.unwrap_or(1.0)),0.0,tint);}
-    // A Dortmund mod draws its buttons twice as large as they are, which would cover what is beside them.
-    else if button&&given.is_none()&&item.size.x>1.0&&picture.used.size().min_elem()>0.0&&(picture.used.size()/item.size).min_elem()>=1.5{picture.fill(ui.painter(),field,tint);}
+    // A Dortmund mod draws its buttons twice as large as they are, which would cover what is beside them, and the game one of its waiting room wider.
+    else if button&&given.is_none()&&item.size.x>1.0&&picture.used.size().min_elem()>0.0&&{let many=picture.used.size()/item.size;many.min_elem()>=1.5||many.x>=1.5&&(many.y-1.0).abs()<0.1}{picture.fill(ui.painter(),field,tint);}
     // Pictures of people are higher than their seats.
     else{picture.lay(ui.painter(),if given.is_some()&&button{field.expand2(vec2(1.0,5.0)*scale).with_min_x(field.left()).with_min_y(field.top())}else{Rect::from_min_size(at,look.cut*scale)},scale,tint);}
    }else if button&&wanted.text.is_some(){ui.painter().rect_filled(field,2.0,Color32::from_rgb(20,85,175));}

@@ -2,7 +2,7 @@
 //! hints. Its lower part with the line that messages run through comes out by itself while there are any.
 use std::collections::VecDeque;
 use egui::{pos2,vec2,Align2,Color32,FontId,Pos2,Rect,Sense,Vec2};
-use crate::{game::SERVICES,hud::{Action,View},skin::{bold,Click,Show,Skin}};
+use crate::{game::SERVICES,hud::{Action,View},skin::{bold,Click,Show,Skin},team};
 
 const SIZE:Vec2=vec2(610.0,512.0);
 /// How much of it is above the screen while only its lower edge shows, and while the messages do.
@@ -29,7 +29,7 @@ pub struct Control{open:bool,tab:Option<Tab>,
  line:VecDeque<(String,Option<f32>)>}
 
 /// What the first tab says about the mission and its incidents.
-fn rows(view:&View)->Vec<Row>{
+fn rows(view:&View,skin:&Skin)->Vec<Row>{
  let plain=|text:String,colour|Row{done:None,text,state:String::new(),colour,tip:String::new(),incident:None};
  let mut rows:Vec<Row>=view.objectives.iter().map(|&(text,done)|Row{done:Some(done),colour:if done{SOLVED}else{Color32::WHITE},..plain(text.into(),Color32::WHITE)}).collect();
  rows.extend(view.incidents.iter().enumerate().map(|(i,incident)|{
@@ -42,6 +42,7 @@ fn rows(view:&View)->Vec<Row>{
   if view.incidents.is_empty(){rows.push(plain("Zurzeit gibt es keine Ereignisse.".into(),Color32::WHITE));}
   if view.finished>0{rows.push(Row{done:Some(true),..plain(format!("Gelöst: {}",view.finished),SOLVED)});}
  }
+ rows.extend(view.room.into_iter().flat_map(|room|team::standing(skin,room)).map(|text|plain(text,Color32::WHITE)));
  rows
 }
 /// Something in a field of the display that is higher than that, with the bar of the game beside it.
@@ -171,7 +172,7 @@ impl Control {
     },
     Tab::Tasks=>scroll(ui,skin,field,scale,"tasks",|ui|{
      ui.spacing_mut().item_spacing=Vec2::ZERO;
-     for row in rows(view) {
+     for row in rows(view,skin) {
       let (start,end)=(if row.done.is_some(){24.0}else{4.0},if row.state.is_empty(){520.0}else{415.0});
       let words=ui.painter().layout(row.text,font.clone(),Color32::PLACEHOLDER,(end-start)*scale);
       let high=words.size().y.max(17.0*scale)+3.0*scale;
@@ -218,10 +219,10 @@ mod tests {
  }
  #[test] fn an_incident_says_what_it_waits_for(){
   let incidents=[Incident{kind:"Brand",progress:0.4,needs:SERVICES[0].0|SERVICES[1].0,missing:SERVICES[1].0,..Incident::default()}];
-  let found=rows(&View{incidents:&incidents,finished:2,objectives:vec![],..View::default()});
+  let found=rows(&View{incidents:&incidents,finished:2,objectives:vec![],..View::default()},&Skin::default());
   assert_eq!((found.len(),found[0].state.as_str(),found[0].incident,found[1].text.as_str()),(2,"40 %",Some(0),"Gelöst: 2"));
   assert!(found[0].tip.contains(&format!("Noch nicht da: {}\n",SERVICES[1].1)));
-  let found=rows(&View{objectives:vec![("Löschen",true)],..View::default()});
+  let found=rows(&View{objectives:vec![("Löschen",true)],..View::default()},&Skin::default());
   assert_eq!((found.len(),found[0].done,found[0].colour),(1,Some(true),SOLVED));
  }
 }

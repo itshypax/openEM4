@@ -9,16 +9,16 @@ pub struct Behind {pub map:PathBuf,pub game:Option<PathBuf>,pub challenge:bool,
  /// How much of it is loaded, in percent.
  pub far:u8}
 impl Behind {
- /// Starts to load a map, with a saved game of it if there is one, and what comes with a transport plane. `joins` has the address of
- /// a host, the name of the player and the password.
- pub fn load(map:&Path,game:Option<&Path>,challenge:bool,cargo:Option<&[String]>,joins:Option<[&str;3]>)->io::Result<Self>{
+ /// Starts to load a map, with a saved game of it if there is one, and what comes with a transport plane. `shared` has what
+ /// the program is told to open or join a game of several players, and the password.
+ pub fn load(map:&Path,game:Option<&Path>,challenge:bool,cargo:Option<&[String]>,shared:Option<(&[String],&str)>)->io::Result<Self>{
   let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0))?;
   listener.set_nonblocking(true)?;
   let port=listener.local_addr()?.port().to_string();
   let child=Command::new(env::current_exe()?).args(crate::menu::arguments(env::args().skip(1),Some(map),game)).args(["--held",&port]).args(challenge.then_some("--challenge"))
-   .args(joins.into_iter().flat_map(|[address,name,_]|["--join",address,"--name",name])).envs(joins.map(|[_,_,word]|(crate::coop::PASSWORD,word)))
+   .args(shared.into_iter().flat_map(|shared|shared.0)).envs(shared.map(|(_,word)|(crate::coop::PASSWORD,word)))
    .args(cargo.into_iter().flat_map(|cargo|["--cargo".to_string(),cargo.join(",")])).spawn()?;
-  Ok(Behind{map:map.into(),game:game.map(Path::to_path_buf),challenge,joins:joins.is_some(),child,listener,line:None,shown:false,far:0})
+  Ok(Behind{map:map.into(),game:game.map(Path::to_path_buf),challenge,joins:shared.is_some(),child,listener,line:None,shown:false,far:0})
  }
  /// Shows the map if it is loaded. An error means that it never will be.
  pub fn show(&mut self)->io::Result<bool>{

@@ -7,23 +7,23 @@ use std::{collections::HashMap,path::PathBuf};
 #[derive(Default)]
 pub struct Rows{first:usize,pub picked:Option<usize>}
 /// A row the player clicked.
-struct Hit{row:usize,twice:bool,right:bool}
+pub struct Hit{pub row:usize,pub twice:bool,pub right:bool}
 impl Rows {
  /// Draws a page with its list. `show` tells how the rest of the page looks, `row` the parts of a row, and `paint` adds to a row.
  #[allow(clippy::too_many_arguments)]
- fn draw(&mut self,ctx:&egui::Context,skin:&Skin,device:&Device,(page,list):(&str,&str),count:usize,show:&dyn Fn(&str)->Show,row:&dyn Fn(usize,&str)->Show,paint:&mut dyn FnMut(&mut egui::Ui,usize,&Item,Pos2))->(Vec<Click>,Option<Hit>){
+ pub fn draw(&mut self,ctx:&egui::Context,skin:&Skin,device:&Device,(page,list):(&str,&str),count:usize,show:&dyn Fn(&str)->Show,row:&dyn Fn(usize,&str)->Show,paint:&mut dyn FnMut(&mut egui::Ui,usize,&Item,Pos2))->(Vec<Click>,Option<Hit>){
   let Some((shape,line))=skin.dialog(page).and_then(|page|page.find(list)).and_then(|list|Some((list,list.inside.iter().find(|item|item.kind()=="element")?))) else{return (Vec::new(),None)};
   let (corner,scale)=(device.corner,device.scale);
   let fits=((shape.size.y/line.size.y).round() as usize).max(1);
   let last=count.saturating_sub(fits);
   self.first=self.first.min(last);
   let (first,picked)=(self.first,self.picked);
-  let rest=|path:&str|match path {
+  let rest=|path:&str|match path.rsplit('/').next().unwrap_or(path) {
    "scrollDummy"=>Show::hidden(true),
    "btnScrollUp"=>Show{off:first==0,..Show::default()},
    "btnScrollDown"=>Show{off:first==last,..Show::default()},
-   path if path==list=>Show::hidden(true),
-   path=>show(path),
+   name if name==list=>Show::hidden(true),
+   _=>show(path),
   };
   let (mut hit,mut to)=(None,first);
   let clicks=skin.draw(ctx,page,"",corner,vec2(1024.0,768.0),scale,&rest,|ui,_|{
@@ -50,7 +50,7 @@ impl Rows {
     match knob{Some(knob)=>knob.fill(ui.painter(),place,Color32::WHITE),None=>{ui.painter().rect_filled(place,2.0,Color32::WHITE);}}
    }
   });
-  for click in &clicks{match click.path.as_str(){"btnScrollUp"=>to=first.saturating_sub(1),"btnScrollDown"=>to=(first+1).min(last),_=>{}}}
+  for click in &clicks{match click.path.rsplit('/').next().unwrap_or(""){"btnScrollUp"=>to=first.saturating_sub(1),"btnScrollDown"=>to=(first+1).min(last),_=>{}}}
   self.first=to;
   if let Some(hit)=&hit{self.picked=Some(hit.row);}
   (clicks,hit)

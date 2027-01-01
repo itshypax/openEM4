@@ -156,6 +156,8 @@ The trams and trains of AUBPlus run their lines from one end of the map to the o
 
 Everybody else keeps off the rails for the last two and a half seconds before a tram comes, a guess. Who stands on them already is waited for, but not for more than four seconds.
 
+A train of the map that reaches a vehicle on its rails blows it up; a text of mission 14 compares such a hit with a bomb. Cars of the traffic are spared, because one may still stand on a crossing behind a queue when the gates shut. Trams do no harm to vehicles.
+
 What runs on rails is told by the name of its prototype (`tram`, `train`, `bahn`), as nothing in the prototype says so.
 
 ### Doors
@@ -294,7 +296,7 @@ A script can have a thing show another model in place of its own. Mission 15 bre
 
 ### What is missing
 
-The scripts of the game and of all installed mods call about 80 functions that do nothing here yet, counted from their text whether or not a game gets that far. Among them are `Read` and `Write`, with which a mission keeps its own data in a saved game (here its variables are saved without them), the names of the graphics card, `SetAutoHealDistance`, `SetTerrain`, `SetEffect` and `Game::ActivateSceneLens`. In its first minute AUBPlus meets four unknown names.
+The scripts of the game and of all installed mods call 36 functions that do nothing here yet, counted from their text whether or not a game gets that far. Seven of them are the check boxes and events of windows that mods build, others turn or lock the camera, and a few are misspelt in the mod, such as `Mission::PlayHin`. In its first minute AUBPlus meets three unknown names.
 
 46 maps of the installed mods, mostly their free play, ran for a minute each without a window. None stopped. 31 of them asked for no unknown name; what the others met most often is something they look for and that is not on the map. AUBMP goes one beyond the end of a list, and AUBMP, AUBPlus and their relatives try to open a file on the disk for a control centre outside of the game, which scripts here cannot do. Three maps name commands that the mod does not bring.
 
@@ -400,7 +402,7 @@ Heat hurts whoever stands in it, vehicles and a carrier's shoulder excepted. The
 
 An explosion hits everybody within the radius its material names, hardest in the middle. Whoever falls drops the hose and the person he carries, takes no more orders and waits for a paramedic, and the mission hears of it. How fast health goes is a guess that mission 9 narrows down, where bystanders have to outlast the drive to a burning bank, and how steeply a blast falls off is another. The walls of a house keep a blast and a contamination from who is on the other side, unless the house itself is their source; that is a guess too, and an open door changes nothing. Heat goes through walls.
 
-A blast throws the loose things around it, but breaks neither walls nor windows. A vehicle that blows up shows the explosion its prototype names but keeps its looks, and the smoke of a wreck that is out is not shown.
+Walls keep a blast and hazardous material in a house or out of it, until the door is broken open; then both reach as far as the way through the door is long. A blast throws the loose things around it, but breaks neither walls nor windows. A vehicle that blows up shows the explosion its prototype names but keeps its looks, and the smoke of a wreck that is out is not shown.
 
 ### Crashes
 
@@ -606,11 +608,19 @@ The surroundings are heard as well: a map says where which sound belongs, and wh
 
 One openEM4 has the game: it runs the scripts, moves everybody and decides what happens. Those who join get the whole state of the game as a save file would hold it, and from then on ten times a second what has changed. They draw the same map with it, and glide between two reports for 0.14 seconds, so vehicles do not jump.
 
-A game is opened on the page "Multiplayer" of the menu that Esc opens, or with `--host`. The page then shows the addresses of the computer and who has joined. Others enter an address and a name in the menu. Which map is played is told by the host, and the menu looks for the file with the same content among the maps and mods that are installed, so both sides need the same version of a mod.
+The main menu has the two pages of the game for this. "Spiel stellen" asks for a name of the player and of the game, a password, the map or mod, endless or as the challenge, and for two to four players. "Spiel beitreten" lists the games in the network, or takes an address in place of the list. A game that already runs can be opened too, on the page "Multiplayer" of the menu that Esc opens; the original cannot do that, nor let somebody join after the start.
+
+Who opens a game waits in the waiting room of the game with the others. They write to each other there, each guest says when he is ready, the host can send somebody away, and begins once all are ready. Two, three and four players have their own budget, parking space and limits in `Specs/fp_params_*_mp.xml`. A mod that changes the rules for one player keeps them for several.
+
+Vehicles are called in turns. The window in the corner says whose turn it is and how long it lasts; he calls one or passes. Each player's first vehicle is free of turns. That a turn lasts 90 seconds is a guess, the texts of the game only mention the last 60. With `--serve` the game begins at once.
+
+Which map is played is told by the host, and the menu looks for the file with the same content among the maps and mods that are installed, so both sides need the same version of a mod.
+
+What the units of a player get done brings him stars, and four of them are a medal. How many points each star takes is read from `Specs/freeplayparameters.xml`. The same file gives points for 21 kinds of deeds but only by number, so here each deed counts 10000, a guess. The control display shows who has how many, and the ranking comes up when the game ends.
 
 The host also tells what its `Scripts`, `Prototypes` and `Specs` are like, those of the mod and of the game below it, and whoever joins with others is told which folders differ. Scripts and rules are compared by content, prototypes by name and size, which takes 0.3 seconds for AUBPlus. The game goes on, because only the host runs scripts; things can look different.
 
-While the page for joining is open, the menu calls into the networks of the computer every four seconds, over UDP on the port of the game, and lists who answers: name, map, number of players and whether there is a password. A host answers only addresses of a private network.
+While the page for joining is open, the menu calls into the networks of the computer every four seconds, over UDP on the port of the game, and lists who answers: name, map, number of players, how long the answer took and whether there is a password. Games that have begun are grey. A host answers only addresses of a private network.
 
 A host can set a password. It is never sent itself: the host gives each who connects a number made for him, and what comes back is a hash of the two. A wrong one is answered after a second, but many can be tried at once, so a short word is no protection on the internet. What is played after that is not encrypted.
 
@@ -624,7 +634,7 @@ A pause of the host stops the game for all, one of somebody else only opens his 
 
 On `freeplay` a report has about 12 KB, on AUBPlus 3 to 7 KB. Making it takes the host 2.5 and 6 milliseconds, ten times a second.
 
-Not there yet: the waiting room, calling vehicles in turns, the ranking of the players and the list of games on the internet, which the original has, and guessing ahead of the host over slow connections. It was tried with two and with three programs on one computer, not over the internet.
+Not there: the list of games on the internet and the public list of team results, which the original has, and guessing ahead of the host over slow connections. It was tried with two and with three programs on one computer, not between two computers and not over the internet.
 
 ### Editor
 

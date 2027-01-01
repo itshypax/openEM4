@@ -1,7 +1,7 @@
 //! The windows drawn over the map: what is selected and its commands, the vehicles that can be called and the menu of a game that waits.
 use std::path::PathBuf;
 use egui::{pos2,vec2,Align2,Color32,Rect};
-use crate::{assets::UnitSpec,chart::{self,Chart,Look,Marks},control::Control,funds::Funds,game::Incident,manual::Manual,menu::{self,choose,Device,Kept},pages::{Choice,Shelf},options::Options,scripts::{Desk,Outcome,Score},ranking::{Rank,Ranks},settings::{Level,Settings},skin::{bold,Click,Show,Skin,HIGH}};
+use crate::{assets::UnitSpec,coop::Room,team::Team,chart::{self,Chart,Look,Marks},control::Control,funds::Funds,game::Incident,manual::Manual,menu::{self,choose,Device,Kept},pages::{Choice,Shelf},options::Options,scripts::{Desk,Outcome,Score},ranking::{Rank,Ranks},settings::{Level,Settings},skin::{bold,Click,Show,Skin,HIGH}};
 
 /// A vehicle of the world.
 pub struct UnitRow<'a> {pub name:&'a str,pub status:u8}
@@ -91,6 +91,9 @@ pub struct View<'a> {
  /// Whether somebody else has the game, and where others can join this one and who has.
  pub joined:bool,
  pub open:Option<(&'a [String],u16,Vec<&'a str>)>,
+ /// All who play, if that is more than one, and what was said last, for the waiting room.
+ pub room:Option<&'a Room>,
+ pub talk:&'a [String],
  /// The saved games of this map, the last first.
  pub saved:&'a [Kept],
  pub settings:Settings,
@@ -119,6 +122,8 @@ pub enum Action {Skip,Pause,Menu,Quit,
  /// The same map from the beginning, or the mission after it.
  Again,Next,
  Host(String),
+ /// Ready to begin or not yet, and has the game begin. Leaves the waiting room, sends somebody away, and calls no vehicle this time.
+ Ready(bool),Begin,Alone,Expel(usize),Pass,
  /// Something for all who play along.
  Say(String),
  /// Saves under a name, in place of another game if one is given.
@@ -192,12 +197,13 @@ pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec
  stand:Stand,
  /// What the next saved game is to be called, or who made it to the best.
  title:String,
+ pub team:Team,
  pub skin:Skin,
  pub manual:Manual}
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{
-  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,chat:None,control:Control::default(),sheet:None,options:None,shelf:None,known:Vec::new(),trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),skin:Skin::default(),manual:Manual::default()}
+  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,chat:None,control:Control::default(),sheet:None,options:None,shelf:None,known:Vec::new(),trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),team:Team::default(),skin:Skin::default(),manual:Manual::default()}
  }
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
@@ -247,7 +253,7 @@ fn crew(unit:&UnitSpec,counts:&[usize])->Vec<String>{
  unit.choices.iter().zip(counts).flat_map(|((_,prototype,_),&count)|std::iter::repeat(prototype.clone()).take(count)).collect()
 }
 /// A window in the middle that has to be answered: it lies above the others, and nothing beside it takes a click.
-fn modal(ctx:&egui::Context,skin:&Skin,name:&str,scale:f32,show:&dyn Fn(&str)->Show)->Vec<crate::skin::Click>{
+pub(crate) fn modal(ctx:&egui::Context,skin:&Skin,name:&str,scale:f32,show:&dyn Fn(&str)->Show)->Vec<crate::skin::Click>{
  let (whole,window)=(ctx.screen_rect(),vec2(1024.0,HIGH));
  let veil=egui::Area::new(egui::Id::new("veil")).fixed_pos(whole.min).show(ctx,|ui|{
   ui.allocate_rect(whole,egui::Sense::click());
@@ -378,8 +384,13 @@ impl Hud {
   let delay=if view.settings.tips{egui::style::Interaction::default().tooltip_delay}else{1e6};
   if ctx.style().interaction.tooltip_delay!=delay{ctx.style_mut(|style|style.interaction.tooltip_delay=delay);}
   if let Some((picture,shape))=view.cinema{return if cinema(ctx,picture,shape){vec![Action::Skip]}else{Vec::new()};}
+  if let Some(room)=view.room.filter(|room|!room.started){return self.team.wait(ctx,&self.skin,view,room);}
   if !view.paused||view.fresh{(self.sheet,self.options)=(None,None);}
   if let Some(sheet)=self.sheet{return self.device(ctx,view,sheet,scale);}
+  if let Some(room)=view.room {
+   if view.outcome.is_some()&&!self.team.seen{self.team.ranking(ctx,&self.skin,room,scale);return Vec::new();}
+   if view.outcome.is_none(){self.team.honour(ctx,&self.skin,room,scale);}
+  }
   if let Some((result,outcome))=view.challenge.zip(view.outcome){return self.ranked(ctx,result,&outcome.reason,scale);}
   // A scene has the picture to itself, but for what is said in it.
   let windows=view.outcome.is_some()||view.bars<=0.0&&!view.shut("windows");
@@ -522,10 +533,10 @@ impl Hud {
   ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.screen_rect(),0.0,Color32::from_black_alpha(if view.settings.level==Level::Hard{255}else{120}));
   let (device,skin)=(Device::new(ctx),&self.skin);
   if sheet==Sheet::Leave {
-   let clicks=modal(ctx,skin,"leave",scale,&|path|Show::hidden(path.contains("btnFinishMP")));
+   let clicks=modal(ctx,skin,"leave",scale,&|path|Show::hidden(path.contains("btnFinish")&&!path.ends_with(if view.joined{"btnFinishMPClient"}else if view.room.is_some(){"btnFinishMPServer"}else{"btnFinish"})));
    match clicks.first().and_then(|click|click.path.rsplit('/').next()) {
     Some("btnContinue")=>actions.push(Action::Pause),
-    Some("btnFinish")=>actions.push(Action::Menu),
+    Some("btnFinish"|"btnFinishMPServer"|"btnFinishMPClient")=>actions.push(Action::Menu),
     Some("btnMainMenu")=>self.sheet=Some(Sheet::Front),
     _=>{},
    }
@@ -617,7 +628,8 @@ impl Hud {
    actions.extend(self.marks.draw(ctx,&self.skin,scale,chart,signs,incidents,look).map(Action::Look));
   }
   let below=if view.chart.is_none(){0.0}else if self.marks.folded{EDGE}else{chart::WINDOW.y}*scale;
-  self.supervisor(ctx,view,scale,below);
+  if view.speaker.is_some(){self.supervisor(ctx,view,scale,below);}
+  else if let Some(room)=view.room.filter(|room|room.seats.len()>1&&view.outcome.is_none()){actions.extend(self.team.turns(ctx,&self.skin,room,scale,below));}
   self.bar(ctx,view,scale,&mut actions);
   self.selection(ctx,view,scale,&mut actions);
   if self.calling {

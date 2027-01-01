@@ -34,6 +34,15 @@ impl Gpu {
             present_mode: wgpu::PresentMode::Fifo, alpha_mode: caps.alpha_modes[0],
             view_formats: vec![], desired_maximum_frame_latency: 2 };
         surface.configure(&device, &config);
+        // A window is white until its first picture, and that of a map takes seconds.
+        if let Ok(frame) = surface.get_current_texture() {
+            let view = frame.texture.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("black"), color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], ..Default::default() });
+            queue.submit([encoder.finish()]);
+            frame.present();
+        }
         Ok(Self { surface, device, queue, config })
     }
     async fn card(window: &Arc<Window>, backends: wgpu::Backends) -> Result<(wgpu::Surface<'static>, wgpu::Adapter), String> {

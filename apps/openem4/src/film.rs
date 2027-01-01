@@ -54,6 +54,7 @@ impl Film {
   if let Some(home)=&mut self.home{*home=view;}
   if let Some(flight)=&mut self.flight{flight.from=view;}
  }
+ pub fn flies(&self)->bool{self.flight.is_some()}
  pub fn running(&self)->bool{self.running}
  pub fn slow(&mut self,pace:f64){self.pace=Some(pace.clamp(0.05,4.0));}
  /// How many seconds pass in a second. No mission sets it back after a scene, so it ends with it.

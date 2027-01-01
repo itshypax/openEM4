@@ -3,7 +3,7 @@ use std::{collections::HashMap,env,error::Error,fs,path::{Path,PathBuf},process:
 use egui::Color32;
 use em4_render::world::GLIMPSE;
 use winit::{event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoop},window::WindowBuilder};
-use crate::{airlift::{Done,Freight,Hold},assets,coop,credits::Credits,curtain::Behind,hud,loading::Loading,music,options::Options,overlay::Overlay,pages::{self,About,Campaign,Choice,Course,Line,Rows,Shelf},scripts,settings::Settings,skin::{self,Show,Skin},voices::{Screen,Theatre}};
+use crate::{airlift::{Done,Freight,Hold},assets,coop,credits::Credits,curtain::Behind,hud,loading::Loading,meet::{Ground,Meet,Meeting},music,options::Options,overlay::Overlay,pages::{self,About,Campaign,Choice,Course,Line,Rows,Shelf},scripts,settings::Settings,skin::{self,Show,Skin},voices::{Screen,Theatre}};
 
 /// A map to play, with the name the player reads.
 #[derive(Clone,Debug,Default,PartialEq)]
@@ -281,7 +281,7 @@ pub(crate) fn arguments(given:impl Iterator<Item=String>,map:Option<&Path>,game:
  let mut out=Vec::new();
  let mut given=given;
  while let Some(argument)=given.next() {
-  if ["--map","--camera","--call","--nav-image","--load-file","--host","--join","--name","--held","--cargo"].contains(&argument.as_str()){given.next();}else if !["--challenge","--load","--no-intro","--serve","--edit","--through","--credits"].contains(&argument.as_str()){out.push(argument);}
+  if ["--map","--camera","--call","--nav-image","--load-file","--host","--players","--title","--join","--name","--held","--cargo"].contains(&argument.as_str()){given.next();}else if !["--challenge","--load","--no-intro","--serve","--edit","--through","--credits"].contains(&argument.as_str()){out.push(argument);}
  }
  // Who comes back from a map has seen the intro.
  match map{Some(map)=>out.extend(["--map".to_string(),map.to_string_lossy().into_owned()]),None=>out.push("--no-intro".into())}
@@ -356,19 +356,21 @@ fn delete(ui:&mut egui::Ui,skin:&Skin)->bool{
 const SEARCH:Duration=Duration::from_secs(4);
 /// The address and the name the player last joined a game with.
 #[derive(Clone,Default)]
-pub(crate) struct Together{address:String,pub(crate) name:String,
+pub(crate) struct Together{pub(crate) address:String,pub(crate) name:String,
+ /// What an own game is called, if not like the player.
+ pub(crate) server:String,
  /// Not kept, since everybody could read it there.
- word:String}
+ pub(crate) word:String}
 impl Together {
  pub(crate) fn load()->Self{
   let kept=state_dir().and_then(|dir|fs::read_to_string(dir.join("together.txt")).ok()).unwrap_or_default();
   let mut lines=kept.lines().map(str::to_string);
-  Self{address:lines.next().unwrap_or_default(),name:lines.next().unwrap_or_default(),word:String::new()}
+  Self{address:lines.next().unwrap_or_default(),name:lines.next().unwrap_or_default(),server:lines.next().unwrap_or_default(),word:String::new()}
  }
  pub(crate) fn save(&self)->std::io::Result<()>{
   let Some(dir)=state_dir() else{return Ok(())};
   fs::create_dir_all(&dir)?;
-  fs::write(dir.join("together.txt"),format!("{}\n{}\n",self.address.trim(),self.name.trim()))
+  fs::write(dir.join("together.txt"),format!("{}\n{}\n{}\n",self.address.trim(),self.name.trim(),self.server.trim()))
  }
 }
 /// Starts openEM4 anew to join the game of somebody else.
@@ -386,7 +388,7 @@ enum Page{Main,Campaign,Free,Join,Mods,
 const PAGES:[(&str,Page,&str,&str);7]=[
  ("startgame",Page::Campaign,"Kampagne","Die Missionen des Spiels in ihrer Reihenfolge. Jede lässt sich einzeln starten."),
  ("freeplay",Page::Free,"Freies Spiel","Das Training, das freie Spiel und deine eigenen Karten."),
- ("multiplayer",Page::Join,"Bei jemandem mitspielen","Dem Spiel von jemand anderem beitreten. Dein eigenes öffnest du im Spiel unter Esc, Multiplayer."),
+ ("multiplayer",Page::Join,"Multiplayer","Zu zweit, zu dritt oder zu viert spielen: selbst ein Spiel stellen oder einem beitreten."),
  ("mods",Page::Mods,"Mods","Die Karten und Missionen deiner Mods."),
  ("options",Page::Settings,"Einstellungen","Spiel, Grafik, Sound und dein Name im Mehrspieler."),
  ("savegames",Page::Games,"Spielstände","Gespeicherte Spiele fortsetzen oder löschen."),
@@ -457,7 +459,7 @@ const AIMED:Duration=Duration::from_millis(250);
 struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Together,
  /// The map that loads while the player still looks around, and whether it was clicked.
  behind:Option<Behind>,going:Option<Loading>,
- options:Option<Options>,credits:Option<Credits>,campaign:Campaign,mods:Rows,shelf:Shelf,
+ options:Option<Options>,credits:Option<Credits>,campaign:Campaign,meet:Meet,mods:Rows,shelf:Shelf,
  /// Whether the free play is to be the challenge.
  challenge:bool,
  /// The map that is picked in a list.
@@ -479,7 +481,7 @@ struct Menu{page:Page,quits:bool,skin:Rc<Skin>,game:Option<PathBuf>,together:Tog
 impl Menu {
  fn new(game:Option<PathBuf>,settings:Settings)->Self{
   let skin=Rc::new(game.as_deref().map_or_else(Skin::default,|game|Skin::menu(&game.join("Data"))));
-  Menu{page:Page::Main,near:Vec::new(),finding:None,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"),settings.training)),skin,behind:None,going:None,options:None,credits:None,campaign:Campaign::default(),mods:Rows::default(),shelf:Shelf::default(),challenge:false,row:None,hold:None,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
+  Menu{page:Page::Main,near:Vec::new(),finding:None,quits:false,onward:game.as_deref().and_then(|game|onward(&game.join("Data"),settings.training)),skin,behind:None,going:None,options:None,credits:None,campaign:Campaign::default(),meet:Meet::default(),mods:Rows::default(),shelf:Shelf::default(),challenge:false,row:None,hold:None,aimed:None,together:Together::load(),looking:None,edited:None,sources:game.as_deref().map(sources).unwrap_or_default(),typed:String::new(),won:won(),settings,problem:None,kept:HashMap::new(),game}
  }
  /// Loads a map that is likely to be wanted. One at a time, as a large mod fills gigabytes of memory.
  fn prepare(&mut self,map:&Path,game:Option<&Path>){
@@ -646,6 +648,7 @@ impl Menu {
     return;
    },
    Page::Games if skin.dialog("saves").is_some()=>return self.shelf(ctx,&skin,&device,wish),
+   Page::Join if skin.dialog("meet").is_some()&&skin.dialog("create").is_some()=>return self.meet(ctx,&skin,&device),
    _=>{},
   }
   let title=self.title().to_string();
@@ -678,6 +681,53 @@ impl Menu {
    None=>{},
   }
  }
+ /// What a map is called that others play on.
+ fn titled(sources:&[Source],wanted:&str)->String{
+  let found=sources.iter().flat_map(|source|source.maps.iter().chain(&source.missions).chain(&source.city).map(move |entry|(source,entry))).find(|(_,entry)|mark(&entry.map).as_deref()==Some(wanted));
+  found.map_or_else(||format!("{wanted}, hier nicht vorhanden"),|(source,entry)|if source.name==GAME{entry.label.clone()}else{format!("{}: {}",source.name,entry.label)})
+ }
+ /// Looks for the games in the network every few seconds.
+ fn seek(&mut self,ctx:&egui::Context){
+  if let Some(found)=self.finding.as_ref().and_then(|(_,found)|found.try_recv().ok()){self.near=found;}
+  if self.finding.as_ref().is_none_or(|(since,_)|since.elapsed()>SEARCH) {
+   let (to,from)=std::sync::mpsc::channel();
+   std::thread::spawn(move ||to.send(coop::find()));
+   self.finding=Some((Instant::now(),from));
+  }
+  ctx.request_repaint_after(Duration::from_millis(500));
+ }
+ /// Looks which map the host plays on. Once it is found the menu loads it.
+ fn connect(&mut self){
+  self.problem=self.together.save().err().map(|error|format!("Die Adresse lässt sich nicht merken ({error})."));
+  let maps:Vec<PathBuf>=self.sources.iter().flat_map(|source|source.maps.iter().chain(&source.missions)).map(|entry|entry.map.clone()).collect();
+  let (address,word,(to,from))=(self.together.address.clone(),self.together.word.clone(),std::sync::mpsc::channel());
+  std::thread::spawn(move ||to.send(coop::look(&address,&word,maps)));
+  self.looking=Some(from);
+ }
+ fn meet(&mut self,ctx:&egui::Context,skin:&Skin,device:&Device){
+  self.seek(ctx);
+  // The free play of the game as it is and as the challenge, then that of each mod.
+  let grounds:Vec<Ground>=self.sources.iter().flat_map(|source|source.maps.iter().filter(|entry|source.name!=GAME||dares(&entry.map)).flat_map(move |entry|[false,true].into_iter().filter(|&challenge|!challenge||dares(&entry.map)).map(move |challenge|{
+   let label=if challenge{"Herausforderung"}else if dares(&entry.map){"Endlosspiel"}else{&entry.label};
+   Ground{label:if source.name==GAME{label.into()}else{format!("{}: {label}",source.name)},map:entry.map.clone(),challenge}
+  }))).collect();
+  let sources=&self.sources;
+  match self.meet.draw(ctx,skin,device,&mut self.together,&self.near,&|map|Self::titled(sources,map),&grounds,self.looking.is_some(),self.problem.as_deref()) {
+   Some(Meeting::Back)=>self.back(),
+   Some(Meeting::Join)=>self.connect(),
+   Some(Meeting::Open(at,players))=>{
+    self.problem=self.together.save().err().map(|error|format!("Der Name lässt sich nicht merken ({error})."));
+    let shared=["--host".to_string(),coop::PORT.to_string(),"--players".into(),players.to_string(),"--title".into(),self.together.server.trim().into()];
+    // What loaded while the player looked around gives way.
+    self.behind=None;
+    match Behind::load(&grounds[at].map,None,grounds[at].challenge,None,Some((&shared,&self.together.word))) {
+     Ok(behind)=>{self.behind=Some(behind);self.go();},
+     Err(error)=>self.problem=Some(format!("Die Karte lässt sich nicht öffnen ({error}).")),
+    }
+   },
+   None=>{},
+  }
+ }
  fn shelf(&mut self,ctx:&egui::Context,skin:&Skin,device:&Device,wish:&mut Wish){
   let mut all:Vec<(String,Kept)>=Vec::new();
   for source in &self.sources{for entry in source.missions.iter().chain(&source.maps).chain(&source.city) {
@@ -703,7 +753,7 @@ impl Menu {
   let [game,own]=[GAME,OWN].map(|name|self.sources.iter().position(|source|source.name==name));
   match self.page {
    Page::Main=>{},
-   Page::Join=>self.join(ui),
+   Page::Join=>{ui.label("Dem Spiel fehlen in UI/Game/Multiplayer die Seiten für mehrere Spieler.");},
    Page::Settings=>{ui.label("Dem Spiel fehlt UI/Game/MainMenu/Options/optionsmenu.xml, die Seite für die Einstellungen.");},
    Page::About=>{
     ui.label(concat!("openEM4 ",env!("CARGO_PKG_VERSION"),", freie Software unter der MIT-Lizenz."));
@@ -823,35 +873,6 @@ impl Menu {
   }}
   if none{ui.label("Noch ist kein Spiel gespeichert. Das geht im Spiel mit F5 oder unter Esc, Spielstände.");}
  }
- fn join(&mut self,ui:&mut egui::Ui){
-  let wide=ui.spacing().interact_size.x*8.5;
-  ui.add(egui::TextEdit::singleline(&mut self.together.address).hint_text("Adresse des Gastgebers").char_limit(100).desired_width(wide)).on_hover_text("Der Gastgeber drückt im Spiel Esc, öffnet es unter Multiplayer und liest dort die Adresse ab.");
-  ui.add(egui::TextEdit::singleline(&mut self.together.name).hint_text("Dein Name").char_limit(24).desired_width(wide));
-  ui.add(egui::TextEdit::singleline(&mut self.together.word).password(true).hint_text("Passwort, wenn es eins gibt").char_limit(64).desired_width(wide));
-  if let Some(found)=self.finding.as_ref().and_then(|(_,found)|found.try_recv().ok()){self.near=found;}
-  if self.finding.as_ref().is_none_or(|(since,_)|since.elapsed()>SEARCH) {
-   let (to,from)=std::sync::mpsc::channel();
-   std::thread::spawn(move ||to.send(coop::find()));
-   self.finding=Some((Instant::now(),from));
-  }
-  ui.ctx().request_repaint_after(Duration::from_millis(500));
-  ui.strong("Spiele in deinem Netz");
-  if self.near.is_empty(){ui.label("Gerade keins. Ein Spiel im Internet erreichst du über die Adresse.");}
-  for game in &self.near {
-   let map=self.sources.iter().flat_map(|source|source.maps.iter().chain(&source.missions).chain(&source.city).map(move |entry|(source,entry))).find(|(_,entry)|mark(&entry.map).as_ref()==Some(&game.map));
-   let map=map.map_or_else(||format!("{}, hier nicht vorhanden",game.map),|(source,entry)|if source.name==GAME{entry.label.clone()}else{format!("{}: {}",source.name,entry.label)});
-   let text=format!("{} auf {map}, {} dabei{}",game.name,game.players,if game.locked{", mit Passwort"}else{""});
-   if ui.selectable_label(self.together.address==game.address,text).clicked(){self.together.address=game.address.clone();}
-  }
-  let ready=self.looking.is_none()&&!self.together.address.trim().is_empty();
-  if self.skin.plate(ui,|ui|ui.add_enabled(ready,egui::Button::new(if self.looking.is_some(){"Verbinde ..."}else{"Beitreten"}))).clicked() {
-   self.problem=self.together.save().err().map(|error|format!("Die Adresse lässt sich nicht merken ({error})."));
-   let maps:Vec<PathBuf>=self.sources.iter().flat_map(|source|source.maps.iter().chain(&source.missions)).map(|entry|entry.map.clone()).collect();
-   let (address,word,(to,from))=(self.together.address.clone(),self.together.word.clone(),std::sync::mpsc::channel());
-   std::thread::spawn(move ||to.send(coop::look(&address,&word,maps)));
-   self.looking=Some(from);
-  }
- }
 }
 
 /// What the menu begins with.
@@ -909,10 +930,11 @@ pub fn run(game:Option<PathBuf>,settings:Settings,background:bool,problem:Option
     if let Some((data,mixer))=data.as_deref().zip(mixer()).filter(|_|drawn.clicked){music::click(data,mixer,menu.settings.volume);}
     if let Some(found)=menu.looking.as_ref().and_then(|looking|looking.try_recv().ok()) {
      menu.looking=None;
-     let Together{address,name,word}=menu.together.clone();
+     let Together{address,name,word,..}=menu.together.clone();
+     let shared=["--join",address.trim(),"--name",name.trim()].map(String::from);
      // What loaded while the player looked around gives way.
      menu.behind=None;
-     match found.and_then(|map|Behind::load(&map,None,false,None,Some([address.trim(),name.trim(),&word])).map_err(|error|format!("Die Karte lässt sich nicht öffnen ({error})."))) {
+     match found.and_then(|map|Behind::load(&map,None,false,None,Some((&shared,&word))).map_err(|error|format!("Die Karte lässt sich nicht öffnen ({error})."))) {
       Ok(behind)=>{menu.behind=Some(behind);menu.go();},
       Err(problem)=>menu.problem=Some(problem),
      }

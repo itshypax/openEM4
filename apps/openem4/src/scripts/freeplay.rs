@@ -158,6 +158,8 @@ const ILL:i64=0x7200;
 const CUSHION_LAID:&str="mod:Prototypes/Objects/Equipment/jumppad02.e4p";
 /// How near to a wagon somebody on the rails is hit: a wagon is 32 metres long.
 const HIT:f64=640.0;
+/// Half the width of a car, which is how far beside the rails its middle may be for a train to catch it.
+const FLANK:f64=40.0;
 const DOG:&str="mod:Prototypes/Persons/Animals/dog01.e4p";
 /// How long somebody who has knocked another down or bitten him leaves the next in peace, and how many are held in a house.
 // shortcut: guesses; count both in the game.
@@ -236,6 +238,9 @@ struct Broken {id:u64,shown:u64,reach:f64,area:Option<(usize,String)>}
 
 #[derive(Default,Serialize,Deserialize)]
 pub struct FreePlay {
+ /// The points a player of several needs for each star, and how many of these are a medal.
+ #[serde(default)]
+ pub honours:(Vec<u32>,u32),
  /// The events that happen here: which, how many come in ten minutes, and the key of what the player is told.
  rates:Vec<(usize,f64,String)>,
  /// What came in for the running costs, until the player has read it.
@@ -345,7 +350,10 @@ impl FreePlay {
   let mut play=FreePlay{between:number(&plain,"MinDurationBetweenEvents").unwrap_or(30.0),idle:number(&plain,"MaxIdleDuration").unwrap_or(5.0),bleeding:2.0,fuse:90.0,seed:1,..Default::default()};
   let limits=["Easy","Medium","Hard"].map(|level|number(&plain,&format!("UpperLimit{level}")).unwrap_or(f64::INFINITY));
   if limits.iter().all(|limit|limit.is_finite()) {
-   let weights=plain.match_indices("<Factor ").filter_map(|(at,_)|Some((assets::attribute(&plain,at,"Factor","name")?.to_string(),assets::attribute(&plain,at,"Factor","value")?.trim().parse().ok()?))).collect();
+   let mut weights:Vec<(String,f64)>=plain.match_indices("<Factor ").filter_map(|(at,_)|Some((assets::attribute(&plain,at,"Factor","name")?.to_string(),assets::attribute(&plain,at,"Factor","value")?.trim().parse().ok()?))).collect();
+   // The rules for two or three players stand before those for four, and both have all of these.
+   let mut known=std::collections::HashSet::new();
+   weights.retain(|weight|known.insert(weight.0.clone()));
    let usual=|key:&str|number(&plain,key).unwrap_or(0.0);
    play.rating=Some(Rating{limits,grows:usual("TimeFactor"),beyond:usual("ChallengeAbortRatingDifference"),pace:usual("InitialScorePerMinute"),weights});
   }
@@ -396,19 +404,33 @@ impl FreePlay {
   (self.seed>>11) as f64/(1u64<<53) as f64
  }
  fn pick<T:Copy>(&mut self,from:&[T])->Option<T>{let at=(self.random()*from.len() as f64) as usize;from.get(at).copied()}
+ /// Whether somebody is running amok with this car.
+ pub(super) fn runs_amok(&self,car:u64)->bool{self.culprits.iter().any(|one|matches!(one.deed,Deed::Ram)&&one.target==Some(car))}
  fn involved(&self,id:u64)->bool{self.incidents.iter().any(|incident|incident.things.contains(&id))}
 }
 
 impl Stage {
  /// Gets a map ready for the free play.
- pub(super) fn freeplay(&mut self,map:&str){
+ pub(super) fn freeplay(&mut self,map:&str){self.freeplay_for(map,1);}
+ /// The same with the rules for so many players.
+ pub fn freeplay_for(&mut self,map:&str,players:usize){
   if map.eq_ignore_ascii_case(city::CITY)&&self.city(){return;}
   let challenge=self.freeplay.challenge;
   let text=|file:&str|plain(&self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,file)).and_then(|file|assets::read_text(&file).ok()).unwrap_or_default());
-  let (own,common)=(text(&format!("Specs/fp_params_{}{}.xml",if challenge{"challenge"}else{"endless"},if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})),text("Specs/freeplayparameters.xml"));
-  let funds=Funds::read(&own,&common,&text(&format!("Specs/freeplaybase{}.xml",if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""})));
+  let find=|file:&str|self.root.as_ref().and_then(|root|assets::resolve_game_ref(root,file));
+  // What a mod changed counts more than the rules the game has for several.
+  let shared=|name:&str,end:&str|Some(format!("Specs/{name}{end}.xml")).filter(|file|players>1&&find(file).is_some_and(|file|find(&format!("Specs/{name}.xml")).is_none_or(|own|own.parent()==file.parent())));
+  let rules=|name:&str|text(&shared(name,"_mp").unwrap_or_else(||format!("Specs/{name}.xml")));
+  let deluxe=if map.eq_ignore_ascii_case("dfreeplay"){"_d"}else{""};
+  let kind=format!("fp_params_{}{deluxe}",if challenge{"challenge"}else{"endless"});
+  // For two and three players the game only has what differs from the rules for four.
+  let own=match players{2=>shared(&kind,"_2_mp"),3=>shared(&kind,"_3_mp"),_=>None}.map_or_else(String::new,|file|text(&file))+&rules(&kind);
+  let common=text("Specs/freeplayparameters.xml");
+  let funds=Funds::read(&own,&common,&rules(&format!("freeplaybase{deluxe}")));
   self.play_events(FreePlay{challenge,..FreePlay::read(&own)});
   self.rails.cycle=[&own,&common].into_iter().find_map(|text|assets::attribute(text,0,"TrainCycle","value")?.trim().parse().ok());
+  let points=|tag:&str,key:&str|common.match_indices(&format!("<{tag} ")).filter_map(|(at,_)|assets::attribute(&common,at,tag,key)?.trim().parse().ok()).collect::<Vec<u32>>();
+  self.freeplay.honours=(points("star","points"),points("medal","stars").first().copied().unwrap_or(0));
   self.freeplay.funds=funds.filter(|_|!self.freeplay.rates.is_empty());
   self.freeplay.runs=true;
   let seed=self.sow();
@@ -524,16 +546,19 @@ impl Stage {
   person.drain=drain;
   self.changes.push(Change::Child(id));
  }
- /// A wagon that rolls over this place, turned so, hits whoever stands there.
- // shortcut: vehicles on the rails stay whole; wreck them once it is known what the game does with them.
- pub(super) fn run_over(&mut self,prototype:&str,at:[f64;3],turn:f64){
-  let Some([back,right,front,left])=self.extent(prototype) else{return};
+ /// A wagon that rolls over this place, turned so, hits whoever stands there. Says which vehicles it rams.
+ // shortcut: a car of the traffic gets away with it, as one may still wait on a crossing for the road ahead; ram it once none does.
+ pub(super) fn run_over(&mut self,prototype:&str,at:[f64;3],turn:f64)->Vec<u64>{
+  let Some([back,right,front,left])=self.extent(prototype) else{return Vec::new()};
   let (sin,cos)=turn.sin_cos();
-  let hit:Vec<u64>=self.standing().filter(|person|{
-   let to:[f64;3]=std::array::from_fn(|i|person.position[i]-at[i]);
-   person.house.is_none()&&to[2].abs()<STEP&&(back..=front).contains(&(to[0]*cos+to[1]*sin))&&(right..=left).contains(&(to[1]*cos-to[0]*sin))
-  }).map(|person|person.id).collect();
+  let under=|place:[f64;3],wider:f64|{
+   let to:[f64;3]=std::array::from_fn(|i|place[i]-at[i]);
+   to[2].abs()<STEP&&(back..=front).contains(&(to[0]*cos+to[1]*sin))&&(right-wider..=left+wider).contains(&(to[1]*cos-to[0]*sin))
+  };
+  let hit:Vec<u64>=self.standing().filter(|person|person.house.is_none()&&under(person.position,0.0)).map(|person|person.id).collect();
+  let rammed=self.things().filter(|thing|thing.kind==VEHICLE&&thing.visible()&&!thing.aloft()&&thing.burnt<BURNT&&!self.traffic.contains(&thing.id)&&!thing.on_rails()&&under(thing.position,FLANK)).map(|thing|thing.id).collect();
   for id in hit{self.strike(id,self.freeplay.bleeding);}
+  rammed
  }
  /// Sets something on fire near a parked car.
  fn burn(&mut self,takes:impl Fn(&Thing)->bool)->Option<u64>{
@@ -1491,7 +1516,10 @@ mod tests {
   stage.extents.insert("wagon.e4p".into(),Some([-600.0,-50.0,600.0,50.0]));
   for (id,at) in [(1,[0.0,500.0,0.0]),(2,[100.0,0.0,0.0]),(3,[0.0,-700.0,0.0]),(4,[0.0,0.0,300.0])]{stage.add(Thing::new(id,"","",PERSON,at));}
   // It drives north, so it is long that way. The bridge above the rails is out of its reach.
-  stage.run_over("wagon.e4p",[0.0;3],std::f64::consts::FRAC_PI_2);
+  for (id,at) in [(5,[-80.0,300.0,0.0]),(6,[120.0,300.0,0.0]),(7,[0.0,300.0,0.0]),(8,[0.0,-300.0,0.0])]{stage.add(Thing::new(id,"","",VEHICLE,at));}
+  stage.traffic.insert(7);
+  stage.thing_mut(8).unwrap().burnt=BURNT;
+  assert_eq!(stage.run_over("wagon.e4p",[0.0;3],std::f64::consts::FRAC_PI_2),[5]);
   assert_eq!([1,2,3,4].map(|id|stage.thing(id).unwrap().hurt.is_some()),[true,false,false,false]);
  }
  const LIST:&str="<p><MinDurationBetweenEvents value = \"30.0\" /><MaxIdleDuration value=\"5\"/><InitialEventWaitDuration value=\"5.0\"/><events><!-- <EFPEventFall><Enabled value=\"1\"/><AverageFrequency value=\"9\"/></EFPEventFall> -->
@@ -1914,5 +1942,30 @@ mod tests {
   stage.add(finder);
   stage.look_after();
   assert_eq!(stage.freeplay.incidents[0].at,[6000.0,6000.0]);
+ }
+ #[test] fn several_players_have_rules_of_their_own(){
+  let root=std::env::temp_dir().join(format!("openem4-shared-{}",std::process::id()));
+  let (game,changed)=(root.join("Data"),root.join("Mods/Stadt"));
+  for folder in [&game,&changed]{std::fs::create_dir_all(folder.join("Specs")).unwrap();}
+  let fire=|rate:u32|format!("<EFPRandomFire><AverageFrequency value=\"{rate}\"/><Enabled value=\"1\"/></EFPRandomFire>");
+  let (fire,factor)=(fire(3),"<Factor name=\"Gangsters\" value=\"10\"/>");
+  let limits="<UpperLimitEasy value=\"1\"/><UpperLimitMedium value=\"2\"/><UpperLimitHard value=\"3\"/>";
+  for (name,text) in [("fp_params_endless",format!("<StartBudget value=\"1\"/>{fire}")),("fp_params_endless_mp",format!("<StartBudget value=\"4\"/>{limits}{factor}{fire}")),
+   ("fp_params_endless_2_mp",format!("<StartBudget value=\"2\"/>{limits}{factor}")),("freeplayparameters","<star id=\"0\" points=\"100\"/><star id=\"1\" points=\"300\"/><medal stars=\"4\"/>".into())] {
+   std::fs::write(game.join(format!("Specs/{name}.xml")),text).unwrap();
+  }
+  let start=|root:&std::path::Path,players:usize|{
+   let mut stage=stage();
+   stage.root=Some(root.to_path_buf());
+   stage.freeplay_for("freeplay",players);
+   let play=&stage.freeplay;
+   (play.funds.as_ref().map(|funds|funds.budget),play.rates.len(),play.rating.as_ref().map_or(0,|rating|rating.weights.len()),play.honours.clone())
+  };
+  let found:Vec<_>=[1,2,3,4].map(|players|start(&game,players)).into();
+  std::fs::write(changed.join("Specs/fp_params_endless.xml"),format!("<StartBudget value=\"7\"/>{fire}")).unwrap();
+  let own=start(&changed,2).0;
+  std::fs::remove_dir_all(&root).unwrap();
+  assert_eq!(found.iter().map(|found|(found.0,found.1,found.2)).collect::<Vec<_>>(),[(Some(1),1,0),(Some(2),1,1),(Some(4),1,1),(Some(4),1,1)]);
+  assert_eq!((&found[0].3,own),(&(vec![100,300],4),Some(7)));
  }
 }

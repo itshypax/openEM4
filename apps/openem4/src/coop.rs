@@ -7,11 +7,16 @@ use crate::scripts::{shared::{Mirror,News,Shown},Change,Outcome,Scripts,Stage};
 /// Where a game is found if nobody says otherwise.
 pub const PORT:u16=24004;
 /// Both have to speak the same: it goes up whenever the messages or what is saved of a game change.
-const VERSION:u32=4;
+const VERSION:u32=5;
 /// Where a program that is started finds the word a game is guarded with. Other programs could read it among the arguments.
 pub const PASSWORD:&str="OPENEM4_PASSWORD";
 /// Most who play along, and how long the names of these and all they ask for may be, in bytes.
-const GUESTS:usize=7;
+const GUESTS:usize=3;
+/// How long one has to call a vehicle when it is his turn, and when he is told that it ends.
+// shortcut: the game's texts only tell of the last 60 seconds, the whole time is a guess, as is what one thing done counts: the file numbers 21 kinds without a name for any.
+const TURN:f32=90.0;
+const LAST:f32=60.0;
+const JOB:u32=10000;
 const NAME:usize=24;
 const ASKED:usize=64<<10;
 /// The longest thing somebody can write to the others, in characters.
@@ -46,7 +51,9 @@ pub fn addresses()->Vec<String>{
 const CALL:&[u8]=b"openEM4?";
 /// A game in the same network: where it is, who has it, the map, how many play and whether it takes a password.
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
-pub struct Found {#[serde(skip)] pub address:String,id:u64,pub name:String,pub map:String,pub players:usize,pub locked:bool}
+pub struct Found {#[serde(skip)] pub address:String,id:u64,pub name:String,pub map:String,pub players:usize,pub most:usize,pub locked:bool,pub runs:bool,
+ /// How many thousandths of a second it took to answer.
+ #[serde(skip)] pub ping:u32}
 /// Answers those who look for games. Only within the own network, so that nobody elsewhere has it send to a third.
 fn answer(socket:UdpSocket,port:u16,about:Arc<Mutex<Found>>){
  let mut asked=[0;CALL.len()+1];
@@ -72,7 +79,7 @@ fn find_at(ways:impl IntoIterator<Item=(String,std::net::SocketAddr)>)->Vec<Foun
    let mut told=[0;1024];
    let Ok((length,from))=socket.recv_from(&mut told) else{continue};
    let Ok((port,about))=rmp_serde::from_slice::<(u16,Found)>(&told[..length]) else{continue};
-   let game=Found{address:format!("{}:{port}",from.ip()),name:plain(&about.name),map:line(&about.map),..about};
+   let game=Found{address:format!("{}:{port}",from.ip()),name:plain(&about.name),map:line(&about.map),ping:since.elapsed().as_millis() as u32,..about};
    // One who is in two networks with this computer answers twice.
    if !found.iter().any(|other|other.id==game.id){found.push(game);}
   }
@@ -141,12 +148,26 @@ pub enum Wish {
  Trade{name:String,prototype:String,buy:bool},
  /// Somebody is to get out of the vehicle he sits in.
  Out(u64),
+ /// Ready for the game to begin or not yet, and no vehicle to be called this time.
+ Ready(bool),
+ Pass,
  /// Something for everybody to read.
  Say(String),
+}
+/// One of the players, the host before all others.
+#[derive(Clone,Debug,Default,PartialEq,Serialize,Deserialize)]
+pub struct Seat {pub name:String,pub ready:bool,pub stars:u32,pub medals:u32}
+/// What the game is called, who plays, whether it has begun, whose turn it is to call a vehicle and for how many seconds, and which of them one is oneself.
+#[derive(Clone,Debug,Default,PartialEq,Serialize,Deserialize)]
+pub struct Room {pub title:String,pub seats:Vec<Seat>,pub started:bool,pub turn:(usize,u16),pub you:usize}
+impl Room {
+ /// The host begins once all others are ready.
+ pub fn ready(&self)->bool{self.seats.len()>1&&self.seats[1..].iter().all(|seat|seat.ready)}
 }
 /// What the host says.
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub enum Word {
+ Room(Room),
  /// The map, and what the word is to be mixed with, so that what is sent proves it only this once.
  Ground(Ground,[u8;32]),
  /// The word was right; these are the files the game is played with.
@@ -243,13 +264,22 @@ fn attend(mut stream:TcpStream,number:u32,(ground,files):&(Ground,Files),word:&s
  ended
 }
 
-struct Guest {number:u32,name:String,out:SyncSender<Arc<[u8]>>,stream:TcpStream,chosen:Vec<u64>,offered:Option<(Vec<u64>,Vec<(String,bool)>)>,others:Option<BTreeMap<u64,String>>}
+struct Guest {number:u32,name:String,out:SyncSender<Arc<[u8]>>,stream:TcpStream,chosen:Vec<u64>,offered:Option<(Vec<u64>,Vec<(String,bool)>)>,others:Option<BTreeMap<u64,String>>,ready:bool,room:Option<Room>}
 /// The game others can join.
 pub struct Host {pub port:u16,pub word:String,from:Receiver<(u32,Heard)>,guests:Vec<Guest>,shown:Shown,since:Instant,posts:Vec<Post>,held:bool,ended:Option<Outcome>,
  /// Those who are to get all there is with the next news.
  fresh:BTreeSet<u32>,asked:Instant,beat:Instant,
  /// Whose each vehicle and its crew is: of a guest by his number, of the host by 0. What the map brought is nobody's and obeys all.
- owners:BTreeMap<u64,u32>,pub name:String,about:Arc<Mutex<Found>>}
+ owners:BTreeMap<u64,u32>,pub name:String,about:Arc<Mutex<Found>>,
+ /// Whether the game has begun, and how many may play.
+ pub started:bool,pub most:usize,
+ /// What the game is called in the lists of others, if not like the host.
+ pub title:String,
+ /// Whose turn it is and for how long, who has called a first vehicle, which needs none, how much each has done,
+ /// and the points for each star with the stars for a medal, as the rules of the game have them.
+ turn:(u32,f32),called:BTreeSet<u32>,done:BTreeMap<u32,u32>,honours:(Vec<u32>,u32)}
+/// What one is told whose turn ends soon.
+pub const RUNS_OUT:&str="Du hast noch 60 Sekunden Zeit, um ein Einsatzfahrzeug zu kaufen oder zu alarmieren.";
 impl Host {
  /// Without a word whoever reaches the port may join.
  pub fn open(map:&Path,port:u16,word:&str)->io::Result<Self>{
@@ -258,7 +288,7 @@ impl Host {
   let port=listener.local_addr()?.port();
   let (to,from)=mpsc::channel();
   let asked=word.to_string();
-  let about=Arc::new(Mutex::new(Found{address:String::new(),id:RandomState::new().build_hasher().finish(),name:String::new(),map:ground.mark.clone(),players:1,locked:!word.trim().is_empty()}));
+  let about=Arc::new(Mutex::new(Found{address:String::new(),id:RandomState::new().build_hasher().finish(),name:String::new(),map:ground.mark.clone(),players:1,most:GUESTS+1,locked:!word.trim().is_empty(),runs:false,ping:0}));
   // Without it others still join by the address.
   match UdpSocket::bind(("0.0.0.0",port)){Ok(socket)=>{let about=about.clone();thread::spawn(move ||answer(socket,port,about));},Err(error)=>log::warn!("the game is not found by others: {error}")}
   thread::spawn(move ||{
@@ -270,8 +300,48 @@ impl Host {
     thread::spawn(move ||if let Err(error)=attend(stream,number,&ground,&word,&to){log::info!("guest {number}: {error}");});
    }
   });
-  Ok(Self{port,word:word.into(),from,guests:Vec::new(),shown:Shown::default(),since:Instant::now(),posts:Vec::new(),held:false,ended:None,fresh:BTreeSet::new(),asked:Instant::now(),beat:Instant::now(),owners:BTreeMap::new(),name:String::new(),about})
+  Ok(Self{port,word:word.into(),from,guests:Vec::new(),shown:Shown::default(),since:Instant::now(),posts:Vec::new(),held:false,ended:None,fresh:BTreeSet::new(),asked:Instant::now(),beat:Instant::now(),owners:BTreeMap::new(),name:String::new(),about,started:false,most:GUESTS+1,title:String::new(),turn:(0,TURN),called:BTreeSet::new(),done:BTreeMap::new(),honours:Default::default()})
  }
+ /// What the game is called for others.
+ fn called_out(&self)->String{if self.title.trim().is_empty(){self.called(0)}else{plain(&self.title)}}
+ fn stars(&self,who:u32)->u32{
+  let done=self.done.get(&who).copied().unwrap_or(0);
+  self.honours.0.iter().filter(|&&points|points<=done).count() as u32
+ }
+ /// The players as this one is told of them.
+ pub fn room(&self,who:u32)->Room{
+  let seat=|who:u32,name:String,ready:bool|{
+   let stars=self.stars(who);
+   Seat{name,ready,stars,medals:stars.checked_div(self.honours.1).unwrap_or(0)}
+  };
+  let numbers:Vec<u32>=std::iter::once(0).chain(self.guests.iter().map(|guest|guest.number)).collect();
+  let at=|who:u32|numbers.iter().position(|&number|number==who).unwrap_or(0);
+  Room{title:self.called_out(),seats:std::iter::once(seat(0,self.called(0),true)).chain(self.guests.iter().map(|guest|seat(guest.number,guest.name.clone(),guest.ready))).collect(),started:self.started,turn:(at(self.turn.0),self.turn.1.ceil() as u16),you:at(who)}
+ }
+ /// Sends one of the players away, by his seat.
+ pub fn expel(&mut self,seat:usize)->Option<String>{
+  let number=self.guests.get(seat.checked_sub(1)?)?.number;
+  self.tell(Some(number),&Word::Refused("Der Gastgeber hat dich ausgeschlossen.".into()));
+  Some(self.lose(number)?)
+ }
+ /// Forgets somebody who is gone. What he called obeys all from now on.
+ fn lose(&mut self,number:u32)->Option<String>{
+  let at=self.guests.iter().position(|guest|guest.number==number)?;
+  self.fresh.remove(&number);
+  self.owners.retain(|_,owner|*owner!=number);
+  let name=self.guests.remove(at).name;
+  if self.turn.0==number{self.pass();}
+  Some(name)
+ }
+ /// Whether somebody may call a vehicle now: when it is his turn, and a first one whenever he likes.
+ pub fn may(&self,who:u32)->bool{self.guests.is_empty()||self.turn.0==who||!self.called.contains(&who)}
+ /// What one is told who has to wait for his turn.
+ pub fn waits(&self)->String{format!("{} ist gerade an der Reihe, ein Fahrzeug zu rufen.",self.called(self.turn.0))}
+ pub fn inform(&mut self,who:u32,text:&str){self.tell(Some(who),&Word::Told(text.into()));}
+ /// Takes note that somebody called one.
+ pub fn calls(&mut self,who:u32){if !self.called.insert(who)&&self.turn.0==who{self.pass();}}
+ /// Gives the turn to the next player.
+ pub fn pass(&mut self){self.turn=(self.guests.iter().map(|guest|guest.number).filter(|&number|number>self.turn.0).min().unwrap_or(0),TURN);}
  pub fn names(&self)->Vec<&str>{self.guests.iter().map(|guest|guest.name.as_str()).collect()}
  /// Gives somebody what he called, which then obeys nobody else.
  pub fn give(&mut self,who:u32,things:impl IntoIterator<Item=u64>){self.owners.extend(things.into_iter().map(|thing|(thing,who)));}
@@ -297,18 +367,18 @@ impl Host {
  pub fn say(&mut self,text:&str){self.tell(None,&Word::Told(text.into()));}
  /// What guests want done since this was last asked, each with who wants it. Those who come and go are told of in `said`.
  pub fn wishes(&mut self,scripts:&Scripts,said:&mut Vec<String>)->Vec<(u32,Wish)>{
-  if let Ok(mut about)=self.about.lock(){(about.name,about.players)=(self.called(0),1+self.guests.len());}
+  if let Ok(mut about)=self.about.lock(){(about.name,about.players,about.most,about.runs)=(self.called_out(),1+self.guests.len(),self.most,self.started);}
   let mut wishes=Vec::new();
   while let Ok((number,heard))=self.from.try_recv() {
    match heard {
     Heard::Joined(name,out,stream)=>{
-     if self.guests.len()>=GUESTS {
+     if self.guests.len()+1>=self.most {
       let _=packed(&Word::Refused("Das Spiel ist voll.".into())).map(|word|out.try_send(word));
       continue;
      }
      // Nobody took note of what changed while there was no guest.
      if self.guests.is_empty(){self.shown=Shown::default();}
-     self.guests.push(Guest{number,name:name.clone(),out,stream,chosen:Vec::new(),offered:None,others:None});
+     self.guests.push(Guest{number,name:name.clone(),out,stream,chosen:Vec::new(),offered:None,others:None,ready:false,room:None});
      match scripts.save(Vec::new(),None) {
       Ok(game)=>{
        self.tell(Some(number),&Word::Game(game));
@@ -321,7 +391,9 @@ impl Host {
       },
      }
     },
-    Heard::Left=>if let Some(at)=self.guests.iter().position(|guest|guest.number==number){said.push(format!("{} hat das Spiel verlassen.",self.guests.remove(at).name));self.fresh.remove(&number);self.owners.retain(|_,owner|*owner!=number);},
+    Heard::Left=>if let Some(name)=self.lose(number){said.push(format!("{name} hat das Spiel verlassen."));},
+    Heard::Said(Wish::Ready(ready))=>if let Some(guest)=self.guests.iter_mut().find(|guest|guest.number==number){guest.ready=ready;},
+    Heard::Said(Wish::Pass)=>if self.turn.0==number{self.pass();},
     Heard::Said(Wish::Choose(chosen))=>if let Some(guest)=self.guests.iter_mut().find(|guest|guest.number==number){(guest.chosen,guest.offered)=(chosen,None);self.asked-=Duration::from_secs(1);},
     Heard::Said(Wish::Say(text))=>if self.guests.iter().any(|guest|guest.number==number)&&!line(&text).is_empty(){said.push(format!("{}: {}",self.called(number),line(&text)));},
     Heard::Said(wish)=>if self.guests.iter().any(|guest|guest.number==number){wishes.push((number,wish));},
@@ -331,8 +403,27 @@ impl Host {
  }
  /// Tells the guests how the game stands, ten times a second.
  pub fn tick(&mut self,scripts:&mut Scripts,posts:impl FnOnce()->Vec<Post>,held:bool){
-  if self.guests.is_empty()||self.since.elapsed().as_secs_f32()<PACE{return;}
+  let past=self.since.elapsed().as_secs_f32();
+  if self.guests.is_empty()||past<PACE{return;}
   self.since=Instant::now();
+  // Nobody loses his turn while the game waits.
+  if self.started&&!held {
+   let before=self.turn.1;
+   self.turn.1-=past.min(1.0);
+   if before>LAST&&self.turn.1<=LAST&&self.turn.0!=0{self.tell(Some(self.turn.0),&Word::Told(RUNS_OUT.into()));}
+   if self.turn.1<=0.0{self.pass();}
+  }
+  self.honours.clone_from(&scripts.stage().freeplay.honours);
+  for (thing,count) in std::mem::take(&mut scripts.stage().merits) {
+   let Some(&who)=self.owners.get(&thing) else{continue};
+   let before=self.stars(who);
+   *self.done.entry(who).or_default()+=count*JOB;
+   if self.stars(who)>before{scripts.stage().messages.push(format!("{} erhält für seine Leistungen eine Auszeichnung!",self.called(who)));}
+  }
+  for i in 0..self.guests.len() {
+   let (number,room)=(self.guests[i].number,Some(self.room(self.guests[i].number)));
+   if self.guests[i].room!=room{self.guests[i].room.clone_from(&room);self.tell(Some(number),&Word::Room(room.unwrap_or_default()));}
+  }
   let news=self.shown.news(scripts.stage());
   let fresh=std::mem::take(&mut self.fresh);
   if fresh.len()<self.guests.len()&&news!=News::default() {
@@ -405,6 +496,9 @@ pub struct Joined {host:String,pub name:String,pub word:String,stream:TcpStream,
  pub lost:bool,
  /// What belongs to somebody else here, and to whom.
  pub others:BTreeMap<u64,String>,
+ pub room:Room,
+ /// Whether the host sent the player away, who then does not come back by himself.
+ pub expelled:bool,
  odd:Option<String>}
 impl Joined {
  /// Joins the game and gives it as it stands, for `Scripts::restore`.
@@ -422,7 +516,7 @@ impl Joined {
    let over=word.is_err();
    if to.send(word).is_err()||over{break;}
   });
-  Ok((Self{host:host.into(),name:name.into(),word:word.into(),stream,from,mirror:Mirror::default(),chosen:Vec::new(),offers:Default::default(),posts:Vec::new(),held:false,lost:false,others:BTreeMap::new(),odd:odd(&files(map),&there)},game))
+  Ok((Self{host:host.into(),name:name.into(),word:word.into(),stream,from,mirror:Mirror::default(),chosen:Vec::new(),offers:Default::default(),posts:Vec::new(),held:false,lost:false,others:BTreeMap::new(),room:Room::default(),expelled:false,odd:odd(&files(map),&there)},game))
  }
  pub fn host(&self)->&str{&self.host}
  /// Looks for a host that was lost until he is there again with the same map, or gives up.
@@ -457,7 +551,8 @@ impl Joined {
     Word::Told(text)=>said.push(text),
     Word::Held(held)=>self.held=held,
     Word::Ended(outcome)=>scripts.outcome=outcome,
-    Word::Refused(why)=>return Err(why),
+    Word::Room(room)=>self.room=room,
+    Word::Refused(why)=>{(self.held,self.lost,self.expelled)=(true,true,true);return Err(why);},
     Word::Ground(..)|Word::Open(_)|Word::Game(_)=>{},
    }
   }
@@ -515,7 +610,7 @@ mod tests {
   host.name="Jo".into();
   host.wishes(&scripts,&mut Vec::new());
   let found=find_at([("127.0.0.1".to_string(),([127,0,0,1],host.port).into())]);
-  assert_eq!(found,[Found{address:address.clone(),id:found[0].id,name:"Jo".into(),map:"data/m01".into(),players:1,locked:true}]);
+  assert_eq!(found,[Found{address:address.clone(),id:found[0].id,name:"Jo".into(),map:"data/m01".into(),players:1,most:4,locked:true,runs:false,ping:found[0].ping}]);
   let own=maps[1].clone();
   let joining=thread::spawn(move ||Joined::join(&address,"Eva","Rose",&own));
   let (mut said,since)=(Vec::new(),Instant::now());
@@ -534,6 +629,24 @@ mod tests {
   }
   let number=host.guests[0].number;
   assert_eq!((wishes,guest.held),(vec![(number,Wish::Drive{who:4,to:[1.0,2.0]})],true));
+  // The room shows who is ready. A first vehicle may be called at any time, more only in turn.
+  guest.ask(&Wish::Ready(true));
+  while !guest.room.ready()&&since.elapsed()<PATIENCE {
+   host.wishes(&scripts,&mut said);
+   host.tick(&mut scripts,Vec::new,true);
+   guest.follow(&mut theirs,&mut Vec::new(),0.01).unwrap();
+   thread::sleep(Duration::from_millis(5));
+  }
+  assert_eq!((guest.room.ready(),guest.room.you,guest.room.seats.iter().map(|seat|seat.name.as_str()).collect::<Vec<_>>()),(true,1,vec!["Jo","Eva"]));
+  assert!(host.may(0)&&host.may(number));
+  host.calls(number);
+  assert!(!host.may(number)&&host.turn.0==0);
+  host.calls(0);
+  assert!(host.may(0)&&!host.may(number));
+  host.calls(0);
+  assert!(!host.may(0)&&host.may(number));
+  host.calls(number);
+  assert!(host.may(0));
   // What one has called obeys no other, and all see whose it is.
   let [his,hers]=["a","b"].map(|name|scripts.stage().drive_in(name,"car",[0.0;3]));
   host.give(0,[his]);
@@ -547,6 +660,15 @@ mod tests {
    thread::sleep(Duration::from_millis(5));
   }
   assert_eq!((said.remove(1),&guest.others,host.others(0)),("Eva: Ich nehme den Brand".to_string(),&BTreeMap::from([(his,"Jo".to_string())]),BTreeMap::from([(hers,"Eva".to_string())])));
+  // Who does enough gets a star for it, and some of these are a medal.
+  scripts.stage().freeplay.honours=(vec![JOB*2,JOB*5,JOB*9],2);
+  scripts.stage().merits=BTreeMap::from([(hers,6)]);
+  while guest.room.seats[1].stars==0&&since.elapsed()<PATIENCE {
+   host.tick(&mut scripts,Vec::new,true);
+   guest.follow(&mut theirs,&mut Vec::new(),0.01).unwrap();
+   thread::sleep(Duration::from_millis(5));
+  }
+  assert_eq!((guest.room.seats[1].stars,guest.room.seats[1].medals,guest.room.seats[0].stars),(2,1,0));
   drop(guest.stream.shutdown(Shutdown::Both));
   while said.len()<2&&since.elapsed()<PATIENCE{host.wishes(&scripts,&mut said);thread::sleep(Duration::from_millis(5));}
   assert!(said[1].contains("verlassen")&&host.names().is_empty()&&host.lets(0,hers));

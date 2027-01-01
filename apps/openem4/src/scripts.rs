@@ -702,6 +702,19 @@ pub const RIDES:[(i64,i64);2]=[(BULLDOZER,BULLDOZER_TRUCK),(BOAT,BOAT_TRUCK)];
 /// How many seconds a bulldozer needs to fill its shovel or to empty it, and how far ahead of it that meets the ground:
 /// both read off the animations `pickup` and `laydown` of its model.
 const SHOVELING:f32=3.3;
+/// What the game calls it when the bulldozer drives something into the ground.
+const PLANATE:&str="EActionPlanate";
+/// The seconds somebody looks over a vehicle.
+// shortcut: a guess, as is how far doctors look for the hurt by themselves: a mod gives its own 500 when it lets them again.
+const EXAMINING:f32=5.0;
+const TENDS:f64=500.0;
+/// What counts as done well for the player whose unit did it, beside fires put out.
+const MERITS:[&str;15]=["EActionTreatPerson","EActionArrestPerson","EActionEvacuatePerson","EActionUnfastenPerson","EActionPutInCar","EActionUnloadPerson","EActionLiftWithRope","EActionRepair","EActionNegotiate",
+ "EActionLoadUp","EActionLiftWithCrane","EActionPull","EActionPlanate","EActionDive","EActionShoot"];
+/// How near a doctor stands to whom he treats.
+const AT_HAND:f64=50.0;
+/// The type of a vehicle gangsters flee in.
+const GETAWAY:i64=19;
 const SHOVEL_AHEAD:f32=200.0;
 /// The parts of the truck that show the bulldozer on its bed, half down the ramp and at the foot of it.
 pub const ON_TRUCK:[&str;3]=["rl","rl1","rl2"];
@@ -748,6 +761,12 @@ pub struct Thing {
  pub unmarked:bool,
  #[serde(default)]
  upgrade:i64,
+ /// How near somebody hurt has to lie for it to see to him unasked, if a script said so.
+ #[serde(default)]
+ tends:Option<f64>,
+ /// Whether nobody shoots out of it, which scripts ask of getaway cars.
+ #[serde(default)]
+ holds_fire:bool,
  pub kind:i64,
  pub position:[f64;3],
  /// Row-major 3x3 as in the map file: world = rotation * local.
@@ -994,7 +1013,7 @@ pub struct Thing {
 struct Flight {what:usize,by:u64,from:[f64;3],to:[f64;3],since:f64,power:f64,tells:bool}
 impl Thing {
  pub fn new(id:u64,name:&str,prototype:&str,kind:i64,position:[f64;3])->Thing{
-  Thing{id,skills:Vec::new(),passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,upgrade:0,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:BLEEDING,lapsed:None,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
+  Thing{id,skills:Vec::new(),passable:false,ghost:false,name:name.to_string(),prototype:prototype.to_string(),remade:None,unmarked:false,upgrade:0,tends:None,holds_fire:false,kind,position,highlighted:false,quiet:BTreeSet::new(),spared:0,dry:false,faded:0.0,rotation:[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0],commands:BTreeSet::new(),children:HashMap::new(),ajar:HashMap::new(),wet:None,wail:0,rolled:(position,0.0),spin:0.0,slid:0.0,heard:None,hidden:false,gone:false,data:0,commandable:true,blue:false,lights:Lights::default(),signal:signals::DARK,waggons:Vec::new(),selectable:true,free:false,passengers:Vec::new(),inside:None,house:None,transports:Vec::new(),places:[None;2],carries:None,carrier:None,cargo:None,shoulder:false,arrested:false,guard:None,leads:None,scent:None,behaviour:0,fleeing:false,classified:false,traps:String::new(),marks:None,drags:None,disabled:BTreeSet::new(),flags:BTreeMap::new(),role:0,equipment:0,held:String::new(),animation:String::new(),idle:String::new(),acting:false,doing:String::new(),hurt:None,dead:false,life:WHOLE,drain:BLEEDING,lapsed:None,gain:None,health:WHOLE,resistance:HashMap::new(),tainted:BTreeSet::new(),taints:None,actions:VecDeque::new(),ladder:None,boom:None,basket:false,aloft:None,hum:0,stretcher:None,washing:Vec::new(),fall:None,rooted:false,floats:false,sinks:false,aiming:false,escape:None,favours:None,shots:[None;3],ruthless:false,service:None,fired:None,scares:None,scared:false,stones:None,dazed:None,retreats:None,steadfast:false,pours:None,unrolls:None,flat:false,flight:None,speed:None,path:None,paused:false,stopped:false,talk:None,yours:false,strength:WHOLE,sight:None,posed:0.0,hose:None,plug:None,auto:false,parking:false,home:None,fires:Vec::new(),spent:Vec::new(),burnt:0,alight:false,blast:false,part:None,apart:false,cover:false,bare:false,effect:Some(0.0),smoking:None,blew:None,smoulder:SMOULDER,given:Vec::new()}
  }
  /// The game takes names whatever the case of their letters: its own missions ask for `injured` where the map has `Injured`.
  /// The line of the map it is on its way along.
@@ -1175,8 +1194,10 @@ pub struct Stage {
  /// What scripts wrote with `System::Log`.
  #[serde(skip)]
  pub log:Vec<String>,
- /// What scripts told the player in passing.
+ /// What scripts told the player in passing, and whether some of it still shows.
  pub messages:Vec<String>,
+ #[serde(skip)]
+ pub reading:bool,
  /// The map a script wants to go on with, as the buttons of a mod do that lead to other parts of its town.
  #[serde(skip)]
  pub onward:Option<PathBuf>,
@@ -1278,6 +1299,9 @@ pub struct Stage {
  /// The action the mission is asked about: whose it is and what scripts read as its parameters.
  #[serde(skip)]
  asked:Option<(u64,[f64;4])>,
+ /// How much units did of what counts for their player since somebody last asked.
+ #[serde(skip)]
+ pub merits:BTreeMap<u64,u32>,
  /// The places a script asked for to write to, by the number of the parameter.
  #[serde(skip)]
  written:RefCell<HashMap<u64,Value>>,
@@ -2052,6 +2076,41 @@ impl Stage {
    if let Some(to)=away{self.push(id,NEW_LIST,Action::Move{to,going:false});}
   }
  }
+ /// What somebody in this car shoots with: a rifle a script put in, or what one of the gangsters in it carries.
+ fn gun(&self,car:u64)->Option<Weapon>{
+  let car=self.thing(car)?;
+  self.weapon(car).or_else(||car.passengers.iter().filter_map(|&one|self.thing(one)).filter(|one|one.role==GANGSTER_ROLE&&one.hurt.is_none()).find_map(|one|self.weapon(one)))
+ }
+ /// The getaway cars out of which somebody shoots now, each with whom of the squad it is at.
+ fn drive_by(&mut self)->Vec<(u64,u64)>{
+  let now=self.seconds;
+  let cars:Vec<u64>=self.things().filter(|car|car.kind==VEHICLE&&car.service==Some(GETAWAY)&&!car.holds_fire&&!car.hidden&&car.burnt!=BURNT&&!car.passengers.is_empty()&&car.dazed.is_none()).map(|car|car.id).collect();
+  let shots:Vec<(u64,u64)>=cars.into_iter().filter_map(|id|{
+   let (car,gun)=(self.thing(id)?,self.gun(id)?);
+   if car.fired.is_some_and(|at|now-at<gun.pause){return None;}
+   let near=|mark:&Thing|self.is_mark(mark.id)&&mark.house.is_none()&&distance(mark.position,car.position)<=gun.reach;
+   let mark=car.favours.filter(|&mark|self.thing(mark).is_some_and(near)).or_else(||self.standing().filter(|mark|mark.role==SQUAD&&near(mark))
+    .min_by(|a,b|distance(a.position,car.position).total_cmp(&distance(b.position,car.position))).map(|mark|mark.id))?;
+   Some((id,mark))
+  }).collect();
+  for (car,_) in &shots{if let Some(car)=self.thing_mut(*car){car.fired=Some(now);}}
+  shots
+ }
+ /// Has doctors with nothing to do see to who lies hurt beside them, and others for whom a script says how far they look.
+ fn tend(&mut self){
+  let free:Vec<(u64,f64,[f64;3],Option<u64>)>=self.standing().filter(|one|one.role==SQUAD&&one.actions.is_empty()&&one.carries.is_none()&&one.path.is_none())
+   .map(|one|(one.id,one.tends.unwrap_or(if file_stem(&one.prototype).to_lowercase().starts_with("doctor"){TENDS}else{0.0}),one.position,one.house)).filter(|one|one.1>BODY).collect();
+  for (id,far,at,house) in free {
+   let patient=self.things().filter(|lying|lying.kind==PERSON&&lying.hurt.is_some()&&!lying.dead&&!lying.hidden&&!lying.seated()&&!lying.carried()&&lying.tainted.is_empty()&&lying.house==house&&(lying.life<WHOLE||!lying.classified))
+    .filter(|lying|distance(lying.position,at)<=far&&!self.held_fast(lying.id)&&!self.things().any(|other|matches!(other.actions.back(),Some(&Action::Heal{patient,..}) if patient==lying.id)))
+    .min_by(|a,b|distance(a.position,at).total_cmp(&distance(b.position,at))).map(|lying|(lying.id,lying.position));
+   let Some((patient,to))=patient else{continue};
+   let gap=distance(to,at).max(1.0);
+   if gap>AT_HAND{self.push(id,NEW_LIST,Action::Move{to:std::array::from_fn(|i|to[i]+(at[i]-to[i])*AT_HAND/gap),going:false});}
+   self.push(id,APPEND,Action::Turn(to,patient));
+   self.push_asked(id,APPEND,"EActionTreatPerson",patient,0.0,Action::Heal{patient,hold:false});
+  }
+ }
  /// Has gunmen with nothing else to do turn on whom they were told to, or on the nearest of the squad they can reach.
  // shortcut: they see through walls but not into houses, never take cover, and the squad does not shoot back unasked.
  fn attack(&mut self){
@@ -2346,8 +2405,9 @@ impl Stage {
  fn sicken(&mut self,dt:f64)->Vec<u64>{
   let sources:Vec<(u64,[f64;3],i64,f64)>=self.things().filter(|thing|!thing.hidden).filter_map(|thing|thing.taints.map(|(what,reach)|(thing.id,thing.position,what,reach))).collect();
   let rooms:Vec<Option<Option<u64>>>=sources.iter().map(|source|self.room(source.0,source.1)).collect();
+  let gaps=if sources.is_empty(){Vec::new()}else{self.gaps()};
   let mut reached:Vec<(u64,i64)>=self.things().filter(|person|person.kind==PERSON&&!person.hidden&&!person.seated()&&!person.carried())
-   .flat_map(|person|sources.iter().zip(&rooms).filter(|(source,room)|source.0!=person.id&&distance(source.1,person.position)<=source.3&&room.is_none_or(|room|room==person.house)).map(|(source,_)|(person.id,source.2))).collect();
+   .flat_map(|person|sources.iter().zip(&rooms).filter(|(source,room)|source.0!=person.id&&Self::leaks(**room,&gaps,source.1,person).is_some_and(|far|far<=source.3)).map(|(source,_)|(person.id,source.2))).collect();
   for person in self.things() {
    for held in [person.carries,person.leads].into_iter().flatten().filter_map(|id|self.thing(id)){reached.extend(held.tainted.iter().map(|&what|(person.id,what)));}
   }
@@ -2488,8 +2548,8 @@ impl Stage {
   let (centre,Material{force,radius,..})=(world(position,&rotation,place.at),place.material);
   self.play(format!("{BOOM}{}.wav",id%6+1),Some(centre),false);
   self.throw(id,centre,force,radius);
-  let room=self.room(id,centre);
-  let hit:Vec<(u64,f64)>=self.standing().filter(|person|room.is_none_or(|room|room==person.house)).map(|person|(person.id,distance(centre,person.position))).filter(|&(_,far)|far<radius).collect();
+  let (room,gaps)=(self.room(id,centre),self.gaps());
+  let hit:Vec<(u64,f64)>=self.standing().filter_map(|person|Some((person.id,Self::leaks(room,&gaps,centre,person)?))).filter(|&(_,far)|far<radius).collect();
   hit.into_iter().filter(|&(id,far)|self.harm(id,BLAST,force*(-FALLOFF*far/radius).exp(),1.0)).map(|(id,_)|id).collect()
  }
  /// Every place that burns, in the world.
@@ -2670,10 +2730,21 @@ impl Stage {
  }
  /// The house whose walls keep in what comes from a thing, or nothing around it if it stands outside. No walls hold what
  /// comes from a house itself.
- // shortcut: a house has no rooms here, and open doors and windows let nothing through; tell them apart once it shows.
+ // shortcut: a house has no rooms here, and its windows let nothing through; tell them apart once it shows.
  fn room(&mut self,id:u64,at:[f64;3])->Option<Option<u64>>{
   let kind=self.thing(id)?.kind;
   (kind&(HOUSE|OPEN_HOUSE)==0).then(||if kind==PERSON{self.thing(id).and_then(|person|person.house)}else{self.house_at(at)})
+ }
+ /// The doors that were broken open, by their house: what the walls keep in comes out there.
+ fn gaps(&mut self)->Vec<(u64,[f64;3])>{
+  let open:Vec<u64>=self.things().filter(|house|house.kind&(HOUSE|OPEN_HOUSE)!=0&&!house.hidden&&house.ajar.values().any(|ajar|self.seconds<ajar.until)).map(|house|house.id).collect();
+  open.into_iter().filter_map(|house|Some((house,self.entrance(house,true,0.0)?))).collect()
+ }
+ /// How far it is from a place to a person for what walls keep back, if it gets there. `room` is what `room` says of the place.
+ fn leaks(room:Option<Option<u64>>,gaps:&[(u64,[f64;3])],from:[f64;3],person:&Thing)->Option<f64>{
+  if room.is_none_or(|room|room==person.house){return Some(distance(from,person.position));}
+  let house=match (room.flatten(),person.house){(Some(house),None)|(None,Some(house))=>house,_=>return None};
+  gaps.iter().find(|gap|gap.0==house).map(|&(_,door)|distance(from,door)+distance(door,person.position))
  }
  /// Finds the house a person stands in anew, after it was moved.
  fn rehouse(&mut self,id:u64){
@@ -3594,8 +3665,9 @@ impl Stage {
   let rails=|area:&&Area,at:[f64;2]|area.terrain.eq_ignore_ascii_case("RailCrossing")&&spans(area,[at[0],at[1],0.0]);
   self.rails.shut().filter_map(|at|self.areas.iter().find(|area|rails(area,at))).map(signals::ground).collect()
  }
- /// Has the trains of the map drive and closes the gates before them.
- fn run_trains(&mut self,dt:f64){
+ /// Has the trains of the map drive and closes the gates before them. Says which vehicles they ram.
+ fn run_trains(&mut self,dt:f64)->Vec<u64>{
+  let mut rammed=Vec::new();
   for event in self.rails.step(dt) {
    match event {
     Event::Moved(id,at,turn)=>{
@@ -3605,7 +3677,7 @@ impl Stage {
      (car.position,car.rotation)=(at,[cos,-sin,0.0,sin,cos,0.0,0.0,0.0,1.0]);
      let prototype=car.prototype.clone();
      self.changes.push(Change::Moved(id));
-     self.run_over(&prototype,at,turn);
+     rammed.extend(self.run_over(&prototype,at,turn));
     },
     Event::Crossing(crossing)=>{
      let shut=crossing.shows==signals::RED;
@@ -3627,6 +3699,7 @@ impl Stage {
     },
    }
   }
+  rammed
  }
  fn push(&mut self,id:u64,order:i64,action:Action){
   let Some(thing)=self.thing_mut(id) else{return};
@@ -5658,8 +5731,25 @@ impl Scripts {
 
  /// Tells the mission that a thing has done something to another.
  // shortcut: only arrests and putting somebody in a vehicle are told; tell the others once a mission steers by them.
+ /// Lets a shot that was fired at something do what it does.
+ fn hit(&mut self,by:u64,target:u64,at:[f64;3],kind:i64,power:f64){
+  self.ask_mission("OnHit",vec![handle(by),handle(target),Value::vector(at)]);
+  let stage=&mut self.interp.host;
+  if kind==PERSON {
+   // The game calls it the final shot, until marksmen have learnt to hit no more than an arm or a leg.
+   let last=stage.thing(by).is_some_and(|marksman|marksman.yours&&marksman.equipment==RIFLE&&!marksman.skills.contains(&3));
+   if stage.harm(target,SHOT,power,1.0) {
+    if let Some(mark)=stage.thing_mut(target).filter(|_|last){mark.dead=true;}
+    self.ask_mission("OnPersonInjured",vec![handle(target)]);
+   }
+  } else if let Some(mark)=stage.thing_mut(target) {
+   mark.health-=power;
+   if mark.health<=0.0&&kind==VEHICLE{for fallen in stage.explode(target){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}}
+  }
+ }
  fn tell_done(&mut self,id:u64,target:u64,name:&str){self.tell_with(id,[target as i64 as f64,0.0,0.0,0.0],name);}
  fn tell_with(&mut self,id:u64,told:[f64;4],name:&str){
+  if MERITS.contains(&name){*self.interp.host.merits.entry(id).or_default()+=1;}
   self.interp.host.asked=Some((id,told));
   self.interp.host.written.take();
   self.ask_mission("OnPostAction",vec![Value::text(name),Value::Native(Rc::from("ActionCallback"),0)]);
@@ -5715,7 +5805,14 @@ impl Scripts {
   self.interp.host.hear_weather();
   self.interp.host.events(f64::from(dt));
   self.interp.host.signal(dt);
-  self.interp.host.run_trains(dt.into());
+  for vehicle in self.interp.host.run_trains(dt.into()) {
+   let stage=&mut self.interp.host;
+   // Two wagons can reach it in the same moment.
+   if let Some(rammed)=stage.thing_mut(vehicle).filter(|vehicle|vehicle.burnt<BURNT) {
+    rammed.health=0.0;
+    for fallen in stage.explode(vehicle){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}
+   }
+  }
   self.interp.host.pull();
   self.interp.host.clock=Some((self.interp.host.hour()+f64::from(dt)*self.interp.host.pace).rem_euclid(86400.0));
   self.attend(dt);
@@ -5744,6 +5841,13 @@ impl Scripts {
    if thing.animation=="getblended"{thing.animation.clear();thing.acting=false;}
   }
   self.interp.host.attack();
+  self.interp.host.tend();
+  for (car,mark) in self.interp.host.drive_by(){
+   let (from,at,weapon)={let stage=&self.interp.host;let Some((Some(from),Some(mark)))=Some((stage.thing(car).map(|car|car.position),stage.thing(mark).map(|mark|mark.position))) else{continue};(from,mark,stage.gun(car))};
+   let Some(weapon)=weapon else{continue};
+   self.interp.host.play(SHOT_SOUND.into(),Some(from),false);
+   self.hit(car,mark,at,PERSON,weapon.power);
+  }
   self.interp.host.scatter();
   self.interp.host.stream(dt.into());
   self.interp.host.hold_up();
@@ -5930,23 +6034,7 @@ impl Scripts {
       // shortcut: so do those of the open side somebody stands at; look for doors and windows once a siege needs them.
       if house!=other{break;}
       // shortcut: every other shot hits, and what the mission answers is not looked at; let some miss once a fight is seen to end too soon.
-      self.ask_mission("OnHit",vec![handle(id),handle(target),Value::vector(at)]);
-      let stage=&mut self.interp.host;
-      match kind {
-       PERSON=>{
-        // The game calls it the final shot, until marksmen have learnt to hit no more than an arm or a leg.
-        let last=stage.thing(id).is_some_and(|marksman|marksman.yours&&marksman.equipment==RIFLE&&!marksman.skills.contains(&3));
-        if stage.harm(target,SHOT,weapon.power,1.0) {
-         if let Some(mark)=stage.thing_mut(target).filter(|_|last){mark.dead=true;}
-         self.ask_mission("OnPersonInjured",vec![handle(target)]);
-        }
-       },
-       _=>{
-        let Some(mark)=stage.thing_mut(target) else{break};
-        mark.health-=weapon.power;
-        if mark.health<=0.0&&kind==VEHICLE{for fallen in stage.explode(target){self.ask_mission("OnPersonInjured",vec![handle(fallen)]);}}
-       },
-      }
+      self.hit(id,target,at,kind,weapon.power);
       break;
      },
      Some(&mut Action::Throw{what,to,power,at,ref mut left})=>{
@@ -6124,6 +6212,7 @@ impl Scripts {
       if name=="EActionScout"{if let Some(house)=stage.thing_mut(target).filter(|house|house.kind==OPEN_HOUSE){house.bare=true;}}
       if busy{break;}
       match name{crowd::ANSWERS=>stage.reply(target),"EActionUse"=>stage.used(target),"EActionNegotiate"=>stage.talked(target),"EActionCheckVictim"=>stage.examined(target),
+       PLANATE=>if let Some(rubble)=stage.thing_mut(target).filter(|rubble|rubble.kind==OBJECT){rubble.hidden=true;stage.changes.push(Change::Hidden(target));},
        "EActionRepair"=>if let Some(car)=stage.thing_mut(target).filter(|car|car.kind==VEHICLE&&car.burnt==0){car.health=car.strength;},_=>{}}
       if name!="EActionDive"{self.tell_done(id,target,name);continue;}
       // A diver finds who sits in the wreck below him. Whom a mission has hidden there it brings up itself.
@@ -6457,6 +6546,7 @@ impl Scripts {
        !target.burning()
       });
       if !out{break;}
+      *stage.merits.entry(id).or_default()+=1;
       if let Some(thing)=stage.thing_mut(id){thing.actions.pop_front();}
      },
      // Cooling has no end of its own; while it lasts its target takes up no heat.
@@ -7519,6 +7609,16 @@ mod tests {
   assert_eq!(stage.entered(),BTreeSet::from([40]));
   assert_eq!((stage.doors(downstairs,[2000.0,0.0,0.0]),stage.doors(downstairs,upstairs),stage.doors(downstairs,[980.0,-20.0,12.0])),
    (vec![[1040.0,0.0,10.0]],vec![[1040.0,0.0,10.0],[1000.0,40.0,300.0]],Vec::new()));
+  // Poison in there gets to who stands outside only once the door is broken open, and round the corner it is as far as through the door.
+  stage.add(Thing::new(60,"barrel","",OBJECT,[1030.0,-45.0,12.0]));
+  stage.thing_mut(60).unwrap().position=downstairs;
+  stage.thing_mut(60).unwrap().taints=Some((6,100.0));
+  for (id,x) in [(51,1060.0),(52,1100.0)]{stage.place(id,[x,0.0,10.0],straight);}
+  let ill=|stage:&mut Stage|{stage.sicken(0.0);[51,52].map(|id|!stage.thing(id).unwrap().tainted.is_empty())};
+  assert_eq!(ill(&mut stage),[false,false]);
+  stage.break_open(40);
+  assert_eq!(ill(&mut stage),[true,false]);
+  stage.thing_mut(60).unwrap().taints=None;
   // The door is in the wall towards +x, which on the flat that is turned looks to +y.
   let mut entrance=|house:u64,args:&[Value]|stage.method(house,"GetEntrancePosition",args).and_then(|place|place.as_vector());
   assert_eq!((entrance(40,&[Value::Int(1)]),entrance(40,&[Value::Int(0),Value::Float(20.0)]),entrance(41,&[Value::Int(1),Value::Float(100.0)])),
@@ -8100,6 +8200,38 @@ mod tests {
   run(&mut scripts,2);
   assert!(scripts.stage().log.iter().any(|line|line=="EActionUse"));
   assert_eq!(scripts.problems,BTreeSet::new());
+ }
+ #[test] fn gangsters_shoot_out_of_a_getaway_car_unless_a_script_forbids_it(){
+  let mut scripts=Scripts::new(Stage::default());
+  let stage=scripts.stage();
+  stage.add(Thing::new(70,"cop","mod:Prototypes/Persons/Police/policeman01.e4p",PERSON,[400.0,0.0,0.0]));
+  stage.add(Thing::new(71,"car","",VEHICLE,[0.0;3]));
+  stage.add(Thing::new(72,"driver","",PERSON,[0.0;3]));
+  stage.thing_mut(70).unwrap().role=SQUAD;
+  stage.thing_mut(72).unwrap().role=GANGSTER_ROLE;
+  stage.board(72,71,true);
+  stage.method(71,"SetVehicleRole",&[Value::Int(GETAWAY)]);
+  stage.method(71,"SetAutoShoot",&[truth(false)]);
+  stage.method(71,"AddRifleToGetawayCar",&[]);
+  scripts.step(0.1);
+  assert!(scripts.stage().thing(70).unwrap().hurt.is_none());
+  scripts.stage().method(71,"SetAutoShoot",&[truth(true)]);
+  scripts.step(0.1);
+  assert!(scripts.stage().thing(70).unwrap().hurt.is_some());
+ }
+ #[test] fn a_doctor_sees_to_who_lies_hurt_beside_him_unasked(){
+  let mut stage=Stage::default();
+  stage.add(Thing::new(1,"","mod:Prototypes/Persons/Ambulance/doctor01.e4p",PERSON,[0.0;3]));
+  stage.add(Thing::new(2,"","",PERSON,[300.0,0.0,0.0]));
+  stage.add(Thing::new(3,"","",PERSON,[2000.0,0.0,0.0]));
+  stage.thing_mut(1).unwrap().role=SQUAD;
+  for id in [2,3]{let hurt=stage.thing_mut(id).unwrap();(hurt.hurt,hurt.life)=(Some(1),500.0);}
+  stage.method(1,"SetAutoHealDistance",&[Value::Float(0.0)]);
+  stage.tend();
+  assert!(stage.thing(1).unwrap().actions.is_empty());
+  stage.method(1,"SetAutoHealDistance",&[Value::Float(500.0)]);
+  stage.tend();
+  assert!(matches!(stage.thing(1).unwrap().actions.back(),Some(Action::Heal{patient:2,..})));
  }
  #[test] fn taxis_and_the_getaway_car_are_no_squad(){
   assert_eq!([0,14,19,24,25,26,29,102].map(serves),[false,true,false,true,false,false,false,true]);
