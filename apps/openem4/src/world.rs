@@ -3557,6 +3557,8 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       gate.is_none_or(|gate|*waited>GATE_WAIT||vehicles.iter().all(|v|{let at=v.unit.place();v.aloft!=(gate.medium==e4m::Medium::Air)||(at[0]-gate.position[0]).hypot(at[1]-gate.position[1])>v.unit.radius()+START_GAP}))
      }).map(|next|coming.remove(next).0);
      for (action,by) in others.into_iter().chain(next) {
+      // Nothing follows the last mission but what the main menu opens with then.
+      let action=if ended&&matches!(action,hud::Action::Next){hud::Action::Menu}else{action};
       match action {
        hud::Action::Told(told)=>if let Some(scripts)=scripts.as_mut().filter(|_|joined.is_none()) {
         if let Some(words)=told.typed{if let Some(dialog)=scripts.stage().desk.dialogs.get_mut(told.number){dialog.write(&told.part,words);}}
