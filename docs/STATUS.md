@@ -258,13 +258,13 @@ A thing can burn at the places its prototype names, each as hot as `materials.xm
 
 After `StartPhysicsEvent` the mission hears back in `OnPhysicsEvent`, counted in thirtieths of a second as a comment in mission 8 has it, and an object whose physics a script switches on is left to its weight. It falls to the ground or, with `SetFloatage`, onto the water, tips over, slides or rolls, and comes to rest, which `IsPhysicsFreezed` tells. Its prototype says what it weighs, how it grips and bounces, and whether it is a box, a ball or a cylinder; its size is that of its model. `ApplyForce` pushes it at a place of the world, and `SetPhysicsVelocity`, `SetPhysicsFriction`, `SetPhysicsStatic`, `GetPhysicsMass`, `GetPhysicsLinearVelocity` and the calls for its position work too.
 
-A force counts as newtons that last a thirtieth of a second. That is concluded from the forces and masses in missions 1, 2, 17 and 20 and was not measured in the game. Bodies touch the ground and the water. Things that are loose from the start, 56 kinds such as pylons, barrels, bicycles and crates, also push each other aside, as if they were balls. Nothing lands on a roof or piles up, and persons and vehicles are not thrown.
+A force counts as newtons that last a thirtieth of a second. That is concluded from the forces and masses in missions 1, 2, 17 and 20 and was not measured in the game. Bodies touch the ground and the water. Things that are loose from the start, 56 kinds such as pylons, barrels, bicycles and crates, also push each other aside and come to lie on each other and on vehicles; take the lowest away and the rest comes down. Only the six directions of their sides are tried for that, so two that pass edge to edge count as one step too near. They fall through roofs, and persons and vehicles are not thrown.
 
 A mission with `OnCollision` hears when one body runs into another or into the ground, and with `OnCheckMoveCollision` when a vehicle runs into a person or another vehicle. Bodies meet as boxes turned the way their models are. A thing whose collision mode is off meets nothing. A driven vehicle shoves loose things aside with its own speed; how hard is a guess. What `OnCheckMoveCollision` answers is not used yet, and the modes that keep bodies apart only in part count as full contact.
 
 ### Paths and hoses
 
-Scripts find the paths of the map by name, ask for their points and the place nearest to a thing, and set a thing on a path, which it then follows to the end, where it leaves the map. A person takes a hose from an engine and couples it at the nearest of the connectors the engine's prototype names, scripts ask what a hose is coupled to and how many hang on a vehicle, and `EnableAutoTarget` has the holder of a coupled hose fight what burns near him.
+Scripts find the paths of the map by name, ask for their points and the place nearest to a thing, and set a thing on a path, which it then follows to the end, where it leaves the map. A person takes a hose from an engine and couples it at the nearest of the connectors the engine's prototype names, scripts ask what a hose is coupled to and how many hang on a vehicle, and `EnableAutoTarget` has the holder of a coupled hose fight what burns near him. The hose lies where he walked with it, and shortens when he comes back the same way; any length will do.
 
 ### Names, places and numbers
 
@@ -468,7 +468,7 @@ In the free play a bank robber stays inside for 15 seconds before he runs. Three
 
 Gangsters open fire on whoever of the squad comes into range, with the power, reach and pace a mission sets for them; a negotiator they spare unless the mission says otherwise. Marksmen, who come with the rifle in hand, draw their pistol or aim and shoot back.
 
-The walls of a house take the shots that come from outside. Who flees runs, on the path the mission has for it, and a negotiator talks to those in a house from in front of it. How much a shot hurts where no mission says so is a guess.
+The walls of a house take the shots that come from outside. A civilian who stands in the line of fire of your people takes the shot, which the game warns of after mission 5; that a gangster's shots are not stopped that way is a guess. Who flees runs, on the path the mission has for it, and a negotiator talks to those in a house from in front of it. How much a shot hurts where no mission says so is a guess.
 
 ### Riots
 
@@ -478,7 +478,7 @@ A marksman with a flash grenade blinds everybody round it who is not of the squa
 
 ### Road blocks and the water cannon
 
-A policeman takes a road block out of a van and rolls it out towards a right click; a car that flees across it cuts its tyres and stands for good, and the mission has whoever is in it go on by foot. It can be picked up again.
+A policeman takes a road block out of a van and rolls it out towards a right click; whoever drives across it cuts the tyres, as the manual says. A car that flees stands for good, and the mission has whoever is in it go on by foot. Your own vehicles drive round it where there is room; one that had to go across needs the repair command before it moves again. The road block can be picked up again.
 
 The player's own vehicles drive over it unharmed, which the texts of the game do not promise. The water cannon of the police, once switched on, turns to the nearest rioter by itself and drives him back; how far it carries is a guess.
 
@@ -518,9 +518,9 @@ First among the maps is "Training", the tutorial of the game: it says at the bot
 
 ### Overview map
 
-At the top right lies the map of the game, with the picture that comes with each map. It shows your vehicles and persons in the colours of their service, the hurt, gangsters on the run, open incidents, landing stages and places for bridges, all with the signs of the game or of the mod. A click or a drag on it moves the camera there. The three eyes keep a view each: a left click keeps the present one or goes back to it, a right click forgets it. The other three buttons hide vehicles, persons or the hurt. Mission 20 changes the picture when the wave has come.
+At the top right lies the map of the game, with the picture that comes with each map. It shows your vehicles and persons in the colours of their service, the hurt, gangsters on the run, what burns and open incidents, all with the signs of the game or of the mod. Landing stages show while a vehicle with a boat is selected, places for bridges while the bridge layer is. What the others of a shared game command has the grey signs. A click or a drag on it moves the camera there, a right click sends who is selected to that place or has the armed command aim at it. The three eyes keep a view each: a left click keeps the present one or goes back to it, a right click forgets it. The other three buttons hide vehicles, persons or the hurt. Mission 20 changes the picture when the wave has come.
 
-The picture covers the outline that stands at the beginning of the map file; laid over the pictures of six maps, the paths run along the streets. The camera stops at that outline too, which is a guess. The game has signs for fires as well, but gives them no size, so they are left out here. That open incidents get the orange sign is a guess.
+The picture covers the outline that stands at the beginning of the map file; laid over the pictures of six maps, the paths run along the streets. The camera stops at that outline too, which is a guess. The game has a button to hide fires too, but left it out of its window, so it only shows where a mod puts it back. That open incidents get the orange sign is a guess.
 
 ### Handbook
 
@@ -545,6 +545,8 @@ The bar has the four services, six groups, the speed of the game, the budget, th
 The window about what is selected shows its picture, how it is and who sits or lies in it. A click on somebody on a seat has them get out once the vehicle stands. Below stand its name, the command it carries out and what it holds, as in the manual: "Schütze - Bewegen - Waffe". On the right is the picture of what a person holds, or for a doctor at work the patient with the line of the heart, how much life is left and whether that is enough for the way to hospital by road or by helicopter. The window stays while nothing is selected; the manual does not say whether the game does the same.
 
 A service opens the list of its vehicles with what one costs to send and how many wait at the station. A left click opens the page about one, with its seats, its tools and who can come along; a right click sends it right away with the usual crew. Where a mod has no picture for the list, the large one stands in with the name below it. A list of more than nine can be searched.
+
+Beside that page stands another with what the vehicle is for, in the words of the game. A right click on a face shows the same for that person, a click on a tool for the tool, and coloured words bring up a hint. It can be shut and is opened again with the button on the page or the picture of the vehicle.
 
 The control display hangs at the top edge, and its handle or Tab pulls it down. In a mission it has four pages: the orders, the tasks with a red or green light, the map of the region with the place of the mission, and the tips of the game. In the free play and with others it has the incidents, each with what it still waits for; a click shows the place. While it is shut, messages run through the line at its lower edge, one after the other. How fast they run is a guess.
 
@@ -626,7 +628,7 @@ A host can set a password. It is never sent itself: the host gives each who conn
 
 Everybody has a selection, a camera and command windows of his own. A vehicle and its crew obey only who called them, as the manual of the original describes it, and the list of vehicles shows the name of their owner. What the map brought, and what belonged to somebody who left, obeys everybody. Orders go to the host, who checks them: the vehicle has to belong to the squad and to nobody else, and has to offer that command at the moment.
 
-T opens a line to write to the others; Enter sends it and Esc drops it. It runs through the line for messages, with the name in front. Vehicles are called to the place one is looking at, for the money everybody shares. Messages of the scripts and what a called vehicle cannot do reach everybody.
+T opens the field to write to the others, with the last six lines below it; Enter sends it and Esc drops it. It runs through the line for messages, with the name in front. Vehicles are called to the place one is looking at, for the money everybody shares. Messages of the scripts and what a called vehicle cannot do reach everybody.
 
 A pause of the host stops the game for all, one of somebody else only opens his window. Saving and loading are left to the host. Vehicles can be bought and sold by everybody, and all are told of it. When the connection breaks, the picture stands still and a line at the bottom says why. The host is then looked for every three seconds, 60 times, and joined again with the same view as soon as he is back. A host who loads a saved game opens it for the others on the same port with the same password, so they find it by themselves. A host who says nothing for 30 seconds counts as gone.
 

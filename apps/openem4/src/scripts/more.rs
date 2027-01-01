@@ -279,10 +279,11 @@ impl Stage {
    },
    // Its way is looked for anew from where it is.
    "PushActionRedirectCar"=>{if let Some(to)=self.goal(id){self.push(id,args.first().map_or(NEW_LIST,Value::int),Action::Move{to,going:false});}return Some(Value::Void);},
-   // shortcut: it goes to where the other one is now; have it follow once one is seen to run after somebody in vain.
    "PushActionMoveFollow"=>{
-    let to=self.thing(id_of(args.get(1))?)?.position;
-    self.push(id,args.first().map_or(APPEND,Value::int),Action::Move{to,going:false});
+    let target=id_of(args.get(1)).filter(|&target|self.thing(target).is_some())?;
+    // One mod gives no distances, as a negative one.
+    let near=args.get(3).or(args.get(2)).map_or(0.0,Value::float);
+    self.push(id,args.first().map_or(APPEND,Value::int),Action::Follow{target,near:if near>0.0{near}else{APART}});
     return Some(Value::Void);
    },
    // shortcut: a jump is a straight way over the edge, without an animation of its own.

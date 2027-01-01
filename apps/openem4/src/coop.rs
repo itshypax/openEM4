@@ -602,7 +602,9 @@ mod tests {
   for (file,text) in [("Data/Maps/m01.e4m","map"),("Data/Specs/x.xml",""),("Data/Maps/m02.e4m","other")]{std::fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();std::fs::write(folder.join(file),text).unwrap();}
   let maps=["m02","m01"].map(|map|folder.join(format!("Data/Maps/{map}.e4m")));
   let mut scripts=Scripts::new(Stage::default());
-  let mut host=Host::open(&maps[1],0,"Rose").unwrap();
+  // Calls come in at a port of the same number, which another program may have taken.
+  let port=(0..50).find_map(|_|{let port=UdpSocket::bind("0.0.0.0:0").ok()?.local_addr().ok()?.port();TcpListener::bind(("0.0.0.0",port)).ok().map(|_|port)}).unwrap();
+  let mut host=Host::open(&maps[1],port,"Rose").unwrap();
   let address=format!("127.0.0.1:{}",host.port);
   assert_eq!(look(&address," Rose",maps.clone()),Ok(maps[1].clone()));
   assert!(look(&address,"Rose",[maps[0].clone()]).is_err());

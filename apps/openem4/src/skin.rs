@@ -104,6 +104,8 @@ type Fields=HashMap<String,String>;
 fn tags(text:&str)->Vec<(String,Fields,bool,bool)>{
  let (mut found,mut rest)=(Vec::new(),text);
  while let Some(at)=rest.find('<') {
+  // The game also leaves things out as in a script.
+  if let Some(off)=rest[..at].find("/*"){rest=rest[off..].find("*/").map_or("",|end|&rest[off+end+2..]);continue;}
   rest=&rest[at+1..];
   if rest.starts_with("!--"){rest=rest.find("-->").map_or("",|end|&rest[end+3..]);continue;}
   let Some(end)=rest.find('>') else{break};
@@ -303,7 +305,7 @@ impl Skin {
  pub fn load(root:&Path)->Skin{
   let file=|name:&str|assets::resolve_game_ref(root,name).and_then(|path|assets::read_text(&path).ok());
   let texts=Self::texts(root);
-  let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("airlift","TransevacMenu/TransEvacMenu.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
+  let mut dialogs=Self::dialogs(root,&texts,&[("navigator","Navigator/navigator.xml"),("browser","VehicleBrowser/VehicleBrowser.xml"),("airlift","TransevacMenu/TransEvacMenu.xml"),("info","VehicleBrowser/VehicleInfo.xml"),("about","VehicleBrowser/AddInfo.xml"),("infobar","InfoBar/infobar.xml"),("radar","radar/radar.xml"),("supervisor","Supervisor/supervisor.xml"),
    ("won","MissionResult/MissionSucceeded.xml"),("lost","MissionResult/MissionFailed.xml"),("finished","MissionResult/FreeplayFinished.xml"),("named","MissionResult/NewHighscore.xml"),("ranks","MissionResult/ShowLocalHighscore.xml"),("control","BaseWindow/basewindow.xml"),("notice","Tutorial/TutorialNotice.xml"),("trade","Freeplay/FreeplayBuySell.xml"),("earning","Freeplay/Earning.xml"),("leave","Freeplay/FreeplayQuit.xml"),("lobby","Multiplayer/lobby.xml"),("turn","Supervisor/mpalarm.xml"),("players","MissionResult/FreeplayMPScore.xml"),("award","Notice/NoticeAwardMP.xml"),DEVICE[0],DEVICE[1],DEVICE[2],DEVICE[6],DEVICE[7]]);
   // The game has the third camera button above the map and not beside the other two.
   if let Some(buttons)=dialogs.get_mut("radar").and_then(|dialog|dialog.inside.iter_mut().find(|item|item.id=="radarbox")) {
@@ -652,12 +654,12 @@ mod tests {
   let texts=HashMap::from([("id_tip".to_string(),"Hinweis".to_string()),("id_price".to_string(),"Preis".to_string())]);
   let sheet=|file:&str|(file=="mod:styles.xml").then(||r#"<stylesheet><define id="big" font="base:Fonts/arial_12_bold" texthalign="center"/></stylesheet>"#.to_string());
   let dialog=read(r#"<?xml version="1.0" ?><dialog id="d" width="300" height="200"><stylesheet file="mod:styles.xml"/>
-   <define id="mine" call="big" textcolor="ff8000:80"/><!-- <button id="old"/> -->
+   <define id="mine" call="big" textcolor="ff8000:80"/><!-- <button id="old"/> -->/*<button id="off"/>*/
    <box id="left" x="10" y="20" width="100" height="50">/* words */
     <ToggleButton id = "go" x="5" y="6" width="45" height="30" tooltip="ID_TIP"><normal image = "a.dds"/><true image="b.dds" call="mine" text="7"/></ToggleButton>
    </box><box id="right"><button id="go" x="1"/><statictext id="price" text="ID_PRICE" call="mine" texthalign="right"/></box></dialog></odd>"#,&sheet,&texts).unwrap();
   assert_eq!((dialog.size,dialog.inside.len()),(vec2(300.0,200.0),2));
-  assert!(dialog.find("old").is_none());
+  assert!(dialog.find("old").or(dialog.find("off")).is_none());
   let go=dialog.find("left/go").unwrap();
   assert_eq!((go.tip.as_str(),go.states.len(),go.states[1].1.text.as_str(),go.states[1].1.letters.capital,go.states[1].1.letters.face),("Hinweis",2,"7",12.0,"bold"));
   assert_eq!(go.states[1].1.colour,Color32::from_rgba_unmultiplied(255,128,0,128));

@@ -671,14 +671,14 @@ dependencies = [
 
 [[package]]
 name = "em4-core"
-version = "0.1.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "em4-formats"
-version = "0.1.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "flate2",
  "serde",
@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "em4-render"
-version = "0.1.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "ash",
  "bytemuck",
@@ -698,14 +698,14 @@ dependencies = [
 
 [[package]]
 name = "em4-script"
-version = "0.1.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "em4-vfs"
-version = "0.1.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "serde",
  "walkdir",
@@ -1667,7 +1667,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openem4"
-version = "0.1.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "blake3",
  "bytemuck",

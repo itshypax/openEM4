@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/em4-core", "crates/em4-vfs", "crates/em4-render", "crates/em4-formats", "crates/em4-script", "apps/openem4"]
 
 [workspace.package]
-version = "0.1.0-dev"
+version = "0.3.0-dev"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/itech2018/openEM4"

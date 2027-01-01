@@ -58,8 +58,23 @@ impl Manual {
   let kind=name.split_once(" (").map_or(name.as_str(),|(kind,_)|kind);
   self.pages.iter().position(|page|page.title.to_lowercase()==name||page.id==kind)
  }
+ /// The title and the text of the page about something.
+ pub fn page(&self,name:&str)->Option<(&str,&str)>{self.find(name).map(|page|(self.pages[page].title.as_str(),self.pages[page].text.as_str()))}
+ /// Writes a page. Words that lead to a hint say it under the pointer; the one that was clicked comes back.
+ pub fn write(&self,ui:&mut egui::Ui,text:&str)->Option<String>{
+  let mut clicked=None;
+  for line in text.lines() {
+   ui.horizontal_wrapped(|ui|{
+    ui.spacing_mut().item_spacing.x=0.0;
+    for (text,hint) in pieces(line) {
+     let Some((id,hint))=hint.and_then(|id|self.hints.get(&id).cloned().map(|hint|(id,hint))) else{ui.label(text);continue};
+     if ui.link(text).on_hover_text(hint).clicked(){clicked=Some(id);}
+    }
+   });
+  }
+  clicked
+ }
  /// Whether there is a page about something, and opens it.
- pub fn knows(&self,name:&str)->bool{self.find(name).is_some()}
  pub fn show(&mut self,name:&str){if let Some(page)=self.find(name){(self.page,self.open,self.hint)=(page,true,None);}}
  /// `about` is the name of what is selected, whose page the key opens.
  pub fn draw(&mut self,ctx:&egui::Context,about:Option<&str>){
@@ -75,15 +90,7 @@ impl Manual {
    if self.page!=before{self.hint=None;}
    ui.separator();
    egui::ScrollArea::vertical().max_height(ctx.screen_rect().height()*0.6).show(ui,|ui|{
-    for line in self.pages[self.page].text.lines() {
-     ui.horizontal_wrapped(|ui|{
-      ui.spacing_mut().item_spacing.x=0.0;
-      for (text,hint) in pieces(line) {
-       let known=hint.filter(|hint|self.hints.contains_key(hint));
-       if known.is_none(){ui.label(text);}else if ui.link(text).clicked(){self.hint=known;}
-      }
-     });
-    }
+    if let Some(hint)=self.write(ui,&self.pages[self.page].text){self.hint=Some(hint);}
     if let Some(hint)=self.hint.as_ref().and_then(|hint|self.hints.get(hint)) {
      ui.separator();
      let (title,text)=hint.split_once('\n').unwrap_or((hint,""));

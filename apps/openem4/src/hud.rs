@@ -29,6 +29,10 @@ const EDGE:f32=14.0;
 /// The list of vehicles: its size, how many it shows, where the first is and how high each. The page about one is beside it.
 const LIST:(egui::Vec2,usize,f32,f32)=(vec2(165.0,598.0),9,14.0,61.0);
 const PAGE:(f32,egui::Vec2)=(160.0,vec2(318.0,475.0));
+/// How large the field is to write to the others in.
+const CHAT:egui::Vec2=vec2(600.0,132.0);
+/// Where the display with more about it is, and how large.
+const ABOUT:(egui::Vec2,egui::Vec2)=(vec2(475.0,0.0),vec2(210.0,475.0));
 /// The buttons for commands there is room for.
 const SLOTS:usize=20;
 const RED:Color32=Color32::from_rgb(235,120,100);
@@ -169,6 +173,8 @@ const SHEETS:[(&str,Option<(Sheet,&str)>,&str);8]=[
 /// `fleet` the folder whose units are listed.
 /// While he `aims`, that vehicle comes with a right click on the place it is to go to.
 pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec<usize>)>,fleet:String,aims:bool,marks:Marks,
+ /// What the display beside the page about a vehicle tells of, how far down it is read, and whether the player wants it.
+ topic:Topic,read:f32,informs:bool,
  /// How many of a vehicle are to come at once.
  pub many:usize,
  /// What the player is writing to the others, while he does.
@@ -203,7 +209,7 @@ pub struct Hud {calling:bool,listed:bool,search:String,staffed:Option<(usize,Vec
 impl Hud {
  /// `calling` opens the list to call vehicles from, for a start with nothing in service.
  pub fn new(calling:bool)->Self{
-  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,chat:None,control:Control::default(),sheet:None,options:None,shelf:None,known:Vec::new(),trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),team:Team::default(),skin:Skin::default(),manual:Manual::default()}
+  Hud{calling,listed:false,search:String::new(),staffed:None,fleet:FLEETS[0].0.into(),aims:false,many:1,topic:Topic::Vehicle,read:0.0,informs:true,chat:None,control:Control::default(),sheet:None,options:None,shelf:None,known:Vec::new(),trade:None,first:0,page:0,gathers:false,folded:[false;2],closed:None,marks:Marks::default(),ranks:Ranks::default(),stand:Stand::Told,title:String::new(),team:Team::default(),skin:Skin::default(),manual:Manual::default()}
  }
  /// Closes the list of vehicles, as missions ask for. A vehicle that waits for its place on the map goes on waiting.
  pub fn close(&mut self){
@@ -222,6 +228,8 @@ impl Hud {
   let (i,counts)=self.staffed.as_ref().filter(|_|self.aims)?;
   Some((*i,crew(catalog.get(*i)?,counts)))
  }
+ /// The place of the map that is under the pointer while it is on the overview map.
+ pub fn charted(&self,chart:&Chart,at:[f32;2])->Option<[f32;2]>{self.marks.under(chart,at.into())}
  pub fn sent(&mut self){self.aims=false;}
  /// Whether the list of vehicles is on the screen, which has the game wait. A scene hides it and has to go on.
  pub fn lists(&self)->bool{self.listed}
@@ -243,11 +251,14 @@ impl Hud {
   // Who learns to fill the seats finds one of each kind on board.
   let (unit,most)=(&view.catalog[i],if view.teaches(){1}else{usize::MAX});
   self.staffed=Some((i,unit.choices.iter().map(|(_,prototype,_)|unit.crew.iter().filter(|rider|*rider==prototype).count().min(most)).collect()));
-  (self.aims,self.many)=(false,1);
+  (self.aims,self.many,self.topic,self.read)=(false,1,Topic::Vehicle,0.0);
   if view.new.contains(&unit.name)&&!self.known.contains(&unit.name){self.known.push(unit.name.clone());}
  }
 }
 
+/// What the display beside the page about a vehicle tells of: the vehicle, one of those who may ride in it or a tool on board.
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum Topic {Vehicle,Rider(usize),Tool(usize)}
 /// The prototypes of so many of each a unit can take along.
 fn crew(unit:&UnitSpec,counts:&[usize])->Vec<String>{
  unit.choices.iter().zip(counts).flat_map(|((_,prototype,_),&count)|std::iter::repeat(prototype.clone()).take(count)).collect()
@@ -422,12 +433,21 @@ impl Hud {
   }
   if windows{self.texts(ctx,view,scale);}
   if let Some(mut text)=self.chat.take() {
-   let entered=egui::Window::new("Nachricht an alle").collapsible(false).resizable(false).anchor(Align2::CENTER_BOTTOM,[0.0,if windows{-BAR.y*scale-60.0}else{-70.0}]).show(ctx,|ui|{
-    let field=ui.add(egui::TextEdit::singleline(&mut text).hint_text("Eingabe sendet, Esc bricht ab").char_limit(crate::coop::LINE).desired_width(420.0));
-    let ended=field.lost_focus();
-    if !ended{field.request_focus();}
-    ended
-   }).and_then(|window|window.inner).unwrap_or(false);
+   let (place,font)=(Rect::from_center_size(pos2(screen.center().x,screen.center().y+132.0*scale),CHAT*scale),egui::FontId::proportional(10.5*scale));
+   let entered=egui::Area::new(egui::Id::new("chat")).fixed_pos(place.min).order(egui::Order::Foreground).show(ctx,|ui|{
+    ui.painter().rect_filled(place,0.0,Color32::from_black_alpha(150));
+    ui.allocate_ui_at_rect(place.shrink(8.0*scale),|ui|{
+     let field=ui.horizontal(|ui|{
+      ui.label(egui::RichText::new(">").font(font.clone()).color(Color32::WHITE));
+      ui.add(egui::TextEdit::singleline(&mut text).frame(false).hint_text("Nachricht an alle, Eingabe sendet, Esc bricht ab").font(font.clone()).text_color(Color32::WHITE).char_limit(crate::coop::LINE).desired_width(f32::INFINITY))
+     }).inner;
+     // The last that was said comes first, below what is written.
+     for line in view.talk.iter().rev().take(6){ui.add(egui::Label::new(egui::RichText::new(line).font(font.clone()).color(Color32::from_gray(210))).truncate());}
+     let ended=field.lost_focus();
+     if !ended{field.request_focus();}
+     ended
+    }).inner
+   }).inner;
    if !entered{self.chat=Some(text);}
    else if ctx.input(|input|input.key_pressed(egui::Key::Enter)){actions.push(Action::Say(text));}
   }
@@ -886,7 +906,7 @@ impl Hud {
    let money=|amount:i64|Show::text(format!("{amount} Credits"));
    if let Some(seat)=number("bntActCrewp") {
     let Some(&c)=riders.get(seat) else{return Show::hidden(true)};
-    return Show{pictures:self.skin.button(ctx,&unit.choices[c].1,"icon"),text:None,tip:Some(format!("{}\nEin Klick lässt den Platz frei.",unit.choices[c].0)),..Show::default()};
+    return Show{pictures:self.skin.button(ctx,&unit.choices[c].1,"icon"),text:None,tip:Some(format!("{}\nEin Klick lässt den Platz frei, ein Rechtsklick sagt mehr.",unit.choices[c].0)),..Show::default()};
    }
    if let Some(c)=number("bntPotCrewp") {
     let Some((name,prototype,price))=unit.choices.get(c) else{return Show::hidden(true)};
@@ -922,7 +942,7 @@ impl Hud {
      _=>format!("{} von {seats} Plätzen besetzt, {cost} Credits",riders.len()),
     }),
     "overlay"=>Show::hidden(ready),
-    "btnInfo"=>Show::hidden(!self.manual.knows(&unit.name)),
+    "btnInfo"=>Show::hidden(self.informs||self.manual.page(&unit.name).is_none()),
     "bmpWndBackground" if trades=>Show{pictures:[self.skin.picture(ctx,"mod:UI/Game/VehicleBrowser/info_background_fp.dds"),None,None],..Show::default()},
     "v_bitmap_p"=>Show::hidden(true),
     _=>Show::default(),
@@ -936,14 +956,16 @@ impl Hud {
    face.fill(ui.painter(),Rect::from_center_size(field.center(),shape),Color32::WHITE);
   });
   let mut open=true;
-  for Click{path,..} in clicks {
+  for Click{path,right} in clicks {
    let name=path.rsplit('/').next().unwrap_or(&path);
    let number=|kind:&str|name.strip_prefix(kind).and_then(|n|n.parse::<usize>().ok());
-   if let Some(&c)=number("bntActCrewp").and_then(|seat|riders.get(seat)){counts[c]=counts[c].saturating_sub(1);}
+   let rider=number("bntActCrewp").and_then(|seat|riders.get(seat).copied()).or(number("bntPotCrewp")).filter(|_|right).map(Topic::Rider);
+   let asked=rider.or(number("bntEquipp").map(Topic::Tool)).or(["btnInfo","btnIcon"].contains(&name).then_some(Topic::Vehicle));
+   if let Some(topic)=asked{(self.topic,self.read,self.informs)=(topic,0.0,true);}
+   else if let Some(&c)=number("bntActCrewp").and_then(|seat|riders.get(seat)){counts[c]=counts[c].saturating_sub(1);}
    else if let Some(count)=number("bntPotCrewp").and_then(|c|counts.get_mut(c)){*count+=1;}
    else{match name {
     "btnCancel"=>open=false,
-    "btnInfo"=>self.manual.show(&unit.name),
     "btnFreeplayBuy"|"btnFreeplaySell" if self.skin.dialog("trade").is_some()=>self.trade=Some((i,name=="btnFreeplayBuy")),
     "btnFreeplayBuy"=>actions.push(Action::Buy(i)),
     "btnFreeplaySell"=>actions.push(Action::Sell(i)),
@@ -954,8 +976,57 @@ impl Hud {
     _=>{},
    }}
   }
+  if self.informs{self.about(ctx,view,unit,scale);}
   if !open{self.aims=false;}
   self.staffed=open.then_some((i,counts));
+ }
+ /// The display beside the page about a vehicle, with what the game says of it, of who rides in it or of a tool.
+ fn about(&mut self,ctx:&egui::Context,view:&View,unit:&UnitSpec,scale:f32){
+  let gear=self.skin.gear(&unit.prototype);
+  let (name,prototype,price,count)=match self.topic {
+   Topic::Vehicle=>(unit.name.as_str(),Some(&unit.prototype),Some(unit.price),view.funds.map(|funds|funds.active(unit))),
+   Topic::Rider(c)=>{let Some((name,prototype,price))=unit.choices.get(c) else{return};(name.as_str(),Some(prototype),Some(*price),None)},
+   Topic::Tool(tool)=>{let Some((name,_))=gear.get(tool) else{return};(name.as_str(),None,None,None)},
+  };
+  let Some((title,text))=self.manual.page(name) else{return};
+  let show=|path:&str|match path.rsplit('/').next().unwrap_or(path) {
+   "textAddInfoName"=>Show::text(title),
+   "textAddInfoPrice"=>Show::text(price.map_or(String::new(),|price|format!("{price} Credits"))),
+   "textAddInfoCounter"=>Show::text(count.map_or(String::new(),|count|count.to_string())),
+   "textAddInfoPriceTitle"=>Show::hidden(price.is_none()),
+   "textAddInfoCounterTitle"=>Show::hidden(count.is_none()),
+   "bmpAddInfoIcon"|"bmpAddInfoModel"|"sliderInfo"=>Show::hidden(true),
+   _=>Show::default(),
+  };
+  let corner=ctx.screen_rect().min+ABOUT.0*scale;
+  let mut read=self.read;
+  let clicks=self.skin.draw(ctx,"about","",corner,ABOUT.1,scale,&show,|ui,window|{
+   let on_screen=|name:&str|window.place(name).map(|place|Rect::from_min_size(corner+place.min.to_vec2()*scale,place.size()*scale));
+   let face=match self.topic{Topic::Tool(tool)=>gear.get(tool).and_then(|tool|self.skin.picture(ctx,&tool.1.to_string_lossy())),_=>prototype.and_then(|prototype|self.skin.face(ctx,prototype,"big",""))};
+   if let Some((field,face))=on_screen("bmpAddInfoIcon").zip(face) {
+    let shape=face.used.size()*(field.size()/face.used.size()).min_elem();
+    face.fill(ui.painter(),Rect::from_center_size(field.center(),shape),Color32::WHITE);
+   }
+   let Some(field)=on_screen("textwindow") else{return};
+   let out=ui.allocate_ui_at_rect(field,|ui|{
+    ui.set_clip_rect(field);
+    ui.style_mut().override_font_id=Some(egui::FontId::proportional(8.5*scale));
+    ui.spacing_mut().item_spacing.y=1.0;
+    egui::ScrollArea::vertical().id_source(name).max_height(field.height()).auto_shrink(false).vertical_scroll_offset(read)
+     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui,|ui|self.manual.write(ui,text))
+   }).inner;
+   read=out.state.offset.y;
+   let last=out.content_size.y-field.height();
+   let Some((bar,item))=on_screen("sliderInfo").zip(window.find("sliderInfo")).filter(|_|last>0.0) else{return};
+   let knob=self.skin.face_of(ctx,item);
+   let size=knob.as_ref().map_or(vec2(8.0,22.0),|knob|knob.used.size())*scale;
+   let (from,way)=(bar.top()+size.y/2.0,bar.height()-size.y);
+   if let Some(at)=ui.interact(bar,ui.id().with("bar"),egui::Sense::click_and_drag()).interact_pointer_pos(){read=((at.y-from)/way).clamp(0.0,1.0)*last;}
+   let place=Rect::from_min_size(pos2(bar.left(),from-size.y/2.0+way*(read/last).min(1.0)),size);
+   match knob{Some(knob)=>knob.fill(ui.painter(),place,Color32::WHITE),None=>{ui.painter().rect_filled(place,2.0,Color32::WHITE);}}
+  });
+  self.read=read;
+  for click in &clicks{match click.path.rsplit('/').next().unwrap_or(""){"btnCloseAddInfo"=>self.informs=false,"btnScrollUp"=>self.read=(self.read-30.0*scale).max(0.0),"btnScrollDown"=>self.read+=30.0*scale,_=>{}}}
  }
 }
 

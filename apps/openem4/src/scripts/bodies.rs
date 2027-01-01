@@ -25,6 +25,9 @@ pub struct Fall {pub speed:[f64;3],spin:[f64;3],
  rests:f64,pub held:bool,pub grip:Option<f64>,
  /// How deep in the ground it was when it was let go, which does not throw it out.
  sunk:Option<f64>,
+ /// What it came to lie on that can be taken away from under it, and where that was.
+ #[serde(default)]
+ on:Option<(u64,[f64;3])>,
  /// Whether it touched the ground or the water in its last step.
  #[serde(skip)]
  touches:bool}
@@ -80,7 +83,28 @@ impl Shape {
   }
  }
  fn centre(&self,at:[f64;3],turn:&[f64;9])->[f64;3]{world(at,turn,self.middle.map(|v|v as f32))}
+ /// Where it can touch what it lies on, which may be smaller than it is: its corners and the middles between them.
+ fn knobs(&self,turn:&[f64;9])->Vec<[f64;3]>{
+  (0..27).filter(|&n|n!=13).map(|n|world([0.0;3],turn,std::array::from_fn(|i|((n/[1,3,9][i]%3-1) as f64*self.half[i]) as f32))).collect()
+ }
 }
+/// How high a box reaches up at a place, if it does there.
+fn top(solid:&Solid,place:[f64;3])->Option<f64>{
+ let (middle,turn,half)=solid;
+ let off=plus(place,*middle,-1.0);
+ let (mut low,mut high)=(f64::MIN,f64::MAX);
+ for i in 0..3 {
+  let (at,rises)=(off[0]*turn[i]+off[1]*turn[3+i],turn[6+i]);
+  if rises.abs()<1e-6{if at.abs()>half[i]{return None;}continue;}
+  let [a,b]=[(-half[i]-at)/rises,(half[i]-at)/rises];
+  (low,high)=(low.max(a.min(b)),high.min(a.max(b)));
+ }
+ (low<=high).then_some(middle[2]+high)
+}
+/// Half of how high a box is as it is turned.
+fn rise(solid:&Solid)->f64{(0..3).map(|i|(solid.1[6+i]*solid.2[i]).abs()).sum()}
+/// How much of the height of what lies below something may sink in and still lie on it, not beside it.
+const LEDGE:f64=0.4;
 fn dot(a:[f64;3],b:[f64;3])->f64{a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
 fn cross(a:[f64;3],b:[f64;3])->[f64;3]{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
 fn plus(a:[f64;3],b:[f64;3],share:f64)->[f64;3]{std::array::from_fn(|i|a[i]+b[i]*share)}
@@ -177,8 +201,11 @@ impl Stage {
   }
  }
  /// Lets things move that were left to their weight, down to the ground or, what is buoyant, onto the water.
- // shortcut: they touch the ground, the water and, as balls beside each other, what else is loose, but neither roofs nor heaps; let them once something has to pile up.
+ // shortcut: they touch the ground, the water, what is loose and vehicles, but fall through roofs; let those hold them once something has to land on one.
  pub(super) fn fall(&mut self,dt:f64){
+  // What something lay on is gone or went away.
+  let hangs=|thing:&Thing|thing.fall.as_ref().filter(|fall|fall.still()&&!fall.held).and_then(|fall|fall.on).is_some_and(|(below,at)|self.thing(below).is_none_or(|below|below.gone||below.hidden||distance(below.position,at)>1.0));
+  for id in self.things.iter().filter(|thing|!thing.gone&&hangs(thing)).map(|thing|thing.id).collect::<Vec<_>>(){if let Some(fall)=self.thing_mut(id).and_then(|thing|thing.fall.as_mut()){fall.wake();}}
   let falling:Vec<(u64,String,bool)>=self.things.iter().filter(|thing|!thing.gone&&!thing.rooted&&thing.fall.as_ref().is_some_and(|fall|!fall.still())).map(|thing|(thing.id,thing.prototype.clone(),thing.kind==PERSON)).collect();
   let steps=(dt/STEP-1e-6).ceil().max(1.0);
   for (id,prototype,person) in falling {
@@ -187,12 +214,18 @@ impl Stage {
    let (floats,sinks,before)=(thing.floats,thing.sinks,(thing.position,thing.rotation));
    let Some(mut fall)=thing.fall.clone() else{continue};
    let (mut at,mut turn)=before;
-   for _ in 0..steps as usize{if !fall.still(){self.tumble(&shape,&mut fall,&mut at,&mut turn,(floats,sinks),dt/steps);}}
+   let under=if person||sinks{Vec::new()}else{self.below(id,at)};
+   for _ in 0..steps as usize{if !fall.still(){self.tumble(&shape,&mut fall,&mut at,&mut turn,(floats,sinks),&under,dt/steps);}}
    if shape.body.movable{self.knock(id,&shape,&mut fall,&mut at,&turn);}
    let Some(thing)=self.thing_mut(id) else{continue};
    (thing.position,thing.rotation,thing.fall)=(at,turn,Some(fall));
    if (at,turn)!=before{self.changes.push(Change::Moved(id));}
   }
+ }
+ /// What is near that something can come to lie on: what is loose itself, and vehicles.
+ fn below(&mut self,id:u64,at:[f64;3])->Vec<(u64,Solid)>{
+  let near:Vec<(u64,String,bool)>=self.things.iter().filter(|thing|thing.id!=id&&thing.solid()&&matches!(thing.kind,OBJECT|VEHICLE)&&!thing.sinks&&distance(at,thing.position)<REACH).map(|thing|(thing.id,thing.prototype.clone(),thing.kind==VEHICLE)).collect();
+  near.into_iter().filter_map(|(other,prototype,vehicle)|(vehicle||self.prototype(&prototype).body.is_some_and(|body|body.movable)).then(||Some((other,self.body(other)?)))?).collect()
  }
  /// Keeps a loose thing out of the others beside it, which take over some of its speed.
  fn knock(&mut self,id:u64,shape:&Shape,fall:&mut Fall,at:&mut [f64;3],turn:&[f64;9]){
@@ -203,7 +236,9 @@ impl Stage {
    let Some(thing)=self.thing_mut(other) else{continue};
    let apart=plus(shape.centre(*at,turn),theirs.centre(thing.position,&thing.rotation),-1.0);
    let (far,wide)=(dot(apart,apart).sqrt(),shape.wide()+theirs.wide());
-   if far>=wide{continue;}
+   let [own,other]=[([0.0;3],*turn,shape.half),([0.0;3],thing.rotation,theirs.half)].map(|solid|rise(&solid));
+   // One of them lies on the other.
+   if far>=wide||apart[2].abs()>own+other-2.0*LEDGE*own.min(other){continue;}
    let flat=apart[0].hypot(apart[1]);
    let way=if flat>1e-3{[apart[0]/flat,apart[1]/flat,0.0]}else{[1.0,0.0,0.0]};
    *at=plus(*at,way,wide-far);
@@ -217,18 +252,21 @@ impl Stage {
   }
  }
  /// One step of one body.
- fn tumble(&self,shape:&Shape,fall:&mut Fall,at:&mut [f64;3],turn:&mut [f64;9],(floats,sinks):(bool,bool),dt:f64){
+ fn tumble(&self,shape:&Shape,fall:&mut Fall,at:&mut [f64;3],turn:&mut [f64;9],(floats,sinks):(bool,bool),under:&[(u64,Solid)],dt:f64){
   let mut centre=shape.centre(*at,turn);
   let (origin,height)=(at[2],centre[2]);
   // What the body meets at a place: the ground, or the water it swims on.
-  let bed=|place:[f64;3]|{
+  let ground=|place:[f64;3]|{
    let ground=self.floor_height(place[0],place[1]).unwrap_or(origin);
    if sinks{ground-ABYSS}else if floats{self.water_level([place[0],place[1],height]).map_or(ground,|level|level.max(ground))}else{ground}
   };
-  let slope=|i:usize|{let mut to=[centre;2];to[0][i]-=METRE/2.0;to[1][i]+=METRE/2.0;(bed(to[0])-bed(to[1]))/METRE};
+  let props=|place:[f64;3]|under.iter().filter_map(|(id,solid)|{let top=top(solid,place)?;(place[2]>top-2.0*LEDGE*rise(solid)).then_some((top,*id))}).max_by(|a,b|a.0.total_cmp(&b.0));
+  let bed=|place:[f64;3]|{let ground=ground(place);props(place).map_or(ground,|prop|prop.0.max(ground))};
+  // What lies on something else lies on its level top.
+  let slope=|i:usize|{let mut to=[centre;2];to[0][i]-=METRE/2.0;to[1][i]+=METRE/2.0;(ground(to[0])-ground(to[1]))/METRE};
   let up=[slope(0),slope(1),1.0];
   let up=up.map(|n|n/dot(up,up).sqrt());
-  let arms=|turn:&[f64;9]|shape.arms(turn,up);
+  let arms=|turn:&[f64;9]|{let mut arms=shape.arms(turn,up);if !under.is_empty()&&shape.round==Round::Box{arms.extend(shape.knobs(turn));}arms};
   let depth=|centre:[f64;3],arm:[f64;3]|{let place=plus(centre,arm,1.0);bed(place)-place[2]};
   let sunk=*fall.sunk.get_or_insert_with(||arms(turn).into_iter().map(|arm|depth(centre,arm)).fold(0.0,f64::max));
   fall.speed[2]-=PHYSICS.1*dt;
@@ -273,6 +311,7 @@ impl Stage {
   let quiet=deepest>-1.0&&dot(fall.speed,fall.speed).sqrt()<STILL.0&&dot(fall.spin,fall.spin).sqrt()<STILL.1;
   fall.rests=if quiet{fall.rests+dt}else{0.0};
   if fall.still(){(fall.speed,fall.spin)=([0.0;3],[0.0;3]);}
+  fall.on=arms(turn).into_iter().filter_map(|arm|{let place=plus(centre,arm,1.0);props(place).filter(|prop|prop.0-place[2]>-1.0&&prop.0>ground(place))}).next().and_then(|prop|Some((prop.1,self.thing(prop.1)?.position)));
   let middle=shape.centre([0.0;3],turn);
   *at=plus(centre,middle,-1.0);
  }
@@ -316,7 +355,7 @@ mod tests {
   // Eight units down to every sixty-four.
   let mut stage=field(|x,_|32512+1024-128*x as u16);
   put(&mut stage,1,[10.0,30.0,10.0],3,[-150.0,0.0,60.0]);
-  put(&mut stage,2,[10.0,30.0,10.0],1,[-150.0,0.0,60.0]);
+  put(&mut stage,2,[10.0,30.0,10.0],1,[-150.0,90.0,60.0]);
   let ways=[1,2].map(|id|{for _ in 0..60{stage.fall(1.0/30.0);}stage.thing(id).unwrap().position[0]+150.0});
   assert!(ways[0]>40.0&&ways[1].abs()<15.0,"{ways:?}");
  }
@@ -326,6 +365,15 @@ mod tests {
   stage.method(1,"SetPhysicsVelocity",&[200.0,0.0,0.0].map(Value::Float));
   let (first,second)=(rest(&mut stage,1).0,rest(&mut stage,2).0);
   assert!(second[0]>20.0&&second[0]-first[0]>19.0,"{first:?} {second:?}");
+ }
+ #[test] fn boxes_lie_on_each_other_and_come_down_when_the_lowest_goes(){
+  let mut stage=field(|_,_|32512);
+  for (id,half,z) in [(1,20.0,20.0),(2,15.0,58.0),(3,30.0,120.0)]{put(&mut stage,id,[half,half,half],1,[id as f64,0.0,z]);}
+  let heights=[1,2,3].map(|id|rest(&mut stage,id).0[2]);
+  assert!([20.0,55.0,100.0].iter().zip(heights).all(|(want,got)|(want-got).abs()<1.0),"{heights:?}");
+  stage.thing_mut(1).unwrap().gone=true;
+  let heights=[2,3].map(|id|rest(&mut stage,id).0[2]);
+  assert!([15.0,60.0].iter().zip(heights).all(|(want,got)|(want-got).abs()<1.0),"{heights:?}");
  }
  #[test] fn boxes_meet_as_they_are_turned(){
   let (sin,cos)=std::f64::consts::FRAC_PI_4.sin_cos();

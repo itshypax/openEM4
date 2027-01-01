@@ -8,19 +8,19 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 
 ## Progress
 
-**94 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 8 of these 10 are done.
+**95 %** of the way to 1.0, estimated by the work that is left, as of 1 January 2027. The [roadmap](docs/ROADMAP.md) has the milestones. 100 % is the game as it was. The newer look comes on top as up to 10 % extra and can be switched off with F8; about 8 of these 10 are done.
 
-<img src="docs/progress/90.svg" width="640" alt="">
+<img src="docs/progress/95.svg" width="640" alt="">
 
 | Area | Progress | |
 |---|---|--:|
 | [Maps, models, textures, water](#maps-models-textures-water) | <img src="docs/progress/95.svg" width="300" alt=""> | **97 %** |
-| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **91 %** |
-| [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **90 %** |
-| [Script API for mods](#script-api-for-mods) | <img src="docs/progress/90.svg" width="300" alt=""> | **93 %** |
+| [Vehicles, pathfinding, traffic](#vehicles-pathfinding-traffic) | <img src="docs/progress/90.svg" width="300" alt=""> | **92 %** |
+| [Persons](#persons) | <img src="docs/progress/90.svg" width="300" alt=""> | **91 %** |
+| [Script API for mods](#script-api-for-mods) | <img src="docs/progress/95.svg" width="300" alt=""> | **96 %** |
 | [Incidents: fire, medical, police, technical rescue](#incidents) | <img src="docs/progress/95.svg" width="300" alt=""> | **98 %** |
 | [Menus, sound, radio, saving](#menus-sound-radio-saving) | <img src="docs/progress/95.svg" width="300" alt=""> | **99 %** |
-| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/90.svg" width="300" alt=""> | **93 %** |
+| [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/90.svg" width="300" alt=""> | **94 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through. Between them comes the city with its goals, purchases and courses; nobody has played that part through yet.
 - **Free play:** incidents happen by the lists of the game and are cleared up afterwards, on both maps, as the endless game or as the challenge with its list of the best.
@@ -73,12 +73,13 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 
 | Works | Missing or open |
 |---|---|
-| All 4882 scripts of the game and 42 mods parse; the free play of 46 mod maps ran a minute each without stopping | 36 names that mods use do nothing yet, among them check boxes in windows of their own |
+| All 4882 scripts of the game and 42 mods parse; the free play of 46 mod maps ran a minute each without stopping | Of the names that mods call only misspelt ones are left without an effect. That each does just what it does in the game was not compared |
 | Commands with their icons, targets, priorities and pointers, and windows of a mod's own that can be clicked and written in | Several of the windows were seen in pictures only, nobody has played with them |
 | Several that are selected get the buttons they share; buttons in groups show one for the group | Whether the selection ends after every command is unclear |
 | Action lists, triggers, timers, objectives and briefings; things that show another model, such as a broken window | |
 | English texts where a mod has no German ones | |
-| Fleet, dispatch desks, alarm and radio status of AUBPlus | Things fall, tip over and roll, but do not pile up |
+| Fleet, dispatch desks, alarm and radio status of AUBPlus | |
+| Loose things fall, tip over, roll and come to lie on each other | They fall through roofs |
 
 ### Incidents
 
@@ -88,7 +89,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Treatment, triage, stretcher and the drive to hospital; who gets no help in time dies and can be brought back for a short while | How fast health goes outside the free play and how often that works are guesses |
 | Trapped people, crashes, trees and derailed trams | A blast throws loose things but breaks no walls or windows |
 | Hazardous materials with suits and decontamination; walls of houses keep them and a blast out | They get through a door that was broken open, but not through windows |
-| Gangsters, marksmen, riots, road blocks and water cannon | Vehicles that blow up keep their looks |
+| Gangsters, marksmen, riots and water cannon; civilians in the line of fire are hit, and a road block cuts the tyres of whoever drives over it | Vehicles that blow up keep their looks |
 | Scenes, budget, rating and awards of the campaign | |
 | Transport plane the player loads before missions 17, 18 and `d01` to `d03` | What is on board at first is a guess |
 | City between the missions: goals, vehicles and courses to buy, missions started from the map of the region | What most courses do is a guess |
@@ -98,7 +99,7 @@ The short version. [docs/STATUS.md](docs/STATUS.md) describes every point in ful
 | Works | Missing or open |
 |---|---|
 | Main menu of the game with its pages for campaign, mods, saved games, settings and credits; maps load behind it before the click | |
-| Windows of the game, drawn from its own files or those of the mod: the control display with orders, tasks or incidents, buying and selling, the town's money, leaving the free play, the map of the region and tips, the line messages run through, commands, crew, vehicle lists, overview map and the main menu over a game that waits | The rating of a mission has a window of openEM4 in the frame of the game. Where the windows go on a wide screen is a guess |
+| Windows of the game, drawn from its own files or those of the mod: the control display with orders, tasks or incidents, buying and selling, the town's money, leaving the free play, the map of the region and tips, the line messages run through, commands, crew, vehicle lists, the page with what a vehicle, a person or a tool can do, overview map and the main menu over a game that waits | The rating of a mission has a window of openEM4 in the frame of the game. Where the windows go on a wide screen is a guess |
 | Game speed up to three times, and six groups of units; the game waits while the list of vehicles is open | |
 | Three levels of difficulty | How much more money the easy one gives is a guess |
 | The settings of the game with its four tabs, for the game, the picture, the sound and the name in a game together | The rows for voice control are left out |
@@ -169,7 +170,7 @@ Files of the game and of mods are only read. Won missions, settings, saved games
 | F6 | Open and close the handbook, at the page about what is selected |
 | F5, F9 | Save, load the last saved game |
 | F8 | Switch between the look of the game and the newer one |
-| Click on the overview map | Show that place |
+| Click on the overview map | Show that place; a right click sends who is selected there |
 | Esc | Open the main menu while the game waits; skip a film |
 
 In the editor:

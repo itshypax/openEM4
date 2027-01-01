@@ -27,7 +27,7 @@ pub struct Chart {sheet:Option<TextureHandle>,pictures:HashMap<String,TextureHan
 impl Chart {
  pub fn new(ctx:&egui::Context,root:&Path,map:&Path,bounds:[[f32;2];2])->Chart{
   let mut pictures=HashMap::new();
-  for name in ["amb_p","amb_v","fir_p","fir_v","pol_p","pol_v","tec_p","tec_v","fleeing","injured","point","tfmbpoint","frgrbpoint"] {
+  for name in ["amb_p","amb_v","fir_p","fir_v","pol_p","pol_v","tec_p","tec_v","fleeing","injured","fire","teammate_person","teammate_vehicle","point","tfmbpoint","frgrbpoint"] {
    for ending in ["tga","dds"] {
     let file=assets::resolve_game_ref(root,&format!("UI/Game/radar/e3gui_radar_map_{name}_nos3tc.{ending}"));
     if let Some(picture)=file.and_then(|path|load(ctx,&path)){pictures.insert(name.to_string(),picture);break;}
@@ -56,12 +56,18 @@ impl Chart {
 pub const WINDOW:Vec2=vec2(246.0,202.0);
 const FOLD:f32=187.0;
 /// The buttons that hide what is on the map, by the ends of their names.
-const HIDES:[(&str,&str);3]=[("vehicles","Fahrzeuge"),("men","Personal"),("injuries","Verletzte")];
+const HIDES:[(&str,&str);4]=[("vehicles","Fahrzeuge"),("men","Personal"),("injuries","Verletzte"),("fires","Brände")];
 
 /// What the player set on the overview map: the views he keeps, what he does not want to see, and whether it is folded away.
 #[derive(Default)]
-pub struct Marks {looks:[Option<Look>;3],hides:[bool;3],pub folded:bool}
+pub struct Marks {looks:[Option<Look>;3],hides:[bool;4],pub folded:bool,
+ /// Where the map was drawn last, and how large.
+ field:std::cell::Cell<Option<(Rect,f32)>>}
 impl Marks {
+ /// The place of the map that a place on the screen shows, for orders given on it.
+ pub fn under(&self,chart:&Chart,at:Pos2)->Option<[f32;2]>{
+  self.field.get().filter(|(field,_)|!self.folded&&field.contains(at)).map(|(field,scale)|chart.from((at-field.min)/scale))
+ }
  /// Draws the map in the upper right corner and says where the player wants to look now.
  pub fn draw(&mut self,ctx:&egui::Context,skin:&Skin,scale:f32,chart:&Chart,signs:&[(&'static str,[f32;2])],incidents:impl Iterator<Item=[f32;2]>,look:Look)->Option<Look>{
   let mut wanted=None;
@@ -73,7 +79,7 @@ impl Marks {
     return Show{pictures:set,tip:Some(if kept.1{"Linksklick springt zu diesem Blick, Rechtsklick vergisst ihn."}else{"Merkt sich den jetzigen Blick."}.into()),..Show::default()};
    }
    if let Some(i)=HIDES.iter().position(|(what,_)|name.strip_prefix("radar_")==Some(what)){return Show{on:!self.hides[i],tip:Some(format!("{} {}",HIDES[i].1,if self.hides[i]{"zeigen"}else{"ausblenden"})),..Show::default()};}
-   Show::hidden(match name{"btnOpen"=>!self.folded,"btnClose"=>self.folded,"radar_map_button"|"radar_fires"|"radar_clip"|"radar_map"=>true,_=>false})
+   Show::hidden(match name{"btnOpen"=>!self.folded,"btnClose"=>self.folded,"radar_map_button"|"radar_clip"|"radar_map"=>true,_=>false})
   };
   let clicks=skin.draw(ctx,"radar","radarbox",corner,WINDOW,scale,&show,|ui,window|{
    let Some(field)=window.place("radar_map").map(|place|Rect::from_min_size(corner+place.min.to_vec2()*scale,SHEET*scale)) else{return};
@@ -90,6 +96,7 @@ impl Marks {
  }
  fn map(&self,ui:&mut egui::Ui,field:Rect,scale:f32,chart:&Chart,signs:&[(&'static str,[f32;2])],incidents:impl Iterator<Item=[f32;2]>,look:Look)->Option<Look>{
   let whole=Rect::from_min_max(Pos2::ZERO,pos2(1.0,1.0));
+  self.field.set(Some((field,scale)));
   let response=ui.interact(field,ui.id().with("map"),egui::Sense::click_and_drag());
   let painter=ui.painter().with_clip_rect(field);
   painter.rect_filled(field,0.0,egui::Color32::from_rgb(20,40,55));
@@ -101,7 +108,7 @@ impl Marks {
   let put=|name:&str,at:[f32;2],tint|if let Some(picture)=chart.pictures.get(name){painter.image(picture.id(),Rect::from_center_size(place(at),picture.size_vec2()*scale),whole,tint);};
   for at in incidents{put("point",at,egui::Color32::from_rgb(255,176,0));}
   for &(name,at) in signs {
-   let group=if name.ends_with("_v"){0}else if name.ends_with("_p"){1}else if name=="injured"{2}else{3};
+   let group=if name.ends_with("_v")||name=="teammate_vehicle"{0}else if name.ends_with("_p")||name=="teammate_person"{1}else if name=="injured"{2}else if name=="fire"{3}else{4};
    if !self.hides.get(group).is_some_and(|&hidden|hidden){put(name,at,egui::Color32::WHITE);}
   }
   if let Some(view)=chart.pictures.get("e3gui_view_nos3tc") {
@@ -111,7 +118,7 @@ impl Marks {
    wedge.rotate(egui::emath::Rot2::from_angle(look.yaw.sin().atan2(-look.yaw.cos())),place(look.at));
    painter.add(wedge);
   }
-  let at=response.interact_pointer_pos().filter(|_|response.is_pointer_button_down_on()||response.clicked())?;
+  let at=response.interact_pointer_pos().filter(|_|response.is_pointer_button_down_on()&&ui.input(|input|input.pointer.primary_down())||response.clicked())?;
   Some(Look{at:chart.from((field.clamp(at)-field.min)/scale),..look})
  }
 }

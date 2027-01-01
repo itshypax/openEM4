@@ -488,6 +488,8 @@ fn strip(a:[f32;3],b:[f32;3],side:[f32;3])->Mat4{
  [row(std::array::from_fn(|i|(b[i]-a[i])/2.0),0.0),row(side,0.0),[0.0,0.0,1.0,0.0],row(std::array::from_fn(|i|(a[i]+b[i])/2.0),1.0)]
 }
 
+/// From how high above the ground an order on the overview map looks for what it means.
+const SKY:f32=5000.0;
 /// The keys scripts ask for, by the call they do it with.
 // shortcut: that Alt is the priority key is a guess, scripts only show that it is neither Ctrl nor Shift; correct it once somebody tries it in the game.
 /// The same for the buttons of the mouse.
@@ -786,8 +788,8 @@ fn seen(layer:&Layer,much:u8)->bool{match much{0=>layer.additive&&!layer.haze,1=
 const FIRES:u32=16;
 /// How often the pointer asks what an order would do, in seconds.
 const POINTING:f32=0.1;
-/// How many hoses are drawn at once.
-const BANDS:usize=32;
+/// How many stretches of hoses are drawn at once.
+const BANDS:usize=256;
 /// The same for ropes, and how thick one is to each side.
 const ROPES:usize=8;
 const ROPE:f32=1.2;
@@ -1447,6 +1449,13 @@ fn order(grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:us
  stop_short(grid,&mut route,from,nose);
  vehicles[index].unit.send(route);
  vehicles[index].job=incidents.iter().map(|i|i.position).find(|p|(p[0]-goal[0]).hypot(p[1]-goal[1])<=game::WORK_RADIUS);
+}
+/// The ground as the player's vehicles see it, who keep off the road blocks that lie there.
+fn skirting<'a>(grid:&'a Grid,spikes:&[[f32;2]])->std::borrow::Cow<'a,Grid>{
+ if spikes.is_empty(){return std::borrow::Cow::Borrowed(grid);}
+ let mut grid=grid.clone();
+ for &p in spikes{grid.block_disc(p,nav::CELL*nav::CLEARANCE as f32);}
+ std::borrow::Cow::Owned(grid)
 }
 /// Has the player's vehicle drive there, or the host if it is him who has the game.
 fn drive(joined:&mut Option<Joined>,grid:&Grid,incidents:&[game::Incident],vehicles:&mut [Vehicle],index:usize,to:[f32;2]){
@@ -2566,7 +2575,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
  if let Some(scripts)=&mut scripts{assets::train(&mut catalog,&schools,&scripts.stage().freeplay.levels);}
  // How many goals of the city were reached when it was last saved.
  let mut reached=scripts.as_mut().map_or(0,|scripts|scripts.stage().reached());
- // shortcut: a hose is a straight grey band on the ground; lay it around corners once it matters where it lies.
+ // A hose is a grey band on the ground.
  let mut water=Vec::new();
  for (colour,half,lift) in [([150u8,150,140],4.0,[4.0,4.0])] {
   let texture=renderer.add_texture(2,2,&[colour[0],colour[1],colour[2],255].repeat(4))?;
@@ -2850,7 +2859,11 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let over=overlay.context.layer_id_at(egui::pos2(cursor.0 as f32/scale,cursor.1 as f32/scale)).is_some_and(|layer|layer.order!=egui::Order::Background);
      let pressed=state==ElementState::Pressed&&!used&&!over;
      let (w,h)=renderer.size();
-     let (origin,direction)=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
+     let mut ray=camera.ray([(cursor.0/w as f64*2.0-1.0) as f32,(1.0-cursor.1/h as f64*2.0) as f32],renderer.aspect());
+     // A right click on the overview map counts for the place it shows.
+     let charted=hud.charted(&chart,[cursor.0 as f32/scale,cursor.1 as f32/scale]).filter(|_|over&&button==MouseButton::Right);
+     if let Some([x,y])=charted{ray=([x,y,surface_z(&map,&grid,x,y)+SKY],[0.0,0.0,-1.0]);}
+     let (origin,direction)=ray;
      if let Some((editor,scripts))=editor.as_mut().zip(scripts.as_mut()).filter(|_|button==MouseButton::Left) {
       if pressed{let height=|x:f32,y:f32|surface_z(&map,&grid,x,y);editor.press(scripts.stage(),&map,[cursor.0 as f32/scale,cursor.1 as f32/scale],(origin,direction),ground_hit(map.half_extent(),height,origin,direction),height);}
       else if state==ElementState::Released{editor.release(scripts.stage(),&map);}
@@ -2877,7 +2890,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       },
       MouseButton::Right=>{
        // A right click is an order to the selected vehicle or person; dragging with the button held turns the camera.
-       if pressed{right_press=Some(cursor);}
+       if pressed||charted.is_some()&&state==ElementState::Pressed{right_press=Some(cursor);}
        else if let Some(start)=right_press.take() {
         let sight=Sight{map:&map,grid:&grid,vehicles:&vehicles,figures:&figures,placed:&placed,props:&props,selected,person};
         let goal=sight.goal(scripts.as_mut(),armed.as_deref(),origin,direction).filter(|_|(cursor.0-start.0).hypot(cursor.1-start.1)<5.0);
@@ -3044,7 +3057,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
        }
       }
       sign_age+=dt;
-      if sign_age>0.25{(signs,sign_age)=(scripts.stage().signs(),0.0);}
+      if sign_age>0.25{
+       let chosen:Vec<u64>=also.iter().copied().chain(person).chain(selected.and_then(|i|vehicles[i].thing)).collect();
+       (signs,sign_age)=(scripts.stage().signs(&chosen,&theirs),0.0);
+      }
       if let Some(file)=scripts.stage().radar.clone().filter(|file|chart.other.as_ref()!=Some(file)){chart.swap(&overlay.context,&loader.root,&file);}
       offer_age+=dt;
       if chosen!=offered{armed=None;scripts.stage().desk.gear=false;}
@@ -3126,7 +3142,10 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
          (Some(i),_,Some(to))=>{
           // The lines of a map are drawn to be driven as they are.
           let line=scripts.stage().thing(id).filter(|thing|thing.line().is_some()).map(|thing|(thing.way(),thing.on_rails()));
-          if let Some((line,rails))=line{vehicles[i].unit.set_off(line,rails);}else{order(&grid,&incidents,&mut vehicles,i,to);}
+          if let Some((line,rails))=line{vehicles[i].unit.set_off(line,rails);}else{
+           let spikes=if scripts.stage().thing(id).is_some_and(Thing::yours){scripts.stage().spikes(f64::from(nav::CELL))}else{Vec::new()};
+           order(&skirting(&grid,&spikes),&incidents,&mut vehicles,i,to);
+          }
           vehicles[i].sent=true;
          },
          (Some(i),_,None)=>vehicles[i].unit.send(Vec::new()),
@@ -4293,6 +4312,12 @@ mod tests {
   assert!(vehicles[0].unit.speed==0.0&&vehicles[0].unit.moving());
   assert!(drive(&grid,&mut vehicles,30.0));
   assert!(!vehicles[0].unit.moving()&&vehicles[0].unit.place()[0]>950.0);
+ }
+ #[test] fn road_blocks_are_driven_round(){
+  let grid=Grid::new([2000.0,2000.0]);
+  let strip:Vec<[f32;2]>=(0..16).map(|i|[0.0,i as f32*32.0-250.0]).collect();
+  let way=|grid:&Grid|grid.path([-800.0,0.0],[800.0,0.0]).unwrap();
+  assert_eq!((way(&skirting(&grid,&[])).len(),way(&skirting(&grid,&strip)).len()>1),(1,true));
  }
  #[test] fn a_vehicle_stops_before_its_nose_is_in_a_wall(){
   let mut grid=Grid::new([2048.0,2048.0]);
