@@ -2744,7 +2744,7 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
       return;
      }
      let closes=pressed&&code==KeyCode::Escape&&hud.dismiss();
-     if pressed&&code==KeyCode::Escape&&!paused&&!closes{hud.menu(scripts.as_mut().is_some_and(|scripts|scripts.outcome.is_none()&&scripts.stage().freeplay.runs()));}
+     if pressed&&code==KeyCode::Escape&&!paused&&!closes{hud.menu(scripts.as_mut().is_some_and(|scripts|scripts.outcome.is_none()&&{let play=&scripts.stage().freeplay;play.runs&&play.city.is_none()}));}
      if pressed&&!closes&&matches!(code,KeyCode::Escape|KeyCode::KeyP){resume(&mut paused,&mut fresh,&mut scripts);}
      if pressed&&code==KeyCode::Tab{if fresh{resume(&mut paused,&mut fresh,&mut scripts);}else{hud.control.toggle();}}
      // The manual has the police before the ambulances, the bar after them.
@@ -3675,6 +3675,9 @@ pub fn run(map_path:&Path,options:Options)->Result<(),Box<dyn Error>>{
      let sky=renderer.weather;
      renderer.sun=(sun,hard*(1.0-0.8*sky.rain.max(sky.fog).max(sky.snow).min(1.0)));
      renderer.ground=camera.target[2];
+     // In a scene the camera has it already. What the player looks at stays, so that nothing is clicked beside.
+     let mut camera=camera;
+     if let Some(stage)=scripts.as_mut().map(|scripts|scripts.stage()).filter(|stage|!stage.film.steers()){for (at,off) in camera.target.iter_mut().zip(stage.film.tremor(stage.seconds())){*at+=off;}}
      let shown=renderer.render(camera.view_proj(renderer.aspect()),camera.eye(),camera.ahead(),|device,queue,encoder,frame|overlay.paint(&drawn,size,device,queue,encoder,frame));
      match shown {
       Ok(())=>{},

@@ -1128,6 +1128,9 @@ pub struct Stage {
  /// What the player reads for the units of the game, by their prototypes.
  #[serde(skip)]
  pub labels:HashMap<String,String>,
+ /// Who comes as somebody else half of the time, see `assets::others`.
+ #[serde(skip)]
+ others:HashMap<String,String>,
  /// Script objects with the name their constructor gave to `CommandScript`.
  #[serde(skip)]
  named:Vec<(Value,String)>,
@@ -3242,6 +3245,11 @@ impl Stage {
  }
  /// What a vehicle has loaded.
  fn cargo(&self,id:u64)->Option<u64>{self.thing(id)?.cargo.filter(|&load|self.thing(load).is_some())}
+ /// The prototype somebody called comes as.
+ fn called(&mut self,prototype:&str)->String{
+  let Some(other)=self.others.get(&prototype.to_lowercase()).cloned() else{return prototype.into()};
+  if self.freeplay.random()<0.5{other}else{prototype.into()}
+ }
  /// Puts a vehicle on the map with its crew on its seats.
  fn bring(&mut self,unit:&assets::UnitSpec,position:[f64;3],rotation:[f64;9])->u64{
   let id=self.next_id;
@@ -3253,7 +3261,7 @@ impl Stage {
   self.add(vehicle);
   for prototype in &unit.crew {
    let person=self.next_id;
-   let mut rider=Thing::new(person,"Unnamed",prototype,PERSON,position);
+   let mut rider=Thing::new(person,"Unnamed",&self.called(prototype),PERSON,position);
    rider.inside=Some(id);
    rider.skills=unit.skills.get(prototype).cloned().unwrap_or_default();
    self.add(rider);
@@ -5244,6 +5252,7 @@ impl Scripts {
    }
   }
   scripts.interp.host.labels=assets::labels(root);
+  scripts.interp.host.others=assets::others(root);
   // A mod's script replaces the game's script of the same name.
   let mut commands=BTreeMap::new();
   for base in bases.iter().flatten() {
@@ -5519,7 +5528,7 @@ impl Scripts {
    }else{
     let id=stage.next_id;
     let prototype=unit.crew.first().unwrap_or(&unit.prototype);
-    let mut person=Thing::new(id,"Unnamed",prototype,PERSON,position);
+    let mut person=Thing::new(id,"Unnamed",&stage.called(prototype),PERSON,position);
     (person.rotation,person.skills)=(rotation,unit.skills.get(prototype).cloned().unwrap_or_default());
     stage.add(person);
     if stage.handles_dogs(id) {

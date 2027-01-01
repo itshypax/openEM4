@@ -131,8 +131,12 @@ impl Film {
  /// What the camera shows now, with the shaking of the ground.
  pub fn seen(&self,now:f64)->View{
   let mut view=self.view;
-  if now<self.shake.0{for (eye,pace) in view.eye.iter_mut().zip([31.0,37.0,43.0]){*eye+=((now*pace).sin()*self.shake.1) as f32;}}
+  for (eye,off) in view.eye.iter_mut().zip(self.tremor(now)){*eye+=off;}
   view
+ }
+ /// How far the shaking of the ground moves the camera now.
+ pub fn tremor(&self,now:f64)->[f32;3]{
+  if now<self.shake.0{[31.0,37.0,43.0].map(|pace|((now*pace).sin()*self.shake.1) as f32)}else{[0.0;3]}
  }
 }
 

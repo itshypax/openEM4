@@ -312,6 +312,10 @@ In the free play of the game things go wrong by themselves, as described below. 
 
 The challenge works with the same sum. Each minute brings up to 500 points, fewer the nearer the sum is to the limit. The limit grows with time, so more goes wrong at once, and when the sum is 550 above it the challenge is lost. Then the windows of the game show the points, ask for a name and list the ten best on this computer. A challenge cannot be saved. That the file counts 30 ticks a second is a guess. With nobody helping, 3 of 10 runs of 20 minutes were lost, two of them to a fire that ran along fences and hedges.
 
+What is over is cleared up as `cleanup` in the files of the free play says. After 5 to 10 minutes the dead and burnt-out cars of others are taken away, what burnt is whole again and felled trees stand, as long as none of your units and no fire is near: 20 m for the dead and the cars, 100 m for what burnt, 8 m and 50 m for a tree. That the distances are meant so is a guess. Things that were dragged somewhere stay there, and what `deleteobject` and `sliceablecar` are for is not known.
+
+An earthquake shakes the camera for 10 seconds, sets one to three houses on fire and hurts about six people, both numbers by half more or fewer.
+
 In AUBPlus the mod's own call manager does that: the shift starts, calls come in, and when an alarmed vehicle arrives the mod sets up the scene, for an oil spill a vehicle, the oil and a witness.
 
 ### Oil spill
@@ -441,6 +445,8 @@ Up on a roof or a platform a person walks over what one can stand on there: roun
 The rescue helicopter hovers over a roof, takes people up on the rope and sets them down where it lands.
 
 ### Choosing a crew
+
+Half of the doctors and policemen you call are women, at each level of training. The unit files name both; the share is a guess.
 
 Divers come if you choose them: next to a vehicle in the list to call one from, `Besatzung` lets you put together who rides in it from those its unit file names, as many as it seats.
 

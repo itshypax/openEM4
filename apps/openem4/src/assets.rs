@@ -417,14 +417,18 @@ pub fn single_animations(root:&Path)->HashSet<String>{
 fn single(text:&str)->HashSet<String>{
  text.match_indices("<animation ").filter(|&(at,_)|attribute(text,at,"animation","mode")==Some("0")).filter_map(|(at,_)|attribute(text,at,"animation","name")).map(str::to_lowercase).collect()
 }
-/// A kind of person: the id of its unit, the folder that is under, and its prototypes for each level of training.
-pub struct School{id:String,group:String,ranks:Vec<String>}
+/// A kind of person: the id of its unit, the folder that is under, its prototypes for each level of training, and the
+/// other one each of them comes as just as well.
+pub struct School{id:String,group:String,ranks:Vec<String>,others:Vec<(String,String)>}
+/// Who comes as somebody else half of the time, by the prototype in small letters: the doctor and the policeman of the game are women as well.
+pub fn others(root:&Path)->HashMap<String,String>{schools(root).into_iter().flat_map(|school|school.others).map(|(one,other)|(one.to_lowercase(),other)).collect()}
 pub fn schools(root:&Path)->Vec<School>{
  [Some(root.to_path_buf()),base_data(root)].into_iter().flatten().map(|data|sheets(&data,"Personnel").into_iter().filter_map(|(unit,text)|{
   let text=text?;
   let list=text.split_once("<prototypes>")?.1.split("</prototypes>").next()?;
   let ranks:Vec<String>=list.match_indices("<prototype ").filter_map(|(at,_)|attribute(list,at,"prototype","name")).map(str::to_string).collect();
-  Some(School{id:attribute(&text,0,"unit","id")?.into(),group:unit.parent()?.file_name()?.to_string_lossy().into_owned(),ranks})
+  let others=list.match_indices("<prototype ").filter_map(|(at,_)|Some((attribute(list,at,"prototype","name")?.to_string(),attribute(list,at,"prototype","alternative").filter(|other|!other.is_empty())?.to_string()))).collect();
+  Some(School{id:attribute(&text,0,"unit","id")?.into(),group:unit.parent()?.file_name()?.to_string_lossy().into_owned(),ranks,others})
  }).collect::<Vec<_>>()).find(|found|!found.is_empty()).unwrap_or_default()
 }
 /// The folders of the services that learn something together, by what the campaign calls them. All others are single units.
@@ -478,7 +482,7 @@ pub fn labels(root:&Path)->HashMap<String,String>{
  // Whoever has learnt something looks different but is called the same.
  for school in schools(root) {
   let Some(label)=school.ranks.iter().find_map(|rank|labels.get(&rank.to_lowercase())).cloned() else{continue};
-  for rank in &school.ranks{labels.entry(rank.to_lowercase()).or_insert_with(||label.clone());}
+  for rank in school.ranks.iter().chain(school.others.iter().map(|other|&other.1)){labels.entry(rank.to_lowercase()).or_insert_with(||label.clone());}
  }
  labels
 }
@@ -698,7 +702,7 @@ mod tests {
  }
  use super::*;
  #[test] fn training_puts_others_into_the_vehicles_of_a_service(){
-  let school=|id:&str,group:&str|School{id:id.into(),group:group.into(),ranks:["plain","plain","coat","coat2"].map(|rank|format!("{id}_{rank}")).to_vec()};
+  let school=|id:&str,group:&str|School{id:id.into(),group:group.into(),ranks:["plain","plain","coat","coat2"].map(|rank|format!("{id}_{rank}")).to_vec(),others:Vec::new()};
   let schools=[school("FM","Fire Department"),school("SHOOTER","Police")];
   let mut catalog=[UnitSpec{crew:vec!["FM_plain".into(),"dog".into()],choices:vec![("Mann".into(),"FM_plain".into(),5)],..UnitSpec::default()},UnitSpec{crew:vec!["SHOOTER_plain".into()],..UnitSpec::default()}];
   let learnt=[("FIRE DEPT".to_string(),1),("FIRE DEPT".to_string(),2)];
@@ -859,7 +863,7 @@ mod tests {
   fs::create_dir_all(base.join("Data/Lang/de")).unwrap();
   fs::write(base.join("Data/Lang/de/infotexts.xml"),"<strings><string name=\"ID_NAME_ITW\">Intensivtransportwagen</string><string name=\"ID_NAME_DIVER\">Taucher</string></strings>").unwrap();
   for (id,file) in [("DOCTOR","doctor_m"),("PARAMEDICS","medic"),("DIVER","diver")] {
-   unit(&format!("Data/Units/Personnel/Ambulance/{id}"),&format!("<unit id=\"{id}\"><freeplay><prototypes><prototype name=\"mod:p/{file}.e4p\" level=\"0\"/><prototype name=\"mod:p/up.e4p\" level=\"2\"/></prototypes><price value=\"25\"/></freeplay></unit>"));
+   unit(&format!("Data/Units/Personnel/Ambulance/{id}"),&format!("<unit id=\"{id}\"><freeplay><prototypes><prototype name=\"mod:p/{file}.e4p\" alternative=\"{}\" level=\"0\"/><prototype name=\"mod:p/up.e4p\" level=\"2\"/></prototypes><price value=\"25\"/></freeplay></unit>",if id=="DOCTOR"{"mod:p/doctor_f.e4p"}else{""}));
   }
   unit("Data/Units/Vehicles/Ambulance/040ITW","<unit id=\"ITW\"><freeplay><prototype name=\"mod:a/itw.e4p\" /><price value=\"6000\" /><space value=\"3\" /><loadspace value=\"9\" /><personnel>
     <unit id=\"DIVER\" /><unit id=\"DOCTOR\"><defaultcount value = \"1\" /></unit><unit id=\"PARAMEDICS\">\r\n<defaultcount value=\"1\" /></unit></personnel></freeplay></unit>");
@@ -870,6 +874,8 @@ mod tests {
   assert_eq!(chosen.sending(&chosen.crew),6075);
   assert_eq!(units(&base.join("Data")).into_iter().map(|unit|(unit.crew,unit.places)).collect::<Vec<_>>(),
    [(["doctor_m","medic","doctor_m"].map(|file|format!("mod:p/{file}.e4p")).to_vec(),[3,9]),(vec![],[0,0])]);
+  assert_eq!(others(&base.join("Data")),HashMap::from([("mod:p/doctor_m.e4p".to_string(),"mod:p/doctor_f.e4p".to_string())]));
+  assert_eq!(labels(&base.join("Data")).get("mod:p/doctor_f.e4p").map(String::as_str),Some("DOCTOR"));
   fs::remove_dir_all(base).unwrap();
  }
  #[test] fn work_for_all_cores_comes_back_in_order(){

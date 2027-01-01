@@ -23,7 +23,7 @@ A 64-bit engine in Rust and wgpu that plays the content of Emergency 4 (911: Fir
 | [Multiplayer, editor](#multiplayer-editor) | <img src="docs/progress/85.svg" width="300" alt=""> | **86 %** |
 
 - **Campaign:** all 20 missions and the maps `d01` to `d03` can be won. So far only a test program without a window has played them through. Between them comes the city with its goals, purchases and courses; nobody has played that part through yet.
-- **Free play:** incidents happen by the lists of the game, on both maps, as the endless game or as the challenge with its list of the best.
+- **Free play:** incidents happen by the lists of the game and are cleared up afterwards, on both maps, as the endless game or as the challenge with its list of the best.
 - **Multiplayer:** up to seven others join a running game over the network and command the same vehicles.
 - **Editor:** every map can be opened, changed and saved as a map of your own.
 - **AUBPlus:** its calls come in and set up their scenes. Sixteen of its 22 fire calls end, eleven kinds of road accident and all thirteen calls with hazardous materials.

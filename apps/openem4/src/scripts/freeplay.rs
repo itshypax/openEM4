@@ -256,6 +256,11 @@ pub struct FreePlay {
  /// The vehicles the map has standing about.
  cars:Vec<u64>,
  litter:Vec<(f64,Vec<u64>)>,
+ /// How the map is put in order again, and when each thing is due for that.
+ #[serde(default)]
+ tidy:Option<Tidy>,
+ #[serde(default)]
+ dues:HashMap<u64,f64>,
  /// From which second of the day on how often each of the events comes, as a share of its rate.
  hours:Vec<(f64,Vec<(usize,f64)>)>,
  /// The sounds of the weather that play, by their files.
@@ -294,12 +299,23 @@ pub struct FreePlay {
 /// that grows with each tick, how far beyond it the challenge is lost, and the points for a minute of it when all is well.
 #[derive(Serialize,Deserialize)]
 struct Rating {limits:[f64;3],grows:f64,beyond:f64,pace:f64,weights:Vec<(String,f64)>}
+/// What `cleanup` says: the least and the longest wait, and how far away the units of the player and every fire have to be
+/// before a dead person, a wreck or something burnt out is seen to. For a felled tree the two distances differ.
+#[derive(Serialize,Deserialize)]
+struct Tidy {wait:[f64;2],dead:f64,wreck:f64,burnt:f64,tree:[f64;2]}
+impl Tidy {
+ fn read(plain:&str)->Option<Tidy>{
+  let text=plain.split_once("<cleanup>")?.1.split("</cleanup>").next()?;
+  let of=|tag:&str,key:&str|assets::attribute(text,text.find(&format!("<{tag}"))?,tag,key)?.trim().parse::<f64>().ok();
+  let metres=|tag:&str,key:&str|of(tag,key).map_or(0.0,|far|far*METRE);
+  Some(Tidy{wait:[of("wait","min")?,of("wait","max")?],dead:metres("killedperson","safetyradius"),wreck:metres("deletewreck","safetyradius"),burnt:metres("unburnobject","safetyradius"),
+   tree:[metres("choppedtree","safetyradius_nopeople"),metres("choppedtree","safetyradius_nofire")]})
+ }
+}
 /// How many ticks the game counts in a second.
 // shortcut: taken from the forces of scripts, which are for a thirtieth of a second; time the challenge of the game to check it.
 const TICKS:f64=30.0;
 impl FreePlay {
- /// Whether this is a free play and not a mission or the city of the campaign.
- pub fn runs(&self)->bool{self.city.is_none()&&!self.rates.is_empty()}
  /// Reads the file of the events.
  pub(super) fn read(text:&str)->FreePlay{
   let plain=plain(text);
@@ -314,6 +330,7 @@ impl FreePlay {
    play.rating=Some(Rating{limits,grows:usual("TimeFactor"),beyond:usual("ChallengeAbortRatingDifference"),pace:usual("InitialScorePerMinute"),weights});
   }
   play.last=play.between-number(&plain,"InitialEventWaitDuration").unwrap_or(5.0);
+  play.tidy=Tidy::read(&plain);
   let factor=number(&plain,"GlobalEventFrequencyFactor").unwrap_or(1.0);
   for (index,(name,..)) in EVENTS.iter().enumerate() {
    // The city of the campaign has some that leave the houses or the water alone.
@@ -946,8 +963,12 @@ impl Stage {
     things.extend(lit);
    },
    Kind::Quake=>{
-    for _ in 0..2{things.extend(self.burn(|thing|thing.kind==HOUSE));}
-    for _ in 0..5 {
+    let [long,strong]=[("CameraShakeDuration",10.0),("CameraShakeStrength",30.0)].map(|(name,usual)|self.freeplay.fact(&format!("EFPEarthquake.{name}"),usual));
+    self.film.shake(long,strong,self.seconds);
+    // The file has the numbers with half as many more or fewer.
+    let [houses,hurt]=[("AverageNumberOfBurningHouses",2.0),("AverageNumberOfInjuredPersons",5.0)].map(|(name,usual)|(self.freeplay.fact(&format!("EFPEarthquake.{name}"),usual)*(0.5+self.freeplay.random())).round() as usize);
+    for _ in 0..houses{things.extend(self.burn(|thing|thing.kind==HOUSE));}
+    for _ in 0..hurt {
      let Some(who)=self.freeplay.pick(&self.passers().into_iter().filter(|who|!things.contains(who)).collect::<Vec<_>>()) else{break};
      self.strike(who,self.freeplay.bleeding);
      things.push(who);
@@ -1352,6 +1373,40 @@ impl Stage {
   for id in gone.into_iter().flat_map(|litter:(f64,Vec<u64>)|litter.1) {
    if let Some(thing)=self.thing_mut(id){thing.hidden=true;self.changes.push(Change::Hidden(id));}
   }
+  self.clear_up();
+ }
+ /// Has the map be as it was where nobody has anything to do any more: the dead and the wrecks go, what burnt is whole
+ /// again and felled trees stand.
+ // shortcut: the files only give the distances; that they are kept from units and fires is a guess.
+ fn clear_up(&mut self){
+  let Some(tidy)=self.freeplay.tidy.take() else{return};
+  let (now,mut dues)=(self.seconds,std::mem::take(&mut self.freeplay.dues));
+  let untidy=|thing:&Thing|->Option<[f64;2]>{
+   if thing.hidden||thing.burning()||thing.carried()||thing.inside.is_some()||thing.house.is_some()||self.freeplay.involved(thing.id){return None;}
+   match thing.kind {
+    PERSON=>thing.dead.then_some([tidy.dead;2]),
+    VEHICLE=>(thing.burnt==BURNT&&!thing.yours).then_some([tidy.wreck;2]),
+    OBJECT|HOUSE|OPEN_HOUSE if thing.burnt>0=>Some([tidy.burnt;2]),
+    OBJECT if thing.animation=="slice"&&thing.flags.get(&CUTTABLE)==Some(&false)=>Some(tidy.tree),
+    _=>None,
+   }
+  };
+  let found:Vec<(u64,[f64;3],[f64;2])>=self.things().filter_map(|thing|Some((thing.id,thing.position,untidy(thing)?))).collect();
+  dues.retain(|id,_|found.iter().any(|found|found.0==*id));
+  for (id,at,[units,fires]) in found {
+   let due=match dues.get(&id){Some(&due)=>due,None=>{let due=now+tidy.wait[0]+(tidy.wait[1]-tidy.wait[0])*self.freeplay.random();dues.insert(id,due);due}};
+   if now<due||self.things().any(|other|other.id!=id&&!other.hidden&&(other.burning()&&distance(at,other.position)<fires||other.yours&&!other.dead&&other.inside.is_none()&&distance(at,other.position)<units)){continue;}
+   let Some(thing)=self.thing_mut(id) else{continue};
+   if matches!(thing.kind,PERSON|VEHICLE) {
+    thing.gone=true;
+    self.changes.push(Change::Deleted(id));
+   }else {
+    if thing.burnt>0{thing.spent.fill(0.0);(thing.burnt,thing.effect)=(0,None);}else{thing.animation.clear();thing.flags.remove(&CUTTABLE);}
+    self.changes.push(Change::Child(id));
+   }
+   dues.remove(&id);
+  }
+  (self.freeplay.tidy,self.freeplay.dues)=(Some(tidy),dues);
  }
 }
 
@@ -1454,6 +1509,40 @@ mod tests {
   stage.seconds+=LITTER;
   stage.look_after();
   assert!(stage.thing(4).unwrap().hidden&&stage.happen(event("EFPEventCarAccident")).is_none());
+ }
+ #[test] fn a_doctor_is_a_woman_as_often_as_a_man(){
+  let mut stage=stage();
+  stage.others.insert("doctor_m".into(),"doctor_f".into());
+  let unit=assets::UnitSpec{crew:vec!["Doctor_m".into();200],skills:HashMap::from([("Doctor_m".to_string(),vec![1])]),..Default::default()};
+  stage.bring(&unit,[0.0;3],[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]);
+  let women:Vec<&Thing>=stage.things().filter(|thing|thing.prototype=="doctor_f").collect();
+  assert!((70..130).contains(&women.len())&&women.iter().all(|woman|woman.skills==[1]));
+ }
+ #[test] fn the_map_is_put_in_order_where_nobody_has_anything_to_do(){
+  let rules=r#"<p><cleanup><wait min="300.0" max="600.0"/><choppedtree safetyradius_nopeople="8.0" safetyradius_nofire="50.0"/><killedperson safetyradius="20.0"/><deletewreck safetyradius="20.0"/><unburnobject safetyradius="100.0"/></cleanup></p>"#;
+  let mut stage=stage();
+  stage.play_events(FreePlay::read(rules));
+  {let dead=stage.thing_mut(1).unwrap();dead.fall(3);dead.dead=true;}
+  {let wreck=stage.thing_mut(3).unwrap();wreck.burnt=BURNT;}
+  {let bin=stage.thing_mut(4).unwrap();bin.burnt=BURNT;bin.spent=vec![9.0];}
+  stage.add(Thing::new(30,"Unnamed","mod:Prototypes/Objects/Trees/oak.e4p",OBJECT,[20000.0,0.0,0.0]));
+  {let tree=stage.thing_mut(30).unwrap();tree.animation="slice".into();tree.flags.insert(CUTTABLE,false);}
+  // Somebody of the player's stands by the dead one.
+  let mut medic=Thing::new(31,"Unnamed","",PERSON,[100.0,0.0,0.0]);
+  medic.yours=true;
+  stage.add(medic);
+  let state=|stage:&Stage|(stage.things().any(|thing|thing.id==1),stage.things().any(|thing|thing.id==3),stage.thing(4).unwrap().burnt==0,stage.thing(30).unwrap().animation.is_empty());
+  stage.clear_up();
+  stage.seconds+=299.0;
+  stage.clear_up();
+  assert_eq!(state(&stage),(true,true,false,false));
+  stage.seconds+=302.0;
+  stage.clear_up();
+  assert_eq!(state(&stage),(true,false,true,true));
+  assert_eq!(stage.thing(4).unwrap().spent,[0.0]);
+  stage.thing_mut(31).unwrap().position[0]=2000.0;
+  stage.clear_up();
+  assert!(!state(&stage).0&&stage.freeplay.dues.is_empty());
  }
  /// A stage with somebody for an event, whom the list of the game asks to have others near him.
  fn crowded()->Stage{
