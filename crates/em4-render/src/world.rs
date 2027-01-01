@@ -255,6 +255,9 @@ pub struct WorldRenderer {
  pub night:f32,
  /// For how many seconds the water has run.
  pub flow:f32,
+ /// How bright the picture is under the windows, of 1 and between a half and one and a half.
+ pub brightness:f32,
+ evener:Option<wgpu::RenderPipeline>,
  /// The lights that move about, those that count most first.
  pub spots:Vec<Spot>,
  textures:Vec<Texture>,models:Vec<Model>,clouds:Vec<Cloud>,
@@ -394,6 +397,17 @@ impl Shade {
   Self{halo,depth,both,scene,open,picture}
  }
 }
+/// What makes the picture brighter or darker by a factor, of which the constant for the blending is all but a half.
+fn evener(device:&wgpu::Device,format:wgpu::TextureFormat)->wgpu::RenderPipeline{
+ let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("brightness shader"),source:wgpu::ShaderSource::Wgsl(include_str!("world.wgsl").into())});
+ let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("brightness"),bind_group_layouts:&[],push_constant_ranges:&[]});
+ let blend=wgpu::BlendComponent{src_factor:wgpu::BlendFactor::Dst,dst_factor:wgpu::BlendFactor::Constant,operation:wgpu::BlendOperation::Add};
+ device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("brightness"),layout:Some(&layout),
+  vertex:wgpu::VertexState{module:&shader,entry_point:"vs_screen",buffers:&[],compilation_options:Default::default()},
+  fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_even",compilation_options:Default::default(),
+   targets:&[Some(wgpu::ColorTargetState{format,blend:Some(wgpu::BlendState{color:blend,alpha:blend}),write_mask:wgpu::ColorWrites::COLOR})]}),
+  primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None})
+}
 /// What makes the glow: the bright parts of the picture, those half as large, those of twice the size on top, and all of it over the picture.
 fn halo(device:&wgpu::Device,format:wgpu::TextureFormat,camera:&wgpu::BindGroupLayout)->[wgpu::RenderPipeline;4]{
  let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("halo shader"),source:wgpu::ShaderSource::Wgsl(include_str!("world.wgsl").into())});
@@ -443,7 +457,7 @@ fn pipelines(device:&wgpu::Device,format:wgpu::TextureFormat,[camera,plain,shine
  let [_,_,scene]=shade_layouts(device);
  let pipeline=|label:&str,group:&wgpu::BindGroupLayout,vs:&str,fs:&str,buffers:&[wgpu::VertexBufferLayout],blend:wgpu::BlendState,depth_write:bool|{
   let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some(label),
-   bind_group_layouts:&[camera,group,&scene][..if fs=="fs_river"{3}else{2}],push_constant_ranges:&[]});
+   bind_group_layouts:&[camera,group,&scene][..if fs=="fs_river"||fs.ends_with("_soft"){3}else{2}],push_constant_ranges:&[]});
   device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some(label),layout:Some(&layout),
    vertex:wgpu::VertexState{module:&shader,entry_point:vs,buffers,compilation_options:Default::default()},
    fragment:Some(wgpu::FragmentState{module:&shader,entry_point:fs,compilation_options:Default::default(),
@@ -466,8 +480,8 @@ fn pipelines(device:&wgpu::Device,format:wgpu::TextureFormat,[camera,plain,shine
   src_factor:wgpu::BlendFactor::Dst,dst_factor:wgpu::BlendFactor::One,operation:wgpu::BlendOperation::Add}},false);
  let lamp=pipeline("lit windows",plain,"vs_model","fs_lamp",&model_buffers,light(false),false);
  let terrain=pipeline("terrain",floor,"vs_terrain","fs_terrain",&terrain_buffers,wgpu::BlendState::REPLACE,true);
- let smoke=pipeline("covering particles",plain,"vs_particle","fs_particle",&particle_buffers,wgpu::BlendState::ALPHA_BLENDING,false);
- let fire=pipeline("glowing particles",plain,"vs_particle","fs_flame",&particle_buffers,light(true),false);
+ let smoke=pipeline("covering particles",plain,"vs_particle",if samples>1{"fs_particle_soft"}else{"fs_particle"},&particle_buffers,wgpu::BlendState::ALPHA_BLENDING,false);
+ let fire=pipeline("glowing particles",plain,"vs_particle",if samples>1{"fs_flame_soft"}else{"fs_flame"},&particle_buffers,light(true),false);
  let haze=pipeline("hot air",shine,"vs_particle","fs_haze",&particle_buffers,wgpu::BlendState{alpha:keep,..wgpu::BlendState::ALPHA_BLENDING},false);
  let fall=pipeline("rain and snow",plain,"vs_fall","fs_fall",&[],wgpu::BlendState::ALPHA_BLENDING,false);
  // Shadows take no colour, and only what has holes needs its picture.
@@ -516,11 +530,11 @@ impl WorldRenderer {
   let camera_bind=camera_group(&gpu,&camera_layout,[&camera_buffer,&night_buffer],&lamps,&beam,[&shadow,&above,&high]);
   let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,
    mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,
-   anisotropy_clamp:8,..Default::default()});
+   anisotropy_clamp:16,..Default::default()});
   let (depth,behind)=(screen_view(device,&gpu.config,DEPTH,1),behind(device,&gpu.config,false));
   let pipes=pipelines(device,gpu.config.format,[&camera_layout,&texture_layout,&shiny_layout,&floor_layout],1).0;
   Ok(Self{pipes,modern:None,shadow,above,high,night_buffer,sources:Vec::new(),flames:Vec::new(),airy:false,sun:(SUN,0.0),ground:0.0,gpu,depth,behind,camera_buffer,camera_layout,camera_bind,lamps,beam,terrain_params:[1.0;4],texture_layout,shiny_layout,floor_layout,sampler,
-   night:0.0,flow:0.0,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),air:None,runs:Vec::new(),terrain:None,uploads:Uploads::default()})
+   night:0.0,flow:0.0,brightness:1.0,evener:None,spots:Vec::new(),waiting:0,shelf:Default::default(),shared:None,weather:Weather::default(),light:std::array::from_fn(|step|[0.5+0.5*(step as f32/(STEPS-1) as f32*2.0-1.0).max(0.0);4]),textures:Vec::new(),models:Vec::new(),clouds:Vec::new(),air:None,runs:Vec::new(),terrain:None,uploads:Uploads::default()})
  }
  pub fn aspect(&self)->f32{self.gpu.config.width as f32/self.gpu.config.height.max(1) as f32}
  pub fn size(&self)->(u32,u32){(self.gpu.config.width,self.gpu.config.height)}
@@ -581,7 +595,7 @@ impl WorldRenderer {
     wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(blocks*8),rows_per_image:Some(blocks)},wgpu::Extent3d{width:side,height:side,depth_or_array_layers:layers});
   }
   let view=texture.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::D2Array),..Default::default()});
-  let clamp=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,anisotropy_clamp:8,..Default::default()});
+  let clamp=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,anisotropy_clamp:16,..Default::default()});
   let mut room=[0u32;FLOOR_CELLS];
   room[..floor.cells.len()].copy_from_slice(floor.cells);
   let cells=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("floor cells"),contents:bytemuck::cast_slice(&room),usage:wgpu::BufferUsages::UNIFORM});
@@ -946,6 +960,7 @@ impl WorldRenderer {
     pass.set_vertex_buffer(0,buffer.slice(..));
     for (c,range) in air {
      pass.set_pipeline(if c.air==Air::Covers{&self.pipes.smoke}else{&self.pipes.fire});
+     if let Some(modern)=&self.modern{pass.set_bind_group(2,&modern.shade.scene,&[]);}
      pass.set_bind_group(1,&self.textures[c.texture.0].bind,&[]);
      pass.draw(0..6,range);
     }
@@ -992,6 +1007,16 @@ impl WorldRenderer {
     pass.set_bind_group(1,&halo[from].1,&[]);
     pass.draw(0..3,0..1);
    }
+  }
+  if (self.brightness-1.0).abs()>0.001 {
+   let pipeline=self.evener.get_or_insert_with(||evener(&self.gpu.device,self.gpu.config.format));
+   let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("brightness pass"),
+    color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],
+    depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+   let rest=f64::from(self.brightness)-0.5;
+   pass.set_pipeline(pipeline);
+   pass.set_blend_constant(wgpu::Color{r:rest,g:rest,b:rest,a:rest});
+   pass.draw(0..3,0..1);
   }
   overlay(&self.gpu.device,&self.gpu.queue,&mut encoder,&view);
   self.gpu.queue.submit([copies,encoder.finish()]);

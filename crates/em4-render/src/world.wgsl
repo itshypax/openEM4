@@ -321,6 +321,8 @@ fn ripples(at: vec2<f32>, away: f32) -> vec3<f32> {
 @vertex fn vs_screen(@builtin(vertex_index) corner: u32) -> @builtin(position) vec4<f32> {
  return vec4<f32>(f32(corner & 1u) * 4.0 - 1.0, f32(corner >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
+// How bright the player wants the picture: what is there counts half, and the blending adds the rest.
+@fragment fn fs_even() -> @location(0) vec4<f32> { return vec4<f32>(0.5); }
 // The glow around what is bright: its light is made half as large again and again, and on the way back each size is added to the next.
 fn blurred(at: vec2<f32>, by: f32) -> vec3<f32> {
  let pixel = 1.0 / vec2<f32>(textureDimensions(color_texture));
@@ -490,12 +492,24 @@ struct ParticleOut { @builtin(position) position: vec4<f32>, @location(0) uv: ve
  out.tint = v.tint;
  return out;
 }
-@fragment fn fs_particle(v: ParticleOut) -> @location(0) vec4<f32> {
+fn smoke(v: ParticleOut) -> vec4<f32> {
  let color = textureSample(color_texture, color_sampler, v.uv) * v.tint;
  return vec4<f32>(fogged(v.position, color.rgb * day()), color.a);
 }
-@fragment fn fs_flame(v: ParticleOut) -> @location(0) vec4<f32> {
- return textureSample(color_texture, color_sampler, v.uv) * v.tint * left(v.position);
+fn flame(v: ParticleOut) -> vec4<f32> { return textureSample(color_texture, color_sampler, v.uv) * v.tint * left(v.position); }
+@fragment fn fs_particle(v: ParticleOut) -> @location(0) vec4<f32> { return smoke(v); }
+@fragment fn fs_flame(v: ParticleOut) -> @location(0) vec4<f32> { return flame(v); }
+
+// Smoke and fire of the newer look: a square that cuts through a wall or the ground fades before it gets there.
+const SOFT: f32 = 50.0;
+fn clear_of(position: vec4<f32>) -> f32 {
+ return clamp((textureLoad(scene_open, vec2<i32>(position.xy * 0.5), 0).g - 1.0 / position.w) / SOFT, 0.0, 1.0);
+}
+@fragment fn fs_particle_soft(v: ParticleOut) -> @location(0) vec4<f32> {
+ return smoke(v) * vec4<f32>(1.0, 1.0, 1.0, clear_of(v.position));
+}
+@fragment fn fs_flame_soft(v: ParticleOut) -> @location(0) vec4<f32> {
+ return flame(v) * vec4<f32>(1.0, 1.0, 1.0, clear_of(v.position));
 }
 
 // Hot air. Its picture has no colour, only an alpha that says how dense the air is, and light is bent where that changes.
