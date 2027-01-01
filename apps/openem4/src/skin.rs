@@ -69,7 +69,9 @@ impl Type {
 pub fn write(painter:&egui::Painter,text:&str,field:Rect,align:Align2,scale:f32){Type::of("arial_8_bold",1.0,0.0).write(painter,text,field,align,false,scale,Color32::WHITE);}
 /// How an item looks, by itself or in one of the states of a button.
 #[derive(Clone,Debug,PartialEq)]
-struct Look{image:String,tint:Color32,text:String,align:Align2,letters:Type,colour:Color32,
+struct Look{image:String,
+ /// How much of the picture belongs to it, from its upper left corner.
+ cut:Vec2,tint:Color32,text:String,align:Align2,letters:Type,colour:Color32,
  /// How much of the field stays free of text: left, top, right and bottom.
  margin:[f32;4]}
 /// One entry of a dialog file. Its place is that inside the one it lies in.
@@ -149,7 +151,8 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
   let font=has("font").to_lowercase();
   let written=has("text");
   let margin=["left","top","right","bottom"].map(|side|has(&format!("textmargin{side}")).parse().unwrap_or(0.0));
-  Look{image:has("image").into(),tint:colour(has("imagecolor")).unwrap_or(Color32::WHITE),
+  let cut=|key:&str|has(key).parse().ok().filter(|&size:&f32|size>0.0).unwrap_or(4096.0);
+  Look{image:has("image").into(),cut:vec2(cut("imagewidth"),cut("imageheight")),tint:colour(has("imagecolor")).unwrap_or(Color32::WHITE),
    text:if let Some(text)=texts.get(&written.to_lowercase()){text.clone()}else if written.starts_with("ID_")||written.starts_with('('){String::new()}else{written.into()},
    align:Align2([match has("texthalign"){"right"=>Align::Max,"center"|""=>Align::Center,_=>Align::Min},match has("textvalign"){"bottom"=>Align::Max,"center"|""=>Align::Center,_=>Align::Min}]),
    letters:Type::of(&font,has("textheight").parse().unwrap_or(1.0),has("charspacev").parse().unwrap_or(0.0)),colour:colour(has("textcolor")).or_else(||colour(has("color"))).unwrap_or(Color32::WHITE),margin}
@@ -178,7 +181,7 @@ pub fn read(text:&str,sheet:&dyn Fn(&str)->Option<String>,texts:&HashMap<String,
      if look.image.is_empty(){look.image=inner.look.image.clone();}
      if look.text.is_empty()&&!inner.look.text.is_empty() {
       let right=parent.size.x-inner.at.x-inner.size.x;
-      look=Look{image:look.image,tint:look.tint,margin:[inner.at.x,inner.at.y,right,0.0],..inner.look};
+      look=Look{image:look.image,cut:look.cut,tint:look.tint,margin:[inner.at.x,inner.at.y,right,0.0],..inner.look};
      }
     }
     parent.states.push((item.kind,look));
@@ -413,7 +416,8 @@ impl Skin {
  }
  /// The picture an item has when nobody touches it.
  pub fn face_of(&self,ctx:&egui::Context,item:&Item)->Option<Picture>{
-  self.picture(ctx,&item.states.iter().find(|state|state.0=="normal").map_or(&item.look,|state|&state.1).image)
+  let look=item.states.iter().find(|state|state.0=="normal").map_or(&item.look,|state|&state.1);
+  self.picture(ctx,&look.image).map(|picture|Picture{used:picture.used.intersect(Rect::from_min_size(Pos2::ZERO,look.cut)),..picture})
  }
  /// Draws a dialog with its upper left corner at `corner`, `scale` times as large as its file says. `size` is the part of it that
  /// is a window; the map keeps the clicks beside that. `part` is the box in it to draw, or nothing for all. `more` draws what the file leaves to the game.
@@ -457,7 +461,7 @@ impl Skin {
     // White dots are stretched to a plain field, all else is as large as it was drawn.
     if picture.handle.size_vec2().max_elem()<=8.0{ui.painter().rect_filled(field.with_min_y(field.bottom()-field.height()*wanted.level.unwrap_or(1.0)),0.0,tint);}
     // Pictures of people are higher than their seats.
-    else{picture.lay(ui.painter(),if given.is_some()&&button{field.expand2(vec2(1.0,5.0)*scale).with_min_x(field.left()).with_min_y(field.top())}else{Rect::from_min_size(at,Vec2::splat(4096.0))},scale,tint);}
+    else{picture.lay(ui.painter(),if given.is_some()&&button{field.expand2(vec2(1.0,5.0)*scale).with_min_x(field.left()).with_min_y(field.top())}else{Rect::from_min_size(at,look.cut*scale)},scale,tint);}
    }else if button&&wanted.text.is_some(){ui.painter().rect_filled(field,2.0,Color32::from_rgb(20,85,175));}
    // Most files write what is on a button only with its normal state.
    let text=wanted.text.as_deref().unwrap_or(if look.text.is_empty(){&idle.text}else{&look.text});
@@ -632,6 +636,10 @@ mod tests {
   let scale=1080.0/HIGH;
   assert_eq!(beside(wide,vec2(624.0,624.0),vec2(400.0,144.0),scale),pos2(1920.0-400.0*scale,1080.0-144.0*scale));
   assert_eq!(beside(wide,vec2(0.0,0.0),vec2(256.0,64.0),scale),pos2(0.0,0.0));
+ }
+ #[test] fn only_the_part_of_a_picture_that_the_file_names_is_used(){
+  let page=read(r#"<page id="p"><staticbitmap id="bar" image="a.dds" imagewidth="390" imageheight="7"/><staticbitmap id="dot" image="a.dds" imagewidth="0"/></page>"#,&|_|None,&HashMap::new()).unwrap();
+  assert_eq!(["bar","dot"].map(|id|page.find(id).unwrap().look.cut),[vec2(390.0,7.0),Vec2::splat(4096.0)]);
  }
  #[test] fn a_dialog_is_read_with_its_styles_and_its_faults(){
   let texts=HashMap::from([("id_tip".to_string(),"Hinweis".to_string()),("id_price".to_string(),"Preis".to_string())]);
